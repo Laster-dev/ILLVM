@@ -70,6 +70,8 @@ public sealed class IllvmLanguageAnalyzer : DiagnosticAnalyzer
         var fromType = conv.Operand.Type;
         var toType = conv.Type;
         if (fromType == null || toType == null) return;
+        if (fromType.TypeKind == TypeKind.Error || toType.TypeKind == TypeKind.Error) return;
+        if (toType.TypeKind == TypeKind.Pointer || toType.TypeKind == TypeKind.FunctionPointer) return;
 
         // 值类型转 object / ValueType / 非泛型接口 -> 隐式装箱
         if (fromType.IsValueType && !toType.IsValueType && toType.TypeKind != TypeKind.TypeParameter)

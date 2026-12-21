@@ -2,20 +2,119 @@ using System;
 
 namespace System.Runtime.InteropServices
 {
+    public enum CharSet
+    {
+        None = 1,
+        Ansi = 2,
+        Unicode = 3,
+        Auto = 4
+    }
+
+    public enum CallingConvention
+    {
+        Winapi = 1,
+        Cdecl = 2,
+        StdCall = 3,
+        ThisCall = 4,
+        FastCall = 5
+    }
+
+    public enum LayoutKind
+    {
+        Sequential = 0,
+        Explicit = 2,
+        Auto = 3
+    }
+
+    public enum UnmanagedType
+    {
+        Bool = 2,
+        I1 = 3,
+        U1 = 4,
+        I2 = 5,
+        U2 = 6,
+        I4 = 7,
+        U4 = 8,
+        I8 = 9,
+        U8 = 10,
+        R4 = 11,
+        R8 = 12,
+        LPStr = 20,
+        LPWStr = 21,
+        LPTStr = 22,
+        ByValTStr = 23,
+        IUnknown = 25,
+        Struct = 27,
+        ByValArray = 30,
+        SysInt = 31,
+        SysUInt = 32,
+        FunctionPtr = 38,
+        LPArray = 42,
+        LPStruct = 43,
+        LPUTF8Str = 48
+    }
+
     /// <summary>
     /// 声明外部原生 C / Win32 函数导入（由 ILLVM 编译器映射为 LLVM external declare 并自动链接对应库）。
     /// </summary>
-    [AttributeUsage(AttributeTargets.Method)]
+    [AttributeUsage(AttributeTargets.Method, Inherited = false)]
     public sealed class DllImportAttribute : Attribute
     {
         public string Value { get; }
-        public string EntryPoint { get; set; }
+        public string EntryPoint;
+        public CharSet CharSet;
+        public bool SetLastError;
+        public bool ExactSpelling;
+        public bool PreserveSig = true;
+        public CallingConvention CallingConvention;
+        public bool BestFitMapping;
+        public bool ThrowOnUnmappableChar;
 
         public DllImportAttribute(string dllName)
         {
             Value = dllName;
         }
     }
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, Inherited = false)]
+    public sealed class StructLayoutAttribute : Attribute
+    {
+        public LayoutKind Value { get; }
+        public int Pack;
+        public int Size;
+        public CharSet CharSet;
+
+        public StructLayoutAttribute(LayoutKind layoutKind) { Value = layoutKind; }
+        public StructLayoutAttribute(short layoutKind) { Value = (LayoutKind)layoutKind; }
+    }
+
+    [AttributeUsage(AttributeTargets.Field, Inherited = false)]
+    public sealed class FieldOffsetAttribute : Attribute
+    {
+        public int Value { get; }
+        public FieldOffsetAttribute(int offset) { Value = offset; }
+    }
+
+    [AttributeUsage(AttributeTargets.Parameter | AttributeTargets.Field | AttributeTargets.ReturnValue, Inherited = false)]
+    public sealed class MarshalAsAttribute : Attribute
+    {
+        public UnmanagedType Value { get; }
+        public UnmanagedType ArraySubType;
+        public int SizeConst;
+        public short SizeParamIndex;
+
+        public MarshalAsAttribute(UnmanagedType unmanagedType) { Value = unmanagedType; }
+        public MarshalAsAttribute(short unmanagedType) { Value = (UnmanagedType)unmanagedType; }
+    }
+
+    [AttributeUsage(AttributeTargets.Parameter, Inherited = false)]
+    public sealed class InAttribute : Attribute { }
+
+    [AttributeUsage(AttributeTargets.Parameter, Inherited = false)]
+    public sealed class OutAttribute : Attribute { }
+
+    [AttributeUsage(AttributeTargets.Parameter, Inherited = false)]
+    public sealed class OptionalAttribute : Attribute { }
 }
 
 namespace System.Runtime
