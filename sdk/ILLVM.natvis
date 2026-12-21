@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <!-- ILLVM Native Debug Visualizer for System.Threading.Tasks.Task -->
+  <Type Name="System_Threading_Tasks_Task">
+    <DisplayString Condition="_state == 0">Task [Running]</DisplayString>
+    <DisplayString Condition="_state == 1">Task [RanToCompletion]</DisplayString>
+    <DisplayString Condition="_state == 2">Task [Faulted: {_exception}]</DisplayString>
+    <DisplayString Condition="_state == 3">Task [Canceled]</DisplayString>
+    <Expand>
+      <Item Name="Status">_state</Item>
+      <Item Name="Exception">_exception</Item>
+      <Item Name="PendingContinuations">_continuations</Item>
+    </Expand>
+  </Type>
+</AutoVisualizer>

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.IO
 {
@@ -79,6 +81,84 @@ namespace System.IO
         // ── ReadAllText / WriteAllText / AppendAllText ───────────────────────────
 
         public static string ReadAllText(string path) => RuntimeHelpers.FileReadAllText(path);
+
+        public static async Task<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            long h = AsyncRuntimeNative.FileOpenAsync(path, (int)FileMode.Open, (int)FileAccess.Read, (int)FileShare.Read);
+            if (h == 0) throw new IOException("Could not open file: " + path);
+            try
+            {
+                using var ms = new MemoryStream();
+                byte[] chunk = new byte[4096];
+                long offset = 0;
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var tcs = new TaskCompletionSource<int>();
+                    int ok = AsyncRuntimeNative.FileReadAsync(h, offset, chunk, 0, chunk.Length, (nbytes, err) =>
+                    {
+                        if (err != 0) tcs.TrySetException(new IOException("Async file read failed: " + err.ToString()));
+                        else tcs.TrySetResult(nbytes);
+                    });
+                    if (ok == 0) throw new IOException("Failed to submit async file read.");
+                    int n = await tcs.Task;
+                    if (n <= 0) break;
+                    ms.Write(chunk, 0, n);
+                    offset += n;
+                }
+                return ms.ToArray();
+            }
+            finally
+            {
+                AsyncRuntimeNative.FileCloseAsync(h);
+            }
+        }
+
+        public static async Task WriteAllBytesAsync(string path, byte[] bytes, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            long h = AsyncRuntimeNative.FileOpenAsync(path, (int)FileMode.Create, (int)FileAccess.Write, (int)FileShare.None);
+            if (h == 0) throw new IOException("Could not open file for async write: " + path);
+            try
+            {
+                if (bytes != null && bytes.Length > 0)
+                {
+                    int writtenTotal = 0;
+                    while (writtenTotal < bytes.Length)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var tcs = new TaskCompletionSource<int>();
+                        int remain = bytes.Length - writtenTotal;
+                        int ok = AsyncRuntimeNative.FileWriteAsync(h, writtenTotal, bytes, writtenTotal, remain, (nbytes, err) =>
+                        {
+                            if (err != 0) tcs.TrySetException(new IOException("Async file write failed: " + err.ToString()));
+                            else tcs.TrySetResult(nbytes);
+                        });
+                        if (ok == 0) throw new IOException("Failed to submit async file write.");
+                        int n = await tcs.Task;
+                        if (n <= 0) break;
+                        writtenTotal += n;
+                    }
+                }
+            }
+            finally
+            {
+                AsyncRuntimeNative.FileCloseAsync(h);
+            }
+        }
+
+        public static async Task<string> ReadAllTextAsync(string path, CancellationToken cancellationToken = default)
+        {
+            byte[] data = await ReadAllBytesAsync(path, cancellationToken);
+            return Encoding.UTF8.GetString(data, 0, data.Length);
+        }
+
+        public static Task WriteAllTextAsync(string path, string contents, CancellationToken cancellationToken = default)
+        {
+            byte[] data = Encoding.UTF8.GetBytes(contents ?? "");
+            return WriteAllBytesAsync(path, data, cancellationToken);
+        }
         public static string ReadAllText(string path, Encoding encoding)
         {
             byte[] bytes = ReadAllBytes(path);

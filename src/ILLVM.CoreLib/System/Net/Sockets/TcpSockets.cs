@@ -1,5 +1,7 @@
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Net.Sockets
 {
@@ -47,6 +49,8 @@ namespace System.Net.Sockets
         public LingerOption LingerState { get; set; } = new LingerOption(false, 0);
 
         public void Connect(string hostname, int port) => _client.Connect(hostname, port);
+        public Task ConnectAsync(string hostname, int port) => Task.Run(() => _client.Connect(hostname, port));
+        public Task ConnectAsync(IPAddress address, int port) => Task.Run(() => _client.Connect(address, port));
         public void Connect(IPAddress address, int port) => _client.Connect(address, port);
         public void Connect(IPEndPoint remoteEP) => _client.Connect(remoteEP);
         public void Connect(IPAddress[] ipAddresses, int port)
@@ -109,6 +113,7 @@ namespace System.Net.Sockets
 
         public Socket AcceptSocket() => _server.Accept();
         public TcpClient AcceptTcpClient() => new TcpClient(_server.Accept());
+        public Task<TcpClient> AcceptTcpClientAsync() => Task.Run(() => new TcpClient(_server.Accept()));
 
         public void Stop()
         {

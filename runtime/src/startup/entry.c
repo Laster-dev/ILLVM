@@ -4,6 +4,7 @@
  * 并在 Debug 模式下执行 ARC 泄漏统计后调用 PAL 退出进程。
  */
 #include "illvm/arc.h"
+#include "illvm/async.h"
 #include "illvm/exception.h"
 #include "illvm/pal.h"
 #include "illvm/string.h"
@@ -13,6 +14,7 @@ extern int32_t illvm_user_main(void);
 void illvm_entry(void) {
     int32_t rc = illvm_user_main();
     illvm_eh_check_unhandled();
+    illvm_async_shutdown();
 #ifdef ILLVM_DEBUG_ARC
     int64_t live = illvm_arc_live_count();
     if (live != 0) {

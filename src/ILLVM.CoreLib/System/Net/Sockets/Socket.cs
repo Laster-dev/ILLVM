@@ -1,6 +1,8 @@
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Net.Sockets
 {
@@ -163,6 +165,32 @@ namespace System.Net.Sockets
 
         public void Shutdown(SocketShutdown how) => NativeShutdown(_handle, (int)how);
 
+        public Task<int> ReceiveAsync(byte[] buffer, int offset, int count)
+        {
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            var tcs = new TaskCompletionSource<int>();
+            int ok = AsyncRuntimeNative.SockRecvAsync(_handle, buffer, offset, count, (nbytes, err) =>
+            {
+                if (err != 0) tcs.TrySetException(new SocketException(err));
+                else tcs.TrySetResult(nbytes);
+            });
+            if (ok == 0) tcs.TrySetException(new SocketException(-1));
+            return tcs.Task;
+        }
+
+        public Task<int> SendAsync(byte[] buffer, int offset, int count)
+        {
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            var tcs = new TaskCompletionSource<int>();
+            int ok = AsyncRuntimeNative.SockSendAsync(_handle, buffer, offset, count, (nbytes, err) =>
+            {
+                if (err != 0) tcs.TrySetException(new SocketException(err));
+                else tcs.TrySetResult(nbytes);
+            });
+            if (ok == 0) tcs.TrySetException(new SocketException(-1));
+            return tcs.Task;
+        }
+
         public void Close()
         {
             if (_handle >= 0)
@@ -210,9 +238,19 @@ namespace System.Net.Sockets
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
         public override int Read(byte[] buffer, int offset, int count) => _socket.Receive(buffer, offset, count);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
+            return _socket.ReceiveAsync(buffer, offset, count);
+        }
         public override int Read(Span<byte> buffer) => base.Read(buffer);
         public override int ReadByte() => base.ReadByte();
         public override void Write(byte[] buffer, int offset, int count) => _socket.Send(buffer, offset, count);
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            return _socket.SendAsync(buffer, offset, count);
+        }
         public override void Write(ReadOnlySpan<byte> buffer) => base.Write(buffer);
         public override void WriteByte(byte value) => base.WriteByte(value);
         public override void Flush() { }

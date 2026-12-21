@@ -517,9 +517,21 @@ public sealed class MethodCompiler
             case Code.Nop:
             case Code.Readonly:
             case Code.Castclass:
-            case Code.Box:
             case Code.Unbox_Any:
                 return false;
+
+            case Code.Box:
+            {
+                var boxTarget = ctx.Substitute((TypeReference)instr.Operand);
+                if (boxTarget.IsValueType)
+                {
+                    var (bVal, bSlot) = Pop(stack);
+                    if (LlvmTypeMapper.IsAggregate(bSlot.LlvmType) && HasStructArcFields(boxTarget))
+                        EmitReleaseStructValueArcFields(boxTarget, bVal);
+                    Push(stack, new StackSlot("ptr", false), "inttoptr (i64 1 to ptr)");
+                }
+                return false;
+            }
 
             case Code.Volatile:
                 _isVolatile = true;
@@ -2466,7 +2478,16 @@ public sealed class MethodCompiler
 
         if (dlgSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {dlgVal})");
         for (int i = 0; i < paramCount; i++)
-            if (poppedArgs[i].Slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {poppedArgs[i].Val})");
+        {
+            if (poppedArgs[i].Slot.IsArc)
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {poppedArgs[i].Val})");
+            else if (LlvmTypeMapper.IsAggregate(poppedArgs[i].Slot.LlvmType))
+            {
+                var pt = invokeMethod.Context.Substitute(resolved.Parameters[i].ParameterType);
+                if (HasStructArcFields(pt))
+                    EmitReleaseStructValueArcFields(pt, poppedArgs[i].Val);
+            }
+        }
 
         if (resSlot != null)
         {
@@ -2939,13 +2960,23 @@ public sealed class MethodCompiler
             case Code.Volatile:
             case Code.Unaligned:
             case Code.Castclass:
-            case Code.Box:
             case Code.Unbox_Any:
             case Code.Br:
             case Code.Br_S:
             case Code.Rethrow:
             case Code.Endfinally:
                 break;
+
+            case Code.Box:
+            {
+                var boxTarget = ctx.Substitute((TypeReference)instr.Operand);
+                if (boxTarget.IsValueType)
+                {
+                    PopSim();
+                    PushSim("ptr", false);
+                }
+                break;
+            }
 
             case Code.Isinst:
                 PopSim(); PushSim("ptr", true); break;

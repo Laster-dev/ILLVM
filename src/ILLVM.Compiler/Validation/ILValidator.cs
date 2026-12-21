@@ -71,9 +71,14 @@ public static class ILValidator
                         // 在泛型方法里对引用类型实参（where T : class）生成的 box/unbox.any 在 ECMA-335 中是零开销空操作
                         if (instr.Operand is TypeReference tr && !spec.Context.Substitute(tr).IsValueType)
                             break;
+                        // Roslyn 对 ref T 泛型接口调用生成的零装箱类型探测习语：box T; brtrue/brfalse（编译期常量折叠为非空）
+                        if (instr.OpCode.Code == Code.Box &&
+                            instr.Operand is GenericParameter &&
+                            instr.Next?.OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S)
+                            break;
                         diagnostics.Add(CreateDiag(
                             method, instr, "ILLVM002",
-                            $"Boxing/unboxing ('{instr.OpCode.Name}') is forbidden in ILLVM (no-GC policy)."));
+                            $"Boxing/unboxing ('{instr.OpCode.Name}') is forbidden in ILLVM (no-GC policy) [in '{method.FullName}', type '{(instr.Operand as TypeReference)?.FullName}']."));
                         break;
 
                     case Code.Ldtoken:

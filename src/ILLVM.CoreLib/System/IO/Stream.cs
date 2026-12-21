@@ -1,7 +1,10 @@
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace System.IO
 {
     /// <summary>提供字节序列的通用视图（抽象流基类，与原版 .NET 11 System.IO.Stream 对齐）。</summary>
-    public abstract class Stream : IDisposable
+    public abstract class Stream : IDisposable, IAsyncDisposable
     {
         public static readonly Stream Null = new NullStream();
 
@@ -96,6 +99,56 @@ namespace System.IO
             int read;
             while ((read = Read(buf, 0, buf.Length)) > 0)
                 destination.Write(buf, 0, read);
+        }
+
+        public virtual Task<int> ReadAsync(byte[] buffer, int offset, int count)
+            => ReadAsync(buffer, offset, count, CancellationToken.None);
+
+        public virtual Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
+            return Task.FromResult(Read(buffer, offset, count));
+        }
+
+        public virtual Task WriteAsync(byte[] buffer, int offset, int count)
+            => WriteAsync(buffer, offset, count, CancellationToken.None);
+
+        public virtual Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Write(buffer, offset, count);
+            return Task.CompletedTask;
+        }
+
+        public virtual Task FlushAsync() => FlushAsync(CancellationToken.None);
+
+        public virtual Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Flush();
+            return Task.CompletedTask;
+        }
+
+        public virtual Task CopyToAsync(Stream destination) => CopyToAsync(destination, 81920, CancellationToken.None);
+        public virtual Task CopyToAsync(Stream destination, int bufferSize) => CopyToAsync(destination, bufferSize, CancellationToken.None);
+
+        public virtual async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            if (destination == null) throw new ArgumentNullException("destination");
+            if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
+            byte[] buf = new byte[bufferSize];
+            while (true)
+            {
+                int read = await ReadAsync(buf, 0, buf.Length, cancellationToken);
+                if (read <= 0) break;
+                await destination.WriteAsync(buf, 0, read, cancellationToken);
+            }
+        }
+
+        public virtual ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
         }
 
         public virtual void Close() => Dispose();
