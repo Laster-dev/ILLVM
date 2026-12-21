@@ -217,6 +217,136 @@ namespace System.Net.Http
         }
     }
 
+    public class FormUrlEncodedContent : ByteArrayContent
+    {
+        public FormUrlEncodedContent(IEnumerable<KeyValuePair<string, string>> nameValueCollection)
+            : base(GetContentByteArray(nameValueCollection))
+        {
+            Headers.Add("Content-Type", "application/x-www-form-urlencoded");
+        }
+
+        private static byte[] GetContentByteArray(IEnumerable<KeyValuePair<string, string>> nameValueCollection)
+        {
+            if (nameValueCollection == null) throw new ArgumentNullException("nameValueCollection");
+            var sb = new StringBuilder();
+            bool first = true;
+            foreach (KeyValuePair<string, string> pair in nameValueCollection)
+            {
+                if (!first) sb.Append('&');
+                first = false;
+                sb.Append(Encode(pair.Key));
+                sb.Append('=');
+                sb.Append(Encode(pair.Value));
+            }
+            return Encoding.UTF8.GetBytes(sb.ToString());
+        }
+
+        private static string Encode(string data)
+        {
+            if (string.IsNullOrEmpty(data)) return string.Empty;
+            return Uri.EscapeDataString(data).Replace("%20", "+");
+        }
+    }
+
+    public class MultipartFormDataContent : HttpContent, IEnumerable<HttpContent>
+    {
+        private readonly string _boundary;
+        private readonly List<HttpContent> _nestedContent = new List<HttpContent>();
+
+        public MultipartFormDataContent() : this(Guid.NewGuid().ToString()) { }
+
+        public MultipartFormDataContent(string boundary)
+        {
+            if (string.IsNullOrWhiteSpace(boundary))
+                throw new ArgumentException("Boundary cannot be empty.", "boundary");
+            _boundary = boundary;
+            Headers.Add("Content-Type", "multipart/form-data; boundary=\"" + _boundary + "\"");
+        }
+
+        public void Add(HttpContent content)
+        {
+            if (content == null) throw new ArgumentNullException("content");
+            _nestedContent.Add(content);
+        }
+
+        public void Add(HttpContent content, string name)
+        {
+            if (content == null) throw new ArgumentNullException("content");
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException("Name cannot be empty.", "name");
+            if (!content.Headers.Contains("Content-Disposition"))
+            {
+                content.Headers.Add("Content-Disposition", "form-data; name=" + QuoteToken(name));
+            }
+            _nestedContent.Add(content);
+        }
+
+        public void Add(HttpContent content, string name, string fileName)
+        {
+            if (content == null) throw new ArgumentNullException("content");
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException("Name cannot be empty.", "name");
+            if (string.IsNullOrWhiteSpace(fileName))
+                throw new ArgumentException("File name cannot be empty.", "fileName");
+            if (!content.Headers.Contains("Content-Disposition"))
+            {
+                content.Headers.Add("Content-Disposition", "form-data; name=" + QuoteToken(name) + "; filename=" + QuoteToken(fileName));
+            }
+            _nestedContent.Add(content);
+        }
+
+        private static string QuoteToken(string value)
+        {
+            if (value.Length >= 2 && value[0] == '"' && value[value.Length - 1] == '"')
+                return value;
+            return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
+        public override byte[] ReadAsByteArray()
+        {
+            using var ms = new MemoryStream();
+            byte[] crlf = Encoding.UTF8.GetBytes("\r\n");
+            byte[] partPrefix = Encoding.UTF8.GetBytes("--" + _boundary + "\r\n");
+            byte[] closingBoundary = Encoding.UTF8.GetBytes("--" + _boundary + "--\r\n");
+
+            for (int i = 0; i < _nestedContent.Count; i++)
+            {
+                HttpContent part = _nestedContent[i];
+                ms.Write(partPrefix, 0, partPrefix.Length);
+
+                string headersText = part.Headers.FormatForWinHttp();
+                if (headersText.Length > 0)
+                {
+                    byte[] hdrBytes = Encoding.UTF8.GetBytes(headersText);
+                    ms.Write(hdrBytes, 0, hdrBytes.Length);
+                }
+                ms.Write(crlf, 0, crlf.Length);
+
+                byte[] partData = part.ReadAsByteArray();
+                if (partData != null && partData.Length > 0)
+                {
+                    ms.Write(partData, 0, partData.Length);
+                }
+                ms.Write(crlf, 0, crlf.Length);
+            }
+
+            ms.Write(closingBoundary, 0, closingBoundary.Length);
+            return ms.ToArray();
+        }
+
+        public IEnumerator<HttpContent> GetEnumerator()
+            => ((IEnumerable<HttpContent>)_nestedContent).GetEnumerator();
+
+        public override void Dispose()
+        {
+            for (int i = 0; i < _nestedContent.Count; i++)
+            {
+                _nestedContent[i]?.Dispose();
+            }
+            _nestedContent.Clear();
+        }
+    }
+
     public class StreamContent : HttpContent
     {
         private readonly Stream _stream;
@@ -281,6 +411,28 @@ namespace System.Net.Http
         public void Dispose() { Content?.Dispose(); }
     }
 
+    public class HttpClientHandler : IDisposable
+    {
+        private int _maxAutomaticRedirections = 50;
+
+        public bool AllowAutoRedirect { get; set; } = true;
+
+        public int MaxAutomaticRedirections
+        {
+            get => _maxAutomaticRedirections;
+            set
+            {
+                if (value <= 0)
+                    throw new ArgumentOutOfRangeException("value", "MaxAutomaticRedirections must be greater than zero.");
+                _maxAutomaticRedirections = value;
+            }
+        }
+
+        public bool UseProxy { get; set; } = true;
+
+        public virtual void Dispose() { }
+    }
+
     /// <summary>
     /// 标准同步 HTTP/HTTPS 客户端（基于 Win32 WinHTTP PAL，支持原生 TLS 1.2/1.3，零 CRT、零 GC、全 ARC 托管）。
     /// </summary>
@@ -300,10 +452,24 @@ namespace System.Net.Http
             out string outRespHeaders,
             out byte[] outRespBody);
 
+        private readonly HttpClientHandler _handler;
+        private readonly bool _disposeHandler;
+
         public Uri BaseAddress { get; set; }
         public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(100);
         public HttpRequestHeaders DefaultRequestHeaders { get; } = new HttpRequestHeaders();
         public long MaxResponseContentBufferSize { get; set; } = int.MaxValue;
+
+        public HttpClient() : this(new HttpClientHandler(), disposeHandler: true) { }
+
+        public HttpClient(HttpClientHandler handler) : this(handler, disposeHandler: true) { }
+
+        public HttpClient(HttpClientHandler handler, bool disposeHandler)
+        {
+            if (handler == null) throw new ArgumentNullException("handler");
+            _handler = handler;
+            _disposeHandler = disposeHandler;
+        }
 
         public HttpResponseMessage Send(HttpRequestMessage request) => Send(request, CancellationToken.None);
 
@@ -318,76 +484,114 @@ namespace System.Net.Http
             if (uri == null || !uri.IsAbsoluteUri)
                 throw new InvalidOperationException("An invalid request URI was provided.");
 
-            bool isHttps = uri.Scheme == "https";
-            var hdrSb = new StringBuilder();
-            hdrSb.Append(DefaultRequestHeaders.FormatForWinHttp());
-            hdrSb.Append(request.Headers.FormatForWinHttp());
-            byte[] body = null;
-            if (request.Content != null)
-            {
-                hdrSb.Append(request.Content.Headers.FormatForWinHttp());
-                body = request.Content.ReadAsByteArray();
-            }
+            string method = request.Method.Method;
+            HttpContent content = request.Content;
+            int redirectsRemaining = _handler.AllowAutoRedirect ? _handler.MaxAutomaticRedirections : 0;
 
-            int timeoutMs = (int)Timeout.TotalMilliseconds;
-            if (timeoutMs <= 0) timeoutMs = 100000;
-
-            if (!NativeHttpSend(
-                request.Method.Method,
-                uri.Host,
-                uri.Port,
-                isHttps ? 1 : 0,
-                uri.PathAndQuery,
-                hdrSb.ToString(),
-                body,
-                timeoutMs,
-                out int statusCode,
-                out string respHeadersRaw,
-                out byte[] respBody))
+            while (true)
             {
-                throw new HttpRequestException("WinHTTP request failed for " + uri.OriginalString);
-            }
+                cancellationToken.ThrowIfCancellationRequested();
 
-            var resp = new HttpResponseMessage((HttpStatusCode)statusCode)
-            {
-                RequestMessage = request,
-                Content = new ByteArrayContent(respBody ?? Array.Empty<byte>())
-            };
-
-            if (!string.IsNullOrEmpty(respHeadersRaw))
-            {
-                string[] lines = respHeadersRaw.Split('\n');
-                for (int i = 0; i < lines.Length; i++)
+                bool isHttps = uri.Scheme == "https";
+                var hdrSb = new StringBuilder();
+                hdrSb.Append(DefaultRequestHeaders.FormatForWinHttp());
+                hdrSb.Append(request.Headers.FormatForWinHttp());
+                byte[] body = null;
+                if (content != null)
                 {
-                    string line = lines[i].Trim();
-                    if (line.Length == 0) continue;
-                    if (i == 0 && line.StartsWith("HTTP/"))
+                    hdrSb.Append(content.Headers.FormatForWinHttp());
+                    body = content.ReadAsByteArray();
+                }
+
+                int timeoutMs = (int)Timeout.TotalMilliseconds;
+                if (timeoutMs <= 0) timeoutMs = 100000;
+
+                if (!NativeHttpSend(
+                    method,
+                    uri.DnsSafeHost,
+                    uri.Port,
+                    isHttps ? 1 : 0,
+                    uri.PathAndQuery,
+                    hdrSb.ToString(),
+                    body,
+                    timeoutMs,
+                    out int statusCode,
+                    out string respHeadersRaw,
+                    out byte[] respBody))
+                {
+                    throw new HttpRequestException("WinHTTP request failed for " + uri.OriginalString);
+                }
+
+                var resp = new HttpResponseMessage((HttpStatusCode)statusCode)
+                {
+                    RequestMessage = request,
+                    Content = new ByteArrayContent(respBody ?? Array.Empty<byte>())
+                };
+
+                if (!string.IsNullOrEmpty(respHeadersRaw))
+                {
+                    string[] lines = respHeadersRaw.Split('\n');
+                    for (int i = 0; i < lines.Length; i++)
                     {
-                        int sp1 = line.IndexOf(' ');
-                        if (sp1 > 0)
+                        string line = lines[i].Trim();
+                        if (line.Length == 0) continue;
+                        if (i == 0 && line.StartsWith("HTTP/"))
                         {
-                            int sp2 = line.IndexOf(' ', sp1 + 1);
-                            if (sp2 > 0) resp.ReasonPhrase = line.Substring(sp2 + 1);
+                            int sp1 = line.IndexOf(' ');
+                            if (sp1 > 0)
+                            {
+                                int sp2 = line.IndexOf(' ', sp1 + 1);
+                                if (sp2 > 0) resp.ReasonPhrase = line.Substring(sp2 + 1);
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    int colon = line.IndexOf(':');
-                    if (colon > 0)
-                    {
-                        string k = line.Substring(0, colon).Trim();
-                        string v = line.Substring(colon + 1).Trim();
-                        resp.Headers.TryAddWithoutValidation(k, v);
+                        int colon = line.IndexOf(':');
+                        if (colon > 0)
+                        {
+                            string k = line.Substring(0, colon).Trim();
+                            string v = line.Substring(colon + 1).Trim();
+                            resp.Headers.TryAddWithoutValidation(k, v);
+                        }
                     }
                 }
-            }
 
-            return resp;
+                if (redirectsRemaining > 0 && IsRedirectStatusCode(statusCode) &&
+                    resp.Headers.TryGetValues("Location", out IEnumerable<string> locations))
+                {
+                    string location = null;
+                    foreach (string loc in locations) { location = loc; break; }
+                    if (!string.IsNullOrEmpty(location))
+                    {
+                        resp.Dispose();
+                        uri = new Uri(uri, location);
+                        if (statusCode == 303 || ((statusCode == 301 || statusCode == 302) && string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            method = "GET";
+                            content = null;
+                        }
+                        redirectsRemaining--;
+                        continue;
+                    }
+                }
+
+                return resp;
+            }
         }
+
+        private static bool IsRedirectStatusCode(int statusCode)
+            => statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308;
 
         public HttpResponseMessage Get(string requestUri) => Send(new HttpRequestMessage(HttpMethod.Get, requestUri));
         public HttpResponseMessage Get(Uri requestUri) => Send(new HttpRequestMessage(HttpMethod.Get, requestUri));
 
         public string GetString(string requestUri)
+        {
+            using var resp = Get(requestUri);
+            resp.EnsureSuccessStatusCode();
+            return resp.Content.ReadAsString();
+        }
+
+        public string GetString(Uri requestUri)
         {
             using var resp = Get(requestUri);
             resp.EnsureSuccessStatusCode();
@@ -401,15 +605,54 @@ namespace System.Net.Http
             return resp.Content.ReadAsByteArray();
         }
 
+        public byte[] GetByteArray(Uri requestUri)
+        {
+            using var resp = Get(requestUri);
+            resp.EnsureSuccessStatusCode();
+            return resp.Content.ReadAsByteArray();
+        }
+
+        public Stream GetStream(string requestUri)
+        {
+            using var resp = Get(requestUri);
+            resp.EnsureSuccessStatusCode();
+            return resp.Content.ReadAsStream();
+        }
+
+        public Stream GetStream(Uri requestUri)
+        {
+            using var resp = Get(requestUri);
+            resp.EnsureSuccessStatusCode();
+            return resp.Content.ReadAsStream();
+        }
+
         public HttpResponseMessage Post(string requestUri, HttpContent content)
+            => Send(new HttpRequestMessage(HttpMethod.Post, requestUri) { Content = content });
+
+        public HttpResponseMessage Post(Uri requestUri, HttpContent content)
             => Send(new HttpRequestMessage(HttpMethod.Post, requestUri) { Content = content });
 
         public HttpResponseMessage Put(string requestUri, HttpContent content)
             => Send(new HttpRequestMessage(HttpMethod.Put, requestUri) { Content = content });
 
+        public HttpResponseMessage Put(Uri requestUri, HttpContent content)
+            => Send(new HttpRequestMessage(HttpMethod.Put, requestUri) { Content = content });
+
+        public HttpResponseMessage Patch(string requestUri, HttpContent content)
+            => Send(new HttpRequestMessage(HttpMethod.Patch, requestUri) { Content = content });
+
+        public HttpResponseMessage Patch(Uri requestUri, HttpContent content)
+            => Send(new HttpRequestMessage(HttpMethod.Patch, requestUri) { Content = content });
+
         public HttpResponseMessage Delete(string requestUri)
             => Send(new HttpRequestMessage(HttpMethod.Delete, requestUri));
 
-        public void Dispose() { }
+        public HttpResponseMessage Delete(Uri requestUri)
+            => Send(new HttpRequestMessage(HttpMethod.Delete, requestUri));
+
+        public void Dispose()
+        {
+            if (_disposeHandler) _handler?.Dispose();
+        }
     }
 }

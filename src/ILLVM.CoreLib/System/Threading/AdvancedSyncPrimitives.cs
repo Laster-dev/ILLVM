@@ -9,12 +9,14 @@ namespace System.Threading
         SupportsRecursion = 1
     }
 
-    /// <summary>读写锁（对齐 System.Threading.ReaderWriterLockSlim，支持多读单写并发，零 GC、全 ARC 托管）。</summary>
+    /// <summary>读写锁（对齐 System.Threading.ReaderWriterLockSlim，支持多读、可升级读与单写并发，零 GC、全 ARC 托管）。</summary>
     public class ReaderWriterLockSlim : IDisposable
     {
         private readonly Lock _stateLock = new Lock();
         private readonly LockRecursionPolicy _policy;
         private int _readers;
+        private int _upgradeableThreadId;
+        private int _upgradeableRecursion;
         private int _writerThreadId;
         private int _writerRecursion;
         private bool _disposed;
@@ -25,11 +27,14 @@ namespace System.Threading
         public LockRecursionPolicy RecursionPolicy => _policy;
         public int CurrentReadCount { get { _stateLock.Enter(); try { return _readers; } finally { _stateLock.Exit(); } } }
         public bool IsWriteLockHeld { get { _stateLock.Enter(); try { return _writerThreadId == Thread.CurrentThreadId; } finally { _stateLock.Exit(); } } }
+        public bool IsUpgradeableReadLockHeld { get { _stateLock.Enter(); try { return _upgradeableThreadId == Thread.CurrentThreadId; } finally { _stateLock.Exit(); } } }
 
         public void EnterReadLock() => TryEnterReadLock(-1);
 
         public bool TryEnterReadLock(int millisecondsTimeout)
         {
+            if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException("millisecondsTimeout");
+            int tid = Thread.CurrentThreadId;
             long deadline = millisecondsTimeout < 0 ? long.MaxValue : (Environment.TickCount64 + millisecondsTimeout);
             while (true)
             {
@@ -37,7 +42,7 @@ namespace System.Threading
                 try
                 {
                     if (_disposed) throw new ObjectDisposedException("ReaderWriterLockSlim");
-                    if (_writerThreadId == 0 || _writerThreadId == Thread.CurrentThreadId)
+                    if (_writerThreadId == 0 || _writerThreadId == tid)
                     {
                         _readers++;
                         return true;
@@ -62,10 +67,72 @@ namespace System.Threading
             finally { _stateLock.Exit(); }
         }
 
+        public void EnterUpgradeableReadLock() => TryEnterUpgradeableReadLock(-1);
+
+        public bool TryEnterUpgradeableReadLock(int millisecondsTimeout)
+        {
+            if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException("millisecondsTimeout");
+            int tid = Thread.CurrentThreadId;
+            long deadline = millisecondsTimeout < 0 ? long.MaxValue : (Environment.TickCount64 + millisecondsTimeout);
+            while (true)
+            {
+                _stateLock.Enter();
+                try
+                {
+                    if (_disposed) throw new ObjectDisposedException("ReaderWriterLockSlim");
+                    if (_upgradeableThreadId == tid)
+                    {
+                        if (_policy == LockRecursionPolicy.NoRecursion)
+                            throw new InvalidOperationException("Recursive upgradeable read lock acquisitions not allowed.");
+                        _upgradeableRecursion++;
+                        return true;
+                    }
+                    if (_writerThreadId == tid)
+                    {
+                        if (_policy == LockRecursionPolicy.NoRecursion)
+                            throw new InvalidOperationException("Recursive upgradeable read lock acquisitions not allowed while holding write lock.");
+                        if (_upgradeableThreadId == 0)
+                        {
+                            _upgradeableThreadId = tid;
+                            _upgradeableRecursion = 1;
+                            return true;
+                        }
+                    }
+                    else if (_writerThreadId == 0 && _upgradeableThreadId == 0)
+                    {
+                        _upgradeableThreadId = tid;
+                        _upgradeableRecursion = 1;
+                        return true;
+                    }
+                }
+                finally { _stateLock.Exit(); }
+                if (Environment.TickCount64 >= deadline) return false;
+                Thread.Yield();
+            }
+        }
+
+        public bool TryEnterUpgradeableReadLock(TimeSpan timeout) => TryEnterUpgradeableReadLock((int)timeout.TotalMilliseconds);
+
+        public void ExitUpgradeableReadLock()
+        {
+            int tid = Thread.CurrentThreadId;
+            _stateLock.Enter();
+            try
+            {
+                if (_upgradeableThreadId != tid) throw new InvalidOperationException("Upgradeable read lock is not held by current thread.");
+                if (_writerThreadId == tid && _upgradeableRecursion == 1)
+                    throw new InvalidOperationException("Cannot exit upgradeable read lock while write lock is held.");
+                _upgradeableRecursion--;
+                if (_upgradeableRecursion == 0) _upgradeableThreadId = 0;
+            }
+            finally { _stateLock.Exit(); }
+        }
+
         public void EnterWriteLock() => TryEnterWriteLock(-1);
 
         public bool TryEnterWriteLock(int millisecondsTimeout)
         {
+            if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException("millisecondsTimeout");
             int tid = Thread.CurrentThreadId;
             long deadline = millisecondsTimeout < 0 ? long.MaxValue : (Environment.TickCount64 + millisecondsTimeout);
             while (true)
@@ -81,7 +148,7 @@ namespace System.Threading
                         _writerRecursion++;
                         return true;
                     }
-                    if (_writerThreadId == 0 && _readers == 0)
+                    if (_writerThreadId == 0 && _readers == 0 && (_upgradeableThreadId == 0 || _upgradeableThreadId == tid))
                     {
                         _writerThreadId = tid;
                         _writerRecursion = 1;
@@ -175,7 +242,7 @@ namespace System.Threading
         public void Dispose() => _event.Dispose();
     }
 
-    /// <summary>多阶段线程屏障（对齐 System.Threading.Barrier，零 GC、全 ARC 托管）。</summary>
+    /// <summary>多阶段线程屏障（对齐 System.Threading.Barrier，支持动态增减参与者，零 GC、全 ARC 托管）。</summary>
     public class Barrier : IDisposable
     {
         private readonly Lock _lock = new Lock();
@@ -183,6 +250,8 @@ namespace System.Threading
         private int _participantCount;
         private int _remaining;
         private long _currentPhase;
+        private bool _inPostPhaseAction;
+        private bool _disposed;
 
         public Barrier(int participantCount) : this(participantCount, null) { }
         public Barrier(int participantCount, Action<Barrier> postPhaseAction)
@@ -193,9 +262,56 @@ namespace System.Threading
             _postPhaseAction = postPhaseAction;
         }
 
-        public int ParticipantCount => _participantCount;
+        public int ParticipantCount => Volatile.Read(ref _participantCount);
         public int ParticipantsRemaining => Volatile.Read(ref _remaining);
         public long CurrentPhaseNumber => Volatile.Read(ref _currentPhase);
+
+        public long AddParticipant() => AddParticipants(1);
+
+        public long AddParticipants(int participantCount)
+        {
+            if (participantCount <= 0) throw new ArgumentOutOfRangeException("participantCount");
+            _lock.Enter();
+            try
+            {
+                if (_disposed) throw new ObjectDisposedException("Barrier");
+                if (_inPostPhaseAction) throw new InvalidOperationException("Cannot add participants during post-phase action.");
+                if ((long)_participantCount + participantCount > short.MaxValue)
+                    throw new ArgumentOutOfRangeException("participantCount");
+                _participantCount += participantCount;
+                _remaining += participantCount;
+                return _currentPhase;
+            }
+            finally { _lock.Exit(); }
+        }
+
+        public void RemoveParticipant() => RemoveParticipants(1);
+
+        public void RemoveParticipants(int participantCount)
+        {
+            if (participantCount <= 0) throw new ArgumentOutOfRangeException("participantCount");
+            _lock.Enter();
+            try
+            {
+                if (_disposed) throw new ObjectDisposedException("Barrier");
+                if (_inPostPhaseAction) throw new InvalidOperationException("Cannot remove participants during post-phase action.");
+                if (participantCount > _participantCount)
+                    throw new ArgumentOutOfRangeException("participantCount");
+                if (_remaining < participantCount)
+                    throw new InvalidOperationException("Cannot remove participants that have already signaled for the current phase.");
+                _participantCount -= participantCount;
+                _remaining -= participantCount;
+                if (_remaining == 0 && _participantCount > 0)
+                {
+                    _inPostPhaseAction = true;
+                    try { _postPhaseAction?.Invoke(this); }
+                    finally { _inPostPhaseAction = false; }
+                    _remaining = _participantCount;
+                    _currentPhase++;
+                }
+            }
+            finally { _lock.Exit(); }
+        }
 
         public void SignalAndWait()
         {
@@ -204,12 +320,16 @@ namespace System.Threading
             _lock.Enter();
             try
             {
+                if (_disposed) throw new ObjectDisposedException("Barrier");
+                if (_participantCount == 0) throw new InvalidOperationException("The barrier has no registered participants.");
                 myPhase = _currentPhase;
                 _remaining--;
                 if (_remaining == 0)
                 {
                     isLast = true;
-                    _postPhaseAction?.Invoke(this);
+                    _inPostPhaseAction = true;
+                    try { _postPhaseAction?.Invoke(this); }
+                    finally { _inPostPhaseAction = false; }
                     _remaining = _participantCount;
                     _currentPhase++;
                 }
@@ -222,7 +342,12 @@ namespace System.Threading
             }
         }
 
-        public void Dispose() { }
+        public void Dispose()
+        {
+            _lock.Enter();
+            try { _disposed = true; }
+            finally { _lock.Exit(); }
+        }
     }
 
     /// <summary>线程本地存储（对齐 System.Threading.ThreadLocal&lt;T&gt;，按 OS ThreadId 映射，零 GC、全 ARC 托管）。</summary>
@@ -316,6 +441,81 @@ namespace System.Threading
                 _worker.Join();
                 _worker = null;
             }
+        }
+    }
+
+    /// <summary>周期性节拍定时器（对齐 .NET 11 System.Threading.PeriodicTimer，支持动态调整 Period 与 CancellationToken，零 GC、零原生句柄泄漏）。</summary>
+    public sealed class PeriodicTimer : IDisposable
+    {
+        private long _periodTicks;
+        private long _lastTickMs;
+        private int _waiting;
+        private int _disposed;
+
+        public PeriodicTimer(TimeSpan period)
+        {
+            ValidatePeriod(period, "period");
+            _periodTicks = period.Ticks;
+            _lastTickMs = Environment.TickCount64;
+        }
+
+        private static void ValidatePeriod(TimeSpan period, string paramName)
+        {
+            if (period <= TimeSpan.Zero || period.TotalMilliseconds > int.MaxValue)
+                throw new ArgumentOutOfRangeException(paramName);
+        }
+
+        public TimeSpan Period
+        {
+            get => new TimeSpan(Volatile.Read(ref _periodTicks));
+            set
+            {
+                ValidatePeriod(value, "value");
+                Volatile.Write(ref _periodTicks, value.Ticks);
+            }
+        }
+
+        public bool WaitForNextTick(CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return false;
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (Interlocked.CompareExchange(ref _waiting, 1, 0) != 0)
+                throw new InvalidOperationException("PeriodicTimer only supports one active waiter at a time.");
+
+            try
+            {
+                while (true)
+                {
+                    if (Volatile.Read(ref _disposed) != 0) return false;
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    long periodMs = Volatile.Read(ref _periodTicks) / TimeSpan.TicksPerMillisecond;
+                    if (periodMs < 1) periodMs = 1;
+                    long targetMs = _lastTickMs + periodMs;
+                    long now = Environment.TickCount64;
+                    long rem = targetMs - now;
+
+                    if (rem <= 0)
+                    {
+                        if (Volatile.Read(ref _disposed) != 0) return false;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        _lastTickMs = (now - targetMs >= periodMs) ? now : targetMs;
+                        return true;
+                    }
+
+                    Thread.Sleep(rem > 10 ? 10 : (int)rem);
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _waiting, 0);
+            }
+        }
+
+        public void Dispose()
+        {
+            Volatile.Write(ref _disposed, 1);
         }
     }
 }

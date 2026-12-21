@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text;
 
 namespace System
@@ -9,22 +10,89 @@ namespace System
         Relative = 2
     }
 
+    public enum UriHostNameType
+    {
+        Unknown = 0,
+        Basic = 1,
+        Dns = 2,
+        IPv4 = 3,
+        IPv6 = 4
+    }
+
     /// <summary>
     /// 标准 URI 解析与表示类（对齐 .NET 11 System.Uri 核心 API，零 GC、全 ARC 托管）。
     /// </summary>
-    public class Uri
+    public class Uri : IEquatable<Uri>
     {
         public string OriginalString { get; }
         public bool IsAbsoluteUri { get; }
         public string Scheme { get; }
+        public string UserInfo { get; }
         public string Host { get; }
+        public string DnsSafeHost { get; }
         public int Port { get; }
+        public UriHostNameType HostNameType { get; }
         public string AbsolutePath { get; }
         public string Query { get; }
         public string Fragment { get; }
+
+        public string Authority
+        {
+            get
+            {
+                if (!IsAbsoluteUri) return string.Empty;
+                if (IsDefaultPort || Port < 0) return Host;
+                return Host + ":" + Port.ToString();
+            }
+        }
+
+        public string LocalPath
+        {
+            get
+            {
+                string unescaped = UnescapeDataString(AbsolutePath);
+                if (IsAbsoluteUri && Scheme == "file")
+                {
+                    if (!string.IsNullOrEmpty(Host))
+                    {
+                        return "\\\\" + Host + unescaped.Replace('/', '\\');
+                    }
+                    if (unescaped.Length >= 3 && unescaped[0] == '/' && IsAsciiLetter(unescaped[1]) && unescaped[2] == ':')
+                    {
+                        return unescaped.Substring(1).Replace('/', '\\');
+                    }
+                }
+                return unescaped;
+            }
+        }
+
+        public string[] Segments
+        {
+            get
+            {
+                string path = AbsolutePath;
+                if (string.IsNullOrEmpty(path)) return Array.Empty<string>();
+                var list = new List<string>();
+                int start = 0;
+                for (int i = 0; i < path.Length; i++)
+                {
+                    if (path[i] == '/')
+                    {
+                        list.Add(path.Substring(start, i - start + 1));
+                        start = i + 1;
+                    }
+                }
+                if (start < path.Length)
+                {
+                    list.Add(path.Substring(start));
+                }
+                return list.ToArray();
+            }
+        }
+
         public string PathAndQuery => string.IsNullOrEmpty(Query) ? AbsolutePath : (AbsolutePath + Query);
         public string AbsoluteUri => IsAbsoluteUri ? OriginalString : throw new InvalidOperationException("URI is relative.");
-        public bool IsDefaultPort => (Scheme == "http" && Port == 80) || (Scheme == "https" && Port == 443);
+        public bool IsDefaultPort => IsAbsoluteUri && Port == GetDefaultPort(Scheme);
 
         public Uri(string uriString) : this(uriString, UriKind.Absolute) { }
 
@@ -36,6 +104,9 @@ namespace System
             int schemeEnd = uriString.IndexOf("://");
             if (schemeEnd > 0)
             {
+                if (uriKind == UriKind.Relative)
+                    throw new FormatException("Invalid URI: A relative URI cannot have a scheme.");
+
                 IsAbsoluteUri = true;
                 Scheme = uriString.Substring(0, schemeEnd).ToLowerInvariant();
                 int restStart = schemeEnd + 3;
@@ -49,19 +120,63 @@ namespace System
                 if (fragStart >= 0 && fragStart < authEnd) authEnd = fragStart;
 
                 string authority = uriString.Substring(restStart, authEnd - restStart);
-                int atIdx = authority.IndexOf('@');
-                if (atIdx >= 0) authority = authority.Substring(atIdx + 1);
-
-                int colonIdx = authority.LastIndexOf(':');
-                if (colonIdx > 0 && !authority.EndsWith("]"))
+                int atIdx = authority.LastIndexOf('@');
+                if (atIdx >= 0)
                 {
-                    Host = authority.Substring(0, colonIdx);
-                    Port = int.Parse(authority.Substring(colonIdx + 1));
+                    UserInfo = authority.Substring(0, atIdx);
+                    authority = authority.Substring(atIdx + 1);
                 }
                 else
                 {
-                    Host = authority;
-                    Port = Scheme == "https" ? 443 : (Scheme == "http" ? 80 : 0);
+                    UserInfo = string.Empty;
+                }
+
+                int defaultPort = GetDefaultPort(Scheme);
+                if (authority.Length > 0 && authority[0] == '[')
+                {
+                    int closeBracket = authority.IndexOf(']');
+                    if (closeBracket <= 1)
+                        throw new FormatException("Invalid URI: Invalid IPv6 host literal.");
+
+                    string inner = authority.Substring(1, closeBracket - 1);
+                    if (!IsValidIPv6Literal(inner))
+                        throw new FormatException("Invalid URI: Invalid IPv6 address.");
+
+                    string innerLower = inner.ToLowerInvariant();
+                    Host = "[" + innerLower + "]";
+                    DnsSafeHost = innerLower;
+                    HostNameType = UriHostNameType.IPv6;
+
+                    if (closeBracket == authority.Length - 1)
+                    {
+                        Port = defaultPort;
+                    }
+                    else if (authority[closeBracket + 1] == ':')
+                    {
+                        string portStr = authority.Substring(closeBracket + 2);
+                        Port = portStr.Length == 0 ? defaultPort : ParsePort(portStr);
+                    }
+                    else
+                    {
+                        throw new FormatException("Invalid URI: Unexpected characters after IPv6 host.");
+                    }
+                }
+                else
+                {
+                    int colonIdx = authority.IndexOf(':');
+                    if (colonIdx >= 0)
+                    {
+                        Host = authority.Substring(0, colonIdx).ToLowerInvariant();
+                        string portStr = authority.Substring(colonIdx + 1);
+                        Port = portStr.Length == 0 ? defaultPort : ParsePort(portStr);
+                    }
+                    else
+                    {
+                        Host = authority.ToLowerInvariant();
+                        Port = defaultPort;
+                    }
+                    DnsSafeHost = Host;
+                    HostNameType = ClassifyNonIPv6Host(Host, Scheme);
                 }
 
                 string tail = uriString.Substring(authEnd);
@@ -79,8 +194,11 @@ namespace System
                     throw new FormatException("Invalid URI: The format of the URI could not be determined.");
                 IsAbsoluteUri = false;
                 Scheme = string.Empty;
+                UserInfo = string.Empty;
                 Host = string.Empty;
+                DnsSafeHost = string.Empty;
                 Port = -1;
+                HostNameType = UriHostNameType.Unknown;
                 AbsolutePath = uriString;
                 Query = string.Empty;
                 Fragment = string.Empty;
@@ -90,22 +208,285 @@ namespace System
         public Uri(Uri baseUri, string relativeUri)
             : this(Combine(baseUri, relativeUri), UriKind.Absolute) { }
 
+        public Uri(Uri baseUri, Uri relativeUri)
+            : this(Combine(baseUri, relativeUri != null ? relativeUri.OriginalString : string.Empty), UriKind.Absolute) { }
+
+        internal static int GetDefaultPort(string scheme)
+        {
+            if (scheme == "http" || scheme == "ws") return 80;
+            if (scheme == "https" || scheme == "wss") return 443;
+            if (scheme == "ftp") return 21;
+            if (scheme == "gopher") return 70;
+            if (scheme == "nntp") return 119;
+            if (scheme == "mailto") return 25;
+            if (scheme == "ldap") return 389;
+            if (scheme == "net.tcp") return 808;
+            return -1;
+        }
+
+        private static int ParsePort(string portStr)
+        {
+            if (string.IsNullOrEmpty(portStr))
+                throw new FormatException("Invalid URI: Empty port.");
+            int port = 0;
+            for (int i = 0; i < portStr.Length; i++)
+            {
+                char c = portStr[i];
+                if (c < '0' || c > '9')
+                    throw new FormatException("Invalid URI: Invalid port specified.");
+                port = port * 10 + (c - '0');
+                if (port > 65535)
+                    throw new FormatException("Invalid URI: Port out of range.");
+            }
+            return port;
+        }
+
+        private static bool IsAsciiLetter(char c)
+            => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+
+        private static bool IsValidIPv6Literal(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            bool hasColon = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == ':') { hasColon = true; continue; }
+                if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.') continue;
+                if (c == '%') return hasColon; // optional zone id
+                return false;
+            }
+            return hasColon;
+        }
+
+        private static bool IsIPv4Address(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return false;
+            int parts = 0;
+            int idx = 0;
+            while (idx < host.Length)
+            {
+                if (parts == 4) return false;
+                int val = 0;
+                int digits = 0;
+                while (idx < host.Length && host[idx] != '.')
+                {
+                    char c = host[idx];
+                    if (c < '0' || c > '9') return false;
+                    val = val * 10 + (c - '0');
+                    if (val > 255) return false;
+                    digits++;
+                    idx++;
+                }
+                if (digits == 0) return false;
+                parts++;
+                if (idx < host.Length)
+                {
+                    if (host[idx] != '.') return false;
+                    idx++;
+                    if (idx == host.Length) return false;
+                }
+            }
+            return parts == 4;
+        }
+
+        private static UriHostNameType ClassifyNonIPv6Host(string host, string scheme)
+        {
+            if (string.IsNullOrEmpty(host))
+                return scheme == "file" ? UriHostNameType.Basic : UriHostNameType.Unknown;
+            if (IsIPv4Address(host)) return UriHostNameType.IPv4;
+            return UriHostNameType.Dns;
+        }
+
         private static string Combine(Uri baseUri, string relativeUri)
         {
             if (baseUri == null) throw new ArgumentNullException("baseUri");
+            if (!baseUri.IsAbsoluteUri) throw new InvalidOperationException("Base URI must be absolute.");
             if (string.IsNullOrEmpty(relativeUri)) return baseUri.OriginalString;
             if (relativeUri.IndexOf("://") > 0) return relativeUri;
-            string origin = baseUri.Scheme + "://" + baseUri.Host + (baseUri.IsDefaultPort ? string.Empty : (":" + baseUri.Port.ToString()));
-            if (relativeUri.StartsWith("/")) return origin + relativeUri;
+            if (relativeUri.StartsWith("//")) return baseUri.Scheme + ":" + relativeUri;
+
+            string userPart = string.IsNullOrEmpty(baseUri.UserInfo) ? string.Empty : (baseUri.UserInfo + "@");
+            string origin = baseUri.Scheme + "://" + userPart + baseUri.Host + (baseUri.IsDefaultPort || baseUri.Port < 0 ? string.Empty : (":" + baseUri.Port.ToString()));
+
+            if (relativeUri[0] == '?') return origin + baseUri.AbsolutePath + relativeUri;
+            if (relativeUri[0] == '#') return origin + baseUri.PathAndQuery + relativeUri;
+            if (relativeUri[0] == '/') return origin + NormalizePath(relativeUri);
+
             string basePath = baseUri.AbsolutePath;
             int lastSlash = basePath.LastIndexOf('/');
             string prefix = lastSlash >= 0 ? basePath.Substring(0, lastSlash + 1) : "/";
-            return origin + prefix + relativeUri;
+            return origin + NormalizePath(prefix + relativeUri);
         }
+
+        private static string NormalizePath(string pathAndSuffix)
+        {
+            int suffixIdx = pathAndSuffix.Length;
+            int qIdx = pathAndSuffix.IndexOf('?');
+            int fIdx = pathAndSuffix.IndexOf('#');
+            if (qIdx >= 0 && qIdx < suffixIdx) suffixIdx = qIdx;
+            if (fIdx >= 0 && fIdx < suffixIdx) suffixIdx = fIdx;
+
+            string path = pathAndSuffix.Substring(0, suffixIdx);
+            string suffix = pathAndSuffix.Substring(suffixIdx);
+
+            if (path.IndexOf("/.") < 0) return pathAndSuffix;
+
+            bool trailingSlash = path.EndsWith("/") || path.EndsWith("/.") || path.EndsWith("/..");
+            string[] raw = path.Split('/');
+            var stack = new List<string>(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                string seg = raw[i];
+                if (seg.Length == 0 || seg == ".") continue;
+                if (seg == "..")
+                {
+                    if (stack.Count > 0) stack.RemoveAt(stack.Count - 1);
+                }
+                else
+                {
+                    stack.Add(seg);
+                }
+            }
+
+            var sb = new StringBuilder();
+            sb.Append('/');
+            for (int i = 0; i < stack.Count; i++)
+            {
+                if (i > 0) sb.Append('/');
+                sb.Append(stack[i]);
+            }
+            if (trailingSlash && stack.Count > 0) sb.Append('/');
+            sb.Append(suffix);
+            return sb.ToString();
+        }
+
+        public Uri MakeRelativeUri(Uri uri)
+        {
+            if (uri == null) throw new ArgumentNullException("uri");
+            if (!IsAbsoluteUri || !uri.IsAbsoluteUri)
+                throw new InvalidOperationException("This operation is not supported for a relative URI.");
+
+            if (!string.Equals(Scheme, uri.Scheme, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Host, uri.Host, StringComparison.OrdinalIgnoreCase) ||
+                Port != uri.Port ||
+                !string.Equals(UserInfo, uri.UserInfo, StringComparison.Ordinal))
+            {
+                return uri;
+            }
+
+            if (string.Equals(AbsolutePath, uri.AbsolutePath, StringComparison.Ordinal))
+            {
+                if (string.Equals(Query, uri.Query, StringComparison.Ordinal))
+                {
+                    if (string.Equals(Fragment, uri.Fragment, StringComparison.Ordinal))
+                        return new Uri(string.Empty, UriKind.Relative);
+                    return new Uri(uri.Fragment, UriKind.Relative);
+                }
+                return new Uri(uri.Query + uri.Fragment, UriKind.Relative);
+            }
+
+            List<string> baseDirs = GetDirectorySegments(AbsolutePath, out string baseFile);
+            List<string> targetDirs = GetDirectorySegments(uri.AbsolutePath, out string targetFile);
+
+            int common = 0;
+            int minLen = baseDirs.Count < targetDirs.Count ? baseDirs.Count : targetDirs.Count;
+            while (common < minLen && string.Equals(baseDirs[common], targetDirs[common], StringComparison.Ordinal))
+            {
+                common++;
+            }
+
+            var sb = new StringBuilder();
+            for (int i = common; i < baseDirs.Count; i++)
+            {
+                sb.Append("../");
+            }
+            for (int i = common; i < targetDirs.Count; i++)
+            {
+                sb.Append(targetDirs[i]);
+                sb.Append('/');
+            }
+            sb.Append(targetFile);
+
+            if (sb.Length == 0 && baseFile.Length > 0 && targetFile.Length == 0)
+            {
+                sb.Append("./");
+            }
+
+            sb.Append(uri.Query);
+            sb.Append(uri.Fragment);
+            return new Uri(sb.ToString(), UriKind.Relative);
+        }
+
+        private static List<string> GetDirectorySegments(string path, out string fileName)
+        {
+            var dirs = new List<string>();
+            int lastSlash = path.LastIndexOf('/');
+            if (lastSlash < 0)
+            {
+                fileName = path;
+                return dirs;
+            }
+            fileName = path.Substring(lastSlash + 1);
+            int start = 0;
+            for (int i = 0; i <= lastSlash; i++)
+            {
+                if (path[i] == '/')
+                {
+                    if (i > start)
+                    {
+                        dirs.Add(path.Substring(start, i - start));
+                    }
+                    start = i + 1;
+                }
+            }
+            return dirs;
+        }
+
+        public bool Equals(Uri other)
+        {
+            if ((object)this == (object)other) return true;
+            if ((object)other == null) return false;
+            if (IsAbsoluteUri != other.IsAbsoluteUri) return false;
+            if (!IsAbsoluteUri)
+                return string.Equals(OriginalString, other.OriginalString, StringComparison.Ordinal);
+
+            return string.Equals(Scheme, other.Scheme, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Host, other.Host, StringComparison.OrdinalIgnoreCase)
+                && Port == other.Port
+                && string.Equals(AbsolutePath, other.AbsolutePath, StringComparison.Ordinal)
+                && string.Equals(Query, other.Query, StringComparison.Ordinal);
+        }
+
+        public int GetHashCode()
+        {
+            if (!IsAbsoluteUri) return OriginalString.GetHashCode();
+            unchecked
+            {
+                int h = 17;
+                h = h * 31 + Scheme.GetHashCode();
+                h = h * 31 + Host.GetHashCode();
+                h = h * 31 + Port;
+                h = h * 31 + AbsolutePath.GetHashCode();
+                h = h * 31 + Query.GetHashCode();
+                return h;
+            }
+        }
+
+        public static bool operator ==(Uri left, Uri right)
+            => ((object)left == (object)right) || ((object)left != null && left.Equals(right));
+
+        public static bool operator !=(Uri left, Uri right) => !(left == right);
 
         public static bool TryCreate(string uriString, UriKind uriKind, out Uri result)
         {
             try { result = new Uri(uriString, uriKind); return true; }
+            catch { result = null; return false; }
+        }
+
+        public static bool TryCreate(Uri baseUri, string relativeUri, out Uri result)
+        {
+            try { result = new Uri(baseUri, relativeUri); return true; }
             catch { result = null; return false; }
         }
 
@@ -164,5 +545,220 @@ namespace System
         }
 
         public string ToString() => OriginalString;
+    }
+
+    /// <summary>
+    /// 提供自定义构造函数以构建和修改 URI（对齐 .NET 11 System.UriBuilder，零 GC、全 ARC 托管）。
+    /// </summary>
+    public class UriBuilder
+    {
+        private string _scheme = "http";
+        private string _host = "localhost";
+        private int _port = -1;
+        private string _path = "/";
+        private string _query = string.Empty;
+        private string _fragment = string.Empty;
+        private string _userName = string.Empty;
+        private string _password = string.Empty;
+
+        public UriBuilder() { }
+
+        public UriBuilder(string uri)
+        {
+            if (uri == null) throw new ArgumentNullException("uri");
+            string normalized = uri.IndexOf("://") > 0 ? uri : ("http://" + uri);
+            InitFromUri(new Uri(normalized, UriKind.Absolute));
+        }
+
+        public UriBuilder(Uri uri)
+        {
+            if (uri == null) throw new ArgumentNullException("uri");
+            if (!uri.IsAbsoluteUri) throw new ArgumentException("URI must be absolute.", "uri");
+            InitFromUri(uri);
+        }
+
+        public UriBuilder(string schemeName, string hostName)
+        {
+            Scheme = schemeName;
+            Host = hostName;
+        }
+
+        public UriBuilder(string scheme, string host, int portNumber) : this(scheme, host)
+        {
+            Port = portNumber;
+        }
+
+        public UriBuilder(string scheme, string host, int port, string pathValue) : this(scheme, host, port)
+        {
+            Path = pathValue;
+        }
+
+        public UriBuilder(string scheme, string host, int port, string path, string extraValue) : this(scheme, host, port, path)
+        {
+            if (!string.IsNullOrEmpty(extraValue))
+            {
+                if (extraValue[0] == '#')
+                {
+                    Fragment = extraValue;
+                }
+                else if (extraValue[0] == '?')
+                {
+                    int fIdx = extraValue.IndexOf('#');
+                    if (fIdx >= 0)
+                    {
+                        Query = extraValue.Substring(0, fIdx);
+                        Fragment = extraValue.Substring(fIdx);
+                    }
+                    else
+                    {
+                        Query = extraValue;
+                    }
+                }
+                else
+                {
+                    throw new ArgumentException("Extra value must start with '?' or '#'.", "extraValue");
+                }
+            }
+        }
+
+        private void InitFromUri(Uri uri)
+        {
+            _scheme = uri.Scheme;
+            _host = uri.Host;
+            _port = uri.Port;
+            _path = string.IsNullOrEmpty(uri.AbsolutePath) ? "/" : uri.AbsolutePath;
+            _query = uri.Query ?? string.Empty;
+            _fragment = uri.Fragment ?? string.Empty;
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+            {
+                int colon = uri.UserInfo.IndexOf(':');
+                if (colon >= 0)
+                {
+                    _userName = uri.UserInfo.Substring(0, colon);
+                    _password = uri.UserInfo.Substring(colon + 1);
+                }
+                else
+                {
+                    _userName = uri.UserInfo;
+                    _password = string.Empty;
+                }
+            }
+        }
+
+        public string Scheme
+        {
+            get => _scheme;
+            set
+            {
+                if (string.IsNullOrEmpty(value)) { _scheme = string.Empty; return; }
+                string s = value;
+                int colon = s.IndexOf(':');
+                if (colon >= 0) s = s.Substring(0, colon);
+                _scheme = s.ToLowerInvariant();
+            }
+        }
+
+        public string Host
+        {
+            get => _host;
+            set
+            {
+                if (string.IsNullOrEmpty(value)) { _host = string.Empty; return; }
+                if (value.IndexOf(':') >= 0 && value[0] != '[')
+                    _host = "[" + value + "]";
+                else
+                    _host = value;
+            }
+        }
+
+        public int Port
+        {
+            get => _port;
+            set
+            {
+                if (value < -1 || value > 65535)
+                    throw new ArgumentOutOfRangeException("value", "Port must be between -1 and 65535.");
+                _port = value;
+            }
+        }
+
+        public string Path
+        {
+            get => _path;
+            set => _path = string.IsNullOrEmpty(value) ? "/" : value;
+        }
+
+        public string Query
+        {
+            get => _query;
+            set
+            {
+                if (string.IsNullOrEmpty(value)) _query = string.Empty;
+                else _query = value[0] == '?' ? value : ("?" + value);
+            }
+        }
+
+        public string Fragment
+        {
+            get => _fragment;
+            set
+            {
+                if (string.IsNullOrEmpty(value)) _fragment = string.Empty;
+                else _fragment = value[0] == '#' ? value : ("#" + value);
+            }
+        }
+
+        public string UserName
+        {
+            get => _userName;
+            set => _userName = value ?? string.Empty;
+        }
+
+        public string Password
+        {
+            get => _password;
+            set => _password = value ?? string.Empty;
+        }
+
+        public Uri Uri => new Uri(ToString(), UriKind.Absolute);
+
+        public string ToString()
+        {
+            var sb = new StringBuilder();
+            if (!string.IsNullOrEmpty(_scheme))
+            {
+                sb.Append(_scheme);
+                sb.Append("://");
+            }
+            if (!string.IsNullOrEmpty(_userName))
+            {
+                sb.Append(_userName);
+                if (!string.IsNullOrEmpty(_password))
+                {
+                    sb.Append(':');
+                    sb.Append(_password);
+                }
+                sb.Append('@');
+            }
+            sb.Append(_host);
+            if (_port >= 0 && !string.IsNullOrEmpty(_host))
+            {
+                sb.Append(':');
+                sb.Append(_port.ToString());
+            }
+            if (!string.IsNullOrEmpty(_path))
+            {
+                if (_path[0] != '/' && !string.IsNullOrEmpty(_host))
+                    sb.Append('/');
+                sb.Append(_path);
+            }
+            else if (!string.IsNullOrEmpty(_host))
+            {
+                sb.Append('/');
+            }
+            if (!string.IsNullOrEmpty(_query)) sb.Append(_query);
+            if (!string.IsNullOrEmpty(_fragment)) sb.Append(_fragment);
+            return sb.ToString();
+        }
     }
 }

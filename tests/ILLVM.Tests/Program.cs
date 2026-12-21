@@ -47,6 +47,7 @@ internal static class Program
         TestFullBclExpansion();
         TestSystemIoChannelsAndVectors();
         TestSwarmWave3();
+        TestSwarmWave4();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -2875,6 +2876,7 @@ internal static class Program
                         File.AppendAllText(testFile, "-modified");
                         changedOk = s_fswChangedEvt.WaitOne(3000) && s_fswChangedName == "wave3.txt";
 
+                        Thread.Sleep(30);
                         fsw.EnableRaisingEvents = false;
                     }
 
@@ -3017,6 +3019,325 @@ internal static class Program
         Assert("SwarmWave3 BigInteger bitwise/bytes/hex/props", rOut.Contains("BIGINT=True,True,True,1A2B3C,True"), rOut);
         Assert("SwarmWave3 CryptoStream AES-CBC round-trip", rOut.Contains("CRYPTO=True,True"), rOut);
         Assert("SwarmWave3 Process RedirectStandardOutput", rOut.Contains("PROC=0,ILLVM_PIPE_OK"), rOut);
+    }
+
+    private static void TestSwarmWave4()
+    {
+        Console.WriteLine("\n[Test] Swarm Wave 4: ClientWebSocket + Uri/HttpClient + RSA-2048 + XNamespace/XmlWriter/Sync (--debug-arc)");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.IO;
+            using System.Net;
+            using System.Net.Http;
+            using System.Net.Sockets;
+            using System.Net.WebSockets;
+            using System.Security.Cryptography;
+            using System.Text;
+            using System.Threading;
+            using System.Xml;
+            using System.Xml.Linq;
+
+            public static class TestProgram
+            {
+                private static TcpListener s_wsListener;
+                private static bool s_wsServerOk;
+
+                private static void ReadExact(NetworkStream ns, byte[] buf, int offset, int count)
+                {
+                    int read = 0;
+                    while (read < count)
+                    {
+                        int n = ns.Read(buf, offset + read, count - read);
+                        if (n <= 0) throw new IOException("Unexpected EOF");
+                        read += n;
+                    }
+                }
+
+                private static void WsEchoServerLoop()
+                {
+                    try
+                    {
+                        using (TcpClient client = s_wsListener.AcceptTcpClient())
+                        using (NetworkStream ns = client.GetStream())
+                        {
+                            // 1. Read HTTP Upgrade request headers
+                            byte[] reqBuf = new byte[4096];
+                            int total = 0;
+                            while (total < reqBuf.Length)
+                            {
+                                int n = ns.Read(reqBuf, total, reqBuf.Length - total);
+                                if (n <= 0) break;
+                                total += n;
+                                if (total >= 4 &&
+                                    reqBuf[total - 4] == 13 && reqBuf[total - 3] == 10 &&
+                                    reqBuf[total - 2] == 13 && reqBuf[total - 1] == 10)
+                                    break;
+                            }
+
+                            string reqText = Encoding.UTF8.GetString(reqBuf, 0, total);
+                            string wsKey = null;
+                            string[] lines = reqText.Split('\n');
+                            for (int i = 0; i < lines.Length; i++)
+                            {
+                                string line = lines[i].Trim();
+                                if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    wsKey = line.Substring("Sec-WebSocket-Key:".Length).Trim();
+                                    break;
+                                }
+                            }
+                            if (string.IsNullOrEmpty(wsKey)) return;
+
+                            // 2. Compute Sec-WebSocket-Accept = Base64(SHA1(key + GUID))
+                            string concat = wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+                            byte[] sha1 = SHA1.HashData(Encoding.ASCII.GetBytes(concat));
+                            string accept = Convert.ToBase64String(sha1);
+
+                            string resp = "HTTP/1.1 101 Switching Protocols\r\n"
+                                        + "Upgrade: websocket\r\n"
+                                        + "Connection: Upgrade\r\n"
+                                        + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+                            byte[] respBytes = Encoding.ASCII.GetBytes(resp);
+                            ns.Write(respBytes, 0, respBytes.Length);
+                            ns.Flush();
+
+                            // 3. Read one masked text frame from client and echo back unmasked
+                            byte[] hdr = new byte[2];
+                            ReadExact(ns, hdr, 0, 2);
+                            int opcode = hdr[0] & 0x0F;
+                            bool masked = (hdr[1] & 0x80) != 0;
+                            int payLen = hdr[1] & 0x7F;
+                            byte[] maskKey = new byte[4];
+                            if (masked) ReadExact(ns, maskKey, 0, 4);
+                            byte[] payload = new byte[payLen];
+                            if (payLen > 0) ReadExact(ns, payload, 0, payLen);
+                            if (masked)
+                            {
+                                for (int i = 0; i < payLen; i++)
+                                    payload[i] = (byte)(payload[i] ^ maskKey[i % 4]);
+                            }
+
+                            if (opcode == 1)
+                            {
+                                byte[] echoFrame = new byte[2 + payLen];
+                                echoFrame[0] = 0x81;
+                                echoFrame[1] = (byte)payLen;
+                                for (int i = 0; i < payLen; i++) echoFrame[2 + i] = payload[i];
+                                ns.Write(echoFrame, 0, echoFrame.Length);
+                                ns.Flush();
+                            }
+
+                            // 4. Read client close frame and reply with server close frame
+                            ReadExact(ns, hdr, 0, 2);
+                            int closeOpcode = hdr[0] & 0x0F;
+                            bool closeMasked = (hdr[1] & 0x80) != 0;
+                            int closeLen = hdr[1] & 0x7F;
+                            if (closeMasked) ReadExact(ns, maskKey, 0, 4);
+                            if (closeLen > 0)
+                            {
+                                byte[] closePay = new byte[closeLen];
+                                ReadExact(ns, closePay, 0, closeLen);
+                            }
+                            if (closeOpcode == 8)
+                            {
+                                byte[] closeResp = new byte[] { 0x88, 0x02, 0x03, 0xE8 };
+                                ns.Write(closeResp, 0, closeResp.Length);
+                                ns.Flush();
+                                s_wsServerOk = true;
+                            }
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        s_wsServerOk = false;
+                    }
+                }
+
+                private static void RunAll()
+                {
+                    // 1. ClientWebSocket loopback RFC 6455 echo round-trip
+                    s_wsServerOk = false;
+                    int wsPort = 19847;
+                    s_wsListener = new TcpListener(IPAddress.Loopback, wsPort);
+                    s_wsListener.Start();
+
+                    var serverThread = new Thread(WsEchoServerLoop);
+                    serverThread.Start();
+
+                    string wsEcho = "";
+                    bool wsClosedClean = false;
+                    using (var ws = new ClientWebSocket())
+                    {
+                        ws.Connect(new Uri("ws://127.0.0.1:" + wsPort.ToString() + "/echo"));
+                        byte[] sendBytes = Encoding.UTF8.GetBytes("Hello ILLVM WebSocket!");
+                        ws.Send(sendBytes, WebSocketMessageType.Text, true);
+
+                        byte[] recvBuf = new byte[128];
+                        WebSocketReceiveResult recvRes = ws.Receive(recvBuf);
+                        if (recvRes.MessageType == WebSocketMessageType.Text && recvRes.EndOfMessage)
+                        {
+                            wsEcho = Encoding.UTF8.GetString(recvBuf, 0, recvRes.Count);
+                        }
+                        ws.Close(WebSocketCloseStatus.NormalClosure, "bye");
+                        wsClosedClean = ws.State == WebSocketState.Closed;
+                    }
+
+                    serverThread.Join();
+                    s_wsListener.Stop();
+                    s_wsListener = null;
+                    Console.WriteLine($"WS={wsEcho},{wsClosedClean},{s_wsServerOk}");
+
+                    // 2. Uri / UriBuilder (IPv6 [::1]:8080, MakeRelativeUri) + FormUrlEncodedContent / MultipartFormDataContent
+                    var ipv6 = new Uri("http://[::1]:8080/api/v1/items?k=1#frag");
+                    bool ipv6Ok = ipv6.Host == "[::1]" && ipv6.DnsSafeHost == "::1" && ipv6.Port == 8080 && ipv6.HostNameType == UriHostNameType.IPv6;
+
+                    var ub = new UriBuilder("https", "::1", 8443, "/ws/chat");
+                    Uri builtUri = ub.Uri;
+                    bool ubOk = builtUri.Host == "[::1]" && builtUri.Port == 8443 && builtUri.AbsolutePath == "/ws/chat";
+
+                    var baseUri = new Uri("https://example.com/a/b/c.html");
+                    var targetUri = new Uri("https://example.com/a/d/e.html");
+                    Uri relUri = baseUri.MakeRelativeUri(targetUri);
+                    bool relOk = !relUri.IsAbsoluteUri && relUri.OriginalString == "../d/e.html";
+
+                    var formPairs = new List<KeyValuePair<string, string>>();
+                    formPairs.Add(new KeyValuePair<string, string>("user", "alice smith"));
+                    formPairs.Add(new KeyValuePair<string, string>("tag", "a&b"));
+                    string formStr;
+                    using (var formContent = new FormUrlEncodedContent(formPairs))
+                    {
+                        formStr = formContent.ReadAsString();
+                    }
+                    bool formOk = formStr.Contains("user=") && formStr.Contains("alice") && formStr.Contains("tag=a%26b");
+
+                    string mpStr;
+                    using (var mp = new MultipartFormDataContent("WAVE4BOUNDARY"))
+                    {
+                        mp.Add(new StringContent("hello-field"), "field1");
+                        mp.Add(new ByteArrayContent(Encoding.UTF8.GetBytes("file-data")), "file1", "test.txt");
+                        mpStr = mp.ReadAsString();
+                    }
+                    bool mpOk = mpStr.Contains("--WAVE4BOUNDARY")
+                             && mpStr.Contains("name=\"field1\"")
+                             && mpStr.Contains("hello-field")
+                             && mpStr.Contains("filename=\"test.txt\"")
+                             && mpStr.Contains("file-data")
+                             && mpStr.Contains("--WAVE4BOUNDARY--");
+
+                    Console.WriteLine($"URIHTTP={ipv6Ok},{ubOk},{relOk},{formOk},{mpOk}");
+
+                    // 3. RSA.Create(2048): OAEP-SHA256 encrypt/decrypt, PKCS#1 SHA-256 sign/verify + tamper check, public-only export/import verify
+                    bool rsaEncOk = false;
+                    bool rsaSignOk = false;
+                    bool rsaTamperOk = false;
+                    bool rsaPubVerifyOk = false;
+                    using (RSA rsa = RSA.Create(2048))
+                    {
+                        byte[] plain = Encoding.UTF8.GetBytes("ILLVM Wave4 RSA-2048 OAEP-SHA256 secret!");
+                        byte[] cipher = rsa.Encrypt(plain, RSAEncryptionPadding.OaepSHA256);
+                        byte[] decrypted = rsa.Decrypt(cipher, RSAEncryptionPadding.OaepSHA256);
+                        rsaEncOk = cipher.Length == 256 && Encoding.UTF8.GetString(decrypted) == "ILLVM Wave4 RSA-2048 OAEP-SHA256 secret!";
+
+                        byte[] sig = rsa.SignData(plain, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                        rsaSignOk = rsa.VerifyData(plain, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+                        byte[] tampered = new byte[plain.Length];
+                        for (int i = 0; i < plain.Length; i++) tampered[i] = plain[i];
+                        tampered[0] = (byte)(tampered[0] ^ 0xFF);
+                        rsaTamperOk = !rsa.VerifyData(tampered, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+                        RSAParameters pubParams = rsa.ExportParameters(false);
+                        using (RSA pubOnly = RSA.Create())
+                        {
+                            pubOnly.ImportParameters(pubParams);
+                            rsaPubVerifyOk = pubParams.D == null
+                                          && pubParams.Modulus != null
+                                          && pubParams.Modulus.Length == 256
+                                          && pubOnly.VerifyData(plain, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                        }
+                    }
+                    Console.WriteLine($"RSA={rsaEncOk},{rsaSignOk},{rsaTamperOk},{rsaPubVerifyOk}");
+
+                    // 4. XNamespace + XmlWriter + ReaderWriterLockSlim upgradeable read->write + PeriodicTimer + Barrier Add/RemoveParticipant
+                    XNamespace ns = "http://illvm.dev/ns";
+                    var xroot = new XElement(ns + "Root", new XElement(ns + "Child", "ok"));
+                    string xmlOut = xroot.ToString();
+                    var xparsed = XElement.Parse(xmlOut);
+                    bool xnsOk = xparsed.Name.Namespace == ns
+                              && xparsed.Name.LocalName == "Root"
+                              && xparsed.Element(ns + "Child").Value == "ok";
+
+                    var xsb = new StringBuilder();
+                    using (var xw = XmlWriter.Create(xsb))
+                    {
+                        xw.WriteStartElement("doc");
+                        xw.WriteAttributeString("v", "4");
+                        xw.WriteElementString("item", "hello & <world>");
+                        xw.WriteEndElement();
+                    }
+                    string xwOut = xsb.ToString();
+                    bool xwOk = xwOut.Contains("<doc v=\"4\"><item>hello &amp; &lt;world&gt;</item></doc>");
+
+                    bool rwOk = false;
+                    using (var rw = new ReaderWriterLockSlim())
+                    {
+                        rw.EnterUpgradeableReadLock();
+                        bool isUpg = rw.IsUpgradeableReadLockHeld;
+                        rw.EnterWriteLock();
+                        bool isWr = rw.IsWriteLockHeld;
+                        rw.ExitWriteLock();
+                        rw.ExitUpgradeableReadLock();
+                        rwOk = isUpg && isWr && !rw.IsUpgradeableReadLockHeld && !rw.IsWriteLockHeld;
+                    }
+
+                    bool ptOk = false;
+                    using (var pt = new PeriodicTimer(TimeSpan.FromMilliseconds(15)))
+                    {
+                        bool tick1 = pt.WaitForNextTick();
+                        bool tick2 = pt.WaitForNextTick();
+                        pt.Dispose();
+                        bool tickAfterDispose = pt.WaitForNextTick();
+                        ptOk = tick1 && tick2 && !tickAfterDispose;
+                    }
+
+                    bool barOk = false;
+                    using (var barrier = new Barrier(1))
+                    {
+                        barrier.AddParticipant();
+                        int c2 = barrier.ParticipantCount;
+                        barrier.RemoveParticipant();
+                        int c1 = barrier.ParticipantCount;
+                        barrier.SignalAndWait();
+                        barOk = c2 == 2 && c1 == 1 && barrier.CurrentPhaseNumber == 1;
+                    }
+                    Console.WriteLine($"XMLSYNC={xnsOk},{xwOk},{rwOk},{ptOk},{barOk}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SwarmWave4Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SwarmWave4Test", code);
+        var exe = Path.Combine(dir, "SwarmWave4Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("SwarmWave4 compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] SwarmWave4Test.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("SwarmWave4 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("SwarmWave4 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("SwarmWave4 ClientWebSocket loopback echo & clean close", rOut.Contains("WS=Hello ILLVM WebSocket!,True,True"), rOut);
+        Assert("SwarmWave4 Uri/UriBuilder IPv6 + MakeRelativeUri + FormUrlEncoded/Multipart", rOut.Contains("URIHTTP=True,True,True,True,True"), rOut);
+        Assert("SwarmWave4 RSA-2048 OAEP-SHA256 + PKCS#1 sign/verify + public-only import", rOut.Contains("RSA=True,True,True,True"), rOut);
+        Assert("SwarmWave4 XNamespace + XmlWriter + RWLockSlim upgrade + PeriodicTimer + Barrier", rOut.Contains("XMLSYNC=True,True,True,True,True"), rOut);
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode)
