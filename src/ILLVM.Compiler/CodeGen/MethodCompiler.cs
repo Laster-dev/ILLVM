@@ -780,6 +780,16 @@ public sealed class MethodCompiler
                 return false;
             }
 
+            case Code.Localloc:
+            {
+                var (sizeVal, sizeSlot) = Pop(stack);
+                var size64 = CoerceValue(sizeVal, sizeSlot.LlvmType, "i64", unsigned: true);
+                var ptr = NextTemp();
+                _funcs.AppendLine($"  {ptr} = alloca i8, i64 {size64}, align 16");
+                Push(stack, new StackSlot("ptr", false), ptr);
+                return false;
+            }
+
             // Arrays
             case Code.Newarr: EmitNewarr(ctx.Substitute((TypeReference)instr.Operand), stack); return false;
             case Code.Ldlen:
@@ -904,9 +914,9 @@ public sealed class MethodCompiler
             }
 
             // Arithmetic & Bitwise
-            case Code.Add: EmitBinaryOp(stack, "add", "fadd"); return false;
-            case Code.Sub: EmitBinaryOp(stack, "sub", "fsub"); return false;
-            case Code.Mul: EmitBinaryOp(stack, "mul", "fmul"); return false;
+            case Code.Add: case Code.Add_Ovf: case Code.Add_Ovf_Un: EmitBinaryOp(stack, "add", "fadd"); return false;
+            case Code.Sub: case Code.Sub_Ovf: case Code.Sub_Ovf_Un: EmitBinaryOp(stack, "sub", "fsub"); return false;
+            case Code.Mul: case Code.Mul_Ovf: case Code.Mul_Ovf_Un: EmitBinaryOp(stack, "mul", "fmul"); return false;
             case Code.Div: EmitBinaryOp(stack, "sdiv", "fdiv"); return false;
             case Code.Div_Un: EmitBinaryOp(stack, "udiv", "fdiv"); return false;
             case Code.Rem: EmitBinaryOp(stack, "srem", "frem"); return false;
@@ -2365,6 +2375,7 @@ public sealed class MethodCompiler
             case Code.Switch:
                 PopSim(); break;
 
+            case Code.Localloc: PopSim(); PushSim("ptr", false); break;
             case Code.Newarr: PopSim(); PushSim("ptr", true); break;
             case Code.Ldlen: PopSim(); PushSim("i32"); break;
 
@@ -2451,7 +2462,10 @@ public sealed class MethodCompiler
                 break;
             }
 
-            case Code.Add: case Code.Sub: case Code.Mul: case Code.Div: case Code.Div_Un:
+            case Code.Add: case Code.Add_Ovf: case Code.Add_Ovf_Un:
+            case Code.Sub: case Code.Sub_Ovf: case Code.Sub_Ovf_Un:
+            case Code.Mul: case Code.Mul_Ovf: case Code.Mul_Ovf_Un:
+            case Code.Div: case Code.Div_Un:
             case Code.Rem: case Code.Rem_Un: case Code.And: case Code.Or: case Code.Xor:
             {
                 var r = PopSim();

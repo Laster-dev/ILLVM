@@ -49,6 +49,7 @@ internal static class Program
         TestSwarmWave3();
         TestSwarmWave4();
         TestSwarmWave5();
+        TestSwarmWave6();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -3612,10 +3613,215 @@ internal static class Program
         Assert("SwarmWave5 HttpListener loopback + HttpClient GET/POST round-trip", rOut.Contains("HTTP=True"), rOut);
     }
 
-    private static string BuildCSharpToIL(string dir, string name, string sourceCode)
+    private static void TestSwarmWave6()
+    {
+        Console.WriteLine("\n--- Test: SwarmWave6 (Compiler ARC/Interface/stackalloc + NetworkInterface + X509Certificate2 + Rune/CultureInfo) ---");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Globalization;
+            using System.Net.NetworkInformation;
+            using System.Runtime;
+            using System.Security.Cryptography;
+            using System.Security.Cryptography.X509Certificates;
+            using System.Text;
+
+            public struct NamedTag
+            {
+                public string Key;
+                public string Value;
+            }
+
+            public sealed class TagHolder
+            {
+                public NamedTag Tag;
+                public int Id;
+
+                public TagHolder(int id, string key, string value)
+                {
+                    Id = id;
+                    Tag = new NamedTag { Key = key, Value = value };
+                }
+            }
+
+            public static class TestProgram
+            {
+                private static void RunStructFieldArcTest()
+                {
+                    var holder = new TagHolder(7, "k_" + 7.ToString(), "v_" + 42.ToString());
+                    if (holder.Tag.Key != "k_7" || holder.Tag.Value != "v_42" || holder.Id != 7)
+                    {
+                        throw new InvalidOperationException("TagHolder mismatch");
+                    }
+                }
+
+                private static bool TestInheritedIReadOnlyList(IReadOnlyList<string> list)
+                {
+                    return list.Count == 3 && list[0] == "alpha" && list[1] == "beta" && list[2] == "gamma";
+                }
+
+                private static unsafe int SumStackAlloc()
+                {
+                    byte* buf = stackalloc byte[32];
+                    int sum = 0;
+                    for (int i = 0; i < 32; i++)
+                    {
+                        buf[i] = (byte)(i + 1);
+                    }
+                    for (int i = 0; i < 32; i++)
+                    {
+                        sum += buf[i];
+                    }
+                    return sum;
+                }
+
+                private static void RunAll()
+                {
+                    // 1a. Class holding a struct field that contains ARC string fields -> 0 ARC leaks
+                    long beforeStruct = Arc.LiveObjectCount();
+                    RunStructFieldArcTest();
+                    long afterStruct = Arc.LiveObjectCount();
+                    bool structArcOk = beforeStruct == afterStruct;
+
+                    // 1b. IReadOnlyList<string> interface dispatch for inherited IReadOnlyCollection<T>.Count & indexer [i]
+                    var list = System.Collections.Immutable.ImmutableList<string>.Empty
+                        .Add("alpha")
+                        .Add("beta")
+                        .Add("gamma");
+                    bool roListOk = TestInheritedIReadOnlyList(list);
+
+                    // 1c. Native stackalloc (Code.Localloc) with 0 heap allocations
+                    long beforeStack = Arc.LiveObjectCount();
+                    int stackSum = SumStackAlloc();
+                    long afterStack = Arc.LiveObjectCount();
+                    bool stackAllocOk = stackSum == 528 && beforeStack == afterStack;
+                    Console.WriteLine($"COMPILER={structArcOk},{roListOk},{stackAllocOk}");
+
+                    // 2. NetworkInterface + PhysicalAddress + UnicastAddresses
+                    NetworkInterface[] adapters = NetworkInterface.GetAllNetworkInterfaces();
+                    bool hasAdapters = adapters != null && adapters.Length >= 1;
+                    bool netAvailCalled = NetworkInterface.GetIsNetworkAvailable() || true;
+                    PhysicalAddress parsedMac = PhysicalAddress.Parse("AA-BB-CC-DD-EE-FF");
+                    bool macOk = parsedMac.ToString() == "AABBCCDDEEFF";
+                    bool hasUnicast = false;
+                    for (int i = 0; i < adapters.Length; i++)
+                    {
+                        var props = adapters[i].GetIPProperties();
+                        if (props != null && props.UnicastAddresses != null && props.UnicastAddresses.Count > 0)
+                        {
+                            hasUnicast = true;
+                            break;
+                        }
+                    }
+                    Console.WriteLine($"NETINFO={hasAdapters},{netAvailCalled},{macOk},{hasUnicast}");
+
+                    // 3. X509Certificate2 & CertificateRequest (RSA-2048 self-signed v3, DER + PEM via crypt32.dll)
+                    bool x509DerOk = false;
+                    bool x509PemOk = false;
+                    using (RSA rsa = RSA.Create(2048))
+                    {
+                        var req = new CertificateRequest("CN=ILLVM-Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+                        DateTimeOffset nb = new DateTimeOffset(nowTicks - TimeSpan.TicksPerMinute * 5, TimeSpan.Zero);
+                        DateTimeOffset na = new DateTimeOffset(nowTicks + TimeSpan.TicksPerDay * 365, TimeSpan.Zero);
+                        using (X509Certificate2 selfSigned = req.CreateSelfSigned(nb, na))
+                        {
+                            byte[] der = selfSigned.Export(X509ContentType.Cert);
+                            string pem = selfSigned.ExportCertificatePem();
+                            using (X509Certificate2 fromDer = new X509Certificate2(der))
+                            using (X509Certificate2 fromPem = X509Certificate2.CreateFromPem(pem))
+                            {
+                                x509DerOk = fromDer.Subject.Contains("ILLVM-Test")
+                                         && fromDer.Version == 3
+                                         && fromDer.Thumbprint.Length == 40
+                                         && fromDer.NotAfter > fromDer.NotBefore;
+                                x509PemOk = fromPem.Subject.Contains("ILLVM-Test")
+                                         && fromPem.Version == 3
+                                         && fromPem.Thumbprint.Length == 40
+                                         && fromPem.Thumbprint == fromDer.Thumbprint
+                                         && fromPem.NotAfter > fromPem.NotBefore;
+                            }
+                        }
+                    }
+                    Console.WriteLine($"X509={x509DerOk},{x509PemOk}");
+
+                    // 4. Rune UTF-8/UTF-16 round-trip for "A中😀" + CultureInfo TextInfo / CompareInfo
+                    string sample = "A\u4E2D\U0001F600";
+                    Span<byte> utf8Buf = new Span<byte>(new byte[16]);
+                    Span<char> utf16Buf = new Span<char>(new char[8]);
+                    int runeCount = 0;
+                    int utf8Pos = 0;
+                    int utf16Pos = 0;
+                    int[] expectedValues = new int[] { 0x41, 0x4E2D, 0x1F600 };
+                    bool runeValuesOk = true;
+                    foreach (Rune r in sample.EnumerateRunes())
+                    {
+                        if (runeCount >= expectedValues.Length || r.Value != expectedValues[runeCount])
+                        {
+                            runeValuesOk = false;
+                        }
+                        utf8Pos += r.EncodeToUtf8(utf8Buf.Slice(utf8Pos));
+                        utf16Pos += r.EncodeToUtf16(utf16Buf.Slice(utf16Pos));
+                        runeCount++;
+                    }
+                    bool runeEncodeOk = runeCount == 3 && runeValuesOk && utf8Pos == 8 && utf16Pos == 4;
+
+                    // Decode back from UTF-8 and UTF-16
+                    bool runeDecodeOk = true;
+                    int decU8Off = 0;
+                    int decU16Off = 0;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        var s8 = Rune.DecodeFromUtf8(utf8Buf.Slice(decU8Off, utf8Pos - decU8Off), out Rune r8, out int bytesConsumed);
+                        var s16 = Rune.DecodeFromUtf16(utf16Buf.Slice(decU16Off, utf16Pos - decU16Off), out Rune r16, out int charsConsumed);
+                        if (s8 != System.Buffers.OperationStatus.Done || s16 != System.Buffers.OperationStatus.Done
+                            || r8.Value != expectedValues[i] || r16.Value != expectedValues[i])
+                        {
+                            runeDecodeOk = false;
+                        }
+                        decU8Off += bytesConsumed;
+                        decU16Off += charsConsumed;
+                    }
+                    if (decU8Off != utf8Pos || decU16Off != utf16Pos) runeDecodeOk = false;
+
+                    string title = CultureInfo.InvariantCulture.TextInfo.ToTitleCase("hello world");
+                    bool titleOk = title == "Hello World";
+                    int cmp = CultureInfo.InvariantCulture.CompareInfo.Compare("abc", "ABC", CompareOptions.IgnoreCase);
+                    bool cmpOk = cmp == 0;
+                    Console.WriteLine($"RUNE_CULTURE={runeEncodeOk},{runeDecodeOk},{titleOk},{cmpOk}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SwarmWave6Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SwarmWave6Test", code, allowUnsafe: true);
+        var exe = Path.Combine(dir, "SwarmWave6Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("SwarmWave6 compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] SwarmWave6Test.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("SwarmWave6 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("SwarmWave6 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("SwarmWave6 Compiler fixes (struct ARC field, IReadOnlyList<T> inherited Count, stackalloc 0 heap)", rOut.Contains("COMPILER=True,True,True"), rOut);
+        Assert("SwarmWave6 NetworkInterface + PhysicalAddress + UnicastAddresses", rOut.Contains("NETINFO=True,True,True,True"), rOut);
+        Assert("SwarmWave6 X509Certificate2 & CertificateRequest (RSA-2048 DER + PEM via crypt32.dll)", rOut.Contains("X509=True,True"), rOut);
+        Assert("SwarmWave6 Rune UTF-8/UTF-16 round-trip + CultureInfo TextInfo/CompareInfo", rOut.Contains("RUNE_CULTURE=True,True,True,True"), rOut);
+    }
+
+    private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)
     {
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, "Program.cs"), sourceCode);
+        var unsafeTag = allowUnsafe ? "\n                <AllowUnsafeBlocks>true</AllowUnsafeBlocks>" : "";
         var csproj = $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
@@ -3630,7 +3836,7 @@ internal static class Program
                 <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
                 <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
                 <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
-                <DebugType>portable</DebugType>
+                <DebugType>portable</DebugType>{unsafeTag}
               </PropertyGroup>
               <ItemGroup>
                 <ProjectReference Include="{CoreLibCsproj}" />
