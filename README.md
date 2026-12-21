@@ -40,7 +40,7 @@ ILLVM/
 # 编译 CoreLib（0 警告 0 错误）
 dotnet build src\ILLVM.CoreLib\ILLVM.CoreLib.csproj -c Release
 
-# 运行全量原生 AOT 端到端测试（当前 174 passed, 0 failed，全部 0 ARC 内存泄漏）
+# 运行全量原生 AOT 端到端测试（当前 185 passed, 0 failed，全部 0 ARC 内存泄漏）
 dotnet run --project tests\ILLVM.Tests\ILLVM.Tests.csproj
 ```
 
@@ -54,7 +54,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ---
 
-## 当前已完成能力（174/174 E2E 通过，0 警告、0 泄漏）
+## 当前已完成能力（185/185 E2E 通过，0 警告、0 泄漏）
 
 ### 1. 已通过 `ILLVM.ApiDiff --strict` 100.0% 对齐的核心类型（约 60 个）
 - **基元与核心值类型**：`Boolean`、`Byte`、`SByte`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`、`Single`、`Double`、`Decimal`、`Guid`（含 RFC 9562 v7）、`Random`、`DateTime`、`TimeSpan`、`Span<T>`、`ReadOnlySpan<T>`、`Array`、`String`、`Char`、`Math`、`MathF`、`Convert`、`Console`
@@ -67,9 +67,13 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 2. 已实现核心生产能力的高阶扩展模块
 - **ZIP 归档**：`ZipArchive`、`ZipArchiveEntry`、`ZipFile`（PKWARE Store/Deflate + CRC32）
-- **进阶密码学**：`Aes`（AES-128/192/256 CBC/ECB + PKCS7）、`SHA384`、`HMACSHA512`、`HMACSHA1`、`Rfc2898DeriveBytes.Pbkdf2`、`HKDF`
+- **进阶密码学**：`Aes`（AES-128/192/256 CBC/ECB + PKCS7）、`AesGcm`（NIST SP 800-38D 认证加密）、`SHA384`、`HMACSHA512`、`HMACSHA1`、`Rfc2898DeriveBytes.Pbkdf2`、`HKDF`
+- **高级系统 IO（纯 Win32 PAL，零 CRT）**：`MemoryMappedFile` / `MemoryMappedViewAccessor`、`NamedPipeServerStream` / `NamedPipeClientStream`、`DriveInfo`
+- **并发通道与不可变/冻结集合**：`System.Threading.Channels`（有界/无界 `Channel<T>`）、`ImmutableArray<T>`、`ImmutableList<T>`、`ImmutableDictionary<K,V>`、`ImmutableHashSet<T>`、`FrozenDictionary<K,V>`、`FrozenSet<T>`
 - **有序集合**：`SortedList<K,V>`、`SortedDictionary<K,V>`、`SortedSet<T>`、`OrderedDictionary<K,V>`
-- **数值计算**：`BitOperations`、`Complex`、`BigInteger`（任意精度算术、`DivRem`、`Pow`、`ModPow`、`GCD`）
+- **数值与 3D 线性代数**：`BitOperations`、`Complex`、`BigInteger`、`Vector2`、`Vector3`、`Vector4`、`Matrix4x4`、`Quaternion`
+- **诊断基础**：`Debug`、`Trace`、`Stopwatch`、`Process`
+- **外部 Win32 P/Invoke 自动封送**：`CharSet.Unicode`/`Ansi`/`Auto` 自动 UTF-8 <-> UTF-16/ANSI 转换与释放，`StructLayout`/`FieldOffset`/`MarshalAs` 支持
 - **内存与缓冲池**：`Memory<T>`、`ReadOnlyMemory<T>`、`IBufferWriter<T>`、`ArrayPool<T>`、`ArrayBufferWriter<T>`
 - **高级同步原语与定时器**：`ReaderWriterLockSlim`、`CountdownEvent`、`Barrier`、`ThreadLocal<T>`、`Timer`
 - **HTTP / HTTPS 客户端**：`System.Uri`、`HttpClient`、`HttpRequestMessage`、`HttpResponseMessage`、`HttpMethod`、`HttpHeaders`、`HttpContent`（按需动态加载 Win32 `winhttp.dll`，原生支持 TLS 1.2/1.3）
@@ -90,7 +94,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [ ] `System.Net.Sockets.Socket` & `System.Net.Dns`：补齐全部同步 Socket 选项、`Poll`/`Select`、`SocketException` 错误码细分、.NET 11 新版 DNS 记录解析（`ResolveMx`/`ResolveTxt`/`ResolveSrv` 等）
 - [ ] `System.Diagnostics.Process` & `System.Threading.Thread`：补齐标准输入/输出/错误重定向流（`StandardOutput`/`StandardError`/`StandardInput`）、进程枚举（`GetProcesses`/`GetProcessById`）、内存/CPU 统计属性等
 - [ ] `System.IO.Compression.ZipArchive` / `ZipFile`：补齐 `ZipArchiveMode.Update` 原地增量更新、条目注释、文件权限位、扩展字段等
-- [ ] `System.Security.Cryptography.Aes`：补齐 `AesGcm`（认证加密 GCM 模式）、`CryptoStream`、`ICryptoTransform`、CFB/CTR 模式
+- [ ] `System.Security.Cryptography.Aes`：补齐 `CryptoStream`、`ICryptoTransform`、CFB/CTR 模式（`AesGcm` 已完成）
 - [ ] `System.Numerics.BigInteger`：补齐位运算（`&`/`|`/`^`/`<<`/`>>`）、`ToByteArray` / `BigInteger(ReadOnlySpan<byte>)`、大端/无符号字节序列化、十六进制解析与格式化
 - [ ] `System.Xml.Linq.XDocument` / `XElement`：补齐 XML 命名空间前缀（`XNamespace`/`xmlns`）、`XmlReader`/`XmlWriter` 流式读写
 - [ ] `System.Threading.ReaderWriterLockSlim` / `Timer` / `Barrier`：补齐可升级读锁（`EnterUpgradeableReadLock`）、`PeriodicTimer`、`Barrier.AddParticipant`/`RemoveParticipant`
@@ -98,12 +102,10 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 ### 二、原版 .NET 11 中尚未实现的子系统与标准库
 - [ ] **非对称加密与 TLS/证书**：`RSA`、`ECDsa`、`ECDiffieHellman`、`X509Certificate2`、`System.Net.Security.SslStream`
 - [ ] **WebSocket 与高级网络协议**：`System.Net.WebSockets.ClientWebSocket`、`HttpListener`、`NetworkInterface`
-- [ ] **高级系统 IO**：`System.IO.Pipes`（`NamedPipeClientStream` / `NamedPipeServerStream`）、`System.IO.MemoryMappedFiles.MemoryMappedFile`、`System.IO.FileSystemWatcher`、`System.IO.DriveInfo`
-- [ ] **不可变与冻结集合**：`System.Collections.Immutable`（`ImmutableArray<T>`、`ImmutableList<T>`、`ImmutableDictionary<K,V>`）、`System.Collections.Frozen`（`FrozenDictionary<K,V>`、`FrozenSet<T>`）
-- [ ] **SIMD 与线性代数**：`System.Numerics.Vector<T>`、`Vector2`/`Vector3`/`Vector4`、`Matrix4x4`、`Quaternion`、`System.Runtime.Intrinsics`（SSE/AVX/NEON 映射至 LLVM 向量指令）
+- [ ] **高级系统 IO**：`System.IO.FileSystemWatcher`（`MemoryMappedFile`、`NamedPipe*`、`DriveInfo` 已完成）
+- [ ] **SIMD 硬件向量化**：`System.Numerics.Vector<T>`、`System.Runtime.Intrinsics`（SSE/AVX/NEON 映射至 LLVM 向量指令；`Vector2/3/4`、`Matrix4x4`、`Quaternion` 已完成）
 - [ ] **国际化与文本进阶**：`System.Globalization.CultureInfo` 完整区域文化表、`TextInfo`、`CompareInfo`、`System.Text.Rune`、`System.Buffers.SearchValues<T>`、`System.Text.Encodings.Web`
-- [ ] **诊断与日志基础**：`System.Diagnostics.Debug`、`Trace`、`Activity`、`StackTrace`（基于编译期符号表）
-- [ ] **无锁并发通道**：`System.Threading.Channels`（`Channel<T>`、`ChannelReader<T>`、`ChannelWriter<T>`）
+- [ ] **诊断进阶**：`Activity`、`StackTrace`（基于编译期符号表；`Debug`/`Trace` 已完成）
 
 ### 三、编译器与跨平台运行时增强
 - [ ] **跨平台 PAL**：目前仅实现了 Windows x64 PAL（`runtime/src/pal/win32/`），尚未实现 Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 的原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）

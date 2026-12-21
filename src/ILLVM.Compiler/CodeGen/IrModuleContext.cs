@@ -298,19 +298,46 @@ public sealed class IrModuleContext
         int sfIdx = 0;
         foreach (var (sf, declType, fieldType) in staticFields)
         {
+            var sym = LlvmTypeMapper.MangleStaticFieldName(declType, sf);
             if (TypeLayoutEngine.IsArcManaged(fieldType))
             {
-                var sym = LlvmTypeMapper.MangleStaticFieldName(declType, sf);
                 Funcs.AppendLine($"  %sf.{sfIdx} = load ptr, ptr {sym}");
                 Funcs.AppendLine($"  call void @illvm_arc_release(ptr %sf.{sfIdx})");
                 Funcs.AppendLine($"  store ptr null, ptr {sym}");
                 sfIdx++;
+            }
+            else if (fieldType.IsValueType && LlvmTypeMapper.IsAggregate(Types.MapType(fieldType)))
+            {
+                EmitReleaseStaticStructFields(fieldType, sym, ref sfIdx);
             }
         }
 
         Funcs.AppendLine($"  ret i32 {rcVal}");
         Funcs.AppendLine("}");
         Funcs.AppendLine();
+    }
+
+    private void EmitReleaseStaticStructFields(TypeReference structType, string structPtrExpr, ref int idx)
+    {
+        var layout = Types.GetOrCreateLayout(structType);
+        foreach (var f in layout.InstanceFields)
+        {
+            if (f.IsArcManaged)
+            {
+                int id = idx++;
+                Funcs.AppendLine($"  %sfp.{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
+                Funcs.AppendLine($"  %sfv.{id} = load ptr, ptr %sfp.{id}");
+                Funcs.AppendLine($"  call void @illvm_arc_release(ptr %sfv.{id})");
+                Funcs.AppendLine($"  store ptr null, ptr %sfp.{id}");
+            }
+            else if (f.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(f.LlvmType))
+            {
+                int id = idx++;
+                var subPtr = $"%sfp.{id}";
+                Funcs.AppendLine($"  {subPtr} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
+                EmitReleaseStaticStructFields(f.ConcreteFieldType, subPtr, ref idx);
+            }
+        }
     }
 
     /// <summary>将字符串字面量驻留为 ref_count = -1 的不可变常驻 IllvmString 全局常量。</summary>

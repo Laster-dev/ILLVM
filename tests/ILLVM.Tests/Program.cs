@@ -45,6 +45,7 @@ internal static class Program
         TestCoreTypesParityApis();
         TestHighLevelStdLib();
         TestFullBclExpansion();
+        TestSystemIoChannelsAndVectors();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -2615,6 +2616,183 @@ internal static class Program
         Assert("FullBclExpansion RWL/CountdownEvent/Barrier/ThreadLocal/Timer", rOut.Contains("THR2=True,1,22,77,True"), rOut);
         Assert("FullBclExpansion System.Xml.Linq XDocument/XElement", rOut.Contains("XML=2,2,Tom & Jerry,x<y,b"), rOut);
         Assert("FullBclExpansion Expanded LINQ (Intersect/Chunk/TakeLast)", rOut.Contains("LINQ2=2,7,2,7"), rOut);
+    }
+
+    private static void TestSystemIoChannelsAndVectors()
+    {
+        const string code = """
+            using System;
+            using System.Collections.Frozen;
+            using System.Collections.Generic;
+            using System.Collections.Immutable;
+            using System.Diagnostics;
+            using System.IO;
+            using System.IO.MemoryMappedFiles;
+            using System.IO.Pipes;
+            using System.Numerics;
+            using System.Runtime.InteropServices;
+            using System.Security.Cryptography;
+            using System.Text;
+            using System.Threading;
+            using System.Threading.Channels;
+
+            public static class TestProgram
+            {
+                [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+                private static extern int lstrlenW(string lpString);
+
+                private static string s_pipeName;
+                private static ManualResetEventSlim s_pipeReady;
+                private static string s_pipeReply;
+                private static Channel<int> s_chan;
+
+                private static void PipeServerWorker()
+                {
+                    using var srv = new NamedPipeServerStream(s_pipeName, PipeDirection.InOut, 1);
+                    s_pipeReady.Set();
+                    srv.WaitForConnection();
+                    byte[] buf = new byte[64];
+                    int n = srv.Read(buf, 0, buf.Length);
+                    string req = Encoding.UTF8.GetString(buf, 0, n);
+                    byte[] resp = Encoding.UTF8.GetBytes("ACK:" + req);
+                    srv.Write(resp, 0, resp.Length);
+                    srv.Flush();
+                    srv.Disconnect();
+                }
+
+                private static void ChannelProducer()
+                {
+                    for (int i = 1; i <= 10; i++) s_chan.Writer.Write(i);
+                    s_chan.Writer.Complete();
+                }
+
+                private static void RunAll()
+                {
+                    // 1. MemoryMappedFile (CreateNew + OpenExisting)
+                    string mmfName = "ILLVM_MMF_" + Environment.ProcessId.ToString();
+                    using (var mmf1 = MemoryMappedFile.CreateNew(mmfName, 4096))
+                    using (var v1 = mmf1.CreateViewAccessor(0, 4096))
+                    {
+                        v1.Write(0, 0x12345678);
+                        byte[] msg = Encoding.UTF8.GetBytes("MMF-OK");
+                        v1.WriteArray(16, msg, 0, msg.Length);
+
+                        using var mmf2 = MemoryMappedFile.OpenExisting(mmfName);
+                        using var v2 = mmf2.CreateViewAccessor(0, 4096);
+                        int iv = v2.ReadInt32(0);
+                        byte[] rbuf = new byte[6];
+                        v2.ReadArray(16, rbuf, 0, 6);
+                        Console.WriteLine($"MMF={iv == 0x12345678},{Encoding.UTF8.GetString(rbuf)}");
+                    }
+
+                    // 2. NamedPipeServerStream + NamedPipeClientStream
+                    s_pipeName = "ILLVM_PIPE_" + Environment.ProcessId.ToString();
+                    s_pipeReady = new ManualResetEventSlim(false);
+                    var pt = new Thread(PipeServerWorker);
+                    pt.Start();
+                    s_pipeReady.Wait();
+                    using (var cli = new NamedPipeClientStream(".", s_pipeName, PipeDirection.InOut))
+                    {
+                        cli.Connect(5000);
+                        byte[] req = Encoding.UTF8.GetBytes("PING");
+                        cli.Write(req, 0, req.Length);
+                        cli.Flush();
+                        byte[] buf = new byte[64];
+                        int n = cli.Read(buf, 0, buf.Length);
+                        s_pipeReply = Encoding.UTF8.GetString(buf, 0, n);
+                    }
+                    pt.Join();
+                    s_pipeReady.Dispose(); s_pipeReady = null;
+                    Console.WriteLine($"PIPE={s_pipeReply}");
+                    s_pipeReply = null; s_pipeName = null;
+
+                    // 3. DriveInfo
+                    DriveInfo[] drives = DriveInfo.GetDrives();
+                    var cDrive = new DriveInfo("C");
+                    Console.WriteLine($"DRIVE={drives.Length > 0},{cDrive.IsReady},{cDrive.TotalSize > 0}");
+
+                    // 4. System.Threading.Channels (Bounded Channel)
+                    s_chan = Channel.CreateBounded<int>(3);
+                    var prod = new Thread(ChannelProducer);
+                    prod.Start();
+                    int chanSum = 0;
+                    while (s_chan.Reader.WaitToRead())
+                    {
+                        while (s_chan.Reader.TryRead(out int cv)) chanSum += cv;
+                    }
+                    prod.Join();
+                    s_chan = null;
+                    Console.WriteLine($"CHAN={chanSum}");
+
+                    // 5. Immutable & Frozen collections
+                    var ia = ImmutableArray.Create(1, 2, 3).Add(4);
+                    var id = ImmutableDictionary<string, int>.Empty.Add("a", 10).SetItem("b", 20);
+                    var fd = id.ToFrozenDictionary();
+                    var fs = ia.ToFrozenSet();
+                    Console.WriteLine($"IMM={ia.Length},{id["b"]},{fd["a"]},{fs.Contains(4)}");
+
+                    // 6. Vector3 / Matrix4x4 / Quaternion
+                    var v = new Vector3(1f, 0f, 0f);
+                    var m = Matrix4x4.CreateTranslation(new Vector3(10f, 20f, 30f));
+                    var vt = Vector3.Transform(v, m);
+                    var cross = Vector3.Cross(Vector3.UnitX, Vector3.UnitY);
+                    var q = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0f);
+                    Console.WriteLine($"VEC={(int)vt.X},{(int)vt.Y},{(int)vt.Z},{(int)cross.Z},{(int)q.W}");
+
+                    // 7. AesGcm (Encrypt + Decrypt + Tamper detection)
+                    byte[] gcmKey = RandomNumberGenerator.GetBytes(32);
+                    byte[] nonce = RandomNumberGenerator.GetBytes(12);
+                    byte[] aad = Encoding.UTF8.GetBytes("header");
+                    byte[] plain = Encoding.UTF8.GetBytes("Authenticated AES-GCM zero-CRT!");
+                    byte[] cipher = new byte[plain.Length];
+                    byte[] tag = new byte[16];
+                    byte[] dec = new byte[plain.Length];
+                    bool tamperCaught = false;
+                    using (var gcm = new AesGcm(gcmKey, 16))
+                    {
+                        gcm.Encrypt(nonce, plain, cipher, tag, aad);
+                        gcm.Decrypt(nonce, cipher, tag, dec, aad);
+                        cipher[0] ^= 0xFF;
+                        try { gcm.Decrypt(nonce, cipher, tag, dec, aad); }
+                        catch (AuthenticationTagMismatchException) { tamperCaught = true; }
+                    }
+                    Console.WriteLine($"GCM={Encoding.UTF8.GetString(dec) == "Authenticated AES-GCM zero-CRT!"},{tamperCaught}");
+
+                    // 8. Debug & Win32 P/Invoke UTF-16 Marshaling
+                    Debug.Assert(true, "ok");
+                    int zh = lstrlenW("中文");
+                    int ar = lstrlenW("اَلْعَرَبِيَّةُ");
+                    Console.WriteLine($"PINVOKE={zh},{ar}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SysIoChannelsVecTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SysIoChannelsVecTest", code);
+        var exe = Path.Combine(dir, "SysIoChannelsVecTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("SysIoChannelsVec compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] SysIoChannelsVecTest.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("SysIoChannelsVec native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("SysIoChannelsVec zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("SysIoChannelsVec MemoryMappedFile cross-view R/W", rOut.Contains("MMF=True,MMF-OK"), rOut);
+        Assert("SysIoChannelsVec NamedPipe duplex IPC", rOut.Contains("PIPE=ACK:PING"), rOut);
+        Assert("SysIoChannelsVec DriveInfo Win32 query", rOut.Contains("DRIVE=True,True,True"), rOut);
+        Assert("SysIoChannelsVec Bounded Channel<int>", rOut.Contains("CHAN=55"), rOut);
+        Assert("SysIoChannelsVec Immutable & Frozen collections", rOut.Contains("IMM=4,20,10,True"), rOut);
+        Assert("SysIoChannelsVec Vector3/Matrix4x4/Quaternion", rOut.Contains("VEC=11,20,30,1,1"), rOut);
+        Assert("SysIoChannelsVec AesGcm encrypt/decrypt/tamper", rOut.Contains("GCM=True,True"), rOut);
+        Assert("SysIoChannelsVec Win32 UTF-16 P/Invoke marshaling", rOut.Contains("PINVOKE=2,15"), rOut);
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode)

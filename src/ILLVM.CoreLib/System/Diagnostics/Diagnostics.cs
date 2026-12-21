@@ -244,17 +244,4 @@ namespace System.Diagnostics
             }
         }
     }
-
-    /// <summary>提供用于帮助调试代码的一组方法和属性。</summary>
-    public static class Debug
-    {
-        public static void Assert(bool condition, string message = "Assertion failed.")
-        {
-            if (!condition)
-                throw new InvalidOperationException(message);
-        }
-
-        public static void WriteLine(string message) => Console.Error.WriteLine(message ?? "");
-        public static void Write(string message) => Console.Error.Write(message ?? "");
-    }
 }
