@@ -14,7 +14,6 @@ typedef int32_t  BOOL;
 #define TH32CS_SNAPPROCESS                0x00000002u
 #define PROCESS_QUERY_LIMITED_INFORMATION 0x00001000u
 #define MAX_PATH_LEN                      260
-#define CP_UTF8                           65001u
 
 /* Win32 FILETIME 纪元为 1601-01-01，.NET DateTime 纪元为 0001-01-01，差值为 504911232000000000 ticks */
 #define DOTNET_FILETIME_OFFSET            504911232000000000LL
@@ -69,15 +68,6 @@ __declspec(dllimport) BOOL    __stdcall CloseHandle(HANDLE hObject);
 __declspec(dllimport) HMODULE __stdcall GetModuleHandleA(const char* lpModuleName);
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void*   __stdcall GetProcAddress(HMODULE hModule, const char* lpProcName);
-__declspec(dllimport) int32_t __stdcall WideCharToMultiByte(
-    uint32_t CodePage,
-    DWORD dwFlags,
-    const uint16_t* lpWideCharStr,
-    int32_t cchWideChar,
-    char* lpMultiByteStr,
-    int32_t cbMultiByte,
-    const char* lpDefaultChar,
-    BOOL* lpUsedDefaultChar);
 
 typedef BOOL (__stdcall *PFN_GetProcessMemoryInfo)(
     HANDLE Process,
@@ -108,9 +98,9 @@ static PFN_GetProcessMemoryInfo resolve_get_proc_mem_info(void) {
 }
 
 typedef struct IllvmProcEntry {
-    int32_t pid;
-    int32_t nameLen;
-    char*   nameUtf8;
+    int32_t   pid;
+    int32_t   nameLen;
+    uint16_t* nameUtf16;
 } IllvmProcEntry;
 
 typedef struct IllvmProcEnumSnapshot {
@@ -156,26 +146,20 @@ static int32_t snapshot_append(IllvmProcEnumSnapshot* snap, int32_t pid, const u
     }
 
     int32_t wlen = wide_len_strip_exe(exeWide);
-    char* utf8Buf = (char*)0;
-    int32_t utf8Len = 0;
+    uint16_t* nameBuf = (uint16_t*)0;
     if (wlen > 0) {
-        utf8Len = WideCharToMultiByte(
-            CP_UTF8, 0, exeWide, wlen, (char*)0, 0, (const char*)0, (BOOL*)0);
-        if (utf8Len > 0) {
-            utf8Buf = (char*)illvm_pal_alloc((size_t)utf8Len + 1);
-            if (!utf8Buf) return 0;
-            WideCharToMultiByte(
-                CP_UTF8, 0, exeWide, wlen, utf8Buf, utf8Len, (const char*)0, (BOOL*)0);
-            utf8Buf[utf8Len] = '\0';
-        } else {
-            utf8Len = 0;
+        nameBuf = (uint16_t*)illvm_pal_alloc((size_t)(wlen + 1) * sizeof(uint16_t));
+        if (!nameBuf) return 0;
+        for (int32_t i = 0; i < wlen; i++) {
+            nameBuf[i] = exeWide[i];
         }
+        nameBuf[wlen] = 0;
     }
 
     IllvmProcEntry* e = &snap->entries[snap->count++];
     e->pid = pid;
-    e->nameLen = utf8Len;
-    e->nameUtf8 = utf8Buf;
+    e->nameLen = wlen;
+    e->nameUtf16 = nameBuf;
     return 1;
 }
 
@@ -184,8 +168,8 @@ void illvm_proc_enum_free(int64_t snapHandle) {
     IllvmProcEnumSnapshot* snap = (IllvmProcEnumSnapshot*)(intptr_t)snapHandle;
     if (snap->entries) {
         for (int32_t i = 0; i < snap->count; i++) {
-            if (snap->entries[i].nameUtf8) {
-                illvm_pal_free(snap->entries[i].nameUtf8);
+            if (snap->entries[i].nameUtf16) {
+                illvm_pal_free(snap->entries[i].nameUtf16);
             }
         }
         illvm_pal_free(snap->entries);
@@ -242,17 +226,10 @@ IllvmString* illvm_proc_enum_get_name(int64_t snapHandle, int32_t idx) {
     if (idx >= snap->count) return illvm_string_alloc(0);
 
     const IllvmProcEntry* e = &snap->entries[idx];
-    if (!e->nameUtf8 || e->nameLen <= 0) {
+    if (!e->nameUtf16 || e->nameLen <= 0) {
         return illvm_string_alloc(0);
     }
-
-    IllvmString* s = illvm_string_alloc(e->nameLen);
-    if (!s) return (IllvmString*)0;
-    for (int32_t i = 0; i < e->nameLen; i++) {
-        s->data[i] = e->nameUtf8[i];
-    }
-    s->data[e->nameLen] = '\0';
-    return s;
+    return illvm_string_from_utf16(e->nameUtf16, e->nameLen);
 }
 
 int32_t illvm_proc_get_memory(

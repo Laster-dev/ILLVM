@@ -15,7 +15,6 @@ typedef WCHAR*       LPWSTR;
 typedef void*        HMODULE;
 typedef void*        HCERTSTORE;
 
-#define CP_UTF8               65001u
 #define X509_ASN_ENCODING     0x00000001u
 #define PKCS_7_ASN_ENCODING   0x00010000u
 #define CERT_NAME_RDN_TYPE    2u
@@ -100,15 +99,6 @@ typedef DWORD (__stdcall *PFN_CertGetNameStringW)(
 
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void*   __stdcall GetProcAddress(HMODULE hModule, const char* lpProcName);
-__declspec(dllimport) int32_t __stdcall WideCharToMultiByte(
-    uint32_t CodePage,
-    DWORD dwFlags,
-    const WCHAR* lpWideCharStr,
-    int32_t cchWideChar,
-    char* lpMultiByteStr,
-    int32_t cbMultiByte,
-    const char* lpDefaultChar,
-    BOOL* lpUsedDefaultChar);
 
 static PFN_CertCreateCertificateContext g_pCertCreateCertificateContext = (PFN_CertCreateCertificateContext)0;
 static PFN_CertFreeCertificateContext   g_pCertFreeCertificateContext   = (PFN_CertFreeCertificateContext)0;
@@ -202,21 +192,7 @@ IllvmString* illvm_x509_get_name(int64_t ctx, int32_t isIssuer) {
     }
 
     int32_t wlen = (int32_t)(written - 1u);
-    int32_t u8len = WideCharToMultiByte(
-        CP_UTF8, 0u, wbuf, wlen, (char*)0, 0, (const char*)0, (BOOL*)0);
-    if (u8len <= 0) {
-        illvm_pal_free(wbuf);
-        return illvm_string_alloc(0);
-    }
-
-    IllvmString* result = illvm_string_alloc(u8len);
-    if (!result) {
-        illvm_pal_free(wbuf);
-        return (IllvmString*)0;
-    }
-
-    WideCharToMultiByte(
-        CP_UTF8, 0u, wbuf, wlen, result->data, u8len, (const char*)0, (BOOL*)0);
+    IllvmString* result = illvm_string_from_utf16(wbuf, wlen);
     illvm_pal_free(wbuf);
     return result;
 }

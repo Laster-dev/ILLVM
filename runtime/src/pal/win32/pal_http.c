@@ -16,10 +16,7 @@ typedef int32_t BOOL;
 
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void*   __stdcall GetProcAddress(HMODULE hModule, const char* lpProcName);
-__declspec(dllimport) int32_t __stdcall MultiByteToWideChar(uint32_t CodePage, DWORD dwFlags, const char* lpMultiByteStr, int32_t cbMultiByte, uint16_t* lpWideCharStr, int32_t cchWideChar);
-__declspec(dllimport) int32_t __stdcall WideCharToMultiByte(uint32_t CodePage, DWORD dwFlags, const uint16_t* lpWideCharStr, int32_t cchWideChar, char* lpMultiByteStr, int32_t cbMultiByte, const char* lpDefaultChar, BOOL* lpUsedDefaultChar);
 
-#define CP_UTF8 65001U
 #define WINHTTP_ACCESS_TYPE_NO_PROXY 1U
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4U
 #define WINHTTP_FLAG_SECURE 0x00800000U
@@ -80,33 +77,6 @@ static int32_t ensure_winhttp_loaded(void) {
     return 1;
 }
 
-static uint16_t* utf8_to_wide(IllvmString* s) {
-    if (!s || s->length <= 0) {
-        uint16_t* empty = (uint16_t*)illvm_pal_alloc(2);
-        empty[0] = 0;
-        return empty;
-    }
-    int32_t wlen = MultiByteToWideChar(CP_UTF8, 0, s->data, s->length, (uint16_t*)0, 0);
-    if (wlen <= 0) {
-        uint16_t* empty = (uint16_t*)illvm_pal_alloc(2);
-        empty[0] = 0;
-        return empty;
-    }
-    uint16_t* wbuf = (uint16_t*)illvm_pal_alloc((size_t)(wlen + 1) * 2);
-    MultiByteToWideChar(CP_UTF8, 0, s->data, s->length, wbuf, wlen);
-    wbuf[wlen] = 0;
-    return wbuf;
-}
-
-static IllvmString* wide_to_illvm_string(const uint16_t* w, int32_t wlen) {
-    if (!w || wlen <= 0) return illvm_string_alloc(0);
-    int32_t u8len = WideCharToMultiByte(CP_UTF8, 0, w, wlen, (char*)0, 0, (const char*)0, (BOOL*)0);
-    if (u8len <= 0) return illvm_string_alloc(0);
-    IllvmString* s = illvm_string_alloc(u8len);
-    WideCharToMultiByte(CP_UTF8, 0, w, wlen, s->data, u8len, (const char*)0, (BOOL*)0);
-    return s;
-}
-
 static int32_t is_loopback_host(IllvmString* host) {
     if (!host) return 0;
     if (host->length == 9 &&
@@ -142,10 +112,11 @@ int32_t illvm_http_send(
     if (!method || !host) return 0;
 
     static const uint16_t kAgent[] = { 'I','L','L','V','M','-','H','t','t','p','C','l','i','e','n','t','/','1','.','0', 0 };
-    uint16_t* wMethod = utf8_to_wide(method);
-    uint16_t* wHost   = utf8_to_wide(host);
-    uint16_t* wPath   = utf8_to_wide(pathAndQuery);
-    uint16_t* wHdrs   = (reqHeaders && reqHeaders->length > 0) ? utf8_to_wide(reqHeaders) : (uint16_t*)0;
+    static const uint16_t kEmpty[] = { 0 };
+    const uint16_t* wMethod = (method->length > 0) ? method->data : kEmpty;
+    const uint16_t* wHost   = (host->length > 0) ? host->data : kEmpty;
+    const uint16_t* wPath   = (pathAndQuery && pathAndQuery->length > 0) ? pathAndQuery->data : kEmpty;
+    const uint16_t* wHdrs   = (reqHeaders && reqHeaders->length > 0) ? reqHeaders->data : (const uint16_t*)0;
 
     HINTERNET hSession = (HINTERNET)0;
     HINTERNET hConnect = (HINTERNET)0;
@@ -192,11 +163,13 @@ int32_t illvm_http_send(
         IllvmString* hStr = illvm_string_alloc(0);
         if (hdrBytes > 0) {
             uint16_t* hBuf = (uint16_t*)illvm_pal_alloc(hdrBytes);
-            if (g_winhttp.QueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF, (const uint16_t*)0, hBuf, &hdrBytes, (DWORD*)0)) {
-                illvm_arc_release(hStr);
-                hStr = wide_to_illvm_string(hBuf, (int32_t)(hdrBytes / 2));
+            if (hBuf) {
+                if (g_winhttp.QueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF, (const uint16_t*)0, hBuf, &hdrBytes, (DWORD*)0)) {
+                    illvm_arc_release(hStr);
+                    hStr = illvm_string_from_utf16(hBuf, (int32_t)(hdrBytes / 2));
+                }
+                illvm_pal_free(hBuf);
             }
-            illvm_pal_free(hBuf);
         }
         if (*outRespHeaders) illvm_arc_release(*outRespHeaders);
         *outRespHeaders = hStr;
@@ -239,9 +212,5 @@ cleanup:
     if (hRequest) g_winhttp.CloseHandle(hRequest);
     if (hConnect) g_winhttp.CloseHandle(hConnect);
     if (hSession) g_winhttp.CloseHandle(hSession);
-    if (wMethod) illvm_pal_free(wMethod);
-    if (wHost)   illvm_pal_free(wHost);
-    if (wPath)   illvm_pal_free(wPath);
-    if (wHdrs)   illvm_pal_free(wHdrs);
     return ok;
 }

@@ -1,5 +1,5 @@
 /*
- * 平台无关的 TCP 网络桥接层（底层走 PAL Winsock，零 CRT）。
+ * 平台无关的 TCP 网络桥接层（底层走 PAL Winsock，零 CRT，UTF-16 IllvmString <-> UTF-8）。
  */
 #include "illvm/pal.h"
 #include "illvm/string.h"
@@ -7,7 +7,11 @@
 
 int64_t illvm_tcp_connect(IllvmString* host, int32_t port) {
     if (!host || host->length == 0) return -1;
-    return illvm_pal_tcp_connect(host->data, port);
+    char* host_u8 = illvm_string_alloc_utf8(host, (int32_t*)0);
+    if (!host_u8) return -1;
+    int64_t sock = illvm_pal_tcp_connect(host_u8, port);
+    illvm_pal_free(host_u8);
+    return sock;
 }
 
 int32_t illvm_tcp_send_bytes(int64_t sock, IllvmArray* data, int32_t offset, int32_t count) {
@@ -24,20 +28,28 @@ int32_t illvm_tcp_recv_bytes(int64_t sock, IllvmArray* buffer, int32_t offset, i
 
 int32_t illvm_tcp_send_string(int64_t sock, IllvmString* text) {
     if (!text || text->length <= 0) return 0;
-    return illvm_pal_tcp_send(sock, text->data, text->length);
+    int32_t utf8_len = 0;
+    char* utf8 = illvm_string_alloc_utf8(text, &utf8_len);
+    if (!utf8 || utf8_len <= 0) {
+        if (utf8) illvm_pal_free(utf8);
+        return 0;
+    }
+    int32_t sent = illvm_pal_tcp_send(sock, utf8, utf8_len);
+    illvm_pal_free(utf8);
+    return sent;
 }
 
 IllvmString* illvm_tcp_recv_string(int64_t sock, int32_t max_bytes) {
     if (max_bytes <= 0) return illvm_string_alloc(0);
-    IllvmString* res = illvm_string_alloc(max_bytes);
-    int32_t n = illvm_pal_tcp_recv(sock, res->data, max_bytes);
+    char* buf = (char*)illvm_pal_alloc((size_t)max_bytes);
+    if (!buf) return illvm_string_alloc(0);
+    int32_t n = illvm_pal_tcp_recv(sock, buf, max_bytes);
     if (n <= 0) {
-        res->length = 0;
-        res->data[0] = '\0';
-        return res;
+        illvm_pal_free(buf);
+        return illvm_string_alloc(0);
     }
-    res->length = n;
-    res->data[n] = '\0';
+    IllvmString* res = illvm_string_from_utf8(buf, n);
+    illvm_pal_free(buf);
     return res;
 }
 
@@ -55,16 +67,16 @@ int32_t illvm_sock_recvfrom_bytes(int64_t sock, IllvmArray* buf, int32_t offset,
 
 int32_t illvm_dns_resolve_v4(IllvmString* host, uint32_t* out_ip_net) {
     if (!host || host->length == 0) return 0;
-    return illvm_pal_dns_resolve_v4(host->data, out_ip_net);
+    char* host_u8 = illvm_string_alloc_utf8(host, (int32_t*)0);
+    if (!host_u8) return 0;
+    int32_t ok = illvm_pal_dns_resolve_v4(host_u8, out_ip_net);
+    illvm_pal_free(host_u8);
+    return ok;
 }
 
 IllvmString* illvm_dns_get_hostname(void) {
     char buf[256];
     if (!illvm_pal_dns_get_hostname(buf, (int32_t)sizeof(buf)))
         return illvm_string_alloc(0);
-    int32_t len = 0;
-    while (buf[len] && len < 255) len++;
-    IllvmString* res = illvm_string_alloc(len);
-    for (int32_t i = 0; i < len; i++) res->data[i] = buf[i];
-    return res;
+    return illvm_string_from_utf8(buf, -1);
 }

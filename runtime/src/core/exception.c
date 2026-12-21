@@ -56,7 +56,14 @@ void illvm_eh_check_unhandled(void) {
         illvm_pal_stream_write(ILLVM_STD_ERR, msg, (uint32_t)(sizeof(msg) - 1));
         IllvmString* ex_msg = *(IllvmString**)((uint8_t*)ex + sizeof(IllvmObjectHeader));
         if (ex_msg && ex_msg->length > 0) {
-            illvm_pal_stream_write(ILLVM_STD_ERR, ex_msg->data, (uint32_t)ex_msg->length);
+            int32_t utf8_len = 0;
+            char* utf8 = illvm_string_alloc_utf8(ex_msg, &utf8_len);
+            if (utf8) {
+                if (utf8_len > 0) {
+                    illvm_pal_stream_write(ILLVM_STD_ERR, utf8, (uint32_t)utf8_len);
+                }
+                illvm_pal_free(utf8);
+            }
         }
         illvm_pal_stream_write(ILLVM_STD_ERR, "\r\n", 2);
         illvm_arc_release(ex);

@@ -14,8 +14,6 @@ typedef uint8_t      BYTE;
 typedef uint16_t     WCHAR;
 typedef void*        HMODULE;
 
-#define CP_UTF8 65001u
-
 /* SSPI / Schannel 常量 */
 #define SECPKG_CRED_OUTBOUND                    0x00000002u
 #define SCHANNEL_CRED_VERSION                   0x00000004u
@@ -113,13 +111,6 @@ typedef struct _ILLVM_CONNECTION_INFO {
 /* kernel32.dll 导入 */
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void*   __stdcall GetProcAddress(HMODULE hModule, const char* lpProcName);
-__declspec(dllimport) int32_t __stdcall MultiByteToWideChar(
-    uint32_t CodePage,
-    DWORD dwFlags,
-    const char* lpMultiByteStr,
-    int32_t cbMultiByte,
-    WCHAR* lpWideCharStr,
-    int32_t cchWideChar);
 
 /* secur32.dll 函数指针类型 */
 typedef SECURITY_STATUS (__stdcall *PFN_AcquireCredentialsHandleW)(
@@ -256,23 +247,6 @@ static int32_t tls_ensure_init(void) {
     return 1;
 }
 
-static WCHAR* tls_utf8_to_wide(IllvmString* s) {
-    if (!s || s->length <= 0) {
-        return (WCHAR*)0;
-    }
-    int32_t wlen = MultiByteToWideChar(CP_UTF8, 0u, s->data, s->length, (WCHAR*)0, 0);
-    if (wlen <= 0) {
-        return (WCHAR*)0;
-    }
-    WCHAR* wbuf = (WCHAR*)illvm_pal_alloc((size_t)(wlen + 1) * sizeof(WCHAR));
-    if (!wbuf) {
-        return (WCHAR*)0;
-    }
-    MultiByteToWideChar(CP_UTF8, 0u, s->data, s->length, wbuf, wlen);
-    wbuf[wlen] = 0u;
-    return wbuf;
-}
-
 static int32_t tls_ensure_stream_sizes(IllvmTlsContext* c) {
     if (c->hasStreamSizes) return 1;
     if (!c->hasContext) return 0;
@@ -392,7 +366,9 @@ int32_t illvm_tls_client_handshake_step(
     outDesc.cBuffers  = 1u;
     outDesc.pBuffers  = outBuffers;
 
-    WCHAR* wHost = tls_utf8_to_wide(targetHost);
+    const WCHAR* wHost = (targetHost && targetHost->length > 0)
+        ? (const WCHAR*)targetHost->data
+        : (const WCHAR*)0;
     ULONG outAttrs = 0u;
     ILLVM_TIMESTAMP expiry;
     tls_zero_mem(&expiry, sizeof(expiry));
@@ -410,10 +386,6 @@ int32_t illvm_tls_client_handshake_step(
         &outDesc,
         &outAttrs,
         &expiry);
-
-    if (wHost) {
-        illvm_pal_free(wHost);
-    }
 
     if (st == SEC_E_OK ||
         st == SEC_I_CONTINUE_NEEDED ||

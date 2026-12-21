@@ -1381,6 +1381,34 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_chars(ptr {arr}, i32 {st}, i32 {ln})");
                 EmitReleaseStructValueArcFields(spanType, args[0].Val);
             }
+            else if (pCount == 1 && ctorDef.Parameters[0].ParameterType is PointerType ptrChar1 && ptrChar1.ElementType.MetadataType == MetadataType.Char)
+            {
+                var p = CoerceValue(args[0].Val, args[0].Slot.LlvmType, "ptr", unsigned: true);
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_utf16(ptr {p}, i32 -1)");
+            }
+            else if (pCount == 3 && ctorDef.Parameters[0].ParameterType is PointerType ptrChar3 && ptrChar3.ElementType.MetadataType == MetadataType.Char)
+            {
+                var p = CoerceValue(args[0].Val, args[0].Slot.LlvmType, "ptr", unsigned: true);
+                var st64 = CoerceValue(args[1].Val, args[1].Slot.LlvmType, "i64", unsigned: false);
+                var ln = CoerceValue(args[2].Val, args[2].Slot.LlvmType, "i32", unsigned: false);
+                var pOff = NextTemp();
+                _funcs.AppendLine($"  {pOff} = getelementptr i16, ptr {p}, i64 {st64}");
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_utf16(ptr {pOff}, i32 {ln})");
+            }
+            else if (pCount == 1 && ctorDef.Parameters[0].ParameterType is PointerType ptrSByte1 && ptrSByte1.ElementType.MetadataType == MetadataType.SByte)
+            {
+                var p = CoerceValue(args[0].Val, args[0].Slot.LlvmType, "ptr", unsigned: true);
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_utf8(ptr {p}, i32 -1)");
+            }
+            else if (pCount == 3 && ctorDef.Parameters[0].ParameterType is PointerType ptrSByte3 && ptrSByte3.ElementType.MetadataType == MetadataType.SByte)
+            {
+                var p = CoerceValue(args[0].Val, args[0].Slot.LlvmType, "ptr", unsigned: true);
+                var st64 = CoerceValue(args[1].Val, args[1].Slot.LlvmType, "i64", unsigned: false);
+                var ln = CoerceValue(args[2].Val, args[2].Slot.LlvmType, "i32", unsigned: false);
+                var pOff = NextTemp();
+                _funcs.AppendLine($"  {pOff} = getelementptr i8, ptr {p}, i64 {st64}");
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_utf8(ptr {pOff}, i32 {ln})");
+            }
             else
             {
                 _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_char_count(i32 0, i32 0)");
@@ -1857,7 +1885,8 @@ public sealed class MethodCompiler
                 var mTmp = NextTemp();
                 var helper = isUnicodePInvoke ? "@illvm_marshal_string_to_utf16" : "@illvm_marshal_string_to_ansi";
                 _funcs.AppendLine($"  {mTmp} = call ptr {helper}(ptr {coerced})");
-                marshaledTemps!.Add(mTmp);
+                if (!isUnicodePInvoke)
+                    marshaledTemps!.Add(mTmp);
                 coerced = mTmp;
             }
             var paramAttr = (isPInvoke && expectedLlvm == "i1") ? "i1 zeroext" : expectedLlvm;
@@ -2312,13 +2341,29 @@ public sealed class MethodCompiler
         var resType = PromoteBinaryType(lhsSlot.LlvmType, rhsSlot.LlvmType);
         if (resType == "ptr")
         {
+            if (intOp == "add" && lhsSlot.LlvmType == "ptr" && rhsSlot.LlvmType != "ptr")
+            {
+                var off64 = CoerceValue(rhs, rhsSlot.LlvmType, "i64", unsigned: false);
+                var pRes = NextTemp();
+                _funcs.AppendLine($"  {pRes} = getelementptr i8, ptr {lhs}, i64 {off64}");
+                Push(stack, new StackSlot("ptr", false), pRes);
+                return;
+            }
+            if (intOp == "add" && rhsSlot.LlvmType == "ptr" && lhsSlot.LlvmType != "ptr")
+            {
+                var off64 = CoerceValue(lhs, lhsSlot.LlvmType, "i64", unsigned: false);
+                var pRes = NextTemp();
+                _funcs.AppendLine($"  {pRes} = getelementptr i8, ptr {rhs}, i64 {off64}");
+                Push(stack, new StackSlot("ptr", false), pRes);
+                return;
+            }
             var l64 = CoerceValue(lhs, lhsSlot.LlvmType, "i64", unsigned: false);
             var r64 = CoerceValue(rhs, rhsSlot.LlvmType, "i64", unsigned: false);
             var iRes = NextTemp();
-            var pRes = NextTemp();
+            var pRes2 = NextTemp();
             _funcs.AppendLine($"  {iRes} = {intOp} i64 {l64}, {r64}");
-            _funcs.AppendLine($"  {pRes} = inttoptr i64 {iRes} to ptr");
-            Push(stack, new StackSlot("ptr", false), pRes);
+            _funcs.AppendLine($"  {pRes2} = inttoptr i64 {iRes} to ptr");
+            Push(stack, new StackSlot("ptr", false), pRes2);
             return;
         }
         lhs = CoerceValue(lhs, lhsSlot.LlvmType, resType, unsigned: false);

@@ -21,8 +21,28 @@ namespace System.Text
 
         public bool MoveNext()
         {
-            if (_sb == null || _index >= _sb.Length) return false;
-            _current = new Rune(_sb[_index++]);
+            if (_sb == null || _index >= _sb.Length)
+            {
+                _current = default;
+                return false;
+            }
+            char c0 = _sb[_index++];
+            if (!char.IsSurrogate(c0))
+            {
+                _current = new Rune(c0);
+                return true;
+            }
+            if (char.IsHighSurrogate(c0) && _index < _sb.Length)
+            {
+                char c1 = _sb[_index];
+                if (char.IsLowSurrogate(c1))
+                {
+                    _index++;
+                    _current = new Rune(c0, c1);
+                    return true;
+                }
+            }
+            _current = Rune.ReplacementChar;
             return true;
         }
     }
@@ -433,9 +453,7 @@ namespace System.Text
             if (startIndex < 0 || length < 0 || startIndex > _length - length)
                 throw new ArgumentOutOfRangeException("length");
             if (length == 0) return "";
-            byte[] bytes = new byte[length];
-            for (int i = 0; i < length; i++) bytes[i] = (byte)_buffer[startIndex + i];
-            return RuntimeHelpers.StringFromBytes(bytes, length);
+            return new string(_buffer, startIndex, length);
         }
 
         /* === 嵌套类型：ChunkEnumerator 与 AppendInterpolatedStringHandler === */

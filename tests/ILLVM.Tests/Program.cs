@@ -53,6 +53,7 @@ internal static class Program
         TestSwarmWave7();
         TestYieldIterators();
         TestUnsafePointers();
+        TestUtf16StringAndFixedCharPtr();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -4595,6 +4596,164 @@ internal static class Program
         Assert("UnsafePointers fixed array (normal/null/empty) & ARC class field", rOut.Contains("FIXED=100,1,1,arc-100:42"), rOut);
         Assert("UnsafePointers fixed buffers, sizeof<T>, stackalloc(n), MemoryCopy, volatile", rOut.Contains("BUF=40,8,8,1,136,1000,35,42,1"), rOut);
         Assert("UnsafePointers delegate* & unmanaged[Cdecl] calli + ARC string", rOut.Contains("FNPTR=42,42,123,[ok-42]"), rOut);
+    }
+
+    private static void TestUtf16StringAndFixedCharPtr()
+    {
+        const string code = """
+            using System;
+            using System.Runtime;
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            using System.Text;
+
+            public static unsafe class TestProgram
+            {
+                [DllImport("kernel32.dll", ExactSpelling = true)]
+                private static extern int lstrlenW(char* lpString);
+
+                private static void RunTests()
+                {
+                    // 1. RuntimeHelpers.OffsetToStringData == 20
+                    int offset = RuntimeHelpers.OffsetToStringData;
+                    Console.WriteLine("OFFSET=" + offset.ToString());
+
+                    // 2. Chinese, Arabic, and 4-byte Emoji UTF-16 .Length and [i] indexing
+                    string cn = "这是通过 unsafe 指针传入的内容。";
+                    string ar = "مرحبا";
+                    string emoji = "😀";
+                    bool idxOk = cn.Length == 20
+                              && cn[0] == '这'
+                              && cn[1] == '是'
+                              && cn[5] == 'u'
+                              && cn[12] == '指'
+                              && cn[19] == '。'
+                              && ar.Length == 5
+                              && ar[0] == '\u0645'
+                              && ar[4] == '\u0627'
+                              && emoji.Length == 2
+                              && emoji[0] == '\uD83D'
+                              && emoji[1] == '\uDE00';
+                    Console.WriteLine("INDEX=" + cn.Length.ToString() + "," + ar.Length.ToString() + "," + emoji.Length.ToString() + "," + (idxOk ? "1" : "0"));
+
+                    // 3. fixed (char* p = str) on Chinese, ASCII, empty, null + zero-copy Win32 lstrlenW
+                    string ascii = "Hello, UTF-16!";
+                    string empty = "";
+                    string nullStr = null;
+
+                    int cnWinLen = -1;
+                    bool cnPtrOk = false;
+                    fixed (char* p = cn)
+                    {
+                        if (p != null)
+                        {
+                            cnPtrOk = (p[0] == '这' && p[12] == '指' && p[cn.Length] == '\0');
+                            cnWinLen = lstrlenW(p);
+                        }
+                    }
+
+                    int asciiWinLen = -1;
+                    bool asciiPtrOk = false;
+                    fixed (char* pa = ascii)
+                    {
+                        if (pa != null)
+                        {
+                            asciiPtrOk = (pa[0] == 'H' && pa[ascii.Length] == '\0');
+                            asciiWinLen = lstrlenW(pa);
+                        }
+                    }
+
+                    int emptyWinLen = -1;
+                    bool emptyPtrOk = false;
+                    fixed (char* pe = empty)
+                    {
+                        if (pe != null)
+                        {
+                            emptyPtrOk = (pe[0] == '\0');
+                            emptyWinLen = lstrlenW(pe);
+                        }
+                    }
+
+                    bool nullPtrOk = false;
+                    fixed (char* pn = nullStr)
+                    {
+                        nullPtrOk = (pn == null);
+                    }
+
+                    Console.WriteLine("FIXED=" + (cnPtrOk ? "1" : "0") + "," + cnWinLen.ToString() + ","
+                                    + (asciiPtrOk ? "1" : "0") + "," + asciiWinLen.ToString() + ","
+                                    + (emptyPtrOk ? "1" : "0") + "," + emptyWinLen.ToString() + ","
+                                    + (nullPtrOk ? "1" : "0"));
+
+                    // 4. new string(char*) and new string(char*, start, len) roundtrip with Chinese
+                    string fullCopy = null;
+                    string subCopy = null;
+                    fixed (char* p = cn)
+                    {
+                        fullCopy = new string(p);
+                        subCopy = new string(p, 12, 7);
+                    }
+                    bool ctorOk = (fullCopy == cn && fullCopy.Length == 20 && subCopy == "指针传入的内容" && subCopy.Length == 7);
+                    Console.WriteLine("CTOR=" + (ctorOk ? "1" : "0"));
+
+                    // 5. Encoding.UTF8.GetBytes / GetString roundtrip with Chinese + Emoji
+                    string mixed = "你好😀世界";
+                    byte[] utf8Bytes = Encoding.UTF8.GetBytes(mixed);
+                    string roundtrip = Encoding.UTF8.GetString(utf8Bytes);
+                    bool utf8Ok = (mixed.Length == 6 && utf8Bytes.Length == 16 && roundtrip == mixed && roundtrip[2] == '\uD83D' && roundtrip[3] == '\uDE00');
+                    Console.WriteLine("UTF8=" + utf8Bytes.Length.ToString() + "," + roundtrip.Length.ToString() + "," + (utf8Ok ? "1" : "0"));
+
+                    // 6. Rune enumeration over Chinese + Emoji
+                    int runeCount = 0;
+                    int emojiScalar = 0;
+                    int firstScalar = 0;
+                    int lastScalar = 0;
+                    foreach (Rune r in mixed.EnumerateRunes())
+                    {
+                        if (runeCount == 0) firstScalar = r.Value;
+                        if (r.Plane == 1) emojiScalar = r.Value;
+                        lastScalar = r.Value;
+                        runeCount++;
+                    }
+                    bool runeOk = (runeCount == 5 && firstScalar == 0x4F60 && emojiScalar == 0x1F600 && lastScalar == 0x754C);
+                    Console.WriteLine("RUNE=" + runeCount.ToString() + "," + emojiScalar.ToString("X") + "," + (runeOk ? "1" : "0"));
+                }
+
+                public static int Main()
+                {
+                    // Warm up lazy static singletons (Encoding.UTF8, Console) before measuring per-run ARC delta
+                    var warmup = Encoding.UTF8;
+                    if (warmup == null) return 1;
+                    Console.WriteLine("UTF16_TEST_START");
+                    long liveBefore = Arc.LiveObjectCount();
+                    RunTests();
+                    long liveAfter = Arc.LiveObjectCount();
+                    Console.WriteLine("ARC_DELTA=" + (liveAfter - liveBefore).ToString());
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_Utf16FixedCharPtrTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "Utf16FixedCharPtrTest", code, allowUnsafe: true);
+        var exe = Path.Combine(dir, "Utf16FixedCharPtrTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("Utf16FixedCharPtr compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        Assert("Utf16FixedCharPtr zero compiler warnings", !cErr.Contains("warning "), $"STDERR:\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] Utf16FixedCharPtrTest.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("Utf16FixedCharPtr native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("Utf16FixedCharPtr zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("Utf16FixedCharPtr zero ARC live delta", rOut.Contains("ARC_DELTA=0"), rOut);
+        Assert("Utf16FixedCharPtr RuntimeHelpers.OffsetToStringData == 20", rOut.Contains("OFFSET=20"), rOut);
+        Assert("Utf16FixedCharPtr Chinese/Arabic/Emoji UTF-16 Length & indexing", rOut.Contains("INDEX=20,5,2,1"), rOut);
+        Assert("Utf16FixedCharPtr fixed(char*) Chinese/ASCII/empty/null + Win32 lstrlenW", rOut.Contains("FIXED=1,20,1,14,1,0,1"), rOut);
+        Assert("Utf16FixedCharPtr new string(char*) & (char*, start, len) Chinese roundtrip", rOut.Contains("CTOR=1"), rOut);
+        Assert("Utf16FixedCharPtr Encoding.UTF8 GetBytes/GetString Chinese+Emoji roundtrip", rOut.Contains("UTF8=16,6,1"), rOut);
+        Assert("Utf16FixedCharPtr Rune enumeration over Chinese+Emoji", rOut.Contains("RUNE=5,1F600,1"), rOut);
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)

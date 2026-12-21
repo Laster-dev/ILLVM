@@ -15,9 +15,7 @@ typedef int32_t BOOL;
 
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void*   __stdcall GetProcAddress(HMODULE hModule, const char* lpProcName);
-__declspec(dllimport) int32_t __stdcall MultiByteToWideChar(uint32_t CodePage, DWORD dwFlags, const char* lpMultiByteStr, int32_t cbMultiByte, uint16_t* lpWideCharStr, int32_t cchWideChar);
 
-#define CP_UTF8 65001U
 #define WINHTTP_ACCESS_TYPE_NO_PROXY 1U
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4U
 #define WINHTTP_FLAG_SECURE 0x00800000U
@@ -102,25 +100,6 @@ static int32_t ensure_winhttp_ws_loaded(void) {
     return 1;
 }
 
-static uint16_t* ws_utf8_to_wide(IllvmString* s) {
-    if (!s || s->length <= 0) {
-        uint16_t* empty = (uint16_t*)illvm_pal_alloc(2);
-        if (empty) empty[0] = 0;
-        return empty;
-    }
-    int32_t wlen = MultiByteToWideChar(CP_UTF8, 0, s->data, s->length, (uint16_t*)0, 0);
-    if (wlen <= 0) {
-        uint16_t* empty = (uint16_t*)illvm_pal_alloc(2);
-        if (empty) empty[0] = 0;
-        return empty;
-    }
-    uint16_t* wbuf = (uint16_t*)illvm_pal_alloc((size_t)(wlen + 1) * 2);
-    if (!wbuf) return (uint16_t*)0;
-    MultiByteToWideChar(CP_UTF8, 0, s->data, s->length, wbuf, wlen);
-    wbuf[wlen] = 0;
-    return wbuf;
-}
-
 static int32_t ws_is_loopback_host(IllvmString* host) {
     if (!host) return 0;
     if (host->length == 9 &&
@@ -155,18 +134,17 @@ void* illvm_ws_connect(
 
     static const uint16_t kAgent[] = { 'I','L','L','V','M','-','W','e','b','S','o','c','k','e','t','/','1','.','0', 0 };
     static const uint16_t kGet[]   = { 'G','E','T', 0 };
+    static const uint16_t kEmpty[] = { 0 };
 
-    uint16_t* wHost = ws_utf8_to_wide(host);
-    uint16_t* wPath = ws_utf8_to_wide(pathAndQuery);
-    uint16_t* wHdrs = (extraHeaders && extraHeaders->length > 0) ? ws_utf8_to_wide(extraHeaders) : (uint16_t*)0;
+    const uint16_t* wHost = host->data;
+    const uint16_t* wPath = (pathAndQuery && pathAndQuery->length > 0) ? pathAndQuery->data : kEmpty;
+    const uint16_t* wHdrs = (extraHeaders && extraHeaders->length > 0) ? extraHeaders->data : (const uint16_t*)0;
 
     HINTERNET hSession   = (HINTERNET)0;
     HINTERNET hConnect   = (HINTERNET)0;
     HINTERNET hRequest   = (HINTERNET)0;
     HINTERNET hWebSocket = (HINTERNET)0;
     IllvmWebSocketHandle* result = (IllvmWebSocketHandle*)0;
-
-    if (!wHost || !wPath) goto cleanup;
 
     DWORD accessType = ws_is_loopback_host(host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     hSession = g_ws.Open(kAgent, accessType, (const uint16_t*)0, (const uint16_t*)0, 0);
@@ -226,9 +204,6 @@ cleanup:
     if (hRequest)   g_ws.CloseHandle(hRequest);
     if (hConnect)   g_ws.CloseHandle(hConnect);
     if (hSession)   g_ws.CloseHandle(hSession);
-    if (wHost) illvm_pal_free(wHost);
-    if (wPath) illvm_pal_free(wPath);
-    if (wHdrs) illvm_pal_free(wHdrs);
     return (void*)result;
 }
 
@@ -321,15 +296,21 @@ int32_t illvm_ws_close(void* handle, int32_t closeStatus, IllvmString* reason)
     if (!handle || !g_ws.loaded) return 0;
     IllvmWebSocketHandle* ws = (IllvmWebSocketHandle*)handle;
 
+    char* u8Reason = (char*)0;
     void* reasonPtr = (void*)0;
     DWORD reasonLen = 0;
     if (reason && reason->length > 0) {
-        reasonPtr = (void*)reason->data;
-        int32_t clamped = reason->length > 123 ? 123 : reason->length;
-        reasonLen = (DWORD)clamped;
+        int32_t u8Len = 0;
+        u8Reason = illvm_string_alloc_utf8(reason, &u8Len);
+        if (u8Reason && u8Len > 0) {
+            int32_t clamped = u8Len > 123 ? 123 : u8Len;
+            reasonPtr = (void*)u8Reason;
+            reasonLen = (DWORD)clamped;
+        }
     }
 
     DWORD err = g_ws.Close(ws->hWebSocket, (uint16_t)closeStatus, reasonPtr, reasonLen);
+    if (u8Reason) illvm_pal_free(u8Reason);
     return (err == 0U) ? 1 : 0;
 }
 
@@ -346,10 +327,9 @@ int32_t illvm_ws_query_close_status(void* handle, int32_t* outStatus, IllvmStrin
 
     if (outStatus) *outStatus = (int32_t)status;
     if (outReason) {
-        IllvmString* s = illvm_string_alloc((int32_t)consumed);
-        for (DWORD i = 0; i < consumed; i++) {
-            s->data[i] = reasonBuf[i];
-        }
+        IllvmString* s = (consumed > 0)
+            ? illvm_string_from_utf8(reasonBuf, (int32_t)consumed)
+            : illvm_string_alloc(0);
         if (*outReason) illvm_arc_release(*outReason);
         *outReason = s;
     }

@@ -48,7 +48,7 @@ dotnet build src\ILLVM.Compiler\ILLVM.Compiler.csproj -c Release
 # 运行静态分析器测试套件（当前 33 passed, 0 failed）
 dotnet run --project tests\ILLVM.Analyzers.Tests\ILLVM.Analyzers.Tests.csproj -c Release
 
-# 运行全量原生 AOT 端到端测试（当前 247 passed, 0 failed，全部 0 ARC 内存泄漏）
+# 运行全量原生 AOT 端到端测试（当前 258 passed, 0 failed，全部 0 ARC 内存泄漏）
 dotnet run --project tests\ILLVM.Tests\ILLVM.Tests.csproj -c Release
 ```
 
@@ -62,7 +62,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ---
 
-## 当前已完成能力（247/247 E2E + 33/33 静态分析测试通过，0 警告、0 泄漏）
+## 当前已完成能力（258/258 E2E + 33/33 静态分析测试通过，0 警告、0 泄漏）
 
 ### 1. 已通过 `ILLVM.ApiDiff --strict` 100.0% 对齐的核心类型（约 60 个）
 - **基元与核心值类型**：`Boolean`、`Byte`、`SByte`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`、`Single`、`Double`、`Decimal`、`Guid`（含 RFC 9562 v7）、`Random`、`DateTime`、`TimeSpan`、`Span<T>`、`ReadOnlySpan<T>`、`Array`、`String`、`Char`、`Math`、`MathF`、`Convert`、`Console`
@@ -81,7 +81,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - **有序集合**：`SortedList<K,V>`、`SortedDictionary<K,V>`、`SortedSet<T>`、`OrderedDictionary<K,V>`
 - **数值、线性代数与张量基元**：`BitOperations`、`Complex`、`BigInteger`（含完整二补码位运算 `&`/`|`/`^`/`~`/`<<`/`>>`、`ToByteArray`/Span 大小端与无符号字节序列化、十六进制解析与格式化、`GetBitLength`/`IsPowerOfTwo`）、`Vector2`、`Vector3`、`Vector4`、`Matrix3x2`、`Matrix4x4`、`Plane`、`Quaternion`、`System.Numerics.Tensors.TensorPrimitives`（`float`/`double` 零分配张量与向量算子：`Add`/`Subtract`/`Multiply`/`Divide`/`Dot`/`Sum`/`Norm`/`CosineSimilarity`/`SoftMax`/`Sigmoid`/`Clamp` 等）
 - **诊断与分布式追踪**：`Debug`、`Trace`、`Stopwatch`、`Process`（含 `StandardInput`/`StandardOutput`/`StandardError` 纯 Win32 匿名管道重定向、`GetProcesses`/`GetProcessById`/`TryGetProcessById`/`GetProcessesByName` 进程枚举与 `WorkingSet64`/`PrivateMemorySize64`/`PeakWorkingSet64`/`StartTime`/`TotalProcessorTime` 内存/CPU 统计）、`Activity` / `ActivitySource` / `ActivityTraceId` / `ActivitySpanId` / `ActivityEvent`（W3C Trace Context 嵌套追踪）
-- **外部 Win32 P/Invoke 自动封送**：`CharSet.Unicode`/`Ansi`/`Auto` 自动 UTF-8 <-> UTF-16/ANSI 转换与释放，`StructLayout`/`FieldOffset`/`MarshalAs` 支持
+- **外部 Win32 P/Invoke 自动封送**：`CharSet.Unicode` 零拷贝直传 `IllvmString.data`（无需分配与释放），`CharSet.Ansi` 自动 UTF-16 <-> ANSI 转换与释放，`StructLayout`/`FieldOffset`/`MarshalAs` 支持
 - **内存、缓冲池、国际化与文本/Web 编码**：`Memory<T>`、`ReadOnlyMemory<T>`、`IBufferWriter<T>`、`ArrayPool<T>`、`ArrayBufferWriter<T>`、`SearchValues<T>`（256 位 O(1) 位图查找及 Span 扩展）、`System.Text.Rune`（完整 RFC 3629 UTF-8 / UTF-16 编解码与代理对枚举）、`System.Globalization.CultureInfo` / `TextInfo` / `CompareInfo`、`System.Text.Encodings.Web`（`TextEncoder`、`HtmlEncoder`、`UrlEncoder`、`JavaScriptEncoder`）
 - **高级同步原语与定时器**：`ReaderWriterLockSlim`（含可升级读锁 `EnterUpgradeableReadLock` -> 写锁无缝升级）、`CountdownEvent`、`Barrier`（含 `AddParticipant`/`RemoveParticipant`）、`ThreadLocal<T>`、`Timer`、`PeriodicTimer`
 - **HTTP / HTTPS、TLS 流、网络信息、嵌入式服务端与 WebSocket**：`System.Uri`（IPv6 `[::1]:8080` 字面量、`MakeRelativeUri`、`UserInfo`/`Authority`/`Segments`）、`UriBuilder`、`System.Net.Security.SslStream` / `SslProtocols`（按需动态加载 Win32 Schannel `secur32.dll` 原生 TLS 1.2/1.3 客户端加密流）、`NetworkInterface` / `PhysicalAddress` / `IPInterfaceProperties` / `UnicastIPAddressInformation`（按需动态加载 Win32 `iphlpapi.dll`）、`HttpClient`（含 `HttpClientHandler`、`FormUrlEncodedContent`、`MultipartFormDataContent`、`Patch`/`GetStream` 等完整重载）、`HttpRequestMessage`、`HttpResponseMessage`、`HttpMethod`、`HttpHeaders`、`HttpContent`、`HttpListener`（基于 `TcpListener` 的嵌入式 HTTP/1.1 服务端）、`System.Net.WebSockets.ClientWebSocket`（按需动态加载 Win32 `winhttp.dll`，原生支持 HTTP/HTTPS 与 `ws://`/`wss://` TLS 1.2/1.3）
@@ -89,6 +89,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - **LINQ**：`System.Linq.Enumerable` 常用查询、集合运算与 .NET 11 高阶算子（`GroupBy`、`Join`、`GroupJoin`、`DistinctBy`/`UnionBy`/`IntersectBy`/`ExceptBy`、`MinBy`/`MaxBy`、`CountBy`、`AggregateBy`、`Index`、`Order`/`OrderDescending`、`ToLookup`、`IGrouping`/`ILookup`）
 
 ### 3. 编译器核心与工具链能力
+- **全量 UTF-16LE `IllvmString` 内存布局（.NET 100% 对齐）**：`IllvmString` 采用与官方 .NET 完全一致的原生 UTF-16LE `uint16_t data[]` 内存布局（`RuntimeHelpers.OffsetToStringData == 20`），原生支持 `fixed (char* p = str)` 直接获取 `\0` 结尾的 `char*` 指针并零拷贝传入 Win32 `W` API / P/Invoke，完整对齐 `Length`、`str[i]`、`new string(char*)`、`Rune` 代理对枚举与 `Encoding.UTF8` 编解码，全量 Win32 PAL 零转换直传宽字符 API。
 - **`yield return` / `yield break` 迭代器状态机**：完整支持 `IEnumerable<T>` / `IEnumerator<T>`、泛型迭代器与 `<>4__this` 捕获、`ExceptionHandlerType.Fault` 与嵌套 `try`/`finally` 异常展开保护、确定性 ARC RAII `Dispose()`，以及闭世界接口分发与显式接口实现树摇（`InterfaceDispatchResolver`）。
 - **完整 `unsafe` 指针支持**：支持 `T*` / `void*` / `T**` 指针运算、比较与索引、`struct*` `p->Field` / `p->Method()`、`fixed` 数组/ARC 类字段/固定大小缓冲区（`fixed byte Data[N]`）、`stackalloc`、`sizeof(T)`（含泛型 `unmanaged`）、`cpblk` / `initblk` / `cpobj`、`volatile` / `unaligned` 前缀，以及 `delegate*` / `delegate* unmanaged[Cdecl]` 函数指针与 `calli` 间接调用。
 - **编译期 ARC 强引用循环静态分析（`ILLVM010`）**：基于 Tarjan 强连通分量（SCC）算法在 Roslyn 分析器（`ILLVM.Analyzers`）与 `illvm.exe` `ILValidator` 双端同步检测直接/互指/传递/集合/结构体/继承强引用环并输出 `Warning` 级修复提示，自动识别 `WeakReference<T>` / `WeakRef<T>` 破环。

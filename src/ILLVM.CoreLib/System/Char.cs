@@ -28,12 +28,7 @@ namespace System
         public string ToString() => ToString(this);
         public string ToString(IFormatProvider provider) => ToString(this);
 
-        public static string ToString(char c)
-        {
-            byte[] b = new byte[1];
-            b[0] = (byte)c;
-            return System.Runtime.CompilerServices.RuntimeHelpers.StringFromBytes(b, 1);
-        }
+        public static string ToString(char c) => new string(c, 1);
 
         public static char Parse(string s)
         {

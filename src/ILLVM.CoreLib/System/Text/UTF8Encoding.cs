@@ -28,6 +28,11 @@ namespace System.Text
                 char c = chars[index + i];
                 if (c < 0x80) total += 1;
                 else if (c < 0x800) total += 2;
+                else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < count && chars[index + i + 1] >= 0xDC00 && chars[index + i + 1] <= 0xDFFF)
+                {
+                    total += 4;
+                    i++;
+                }
                 else total += 3;
             }
             return total;
@@ -40,21 +45,45 @@ namespace System.Text
             int pos = byteIndex;
             for (int i = 0; i < charCount; i++)
             {
-                char c = chars[charIndex + i];
-                if (c < 0x80)
+                uint cp = chars[charIndex + i];
+                if (cp >= 0xD800 && cp <= 0xDBFF)
                 {
-                    bytes[pos++] = (byte)c;
+                    if (i + 1 < charCount && chars[charIndex + i + 1] >= 0xDC00 && chars[charIndex + i + 1] <= 0xDFFF)
+                    {
+                        cp = 0x10000U + (((cp - 0xD800U) << 10) | (uint)(chars[charIndex + i + 1] - 0xDC00));
+                        i++;
+                    }
+                    else
+                    {
+                        cp = 0xFFFDU;
+                    }
                 }
-                else if (c < 0x800)
+                else if (cp >= 0xDC00 && cp <= 0xDFFF)
                 {
-                    bytes[pos++] = (byte)(0xC0 | (c >> 6));
-                    bytes[pos++] = (byte)(0x80 | (c & 0x3F));
+                    cp = 0xFFFDU;
+                }
+
+                if (cp < 0x80)
+                {
+                    bytes[pos++] = (byte)cp;
+                }
+                else if (cp < 0x800)
+                {
+                    bytes[pos++] = (byte)(0xC0 | (cp >> 6));
+                    bytes[pos++] = (byte)(0x80 | (cp & 0x3F));
+                }
+                else if (cp <= 0xFFFF)
+                {
+                    bytes[pos++] = (byte)(0xE0 | (cp >> 12));
+                    bytes[pos++] = (byte)(0x80 | ((cp >> 6) & 0x3F));
+                    bytes[pos++] = (byte)(0x80 | (cp & 0x3F));
                 }
                 else
                 {
-                    bytes[pos++] = (byte)(0xE0 | (c >> 12));
-                    bytes[pos++] = (byte)(0x80 | ((c >> 6) & 0x3F));
-                    bytes[pos++] = (byte)(0x80 | (c & 0x3F));
+                    bytes[pos++] = (byte)(0xF0 | (cp >> 18));
+                    bytes[pos++] = (byte)(0x80 | ((cp >> 12) & 0x3F));
+                    bytes[pos++] = (byte)(0x80 | ((cp >> 6) & 0x3F));
+                    bytes[pos++] = (byte)(0x80 | (cp & 0x3F));
                 }
             }
             return pos - byteIndex;
@@ -104,6 +133,14 @@ namespace System.Text
                     int cp = ((b & 0x0F) << 12) | ((bytes[i + 1] & 0x3F) << 6) | (bytes[i + 2] & 0x3F);
                     chars[pos++] = (char)cp;
                     i += 3;
+                }
+                else if ((b & 0xF8) == 0xF0 && i + 3 < end)
+                {
+                    int cp = ((b & 0x07) << 18) | ((bytes[i + 1] & 0x3F) << 12) | ((bytes[i + 2] & 0x3F) << 6) | (bytes[i + 3] & 0x3F);
+                    int adj = cp - 0x10000;
+                    chars[pos++] = (char)(0xD800 + (adj >> 10));
+                    chars[pos++] = (char)(0xDC00 + (adj & 0x3FF));
+                    i += 4;
                 }
                 else
                 {

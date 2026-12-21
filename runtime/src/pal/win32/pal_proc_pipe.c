@@ -7,8 +7,6 @@
 #include "illvm/pal.h"
 
 extern void* memset(void* dst, int val, size_t count);
-extern uint16_t* illvm_marshal_string_to_utf16(IllvmString* s);
-extern void illvm_marshal_free(void* p);
 
 typedef void* HANDLE;
 typedef uint32_t DWORD;
@@ -121,12 +119,18 @@ void* illvm_process_start_redirected(
         }
     }
 
-    uint16_t* wCmd = illvm_marshal_string_to_utf16(cmdLine);
+    /* CreateProcessW 可能就地修改 lpCommandLine，必须拷贝为可写 UTF-16 缓冲区 */
+    size_t cmdChars = (size_t)cmdLine->length;
+    uint16_t* wCmd = (uint16_t*)illvm_pal_alloc((cmdChars + 1) * sizeof(uint16_t));
     if (!wCmd) goto fail;
+    for (size_t i = 0; i < cmdChars; i++) {
+        wCmd[i] = cmdLine->data[i];
+    }
+    wCmd[cmdChars] = 0;
 
-    uint16_t* wWorkDir = (workingDir && workingDir->length > 0)
-        ? illvm_marshal_string_to_utf16(workingDir)
-        : (uint16_t*)0;
+    const uint16_t* wWorkDir = (workingDir && workingDir->length > 0)
+        ? workingDir->data
+        : (const uint16_t*)0;
 
     Win32StartupInfoW si;
     Win32ProcessInfo pi;
@@ -149,8 +153,7 @@ void* illvm_process_start_redirected(
         inherit, 0, (void*)0,
         wWorkDir, &si, &pi);
 
-    illvm_marshal_free(wCmd);
-    if (wWorkDir) illvm_marshal_free(wWorkDir);
+    illvm_pal_free(wCmd);
 
     /* 立即关闭父进程持有的子进程侧管道端，确保子进程退出时读端正常收到 EOF */
     close_if_valid(&inRead);

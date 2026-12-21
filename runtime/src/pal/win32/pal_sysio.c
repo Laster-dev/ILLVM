@@ -7,8 +7,6 @@
 #include "illvm/pal.h"
 
 extern void* memcpy(void* dst, const void* src, size_t count);
-extern uint16_t* illvm_marshal_string_to_utf16(IllvmString* s);
-extern void illvm_marshal_free(void* p);
 
 typedef uint32_t DWORD;
 typedef int32_t BOOL;
@@ -60,18 +58,13 @@ HANDLE illvm_mmf_create(HANDLE fileHandle, int64_t capacity, int32_t readOnly, I
     DWORD protect = readOnly ? PAGE_READONLY : PAGE_READWRITE;
     DWORD hi = (DWORD)((uint64_t)capacity >> 32);
     DWORD lo = (DWORD)((uint64_t)capacity & 0xFFFFFFFFULL);
-    uint16_t* wName = (mapName && mapName->length > 0) ? illvm_marshal_string_to_utf16(mapName) : (uint16_t*)0;
-    HANDLE h = CreateFileMappingW(hFile, (void*)0, protect, hi, lo, wName);
-    if (wName) illvm_marshal_free(wName);
-    return h;
+    const uint16_t* wName = (mapName && mapName->length > 0) ? mapName->data : (const uint16_t*)0;
+    return CreateFileMappingW(hFile, (void*)0, protect, hi, lo, wName);
 }
 
 HANDLE illvm_mmf_open(IllvmString* mapName, int32_t readOnly) {
     if (!mapName || mapName->length <= 0) return (HANDLE)0;
-    uint16_t* wName = illvm_marshal_string_to_utf16(mapName);
-    HANDLE h = OpenFileMappingW(readOnly ? FILE_MAP_READ : FILE_MAP_ALL_ACCESS, 0, wName);
-    illvm_marshal_free(wName);
-    return h;
+    return OpenFileMappingW(readOnly ? FILE_MAP_READ : FILE_MAP_ALL_ACCESS, 0, mapName->data);
 }
 
 void* illvm_mmf_map_view(HANDLE mapHandle, int64_t offset, int64_t size, int32_t readOnly) {
@@ -107,16 +100,14 @@ void illvm_sysio_close_handle(HANDLE h) {
 /* === NamedPipe === */
 HANDLE illvm_pipe_create_server(IllvmString* fullPipeName, int32_t direction, int32_t maxInstances, int32_t outBufSize, int32_t inBufSize) {
     if (!fullPipeName || fullPipeName->length <= 0) return (HANDLE)0;
-    uint16_t* wName = illvm_marshal_string_to_utf16(fullPipeName);
     DWORD mode = PIPE_ACCESS_DUPLEX;
     if (direction == 1) mode = PIPE_ACCESS_INBOUND;
     else if (direction == 2) mode = PIPE_ACCESS_OUTBOUND;
     DWORD maxInst = (maxInstances <= 0 || maxInstances > 255) ? 255U : (DWORD)maxInstances;
     HANDLE h = CreateNamedPipeW(
-        wName, mode, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        fullPipeName->data, mode, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
         maxInst, (DWORD)(outBufSize > 0 ? outBufSize : 4096), (DWORD)(inBufSize > 0 ? inBufSize : 4096),
         0, (void*)0);
-    illvm_marshal_free(wName);
     return (h == INVALID_HANDLE_VALUE) ? (HANDLE)0 : h;
 }
 
@@ -133,7 +124,7 @@ void illvm_pipe_disconnect(HANDLE hPipe) {
 
 HANDLE illvm_pipe_connect_client(IllvmString* fullPipeName, int32_t direction, int32_t timeoutMs) {
     if (!fullPipeName || fullPipeName->length <= 0) return (HANDLE)0;
-    uint16_t* wName = illvm_marshal_string_to_utf16(fullPipeName);
+    const uint16_t* wName = fullPipeName->data;
     DWORD access = GENERIC_READ | GENERIC_WRITE;
     if (direction == 1) access = GENERIC_READ;
     else if (direction == 2) access = GENERIC_WRITE;
@@ -144,7 +135,6 @@ HANDLE illvm_pipe_connect_client(IllvmString* fullPipeName, int32_t direction, i
             h = CreateFileW(wName, access, 0, (void*)0, OPEN_EXISTING, 0, (HANDLE)0);
         }
     }
-    illvm_marshal_free(wName);
     return (h == INVALID_HANDLE_VALUE) ? (HANDLE)0 : h;
 }
 
@@ -173,18 +163,13 @@ int32_t illvm_drive_get_mask(void) {
 
 int32_t illvm_drive_get_type(IllvmString* rootPath) {
     if (!rootPath || rootPath->length <= 0) return 0;
-    uint16_t* wPath = illvm_marshal_string_to_utf16(rootPath);
-    DWORD dt = GetDriveTypeW(wPath);
-    illvm_marshal_free(wPath);
-    return (int32_t)dt;
+    return (int32_t)GetDriveTypeW(rootPath->data);
 }
 
 int32_t illvm_drive_get_space(IllvmString* rootPath, int64_t* outAvail, int64_t* outTotal, int64_t* outFree) {
     if (!rootPath || rootPath->length <= 0) return 0;
-    uint16_t* wPath = illvm_marshal_string_to_utf16(rootPath);
     uint64_t a = 0, t = 0, f = 0;
-    BOOL ok = GetDiskFreeSpaceExW(wPath, &a, &t, &f);
-    illvm_marshal_free(wPath);
+    BOOL ok = GetDiskFreeSpaceExW(rootPath->data, &a, &t, &f);
     if (!ok) return 0;
     if (outAvail) *outAvail = (int64_t)a;
     if (outTotal) *outTotal = (int64_t)t;

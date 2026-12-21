@@ -6,9 +6,6 @@
 #include "illvm/string.h"
 #include "illvm/pal.h"
 
-extern uint16_t* illvm_marshal_string_to_utf16(IllvmString* s);
-extern void      illvm_marshal_free(void* p);
-
 typedef uint32_t DWORD;
 typedef int32_t  BOOL;
 typedef void*    HANDLE;
@@ -35,7 +32,6 @@ typedef struct _IllvmFswContext {
 #define OPEN_EXISTING               3U
 #define FILE_FLAG_BACKUP_SEMANTICS  0x02000000U
 #define FILE_FLAG_OVERLAPPED        0x40000000U
-#define CP_UTF8                     65001U
 
 #define INFINITE                    0xFFFFFFFFU
 #define WAIT_OBJECT_0               0x00000000U
@@ -85,30 +81,17 @@ __declspec(dllimport) BOOL    __stdcall CancelIoEx(HANDLE hFile, ILLVM_OVERLAPPE
 __declspec(dllimport) BOOL    __stdcall CloseHandle(HANDLE hObject);
 __declspec(dllimport) DWORD   __stdcall GetLastError(void);
 
-__declspec(dllimport) int32_t __stdcall WideCharToMultiByte(
-    uint32_t CodePage,
-    DWORD dwFlags,
-    const uint16_t* lpWideCharStr,
-    int32_t cchWideChar,
-    char* lpMultiByteStr,
-    int32_t cbMultiByte,
-    const char* lpDefaultChar,
-    BOOL* lpUsedDefaultChar);
-
 HANDLE illvm_fsw_open(IllvmString* dirPath) {
     if (!dirPath || dirPath->length <= 0) return (HANDLE)0;
-    uint16_t* wPath = illvm_marshal_string_to_utf16(dirPath);
-    if (!wPath) return (HANDLE)0;
 
     HANDLE hDir = CreateFileW(
-        wPath,
+        dirPath->data,
         FILE_LIST_DIRECTORY,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         (void*)0,
         OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
         (HANDLE)0);
-    illvm_marshal_free(wPath);
 
     if (hDir == INVALID_HANDLE_VALUE) return (HANDLE)0;
 
@@ -245,9 +228,5 @@ IllvmString* illvm_fsw_decode_name(IllvmArray* buffer, int32_t byteOffset, int32
     }
     const uint16_t* w = (const uint16_t*)((const uint8_t*)(buffer + 1) + byteOffset);
     int32_t wlen = byteLength / 2;
-    int32_t u8len = WideCharToMultiByte(CP_UTF8, 0, w, wlen, (char*)0, 0, (const char*)0, (BOOL*)0);
-    if (u8len <= 0) return illvm_string_alloc(0);
-    IllvmString* s = illvm_string_alloc(u8len);
-    WideCharToMultiByte(CP_UTF8, 0, w, wlen, s->data, u8len, (const char*)0, (BOOL*)0);
-    return s;
+    return illvm_string_from_utf16(w, wlen);
 }

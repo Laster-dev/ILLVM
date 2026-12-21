@@ -1,15 +1,31 @@
 /*
- * 平台无关的控制台读写与基础数值格式化实现（底层走 PAL）。
+ * 平台无关的控制台读写与基础数值格式化实现（底层走 PAL，UTF-16 IllvmString <-> UTF-8 控制台流）。
  */
 #include "illvm/io.h"
 #include "illvm/pal.h"
-
-extern void* memcpy(void* dst, const void* src, size_t count);
 
 static void write_i64_stdout(int64_t value) {
     char buf[32];
     int len = illvm_format_i64(value, buf);
     illvm_pal_stream_write(ILLVM_STD_OUT, buf, (uint32_t)len);
+}
+
+static void write_string_stream(IllvmStdStream stream, IllvmString* str) {
+    if (!str || str->length <= 0) return;
+    int32_t utf8_len = illvm_string_to_utf8_len(str);
+    if (utf8_len <= 0) return;
+    if (utf8_len < 512) {
+        char stack_buf[512];
+        int32_t written = illvm_string_to_utf8(str, stack_buf, (int32_t)sizeof(stack_buf));
+        if (written > 0) illvm_pal_stream_write(stream, stack_buf, (uint32_t)written);
+    } else {
+        int32_t written = 0;
+        char* heap_buf = illvm_string_alloc_utf8(str, &written);
+        if (heap_buf) {
+            if (written > 0) illvm_pal_stream_write(stream, heap_buf, (uint32_t)written);
+            illvm_pal_free(heap_buf);
+        }
+    }
 }
 
 void illvm_print_i32(int32_t value) {
@@ -59,9 +75,7 @@ void illvm_print_bool(int32_t value) {
 }
 
 void illvm_print_string(IllvmString* str) {
-    if (str && str->length > 0) {
-        illvm_pal_stream_write(ILLVM_STD_OUT, str->data, (uint32_t)str->length);
-    }
+    write_string_stream(ILLVM_STD_OUT, str);
 }
 
 void illvm_print_newline(void) {
@@ -80,8 +94,7 @@ IllvmString* illvm_read_line(void) {
         if (ch != '\r') tmp[len++] = ch;
     }
 
-    IllvmString* res = illvm_string_alloc(len);
-    if (len > 0) memcpy(res->data, tmp, (size_t)len);
+    IllvmString* res = illvm_string_from_utf8(tmp, len);
     illvm_pal_free(tmp);
     return res;
 }
@@ -93,9 +106,7 @@ int32_t illvm_console_read_char(void) {
 }
 
 void illvm_console_write_stream(int32_t stream, IllvmString* str) {
-    if (str && str->length > 0) {
-        illvm_pal_stream_write((IllvmStdStream)stream, str->data, (uint32_t)str->length);
-    }
+    write_string_stream((IllvmStdStream)stream, str);
 }
 
 int32_t illvm_console_write_bytes(int32_t stream, IllvmArray* bytes, int32_t offset, int32_t count) {
@@ -114,20 +125,15 @@ IllvmString* illvm_console_get_title(void) {
     char buf[1024];
     uint32_t len = illvm_pal_console_get_title(buf, (uint32_t)sizeof(buf));
     if (len >= sizeof(buf)) len = (uint32_t)(sizeof(buf) - 1);
-    IllvmString* res = illvm_string_alloc((int32_t)len);
-    if (len > 0) memcpy(res->data, buf, len);
-    return res;
+    return illvm_string_from_utf8(buf, (int32_t)len);
 }
 
 void illvm_console_set_title(IllvmString* title) {
-    if (!title) {
+    if (!title || title->length <= 0) {
         illvm_pal_console_set_title("");
         return;
     }
-    int32_t len = title->length;
-    if (len > 1023) len = 1023;
     char buf[1024];
-    if (len > 0) memcpy(buf, title->data, (size_t)len);
-    buf[len] = '\0';
+    illvm_string_to_utf8(title, buf, (int32_t)sizeof(buf));
     illvm_pal_console_set_title(buf);
 }

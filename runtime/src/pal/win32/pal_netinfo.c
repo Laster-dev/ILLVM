@@ -14,17 +14,7 @@ typedef int32_t  BOOL;
 
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void*   __stdcall GetProcAddress(HMODULE hModule, const char* lpProcName);
-__declspec(dllimport) int32_t __stdcall WideCharToMultiByte(
-    uint32_t CodePage,
-    DWORD dwFlags,
-    const uint16_t* lpWideCharStr,
-    int32_t cchWideChar,
-    char* lpMultiByteStr,
-    int32_t cbMultiByte,
-    const char* lpDefaultChar,
-    BOOL* lpUsedDefaultChar);
 
-#define CP_UTF8                      65001U
 #define AF_UNSPEC                    0U
 #define AF_INET                      2U
 #define GAA_FLAG_SKIP_ANYCAST        0x0002U
@@ -134,46 +124,6 @@ static PFN_GetAdaptersAddresses ensure_iphlpapi_loaded(void) {
     return fn;
 }
 
-static IllvmString* cstr_to_illvm_string(const char* cstr) {
-    if (!cstr || cstr[0] == '\0') {
-        return illvm_string_alloc(0);
-    }
-    int32_t len = 0;
-    const volatile char* p = cstr;
-    while (p[len] != '\0') {
-        len++;
-    }
-    IllvmString* s = illvm_string_alloc(len);
-    if (!s) return (IllvmString*)0;
-    for (int32_t i = 0; i < len; i++) {
-        s->data[i] = cstr[i];
-    }
-    s->data[len] = '\0';
-    return s;
-}
-
-static IllvmString* wide_to_illvm_string(const uint16_t* wstr) {
-    if (!wstr || wstr[0] == 0) {
-        return illvm_string_alloc(0);
-    }
-    int32_t wlen = 0;
-    const volatile uint16_t* wp = wstr;
-    while (wp[wlen] != 0) {
-        wlen++;
-    }
-    int32_t utf8Len = WideCharToMultiByte(
-        CP_UTF8, 0, wstr, wlen, (char*)0, 0, (const char*)0, (BOOL*)0);
-    if (utf8Len <= 0) {
-        return illvm_string_alloc(0);
-    }
-    IllvmString* s = illvm_string_alloc(utf8Len);
-    if (!s) return (IllvmString*)0;
-    WideCharToMultiByte(
-        CP_UTF8, 0, wstr, wlen, s->data, utf8Len, (const char*)0, (BOOL*)0);
-    s->data[utf8Len] = '\0';
-    return s;
-}
-
 static Win32IpAdapterAddresses* get_adapter_at(void* snapshot, int32_t index) {
     if (!snapshot || index < 0) return (Win32IpAdapterAddresses*)0;
     IllvmNetInfoSnapshot* snap = (IllvmNetInfoSnapshot*)snapshot;
@@ -261,20 +211,20 @@ int32_t illvm_netinfo_get_count(void* snapshot) {
 
 IllvmString* illvm_netinfo_get_id(void* snapshot, int32_t index) {
     Win32IpAdapterAddresses* a = get_adapter_at(snapshot, index);
-    if (!a) return illvm_string_alloc(0);
-    return cstr_to_illvm_string(a->AdapterName);
+    if (!a || !a->AdapterName) return illvm_string_alloc(0);
+    return illvm_string_from_utf8(a->AdapterName, -1);
 }
 
 IllvmString* illvm_netinfo_get_name(void* snapshot, int32_t index) {
     Win32IpAdapterAddresses* a = get_adapter_at(snapshot, index);
-    if (!a) return illvm_string_alloc(0);
-    return wide_to_illvm_string(a->FriendlyName);
+    if (!a || !a->FriendlyName) return illvm_string_alloc(0);
+    return illvm_string_from_utf16(a->FriendlyName, -1);
 }
 
 IllvmString* illvm_netinfo_get_description(void* snapshot, int32_t index) {
     Win32IpAdapterAddresses* a = get_adapter_at(snapshot, index);
-    if (!a) return illvm_string_alloc(0);
-    return wide_to_illvm_string(a->Description);
+    if (!a || !a->Description) return illvm_string_alloc(0);
+    return illvm_string_from_utf16(a->Description, -1);
 }
 
 int32_t illvm_netinfo_get_oper_status(void* snapshot, int32_t index) {

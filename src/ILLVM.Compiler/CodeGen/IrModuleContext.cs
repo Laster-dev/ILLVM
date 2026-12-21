@@ -50,6 +50,8 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_get_args", "declare ptr @illvm_get_args()");
         DeclareRaw("illvm_string_from_char_count", "declare ptr @illvm_string_from_char_count(i32, i32)");
         DeclareRaw("illvm_string_from_chars", "declare ptr @illvm_string_from_chars(ptr, i32, i32)");
+        DeclareRaw("illvm_string_from_utf16", "declare ptr @illvm_string_from_utf16(ptr, i32)");
+        DeclareRaw("illvm_string_from_utf8", "declare ptr @illvm_string_from_utf8(ptr, i32)");
         DeclareRaw("illvm_string_hash", "declare i32 @illvm_string_hash(ptr)");
         DeclareRaw("illvm_string_equals", "declare i32 @illvm_string_equals(ptr, ptr)");
         DeclareRaw("illvm_string_compare", "declare i32 @illvm_string_compare(ptr, ptr)");
@@ -366,20 +368,18 @@ public sealed class IrModuleContext
         var name = $"@.str.{_stringLiterals.Count}";
         _stringLiterals[value] = name;
 
-        var bytes = Encoding.UTF8.GetBytes(value);
-        var escaped = new StringBuilder();
-        foreach (var b in bytes)
+        int len = value.Length;
+        var elems = new StringBuilder((len + 1) * 8);
+        elems.Append('[');
+        for (int i = 0; i < len; i++)
         {
-            if (b >= 32 && b < 127 && b != '\\' && b != '"')
-                escaped.Append((char)b);
-            else
-                escaped.Append($"\\{b:X2}");
+            elems.Append("i16 ").Append((ushort)value[i]).Append(", ");
         }
-        escaped.Append("\\00");
+        elems.Append("i16 0]");
 
         Globals.AppendLine(
-            $"{name} = private unnamed_addr constant {{ %IllvmObjectHeader, i32, [{bytes.Length + 1} x i8] }} " +
-            $"{{ %IllvmObjectHeader {{ ptr @illvm_vtable_string, i32 -1, i32 0 }}, i32 {bytes.Length}, [{bytes.Length + 1} x i8] c\"{escaped}\" }}");
+            $"{name} = private unnamed_addr constant {{ %IllvmObjectHeader, i32, [{len + 1} x i16] }} " +
+            $"{{ %IllvmObjectHeader {{ ptr @illvm_vtable_string, i32 -1, i32 0 }}, i32 {len}, [{len + 1} x i16] {elems} }}");
         return name;
     }
 

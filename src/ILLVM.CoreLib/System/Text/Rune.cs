@@ -387,7 +387,7 @@ namespace System.Text
             if (input == null) throw new ArgumentNullException("input");
             if ((uint)index >= (uint)input.Length) throw new ArgumentOutOfRangeException("index");
 
-            if (DecodeFromUtf8String(input, index, out Rune decoded, out _) == OperationStatus.Done)
+            if (DecodeFromUtf16String(input, index, out Rune decoded, out _) == OperationStatus.Done)
             {
                 value = decoded;
                 return true;
@@ -397,131 +397,51 @@ namespace System.Text
         }
 
         /// <summary>
-        /// 按 ILLVM UTF-8 字符串存储语义从指定字节偏移解码一个 Unicode 标量值（严格遵循 RFC 3629）。
+        /// 按 .NET 标准 UTF-16 字符串存储语义从指定字符偏移解码一个 Unicode 标量值。
         /// </summary>
-        internal static OperationStatus DecodeFromUtf8String(string source, int index, out Rune result, out int bytesConsumed)
+        internal static OperationStatus DecodeFromUtf16String(string source, int index, out Rune result, out int charsConsumed)
         {
             int len = source.Length;
             if (index >= len)
             {
                 result = ReplacementChar;
-                bytesConsumed = 0;
+                charsConsumed = 0;
                 return OperationStatus.NeedMoreData;
             }
 
-            byte b0 = (byte)source[index];
-            if (b0 < 0x80)
+            char c0 = source[index];
+            if (!char.IsSurrogate(c0))
             {
-                result = new Rune(b0, true);
-                bytesConsumed = 1;
+                result = new Rune(c0, true);
+                charsConsumed = 1;
                 return OperationStatus.Done;
             }
 
-            if (b0 < 0xC2 || b0 > 0xF4)
+            if (char.IsLowSurrogate(c0))
             {
                 result = ReplacementChar;
-                bytesConsumed = 1;
+                charsConsumed = 1;
                 return OperationStatus.InvalidData;
             }
 
-            int rem = len - index;
-            if (b0 <= 0xDF)
+            if (index + 1 >= len)
             {
-                if (rem < 2)
-                {
-                    result = ReplacementChar;
-                    bytesConsumed = 1;
-                    return OperationStatus.NeedMoreData;
-                }
-                byte b1 = (byte)source[index + 1];
-                if ((b1 & 0xC0) != 0x80)
-                {
-                    result = ReplacementChar;
-                    bytesConsumed = 1;
-                    return OperationStatus.InvalidData;
-                }
-                uint cp = ((uint)(b0 & 0x1F) << 6) | (uint)(b1 & 0x3F);
-                result = new Rune(cp, true);
-                bytesConsumed = 2;
-                return OperationStatus.Done;
+                result = ReplacementChar;
+                charsConsumed = 1;
+                return OperationStatus.NeedMoreData;
             }
 
-            if (b0 <= 0xEF)
+            char c1 = source[index + 1];
+            if (!char.IsLowSurrogate(c1))
             {
-                if (rem < 2)
-                {
-                    result = ReplacementChar;
-                    bytesConsumed = 1;
-                    return OperationStatus.NeedMoreData;
-                }
-                byte b1 = (byte)source[index + 1];
-                if ((b1 & 0xC0) != 0x80 || (b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0))
-                {
-                    result = ReplacementChar;
-                    bytesConsumed = 1;
-                    return OperationStatus.InvalidData;
-                }
-                if (rem < 3)
-                {
-                    result = ReplacementChar;
-                    bytesConsumed = 2;
-                    return OperationStatus.NeedMoreData;
-                }
-                byte b2 = (byte)source[index + 2];
-                if ((b2 & 0xC0) != 0x80)
-                {
-                    result = ReplacementChar;
-                    bytesConsumed = 2;
-                    return OperationStatus.InvalidData;
-                }
-                uint cp = ((uint)(b0 & 0x0F) << 12) | ((uint)(b1 & 0x3F) << 6) | (uint)(b2 & 0x3F);
-                result = new Rune(cp, true);
-                bytesConsumed = 3;
-                return OperationStatus.Done;
+                result = ReplacementChar;
+                charsConsumed = 1;
+                return OperationStatus.InvalidData;
             }
 
-            if (rem < 2)
-            {
-                result = ReplacementChar;
-                bytesConsumed = 1;
-                return OperationStatus.NeedMoreData;
-            }
-            byte fb1 = (byte)source[index + 1];
-            if ((fb1 & 0xC0) != 0x80 || (b0 == 0xF0 && fb1 < 0x90) || (b0 == 0xF4 && fb1 >= 0x90))
-            {
-                result = ReplacementChar;
-                bytesConsumed = 1;
-                return OperationStatus.InvalidData;
-            }
-            if (rem < 3)
-            {
-                result = ReplacementChar;
-                bytesConsumed = 2;
-                return OperationStatus.NeedMoreData;
-            }
-            byte fb2 = (byte)source[index + 2];
-            if ((fb2 & 0xC0) != 0x80)
-            {
-                result = ReplacementChar;
-                bytesConsumed = 2;
-                return OperationStatus.InvalidData;
-            }
-            if (rem < 4)
-            {
-                result = ReplacementChar;
-                bytesConsumed = 3;
-                return OperationStatus.NeedMoreData;
-            }
-            byte fb3 = (byte)source[index + 3];
-            if ((fb3 & 0xC0) != 0x80)
-            {
-                result = ReplacementChar;
-                bytesConsumed = 3;
-                return OperationStatus.InvalidData;
-            }
-            uint cp4 = ((uint)(b0 & 0x07) << 18) | ((uint)(fb1 & 0x3F) << 12) | ((uint)(fb2 & 0x3F) << 6) | (uint)(fb3 & 0x3F);
-            result = new Rune(cp4, true);
-            bytesConsumed = 4;
+            uint cp = ((uint)(c0 - 0xD800) << 10) + (uint)(c1 - 0xDC00) + 0x10000U;
+            result = new Rune(cp, true);
+            charsConsumed = 2;
             return OperationStatus.Done;
         }
 
@@ -670,9 +590,9 @@ namespace System.Text
 
         public string ToString()
         {
-            byte[] buf = new byte[4];
-            int len = EncodeToUtf8(new Span<byte>(buf));
-            return RuntimeHelpers.StringFromBytes(buf, len);
+            char[] buf = new char[2];
+            int len = EncodeToUtf16(new Span<char>(buf));
+            return new string(buf, 0, len);
         }
 
         public static bool operator ==(Rune left, Rune right) => left._value == right._value;
@@ -712,8 +632,8 @@ namespace System.Text
                 return false;
             }
 
-            Rune.DecodeFromUtf8String(_str, _index, out _current, out int bytesConsumed);
-            _index += bytesConsumed;
+            Rune.DecodeFromUtf16String(_str, _index, out _current, out int charsConsumed);
+            _index += charsConsumed;
             return true;
         }
     }

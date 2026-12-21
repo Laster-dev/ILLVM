@@ -1,11 +1,9 @@
 /*
- * 平台无关的命令行参数解析（底层通过 PAL 获取原始命令行，输出 ARC string[]）。
+ * 平台无关的命令行参数解析（底层通过 PAL 获取原始命令行，输出 ARC UTF-16 string[]）。
  */
 #include "illvm/io.h"
 #include "illvm/pal.h"
 #include "illvm/arc.h"
-
-extern void* memcpy(void* dst, const void* src, size_t count);
 
 static IllvmArray* illvm_parse_args_impl(int32_t skip_first) {
     const char* cmd = illvm_pal_get_command_line();
@@ -30,9 +28,7 @@ static IllvmArray* illvm_parse_args_impl(int32_t skip_first) {
             while (*p && *p != ' ' && *p != '\t') { p++; len++; }
         }
 
-        IllvmString* s = illvm_string_alloc(len);
-        if (len > 0) memcpy(s->data, start, (size_t)len);
-        parsed[total++] = s;
+        parsed[total++] = illvm_string_from_utf8(start, len);
     }
 
     int32_t offset = (skip_first && total > 0) ? 1 : 0;

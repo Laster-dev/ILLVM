@@ -139,10 +139,11 @@ namespace System
         public string ToLower()
         {
             int len = Length;
-            byte[] buf = new byte[len];
+            if (len == 0) return "";
+            char[] buf = new char[len];
             for (int i = 0; i < len; i++)
-                buf[i] = (byte)char.ToLower(this[i]);
-            return RuntimeHelpers.StringFromBytes(buf, len);
+                buf[i] = char.ToLower(this[i]);
+            return new string(buf);
         }
 
         public string ToLower(CultureInfo culture) => ToLower();
@@ -152,10 +153,11 @@ namespace System
         public string ToUpper()
         {
             int len = Length;
-            byte[] buf = new byte[len];
+            if (len == 0) return "";
+            char[] buf = new char[len];
             for (int i = 0; i < len; i++)
-                buf[i] = (byte)char.ToUpper(this[i]);
-            return RuntimeHelpers.StringFromBytes(buf, len);
+                buf[i] = char.ToUpper(this[i]);
+            return new string(buf);
         }
 
         public string ToUpper(CultureInfo culture) => ToUpper();
@@ -546,13 +548,14 @@ namespace System
         public string Replace(char oldChar, char newChar)
         {
             int len = Length;
-            byte[] buf = new byte[len];
+            if (len == 0) return "";
+            char[] buf = new char[len];
             for (int i = 0; i < len; i++)
             {
                 char c = this[i];
-                buf[i] = (byte)(c == oldChar ? newChar : c);
+                buf[i] = c == oldChar ? newChar : c;
             }
-            return RuntimeHelpers.StringFromBytes(buf, len);
+            return new string(buf);
         }
 
         public string Replace(Rune oldRune, Rune newRune) => Replace((char)oldRune.Value, (char)newRune.Value);

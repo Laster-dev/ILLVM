@@ -68,17 +68,17 @@ public sealed class DebugInfoEmitter
             if (_diTypes.TryGetValue("IllvmString*", out int strPtrId))
                 return strPtrId;
 
-            int charTy = GetOrCreateBasicType("char", 8, "DW_ATE_signed_char");
+            int charTy = GetOrCreateBasicType("char16_t", 16, "DW_ATE_UTF");
             int i32Ty = GetOrCreateBasicType("int", 32, "DW_ATE_signed");
             int voidPtrTy = GetOrCreateVoidPointer();
 
-            // 为 IllvmString 生成结构体调试信息，方便在 VS 监视窗口直接展开 length 与 data
+            // 为 IllvmString 生成 UTF-16 结构体调试信息，方便在 VS 监视窗口直接展开 length 与 data
             int arrSubrange = _nextMetaId++;
             _metadata.AppendLine($"!{arrSubrange} = !DISubrange(count: 64)");
             int arrElems = _nextMetaId++;
             _metadata.AppendLine($"!{arrElems} = !{{!{arrSubrange}}}");
             int charArrTy = _nextMetaId++;
-            _metadata.AppendLine($"!{charArrTy} = !DICompositeType(tag: DW_TAG_array_type, baseType: !{charTy}, size: 512, elements: !{arrElems})");
+            _metadata.AppendLine($"!{charArrTy} = !DICompositeType(tag: DW_TAG_array_type, baseType: !{charTy}, size: 1024, elements: !{arrElems})");
 
             int mVtable = _nextMetaId++;
             _metadata.AppendLine($"!{mVtable} = !DIDerivedType(tag: DW_TAG_member, name: \"vtable\", baseType: !{voidPtrTy}, size: 64)");
@@ -89,12 +89,12 @@ public sealed class DebugInfoEmitter
             int mLen = _nextMetaId++;
             _metadata.AppendLine($"!{mLen} = !DIDerivedType(tag: DW_TAG_member, name: \"length\", baseType: !{i32Ty}, size: 32, offset: 128)");
             int mData = _nextMetaId++;
-            _metadata.AppendLine($"!{mData} = !DIDerivedType(tag: DW_TAG_member, name: \"data\", baseType: !{charArrTy}, size: 512, offset: 160)");
+            _metadata.AppendLine($"!{mData} = !DIDerivedType(tag: DW_TAG_member, name: \"data\", baseType: !{charArrTy}, size: 1024, offset: 160)");
 
             int elemsId = _nextMetaId++;
             _metadata.AppendLine($"!{elemsId} = !{{!{mVtable}, !{mRef}, !{mWeak}, !{mLen}, !{mData}}}");
             int structId = _nextMetaId++;
-            _metadata.AppendLine($"!{structId} = distinct !DICompositeType(tag: DW_TAG_structure_type, name: \"IllvmString\", size: 672, elements: !{elemsId})");
+            _metadata.AppendLine($"!{structId} = distinct !DICompositeType(tag: DW_TAG_structure_type, name: \"IllvmString\", size: 1184, elements: !{elemsId})");
             int ptrId = _nextMetaId++;
             _metadata.AppendLine($"!{ptrId} = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !{structId}, size: 64)");
             _diTypes["IllvmString*"] = ptrId;
