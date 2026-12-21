@@ -1,0 +1,73 @@
+name: ILLVM CI (Windows x64 Native AOT)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Analyzers & Native AOT E2E (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+          include-prerelease: true
+
+      - name: Verify LLVM / Clang & lld-link toolchain
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "C:\Program Files\LLVM\bin\clang.exe",
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\clang.exe",
+            "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\Llvm\x64\bin\clang.exe",
+            "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang.exe"
+          )
+          $clang = (Get-Command clang.exe -ErrorAction SilentlyContinue)?.Source
+          if (-not $clang) {
+            foreach ($c in $candidates) {
+              if (Test-Path $c) { $clang = $c; break }
+            }
+          }
+          if (-not $clang) {
+            Write-Host "Installing LLVM via Chocolatey..."
+            choco install llvm --no-progress -y
+            $clang = "C:\Program Files\LLVM\bin\clang.exe"
+          }
+          $llvmBin = Split-Path $clang -Parent
+          Write-Host "Using LLVM toolchain at: $llvmBin"
+          "$llvmBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "ILLVM_CLANG=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $clang --version
+
+      - name: Build ILLVM.CoreLib (Release & Debug, 0 warnings)
+        shell: pwsh
+        run: |
+          dotnet build src/ILLVM.CoreLib/ILLVM.CoreLib.csproj -c Release -warnaserror
+          dotnet build src/ILLVM.CoreLib/ILLVM.CoreLib.csproj -c Debug -warnaserror
+
+      - name: Build ILLVM.Analyzers & ILLVM.Compiler (Release, 0 warnings)
+        shell: pwsh
+        run: |
+          dotnet build src/ILLVM.Analyzers/ILLVM.Analyzers.csproj -c Release -warnaserror
+          dotnet build src/ILLVM.Compiler/ILLVM.Compiler.csproj -c Release -warnaserror
+
+      - name: Run Roslyn Analyzer Unit Tests (ILLVM.Analyzers.Tests)
+        shell: pwsh
+        run: dotnet test tests/ILLVM.Analyzers.Tests/ILLVM.Analyzers.Tests.csproj -c Release --logger "console;verbosity=normal"
+
+      - name: Run Full Native AOT End-to-End Test Suite (ILLVM.Tests --debug-arc)
+        shell: pwsh
+        run: dotnet run --project tests/ILLVM.Tests/ILLVM.Tests.csproj -c Release

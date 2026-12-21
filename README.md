@@ -1,5 +1,7 @@
 # ILLVM
 
+[![ILLVM CI (Windows x64 Native AOT)](https://github.com/Laster-dev/ILLVM/actions/workflows/ci.yml/badge.svg)](https://github.com/Laster-dev/ILLVM/actions/workflows/ci.yml)
+
 **ILLVM** 是一个将 C# / .NET IL 字节码静态编译为 LLVM IR，并进一步编译为独立原生 x64 可执行文件的 AOT 编译器与标准库实现。
 
 核心设计目标：
@@ -14,12 +16,13 @@
 
 ```text
 ILLVM/
+├── .github/workflows/ci.yml # GitHub Actions Windows x64 全量构建与 E2E CI 流水线
 ├── src/
-│   ├── ILLVM.Analyzers/     # Roslyn 编译期静态分析器（含 ILLVM010 ARC 循环引用检测）
+│   ├── ILLVM.Analyzers/     # Roslyn 编译期静态分析器（ILLVM010 ARC 循环引用 + ILLVM011 未观察异步任务）
 │   ├── ILLVM.Compiler/      # IL -> LLVM IR 静态编译器（逃逸分析、ARC 织入、异常处理、单态化、ThinLTO 与增量缓存）
 │   └── ILLVM.CoreLib/       # 零 GC、零 CRT 的 .NET 11 标准库（BCL）实现
-├── runtime/                 # 极简原生运行时（ARC、异常槽、字符串/数组桥接、Win32 PAL，绝对零 CRT）
-├── sdk/                     # MSBuild / Visual Studio 集成目标文件（ILLVM.targets）
+├── runtime/                 # 极简原生运行时（ARC、异常槽、IOCP 异步调度器、UTF-16 Win32 PAL，绝对零 CRT）
+├── sdk/                     # MSBuild / Visual Studio 集成目标文件（ILLVM.targets / ILLVM.natvis）
 ├── samples/                 # 示例项目（如 HelloArc）
 ├── tests/
 │   ├── ILLVM.Analyzers.Tests/ # Roslyn 与编译器静态分析器自动化测试套件
@@ -45,10 +48,10 @@ dotnet build src\ILLVM.Analyzers\ILLVM.Analyzers.csproj -c Release
 dotnet build src\ILLVM.CoreLib\ILLVM.CoreLib.csproj -c Release
 dotnet build src\ILLVM.Compiler\ILLVM.Compiler.csproj -c Release
 
-# 运行静态分析器测试套件（当前 33 passed, 0 failed）
-dotnet run --project tests\ILLVM.Analyzers.Tests\ILLVM.Analyzers.Tests.csproj -c Release
+# 运行静态分析器测试套件（当前 35 passed, 0 failed）
+dotnet test tests\ILLVM.Analyzers.Tests\ILLVM.Analyzers.Tests.csproj -c Release
 
-# 运行全量原生 AOT 端到端测试（当前 279 passed, 0 failed，全部 0 ARC 内存泄漏）
+# 运行全量原生 AOT 端到端测试（当前 293 passed, 0 failed，全部 0 ARC 内存泄漏）
 dotnet run --project tests\ILLVM.Tests\ILLVM.Tests.csproj -c Release
 ```
 
@@ -62,7 +65,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ---
 
-## 当前已完成能力（279/279 E2E + 33/33 静态分析测试通过，0 警告、0 泄漏）
+## 当前已完成能力（293/293 E2E + 35/35 静态分析测试通过，0 警告、0 泄漏）
 
 ### 1. 已通过 `ILLVM.ApiDiff --strict` 100.0% 对齐的核心类型（约 60 个）
 - **基元与核心值类型**：`Boolean`、`Byte`、`SByte`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`、`Single`、`Double`、`Decimal`、`Guid`（含 RFC 9562 v7）、`Random`、`DateTime`、`TimeSpan`、`ref struct Span<T>` / `ReadOnlySpan<T>`（零拷贝 `String -> ReadOnlySpan<char>` / `AsSpan` / `Slice` / `CastUp` / `stackalloc`，全量 ARC 引用与结构体成员安全）、`Array`、`String`、`Char`、`Math`、`MathF`、`Convert`、`Console`（完整对齐 .NET `WindowsConsoleStream` 的 `OutputEncoding`/`InputEncoding`、`WriteConsoleW`/`ReadConsoleW` 与重定向流代码页读写）
@@ -92,8 +95,21 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - **全量 UTF-16LE `IllvmString` 与零拷贝 `ref struct Span<T>` / `ReadOnlySpan<T>`（.NET 100% 对齐）**：`IllvmString` 采用与官方 .NET 完全一致的原生 UTF-16LE `uint16_t data[]` 内存布局（`RuntimeHelpers.OffsetToStringData == 20`），原生支持 `fixed (char* p = str)` 零拷贝直传 Win32 `W` API / P/Invoke，以及零堆分配的 `String -> ReadOnlySpan<char>`、`AsSpan`、`Slice`、`CastUp`、`stackalloc` 与 `new string(ReadOnlySpan<char>)`；`Console.OutputEncoding`/`InputEncoding` 与 OS `CodePageEncoding` 100% 对齐 `WindowsConsoleStream` 行为。
 - **`yield return` / `yield break` 迭代器状态机**：完整支持 `IEnumerable<T>` / `IEnumerator<T>`、泛型迭代器与 `<>4__this` 捕获、`ExceptionHandlerType.Fault` 与嵌套 `try`/`finally` 异常展开保护、确定性 ARC RAII `Dispose()`，以及闭世界接口分发与显式接口实现树摇（`InterfaceDispatchResolver`）。
 - **完整 `unsafe` 指针支持**：支持 `T*` / `void*` / `T**` 指针运算、比较与索引、`struct*` `p->Field` / `p->Method()`、`fixed` 数组/ARC 类字段/固定大小缓冲区（`fixed byte Data[N]`）、`stackalloc`、`sizeof(T)`（含泛型 `unmanaged`）、`cpblk` / `initblk` / `cpobj`、`volatile` / `unaligned` 前缀，以及 `delegate*` / `delegate* unmanaged[Cdecl]` 函数指针与 `calli` 间接调用。
-- **编译期 ARC 强引用循环静态分析（`ILLVM010`）**：基于 Tarjan 强连通分量（SCC）算法在 Roslyn 分析器（`ILLVM.Analyzers`）与 `illvm.exe` `ILValidator` 双端同步检测直接/互指/传递/集合/结构体/继承强引用环并输出 `Warning` 级修复提示，自动识别 `WeakReference<T>` / `WeakRef<T>` 破环。
+- **编译期 ARC 强引用循环与异步任务静态分析（`ILLVM010` / `ILLVM011`）**：基于 Tarjan 强连通分量（SCC）算法在 Roslyn 分析器（`ILLVM.Analyzers`）与 `illvm.exe` `ILValidator` 双端同步检测强引用环（`ILLVM010`），并检测未 `await` 的 Fire-and-Forget 异步任务（`ILLVM011`）。
+- **零装箱 `async`/`await` + Zero-Pin Win32 IOCP 异步运行时（方案 F）**：完整支持 `Task` / `Task<T>`、`ValueTask` / `ValueTask<T>`（同步快路径 0 堆分配）、`async IAsyncEnumerable<T>` + `await foreach` + `yield return`、`IAsyncDisposable`、`TaskScope` 结构化并发、Symmetric Transfer 尾调用防栈溢出、惰性线程池与最小堆定时器（`Task.Delay`），以及全栈 Zero-Pin Win32 IOCP 异步文件 IO（`File` / `FileStream` / `StreamReader` / `StreamWriter`）与异步网络 IO（`Socket` / `NetworkStream` / `TcpClient` / `TcpListener` / `HttpClient` / `Channel<T>`）。
+- **真实 C# 生态兼容与现代化语言特性（C# 8–13）**：支持 `System.Object` 闭世界虚分派（`override ToString/Equals/GetHashCode`）、ECMA-335 惰性只执行一次 `.cctor` 初始化守卫（`@__ensure_cctor_*`）、一维数组 `T[]` 隐式泛型集合接口分派（`IEnumerable<T>` / `IReadOnlyList<T>` / `IList<T>` / `ICollection<T>`）、全部 20 条 `Conv_Ovf_*` 溢出转换指令、`ldvirtftn`、`BinaryPrimitives`、`MemoryMarshal` / `CollectionsMarshal`、`Unsafe`、`Lazy<T>`、`StringComparer`、`TimeZoneInfo`、`ValueTuple`（0–8 元）、`init` / `required` / `RuntimeFeature` / 可空与裁剪注解属性，以及全量 UTF-16 W-API Win32 PAL 与 NLS 区域文化支持。
 - **ThinLTO 与内容寻址增量编译缓存**：Release 默认启用 `--lto=thin` + `lld-link` `/lldltocache` 且严格保持 Zero-CRT；基于 SHA-256 的 `BuildCache` 支持冷缓存运行时 C 文件并行编译与 IR `.obj` 复用（热缓存编译提速约 4.3x），并通过 CLI（`--lto`/`--cache-dir`/`--no-cache`）及 MSBuild 属性（`IllvmLto`/`IllvmNoCache`/`IllvmCacheDir`）全面可控。
+
+### 4. 真实开源 C# 项目原生 AOT 验证（Zero-GC / Zero-CRT）
+
+以下均为 GitHub 真实生产级 C# 开源项目，直接通过 `ILLVM.CoreLib` + `illvm.exe --debug-arc` 编译为独立零 CRT Windows x64 原生可执行文件并运行验证：
+
+| 开源项目 | 规模 | 源码改动 | 原生 `.exe` 体积 | 验证内容与 `--debug-arc` 结果 |
+| :--- | :--- | :--- | :--- | :--- |
+| [**ullmark/hashids.net**](https://github.com/ullmark/hashids.net) | ~500 LOC | **0 行（100% 原封不动）** | **164 KB** | `Encode`/`Decode`/`EncodeLong`/`DecodeLong`/`EncodeHex`/`DecodeHex` 全通过，**0 ARC 泄漏** |
+| [**feature23/StringSimilarity.NET**](https://github.com/feature23/StringSimilarity.NET) (`F23.StringSimilarity`) | 31 文件 / ~3,500 LOC | **0 行（100% 原封不动）** | **140 KB** | Levenshtein、Damerau、JaroWinkler、Cosine、Jaccard、SorensenDice、LCS、RatcliffObershelp 等 9 大算法全通过，**0 ARC 泄漏** |
+| [**HangfireIO/Cronos**](https://github.com/HangfireIO/Cronos) | ~3,000 LOC | 仅 4 处异常提示 `params object[]` 装箱 | **57 KB** | Cron 解析（含秒级、`@daily`）、`Equals`/`GetHashCode`、`GetOccurrences` `yield return` 迭代器全通过，**0 ARC 泄漏** |
+| [**Knagis/CommonMark.NET**](https://github.com/Knagis/CommonMark.NET) | 43 文件 / **9,326 LOC** | 移除 1 处 `Assembly` 反射版本号读取 + 2 处调试装箱 | **538 KB** | 完整 CommonMark Markdown 词法/语法 AST 解析与 HTML 渲染全通过；`ILLVM010` 与 `--debug-arc` 精准定位出 GC 时代双向 AST `Parent`/`FirstChild` 强引用环 |
 
 ---
 
@@ -129,8 +145,8 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - **动态代码生成**：`System.Reflection.Emit`、`Regex.CompileToAssembly`、`Expression.Compile()`
 - **GC 与终结器**：`System.GC`、`WeakReference` GC 语义、析构终结器 `~T()`
 - **值类型装箱与非泛型容器**：`object` 装箱重载、非泛型 `ArrayList` / `Hashtable` / `IEnumerable`（非泛型）
-- **历史遗留序列化与旧版异步模式**：`BinaryFormatter` / `ISerializable`、`Begin*` / `End*`（APM）
-- **当前同步运行时边界**：`async`/`await` + `Task`/`ValueTask` 异步状态机（当前全栈保持纯同步确定性模型；未来若引入将作为独立的可选 ARC 协程/线程池模块评估）
+- **历史遗留序列化与旧版异步模式**：`BinaryFormatter`、旧版 `Begin*` / `End*`（APM）
+- **结构化异步运行时已落地**：现代 `async`/`await` + `Task`/`ValueTask` + `IAsyncEnumerable<T>` + Zero-Pin Win32 IOCP 已完整实现并默认启用（参见第 3 节）
 
 ---
 
