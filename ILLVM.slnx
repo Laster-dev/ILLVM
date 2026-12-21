@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ILLVM.CoreLib/ILLVM.CoreLib.csproj" />
+    <Project Path="src/ILLVM.Compiler/ILLVM.Compiler.csproj" />
+    <Project Path="src/ILLVM.Analyzers/ILLVM.Analyzers.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/HelloArc/HelloArc.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ILLVM.Tests/ILLVM.Tests.csproj" />
+  </Folder>
+</Solution>

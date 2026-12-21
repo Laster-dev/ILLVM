@@ -1,0 +1,39 @@
+namespace System
+{
+    /// <summary>表示连续内存区域的只读视图（与原版 .NET System.ReadOnlyMemory&lt;T&gt; 对齐）。</summary>
+    public readonly struct ReadOnlyMemory<T>
+    {
+        private readonly T[] _array;
+        private readonly int _start;
+        private readonly int _length;
+
+        public static ReadOnlyMemory<T> Empty => default;
+
+        public ReadOnlyMemory(T[] array)
+        {
+            if (array == null) { _array = null; _start = 0; _length = 0; return; }
+            _array = array;
+            _start = 0;
+            _length = array.Length;
+        }
+
+        public ReadOnlyMemory(T[] array, int start, int length)
+        {
+            _array = array;
+            _start = start;
+            _length = length;
+        }
+
+        public int Length => _length;
+        public bool IsEmpty => _length == 0;
+        public ReadOnlySpan<T> Span => new ReadOnlySpan<T>(_array, _start, _length);
+        public ReadOnlyMemory<T> Slice(int start) => new ReadOnlyMemory<T>(_array, _start + start, _length - start);
+        public ReadOnlyMemory<T> Slice(int start, int length) => new ReadOnlyMemory<T>(_array, _start + start, length);
+        public T[] ToArray()
+        {
+            T[] res = new T[_length];
+            for (int i = 0; i < _length; i++) res[i] = _array[_start + i];
+            return res;
+        }
+    }
+}

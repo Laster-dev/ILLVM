@@ -1,0 +1,507 @@
+using System.Collections.Generic;
+using System.Text;
+
+namespace System.Text.RegularExpressions
+{
+    public class Capture
+    {
+        protected readonly string _text;
+        public int Index { get; }
+        public int Length { get; }
+        public string Value => _text == null || Length <= 0 ? string.Empty : _text.Substring(Index, Length);
+        public ReadOnlySpan<char> ValueSpan => Value.AsSpan();
+
+        internal Capture(string text, int index, int length)
+        {
+            _text = text;
+            Index = index;
+            Length = length;
+        }
+
+        public string ToString() => Value;
+    }
+
+    public class CaptureCollection : IReadOnlyList<Capture>
+    {
+        private readonly Capture[] _items;
+        internal CaptureCollection(Capture[] items) { _items = items ?? Array.Empty<Capture>(); }
+        public int Count => _items.Length;
+        public Capture this[int i] => _items[i];
+        public IEnumerator<Capture> GetEnumerator() => new ArrayEnum(_items);
+
+        private sealed class ArrayEnum : IEnumerator<Capture>
+        {
+            private readonly Capture[] _a; private int _i = -1;
+            public ArrayEnum(Capture[] a) { _a = a; }
+            public Capture Current => _a[_i];
+            public bool MoveNext() { _i++; return _i < _a.Length; }
+            public void Reset() => _i = -1;
+            public void Dispose() { }
+        }
+    }
+
+    public class Group : Capture
+    {
+        internal static readonly Group EmptyGroup = new Group(string.Empty, 0, 0, false, string.Empty);
+
+        public bool Success { get; }
+        public string Name { get; }
+        public CaptureCollection Captures => Success
+            ? new CaptureCollection(new Capture[] { new Capture(_text, Index, Length) })
+            : new CaptureCollection(Array.Empty<Capture>());
+
+        internal Group(string text, int index, int length, bool success, string name)
+            : base(text, index, length)
+        {
+            Success = success;
+            Name = name ?? string.Empty;
+        }
+
+        public static Group Synchronized(Group inner)
+        {
+            if (inner == null) throw new ArgumentNullException("inner");
+            return inner;
+        }
+    }
+
+    public class GroupCollection : IReadOnlyList<Group>
+    {
+        private readonly Group[] _groups;
+        private readonly CompiledRegex _compiled;
+
+        internal GroupCollection(Group[] groups, CompiledRegex compiled)
+        {
+            _groups = groups ?? Array.Empty<Group>();
+            _compiled = compiled;
+        }
+
+        public int Count => _groups.Length;
+
+        public Group this[int groupnum]
+            => (groupnum >= 0 && groupnum < _groups.Length) ? _groups[groupnum] : Group.EmptyGroup;
+
+        public Group this[string groupname]
+        {
+            get
+            {
+                if (_compiled == null || groupname == null) return Group.EmptyGroup;
+                int num = _compiled.GroupNumberFromName(groupname);
+                return num >= 0 ? this[num] : Group.EmptyGroup;
+            }
+        }
+
+        public IEnumerator<Group> GetEnumerator() => new GroupEnum(_groups);
+
+        private sealed class GroupEnum : IEnumerator<Group>
+        {
+            private readonly Group[] _g; private int _i = -1;
+            public GroupEnum(Group[] g) { _g = g; }
+            public Group Current => _g[_i];
+            public bool MoveNext() { _i++; return _i < _g.Length; }
+            public void Reset() => _i = -1;
+            public void Dispose() { }
+        }
+    }
+
+    public class Match : Group
+    {
+        private static Match s_empty;
+        public static Match Empty
+        {
+            get
+            {
+                if (s_empty == null) s_empty = new Match(null, string.Empty, 0, 0, 0, 0, false, null, null);
+                return s_empty;
+            }
+        }
+
+        private readonly Regex _regex;
+        private readonly int _textBeg;
+        private readonly int _textEnd;
+        private readonly GroupCollection _groups;
+
+        internal Match(Regex regex, string text, int textBeg, int textEnd, int index, int length, bool success, int[] gStarts, int[] gLengths)
+            : base(text, index, length, success, "0")
+        {
+            _regex = regex;
+            _textBeg = textBeg;
+            _textEnd = textEnd;
+            if (success && regex != null && gStarts != null)
+            {
+                Group[] arr = new Group[gStarts.Length];
+                arr[0] = new Group(text, index, length, true, "0");
+                for (int i = 1; i < gStarts.Length; i++)
+                {
+                    bool ok = gStarts[i] >= 0;
+                    arr[i] = new Group(text, ok ? gStarts[i] : 0, ok ? gLengths[i] : 0, ok, regex.GroupNameFromNumber(i));
+                }
+                _groups = new GroupCollection(arr, regex._compiled);
+            }
+            else
+            {
+                _groups = new GroupCollection(new Group[] { Group.EmptyGroup }, regex != null ? regex._compiled : null);
+            }
+        }
+
+        public virtual GroupCollection Groups => _groups;
+
+        public Match NextMatch()
+        {
+            if (!Success || _regex == null) return Empty;
+            int nextStart = Length == 0 ? Index + 1 : Index + Length;
+            if (nextStart > _textEnd) return Empty;
+            return _regex.MatchInternal(_text, _textBeg, _textEnd, nextStart);
+        }
+
+        public virtual string Result(string replacement)
+        {
+            if (replacement == null) throw new ArgumentNullException("replacement");
+            if (!Success) throw new InvalidOperationException("Cannot format Result on an unsuccessful Match.");
+            return ExpandReplacement(replacement);
+        }
+
+        internal string ExpandReplacement(string replacement)
+        {
+            var sb = new StringBuilder(replacement.Length);
+            for (int i = 0; i < replacement.Length; i++)
+            {
+                if (replacement[i] != '$' || i + 1 >= replacement.Length)
+                {
+                    sb.Append(replacement[i]);
+                    continue;
+                }
+                char next = replacement[i + 1];
+                if (next == '$') { sb.Append('$'); i++; }
+                else if (next == '&') { sb.Append(Value); i++; }
+                else if (next == '`') { sb.Append(_text.Substring(0, Index)); i++; }
+                else if (next == '\'') { sb.Append(_text.Substring(Index + Length)); i++; }
+                else if (next >= '0' && next <= '9')
+                {
+                    int num = next - '0';
+                    i++;
+                    sb.Append(Groups[num].Value);
+                }
+                else if (next == '{')
+                {
+                    int close = replacement.IndexOf('}', i + 2);
+                    if (close > i + 2)
+                    {
+                        string name = replacement.Substring(i + 2, close - (i + 2));
+                        if (int.TryParse(name, out int num)) sb.Append(Groups[num].Value);
+                        else sb.Append(Groups[name].Value);
+                        i = close;
+                    }
+                    else sb.Append('$');
+                }
+                else sb.Append('$');
+            }
+            return sb.ToString();
+        }
+
+        public static Match Synchronized(Match inner)
+        {
+            if (inner == null) throw new ArgumentNullException("inner");
+            return inner;
+        }
+    }
+
+    public class MatchCollection : IReadOnlyList<Match>
+    {
+        private readonly Match[] _matches;
+        internal MatchCollection(Match[] matches) { _matches = matches ?? Array.Empty<Match>(); }
+        public int Count => _matches.Length;
+        public Match this[int i] => _matches[i];
+        public IEnumerator<Match> GetEnumerator() => new MatchEnum(_matches);
+
+        private sealed class MatchEnum : IEnumerator<Match>
+        {
+            private readonly Match[] _m; private int _i = -1;
+            public MatchEnum(Match[] m) { _m = m; }
+            public Match Current => _m[_i];
+            public bool MoveNext() { _i++; return _i < _m.Length; }
+            public void Reset() => _i = -1;
+            public void Dispose() { }
+        }
+    }
+
+    /// <summary>
+    /// 标准正则表达式引擎（对齐 .NET 11 System.Text.RegularExpressions.Regex，纯 C# 零反射、零 CRT、零 GC）。
+    /// </summary>
+    public class Regex
+    {
+        public static readonly TimeSpan InfiniteMatchTimeout = TimeSpan.FromMilliseconds(-1);
+        public static int CacheSize { get; set; } = 15;
+
+        internal readonly CompiledRegex _compiled;
+        private readonly TimeSpan _timeout;
+
+        public Regex(string pattern) : this(pattern, RegexOptions.None, InfiniteMatchTimeout) { }
+        public Regex(string pattern, RegexOptions options) : this(pattern, options, InfiniteMatchTimeout) { }
+        public Regex(string pattern, RegexOptions options, TimeSpan matchTimeout)
+        {
+            if (pattern == null) throw new ArgumentNullException("pattern");
+            _compiled = new CompiledRegex(pattern, options);
+            _timeout = matchTimeout;
+        }
+
+        public RegexOptions Options => _compiled.Options;
+        public TimeSpan MatchTimeout => _timeout;
+        public bool RightToLeft => (_compiled.Options & RegexOptions.RightToLeft) != 0;
+        public string ToString() => _compiled.Pattern;
+
+        public string[] GetGroupNames() => _compiled.GroupNames;
+        public int[] GetGroupNumbers() => _compiled.GroupNumbers;
+        public string GroupNameFromNumber(int i) => _compiled.GroupNameFromNumber(i);
+        public int GroupNumberFromName(string name) => _compiled.GroupNumberFromName(name);
+
+        internal Match MatchInternal(string input, int startBound, int endBound, int startAt)
+        {
+            for (int p = startAt; p <= endBound; p++)
+            {
+                if (_compiled.TryMatchAt(input, startBound, endBound, p, out int matchEnd, out int[] gs, out int[] gl))
+                    return new Match(this, input, startBound, endBound, p, matchEnd - p, true, gs, gl);
+            }
+            return RegularExpressions.Match.Empty;
+        }
+
+        public bool IsMatch(string input) => Match(input).Success;
+        public bool IsMatch(string input, int startat) => Match(input, startat).Success;
+        public bool IsMatch(ReadOnlySpan<char> input) => Match(new string(input)).Success;
+        public bool IsMatch(ReadOnlySpan<char> input, int startat) => Match(new string(input), startat).Success;
+
+        public Match Match(string input)
+        {
+            if (input == null) throw new ArgumentNullException("input");
+            return MatchInternal(input, 0, input.Length, 0);
+        }
+
+        public Match Match(string input, int startat)
+        {
+            if (input == null) throw new ArgumentNullException("input");
+            if (startat < 0 || startat > input.Length) throw new ArgumentOutOfRangeException("startat");
+            return MatchInternal(input, 0, input.Length, startat);
+        }
+
+        public Match Match(string input, int beginning, int length)
+        {
+            if (input == null) throw new ArgumentNullException("input");
+            if (beginning < 0 || beginning > input.Length) throw new ArgumentOutOfRangeException("beginning");
+            if (length < 0 || beginning + length > input.Length) throw new ArgumentOutOfRangeException("length");
+            return MatchInternal(input, beginning, beginning + length, beginning);
+        }
+
+        public MatchCollection Matches(string input) => Matches(input, 0);
+
+        public MatchCollection Matches(string input, int startat)
+        {
+            if (input == null) throw new ArgumentNullException("input");
+            var list = new List<Match>();
+            Match m = Match(input, startat);
+            while (m.Success)
+            {
+                list.Add(m);
+                m = m.NextMatch();
+            }
+            return new MatchCollection(list.ToArray());
+        }
+
+        public int Count(string input) => Matches(input).Count;
+        public int Count(ReadOnlySpan<char> input) => Matches(new string(input)).Count;
+        public int Count(ReadOnlySpan<char> input, int startat) => Matches(new string(input), startat).Count;
+
+        public string Replace(string input, string replacement) => Replace(input, replacement, -1, 0);
+        public string Replace(string input, string replacement, int count) => Replace(input, replacement, count, 0);
+        public string Replace(string input, string replacement, int count, int startat)
+        {
+            if (input == null) throw new ArgumentNullException("input");
+            if (replacement == null) throw new ArgumentNullException("replacement");
+            if (count == 0) return input;
+            var sb = new StringBuilder(input.Length);
+            int lastEnd = 0;
+            int replaced = 0;
+            Match m = Match(input, startat);
+            while (m.Success && (count < 0 || replaced < count))
+            {
+                sb.Append(input.Substring(lastEnd, m.Index - lastEnd));
+                sb.Append(m.ExpandReplacement(replacement));
+                lastEnd = m.Index + m.Length;
+                replaced++;
+                m = m.NextMatch();
+            }
+            sb.Append(input.Substring(lastEnd));
+            return sb.ToString();
+        }
+
+        public string Replace(string input, MatchEvaluator evaluator) => Replace(input, evaluator, -1, 0);
+        public string Replace(string input, MatchEvaluator evaluator, int count) => Replace(input, evaluator, count, 0);
+        public string Replace(string input, MatchEvaluator evaluator, int count, int startat)
+        {
+            if (input == null) throw new ArgumentNullException("input");
+            if (evaluator == null) throw new ArgumentNullException("evaluator");
+            if (count == 0) return input;
+            var sb = new StringBuilder(input.Length);
+            int lastEnd = 0;
+            int replaced = 0;
+            Match m = Match(input, startat);
+            while (m.Success && (count < 0 || replaced < count))
+            {
+                sb.Append(input.Substring(lastEnd, m.Index - lastEnd));
+                sb.Append(evaluator(m));
+                lastEnd = m.Index + m.Length;
+                replaced++;
+                m = m.NextMatch();
+            }
+            sb.Append(input.Substring(lastEnd));
+            return sb.ToString();
+        }
+
+        public string[] Split(string input) => Split(input, 0, 0);
+        public string[] Split(string input, int count) => Split(input, count, 0);
+        public string[] Split(string input, int count, int startat)
+        {
+            if (input == null) throw new ArgumentNullException("input");
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (count == 1) return new string[] { input };
+            var parts = new List<string>();
+            int lastEnd = 0;
+            Match m = Match(input, startat);
+            while (m.Success && (count == 0 || parts.Count + 1 < count))
+            {
+                parts.Add(input.Substring(lastEnd, m.Index - lastEnd));
+                for (int g = 1; g < m.Groups.Count; g++)
+                    if (m.Groups[g].Success) parts.Add(m.Groups[g].Value);
+                lastEnd = m.Index + m.Length;
+                m = m.NextMatch();
+            }
+            parts.Add(input.Substring(lastEnd));
+            return parts.ToArray();
+        }
+
+        public ValueMatchEnumerator EnumerateMatches(ReadOnlySpan<char> input) => new ValueMatchEnumerator(this, input, 0);
+        public ValueMatchEnumerator EnumerateMatches(ReadOnlySpan<char> input, int startat) => new ValueMatchEnumerator(this, input, startat);
+        public ValueSplitEnumerator EnumerateSplits(ReadOnlySpan<char> input) => new ValueSplitEnumerator(this, input, 0, 0);
+        public ValueSplitEnumerator EnumerateSplits(ReadOnlySpan<char> input, int count) => new ValueSplitEnumerator(this, input, count, 0);
+        public ValueSplitEnumerator EnumerateSplits(ReadOnlySpan<char> input, int count, int startat) => new ValueSplitEnumerator(this, input, count, startat);
+
+        public static bool IsMatch(string input, string pattern) => new Regex(pattern).IsMatch(input);
+        public static bool IsMatch(string input, string pattern, RegexOptions options) => new Regex(pattern, options).IsMatch(input);
+        public static bool IsMatch(string input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).IsMatch(input);
+        public static bool IsMatch(ReadOnlySpan<char> input, string pattern) => new Regex(pattern).IsMatch(input);
+        public static bool IsMatch(ReadOnlySpan<char> input, string pattern, RegexOptions options) => new Regex(pattern, options).IsMatch(input);
+        public static bool IsMatch(ReadOnlySpan<char> input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).IsMatch(input);
+
+        public static Match Match(string input, string pattern) => new Regex(pattern).Match(input);
+        public static Match Match(string input, string pattern, RegexOptions options) => new Regex(pattern, options).Match(input);
+        public static Match Match(string input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).Match(input);
+
+        public static MatchCollection Matches(string input, string pattern) => new Regex(pattern).Matches(input);
+        public static MatchCollection Matches(string input, string pattern, RegexOptions options) => new Regex(pattern, options).Matches(input);
+        public static MatchCollection Matches(string input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).Matches(input);
+
+        public static int Count(string input, string pattern) => new Regex(pattern).Count(input);
+        public static int Count(string input, string pattern, RegexOptions options) => new Regex(pattern, options).Count(input);
+        public static int Count(string input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).Count(input);
+        public static int Count(ReadOnlySpan<char> input, string pattern) => new Regex(pattern).Count(input);
+        public static int Count(ReadOnlySpan<char> input, string pattern, RegexOptions options) => new Regex(pattern, options).Count(input);
+        public static int Count(ReadOnlySpan<char> input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).Count(input);
+
+        public static string Replace(string input, string pattern, string replacement) => new Regex(pattern).Replace(input, replacement);
+        public static string Replace(string input, string pattern, string replacement, RegexOptions options) => new Regex(pattern, options).Replace(input, replacement);
+        public static string Replace(string input, string pattern, string replacement, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).Replace(input, replacement);
+        public static string Replace(string input, string pattern, MatchEvaluator evaluator) => new Regex(pattern).Replace(input, evaluator);
+        public static string Replace(string input, string pattern, MatchEvaluator evaluator, RegexOptions options) => new Regex(pattern, options).Replace(input, evaluator);
+        public static string Replace(string input, string pattern, MatchEvaluator evaluator, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).Replace(input, evaluator);
+
+        public static string[] Split(string input, string pattern) => new Regex(pattern).Split(input);
+        public static string[] Split(string input, string pattern, RegexOptions options) => new Regex(pattern, options).Split(input);
+        public static string[] Split(string input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).Split(input);
+
+        public static ValueMatchEnumerator EnumerateMatches(ReadOnlySpan<char> input, string pattern) => new Regex(pattern).EnumerateMatches(input);
+        public static ValueMatchEnumerator EnumerateMatches(ReadOnlySpan<char> input, string pattern, RegexOptions options) => new Regex(pattern, options).EnumerateMatches(input);
+        public static ValueMatchEnumerator EnumerateMatches(ReadOnlySpan<char> input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).EnumerateMatches(input);
+
+        public static ValueSplitEnumerator EnumerateSplits(ReadOnlySpan<char> input, string pattern) => new Regex(pattern).EnumerateSplits(input);
+        public static ValueSplitEnumerator EnumerateSplits(ReadOnlySpan<char> input, string pattern, RegexOptions options) => new Regex(pattern, options).EnumerateSplits(input);
+        public static ValueSplitEnumerator EnumerateSplits(ReadOnlySpan<char> input, string pattern, RegexOptions options, TimeSpan matchTimeout) => new Regex(pattern, options, matchTimeout).EnumerateSplits(input);
+
+        public static string Escape(string str)
+        {
+            if (str == null) throw new ArgumentNullException("str");
+            var sb = new StringBuilder(str.Length);
+            for (int i = 0; i < str.Length; i++)
+            {
+                char c = str[i];
+                if (c == '\\' || c == '*' || c == '+' || c == '?' || c == '|' || c == '{' || c == '[' || c == '(' || c == ')' || c == '^' || c == '$' || c == '.' || c == '#' || c == ' ')
+                {
+                    sb.Append('\\');
+                    sb.Append(c);
+                }
+                else if (c == '\n') sb.Append("\\n");
+                else if (c == '\r') sb.Append("\\r");
+                else if (c == '\t') sb.Append("\\t");
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        public static string Unescape(string str)
+        {
+            if (str == null) throw new ArgumentNullException("str");
+            var sb = new StringBuilder(str.Length);
+            for (int i = 0; i < str.Length; i++)
+            {
+                if (str[i] == '\\' && i + 1 < str.Length)
+                {
+                    char n = str[++i];
+                    if (n == 'n') sb.Append('\n');
+                    else if (n == 'r') sb.Append('\r');
+                    else if (n == 't') sb.Append('\t');
+                    else if (n == 'f') sb.Append('\f');
+                    else if (n == 'v') sb.Append('\v');
+                    else sb.Append(n);
+                }
+                else sb.Append(str[i]);
+            }
+            return sb.ToString();
+        }
+
+        public ref struct ValueMatchEnumerator
+        {
+            private readonly MatchCollection _matches;
+            private int _index;
+            internal ValueMatchEnumerator(Regex regex, ReadOnlySpan<char> input, int startat)
+            {
+                _matches = regex.Matches(new string(input), startat);
+                _index = -1;
+            }
+            public ValueMatch Current => new ValueMatch(_matches[_index].Index, _matches[_index].Length);
+            public bool MoveNext() { _index++; return _index < _matches.Count; }
+            public ValueMatchEnumerator GetEnumerator() => this;
+        }
+
+        public ref struct ValueSplitEnumerator
+        {
+            private readonly Range[] _ranges;
+            private int _index;
+            internal ValueSplitEnumerator(Regex regex, ReadOnlySpan<char> input, int count, int startat)
+            {
+                string s = new string(input);
+                var list = new List<Range>();
+                int lastEnd = 0;
+                Match m = regex.Match(s, startat);
+                while (m.Success && (count == 0 || list.Count + 1 < count))
+                {
+                    list.Add(new Range(lastEnd, m.Index));
+                    lastEnd = m.Index + m.Length;
+                    m = m.NextMatch();
+                }
+                list.Add(new Range(lastEnd, s.Length));
+                _ranges = list.ToArray();
+                _index = -1;
+            }
+            public Range Current => _ranges[_index];
+            public bool MoveNext() { _index++; return _index < _ranges.Length; }
+            public ValueSplitEnumerator GetEnumerator() => this;
+        }
+    }
+}

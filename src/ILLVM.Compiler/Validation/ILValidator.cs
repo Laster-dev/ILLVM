@@ -1,0 +1,103 @@
+using ILLVM.Compiler.Analysis;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace ILLVM.Compiler.Validation;
+
+/// <summary>
+/// 编译诊断信息，格式化为 Visual Studio 错误列表可识别的 "file(line,col): error CODE: message"。
+/// </summary>
+public sealed record Diagnostic(
+    string Code,
+    string Message,
+    string? FilePath = null,
+    int Line = 0,
+    int Column = 0)
+{
+    public override string ToString()
+    {
+        if (!string.IsNullOrEmpty(FilePath))
+            return $"{FilePath}({Line},{Column}): error {Code}: {Message}";
+        return $"error {Code}: {Message}";
+    }
+}
+
+/// <summary>
+/// IL 合法性静态校验器：在代码生成前拦截 ILLVM 明确放弃的特性（异常处理、值类型装箱拆箱、运行时反射等）。
+/// </summary>
+public static class ILValidator
+{
+    /// <summary>扫描所有可达的特化方法，返回违反 ILLVM 约束的诊断列表。</summary>
+    public static List<Diagnostic> Validate(IEnumerable<SpecializedMethod> methods)
+    {
+        var diagnostics = new List<Diagnostic>();
+
+        foreach (var spec in methods)
+        {
+            var method = spec.Definition;
+            if (!method.HasBody) continue;
+
+            if (method.Body.HasExceptionHandlers)
+            {
+                foreach (var eh in method.Body.ExceptionHandlers)
+                {
+                    if (eh.HandlerType == ExceptionHandlerType.Filter)
+                    {
+                        diagnostics.Add(CreateDiag(
+                            method,
+                            eh.FilterStart,
+                            "ILLVM001",
+                            $"Exception filters ('catch ... when') in '{method.FullName}' are not supported yet in ILLVM."));
+                    }
+                }
+            }
+
+            foreach (var instr in method.Body.Instructions)
+            {
+                switch (instr.OpCode.Code)
+                {
+                    case Code.Box:
+                    case Code.Unbox:
+                    case Code.Unbox_Any:
+                        // 在泛型方法里对引用类型实参（where T : class）生成的 box/unbox.any 在 ECMA-335 中是零开销空操作
+                        if (instr.Operand is TypeReference tr && !spec.Context.Substitute(tr).IsValueType)
+                            break;
+                        diagnostics.Add(CreateDiag(
+                            method, instr, "ILLVM002",
+                            $"Boxing/unboxing ('{instr.OpCode.Name}') is forbidden in ILLVM (no-GC policy)."));
+                        break;
+
+                    case Code.Ldtoken:
+                        diagnostics.Add(CreateDiag(
+                            method, instr, "ILLVM004",
+                            $"Runtime reflection / metadata token ('ldtoken') is forbidden in ILLVM."));
+                        break;
+                }
+            }
+        }
+
+        return diagnostics;
+    }
+
+    private static Diagnostic CreateDiag(MethodDefinition method, Instruction? instr, string code, string message)
+    {
+        if (instr != null && method.DebugInformation.HasSequencePoints)
+        {
+            var sp = method.DebugInformation.GetSequencePoint(instr);
+            if (sp == null)
+            {
+                // Find nearest preceding sequence point
+                foreach (var candidate in method.DebugInformation.SequencePoints)
+                {
+                    if (candidate.Offset <= instr.Offset && !candidate.IsHidden)
+                        sp = candidate;
+                }
+            }
+            if (sp != null && !sp.IsHidden)
+            {
+                return new Diagnostic(code, message, sp.Document.Url, sp.StartLine, sp.StartColumn);
+            }
+        }
+        return new Diagnostic(code, message);
+    }
+}

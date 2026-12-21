@@ -1,0 +1,539 @@
+using System.IO;
+using System.Text;
+
+namespace System.Security.Cryptography
+{
+    public enum PaddingMode
+    {
+        None = 1,
+        PKCS7 = 2,
+        Zeros = 3
+    }
+
+    public enum CipherMode
+    {
+        CBC = 1,
+        ECB = 2
+    }
+
+    /// <summary>
+    /// 标准 SHA-384 哈希实现（RFC 6234，纯 C# 零 CRT）。
+    /// </summary>
+    public abstract class SHA384 : HashAlgorithm
+    {
+        public const int HashSizeInBits = 384;
+        public const int HashSizeInBytes = 48;
+
+        protected SHA384() { HashSizeValue = HashSizeInBits; }
+
+        public static SHA384 Create() => new Sha384Impl();
+        public static byte[] HashData(byte[] source) => HashData((ReadOnlySpan<byte>)(source ?? throw new ArgumentNullException("source")));
+
+        public static byte[] HashData(ReadOnlySpan<byte> source)
+        {
+            byte[] dst = new byte[HashSizeInBytes];
+            ComputeCore(source, dst);
+            return dst;
+        }
+
+        public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
+        {
+            if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
+            ComputeCore(source, destination);
+            return HashSizeInBytes;
+        }
+
+        public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
+        {
+            if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
+            ComputeCore(source, destination);
+            bytesWritten = HashSizeInBytes;
+            return true;
+        }
+
+        private static readonly ulong[] K = new ulong[]
+        {
+            0x428a2f98d728ae22UL, 0x7137449123ef65cdUL, 0xb5c0fbcfec4d3b2fUL, 0xe9b5dba58189dbbcUL,
+            0x3956c25bf348b538UL, 0x59f111f1b605d019UL, 0x923f82a4af194f9bUL, 0xab1c5ed5da6d8118UL,
+            0xd807aa98a3030242UL, 0x12835b0145706fbeUL, 0x243185be4ee4b28cUL, 0x550c7dc3d5ffb4e2UL,
+            0x72be5d74f27b896fUL, 0x80deb1fe3b1696b1UL, 0x9bdc06a725c71235UL, 0xc19bf174cf692694UL,
+            0xe49b69c19ef14ad2UL, 0xefbe4786384f25e3UL, 0x0fc19dc68b8cd5b5UL, 0x240ca1cc77ac9c65UL,
+            0x2de92c6f592b0275UL, 0x4a7484aa6ea6e483UL, 0x5cb0a9dcbd41fbd4UL, 0x76f988da831153b5UL,
+            0x983e5152ee66dfabUL, 0xa831c66d2db43210UL, 0xb00327c898fb213fUL, 0xbf597fc7beef0ee4UL,
+            0xc6e00bf33da88fc2UL, 0xd5a79147930aa725UL, 0x06ca6351e003826fUL, 0x142929670a0e6e70UL,
+            0x27b70a8546d22ffcUL, 0x2e1b21385c26c926UL, 0x4d2c6dfc5ac42aedUL, 0x53380d139d95b3dfUL,
+            0x650a73548baf63deUL, 0x766a0abb3c77b2a8UL, 0x81c2c92e47edaee6UL, 0x92722c851482353bUL,
+            0xa2bfe8a14cf10364UL, 0xa81a664bbc423001UL, 0xc24b8b70d0f89791UL, 0xc76c51a30654be30UL,
+            0xd192e819d6ef5218UL, 0xd69906245565a910UL, 0xf40e35855771202aUL, 0x106aa07032bbd1b8UL,
+            0x19a4c116b8d2d0c8UL, 0x1e376c085141ab53UL, 0x2748774cdf8eeb99UL, 0x34b0bcb5e19b48a8UL,
+            0x391c0cb3c5c95a63UL, 0x4ed8aa4ae3418acbUL, 0x5b9cca4f7763e373UL, 0x682e6ff3d6b2b8a3UL,
+            0x748f82ee5defb2fcUL, 0x78a5636f43172f60UL, 0x84c87814a1f0ab72UL, 0x8cc702081a6439ecUL,
+            0x90befffa23631e28UL, 0xa4506cebde82bde9UL, 0xbef9a3f7b2c67915UL, 0xc67178f2e372532bUL,
+            0xca273eceea26619cUL, 0xd186b8c721c0c207UL, 0xeada7dd6cde0eb1eUL, 0xf57d4f7fee6ed178UL,
+            0x06f067aa72176fbaUL, 0x0a637dc5a2c898a6UL, 0x113f9804bef90daeUL, 0x1b710b35131c471bUL,
+            0x28db77f523047d84UL, 0x32caab7b40c72493UL, 0x3c9ebe0a15c9bebcUL, 0x431d67c49c100d4cUL,
+            0x4cc5d4becb3e42b6UL, 0x597f299cfc657e2aUL, 0x5fcb6fab3ad6faecUL, 0x6c44198c4a475817UL
+        };
+
+        private static ulong RotR(ulong x, int n) => (x >> n) | (x << (64 - n));
+
+        internal static void ComputeCore(ReadOnlySpan<byte> data, Span<byte> output)
+        {
+            ulong h0 = 0xcbbb9d5dc1059ed8UL, h1 = 0x629a292a367cd507UL, h2 = 0x9159015a3070dd17UL, h3 = 0x152fecd8f70e5939UL;
+            ulong h4 = 0x67332667ffc00b31UL, h5 = 0x8eb44a8768581511UL, h6 = 0xdb0c2e0d64f98fa7UL, h7 = 0x47b5481dbefa4fa4UL;
+
+            int len = data.Length;
+            ulong bitLen = (ulong)len * 8UL;
+            int totalBlocks = (len + 17 + 127) / 128;
+            byte[] block = new byte[128];
+            ulong[] w = new ulong[80];
+
+            for (int b = 0; b < totalBlocks; b++)
+            {
+                int baseOff = b * 128;
+                for (int i = 0; i < 128; i++)
+                {
+                    int idx = baseOff + i;
+                    block[i] = idx < len ? data[idx] : (idx == len ? (byte)0x80 : (byte)0);
+                }
+                if (b == totalBlocks - 1)
+                    for (int i = 0; i < 8; i++) block[120 + i] = (byte)(bitLen >> (56 - i * 8));
+
+                for (int i = 0; i < 16; i++)
+                {
+                    int o = i * 8;
+                    w[i] = ((ulong)block[o] << 56) | ((ulong)block[o + 1] << 48) | ((ulong)block[o + 2] << 40) | ((ulong)block[o + 3] << 32)
+                         | ((ulong)block[o + 4] << 24) | ((ulong)block[o + 5] << 16) | ((ulong)block[o + 6] << 8) | block[o + 7];
+                }
+                for (int i = 16; i < 80; i++)
+                {
+                    ulong s0 = RotR(w[i - 15], 1) ^ RotR(w[i - 15], 8) ^ (w[i - 15] >> 7);
+                    ulong s1 = RotR(w[i - 2], 19) ^ RotR(w[i - 2], 61) ^ (w[i - 2] >> 6);
+                    w[i] = unchecked(w[i - 16] + s0 + w[i - 7] + s1);
+                }
+
+                ulong a = h0, bv = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+                for (int i = 0; i < 80; i++)
+                {
+                    ulong S1 = RotR(e, 14) ^ RotR(e, 18) ^ RotR(e, 41);
+                    ulong ch = (e & f) ^ (~e & g);
+                    ulong temp1 = unchecked(h + S1 + ch + K[i] + w[i]);
+                    ulong S0 = RotR(a, 28) ^ RotR(a, 34) ^ RotR(a, 39);
+                    ulong maj = (a & bv) ^ (a & c) ^ (bv & c);
+                    ulong temp2 = unchecked(S0 + maj);
+
+                    h = g; g = f; f = e; e = unchecked(d + temp1);
+                    d = c; c = bv; bv = a; a = unchecked(temp1 + temp2);
+                }
+
+                h0 = unchecked(h0 + a); h1 = unchecked(h1 + bv); h2 = unchecked(h2 + c); h3 = unchecked(h3 + d);
+                h4 = unchecked(h4 + e); h5 = unchecked(h5 + f); h6 = unchecked(h6 + g); h7 = unchecked(h7 + h);
+            }
+
+            WriteBE64(output, 0, h0); WriteBE64(output, 8, h1); WriteBE64(output, 16, h2);
+            WriteBE64(output, 24, h3); WriteBE64(output, 32, h4); WriteBE64(output, 40, h5);
+        }
+
+        private static void WriteBE64(Span<byte> dst, int offset, ulong val)
+        {
+            for (int i = 0; i < 8; i++) dst[offset + i] = (byte)(val >> (56 - i * 8));
+        }
+
+        private sealed class Sha384Impl : SHA384
+        {
+            protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(source);
+        }
+    }
+
+    public class HMACSHA512 : HashAlgorithm
+    {
+        public const int HashSizeInBits = 512;
+        public const int HashSizeInBytes = 64;
+        private byte[] _key;
+
+        public HMACSHA512() : this(RandomNumberGenerator.GetBytes(128)) { }
+        public HMACSHA512(byte[] key) { HashSizeValue = HashSizeInBits; _key = key ?? throw new ArgumentNullException("key"); }
+        public byte[] Key { get => _key; set => _key = value ?? throw new ArgumentNullException("value"); }
+        protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(_key, source);
+        public static byte[] HashData(byte[] key, byte[] source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source);
+        public static byte[] HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source);
+        public static bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, ReadOnlySpan<byte> hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA512, key, source, hash);
+    }
+
+    public class HMACSHA1 : HashAlgorithm
+    {
+        public const int HashSizeInBits = 160;
+        public const int HashSizeInBytes = 20;
+        private byte[] _key;
+
+        public HMACSHA1() : this(RandomNumberGenerator.GetBytes(64)) { }
+        public HMACSHA1(byte[] key) { HashSizeValue = HashSizeInBits; _key = key ?? throw new ArgumentNullException("key"); }
+        public byte[] Key { get => _key; set => _key = value ?? throw new ArgumentNullException("value"); }
+        protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(_key, source);
+        public static byte[] HashData(byte[] key, byte[] source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source);
+        public static byte[] HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source);
+        public static bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, ReadOnlySpan<byte> hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA1, key, source, hash);
+    }
+
+    /// <summary>
+    /// 标准 PBKDF2 密钥派生函数（RFC 2898，支持 SHA1/SHA256/SHA384/SHA512，纯 C# 零 CRT）。
+    /// </summary>
+    public static class Rfc2898DeriveBytes
+    {
+        public static byte[] Pbkdf2(byte[] password, byte[] salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
+            => Pbkdf2((ReadOnlySpan<byte>)(password ?? throw new ArgumentNullException("password")), (ReadOnlySpan<byte>)(salt ?? throw new ArgumentNullException("salt")), iterations, hashAlgorithm, outputLength);
+
+        public static byte[] Pbkdf2(string password, byte[] salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
+            => Pbkdf2(Encoding.UTF8.GetBytes(password ?? throw new ArgumentNullException("password")), salt, iterations, hashAlgorithm, outputLength);
+
+        public static byte[] Pbkdf2(ReadOnlySpan<byte> password, ReadOnlySpan<byte> salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
+        {
+            if (iterations <= 0) throw new ArgumentOutOfRangeException("iterations");
+            if (outputLength < 0) throw new ArgumentOutOfRangeException("outputLength");
+            if (outputLength == 0) return Array.Empty<byte>();
+
+            byte[] result = new byte[outputLength];
+            int pos = 0;
+            uint blockIndex = 1;
+            byte[] saltAndIdx = new byte[salt.Length + 4];
+            for (int i = 0; i < salt.Length; i++) saltAndIdx[i] = salt[i];
+
+            while (pos < outputLength)
+            {
+                saltAndIdx[salt.Length] = (byte)(blockIndex >> 24);
+                saltAndIdx[salt.Length + 1] = (byte)(blockIndex >> 16);
+                saltAndIdx[salt.Length + 2] = (byte)(blockIndex >> 8);
+                saltAndIdx[salt.Length + 3] = (byte)blockIndex;
+
+                byte[] u = CryptographicOperations.HmacData(hashAlgorithm, password, (ReadOnlySpan<byte>)saltAndIdx);
+                byte[] t = new byte[u.Length];
+                for (int i = 0; i < u.Length; i++) t[i] = u[i];
+
+                for (int iter = 1; iter < iterations; iter++)
+                {
+                    u = CryptographicOperations.HmacData(hashAlgorithm, password, (ReadOnlySpan<byte>)u);
+                    for (int i = 0; i < t.Length; i++) t[i] ^= u[i];
+                }
+
+                int take = outputLength - pos;
+                if (take > t.Length) take = t.Length;
+                for (int i = 0; i < take; i++) result[pos + i] = t[i];
+                pos += take;
+                blockIndex++;
+            }
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// 标准 HKDF 密钥派生函数（RFC 5869，纯 C# 零 CRT）。
+    /// </summary>
+    public static class HKDF
+    {
+        public static byte[] Extract(HashAlgorithmName hashAlgorithmName, byte[] ikm, byte[] salt = null)
+            => Extract(hashAlgorithmName, (ReadOnlySpan<byte>)(ikm ?? throw new ArgumentNullException("ikm")), salt == null ? ReadOnlySpan<byte>.Empty : (ReadOnlySpan<byte>)salt);
+
+        public static byte[] Extract(HashAlgorithmName hashAlgorithmName, ReadOnlySpan<byte> ikm, ReadOnlySpan<byte> salt = default)
+        {
+            if (salt.Length == 0)
+            {
+                int hashLen = hashAlgorithmName == HashAlgorithmName.SHA512 ? 64 : (hashAlgorithmName == HashAlgorithmName.SHA1 ? 20 : 32);
+                byte[] zeroSalt = new byte[hashLen];
+                return CryptographicOperations.HmacData(hashAlgorithmName, (ReadOnlySpan<byte>)zeroSalt, ikm);
+            }
+            return CryptographicOperations.HmacData(hashAlgorithmName, salt, ikm);
+        }
+
+        public static byte[] Expand(HashAlgorithmName hashAlgorithmName, byte[] prk, int outputLength, byte[] info = null)
+            => Expand(hashAlgorithmName, (ReadOnlySpan<byte>)(prk ?? throw new ArgumentNullException("prk")), outputLength, info == null ? ReadOnlySpan<byte>.Empty : (ReadOnlySpan<byte>)info);
+
+        public static byte[] Expand(HashAlgorithmName hashAlgorithmName, ReadOnlySpan<byte> prk, int outputLength, ReadOnlySpan<byte> info = default)
+        {
+            if (outputLength < 0) throw new ArgumentOutOfRangeException("outputLength");
+            if (outputLength == 0) return Array.Empty<byte>();
+            byte[] okm = new byte[outputLength];
+            byte[] prev = Array.Empty<byte>();
+            int pos = 0;
+            byte counter = 1;
+            while (pos < outputLength)
+            {
+                byte[] input = new byte[prev.Length + info.Length + 1];
+                for (int i = 0; i < prev.Length; i++) input[i] = prev[i];
+                for (int i = 0; i < info.Length; i++) input[prev.Length + i] = info[i];
+                input[prev.Length + info.Length] = counter++;
+                prev = CryptographicOperations.HmacData(hashAlgorithmName, prk, (ReadOnlySpan<byte>)input);
+                int take = outputLength - pos;
+                if (take > prev.Length) take = prev.Length;
+                for (int i = 0; i < take; i++) okm[pos + i] = prev[i];
+                pos += take;
+            }
+            return okm;
+        }
+
+        public static byte[] DeriveKey(HashAlgorithmName hashAlgorithmName, byte[] ikm, int outputLength, byte[] salt = null, byte[] info = null)
+            => Expand(hashAlgorithmName, Extract(hashAlgorithmName, ikm, salt), outputLength, info);
+    }
+
+    /// <summary>
+    /// 标准 FIPS-197 AES-128/192/256 对称分组加密（支持 CBC/ECB + PKCS7 填充，纯 C# 零 CRT）。
+    /// </summary>
+    public sealed class Aes : IDisposable
+    {
+        private static readonly byte[] SBox = new byte[256]
+        {
+            0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+            0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+            0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+            0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+            0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+            0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+            0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+            0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+            0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+            0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+            0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+            0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+            0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+            0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+            0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+            0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+        };
+
+        private static readonly byte[] InvSBox = new byte[256]
+        {
+            0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb,
+            0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb,
+            0x54,0x7b,0x94,0x32,0xa6,0xc2,0x23,0x3d,0xee,0x4c,0x95,0x0b,0x42,0xfa,0xc3,0x4e,
+            0x08,0x2e,0xa1,0x66,0x28,0xd9,0x24,0xb2,0x76,0x5b,0xa2,0x49,0x6d,0x8b,0xd1,0x25,
+            0x72,0xf8,0xf6,0x64,0x86,0x68,0x98,0x16,0xd4,0xa4,0x5c,0xcc,0x5d,0x65,0xb6,0x92,
+            0x6c,0x70,0x48,0x50,0xfd,0xed,0xb9,0xda,0x5e,0x15,0x46,0x57,0xa7,0x8d,0x9d,0x84,
+            0x90,0xd8,0xab,0x00,0x8c,0xbc,0xd3,0x0a,0xf7,0xe4,0x58,0x05,0xb8,0xb3,0x45,0x06,
+            0xd0,0x2c,0x1e,0x8f,0xca,0x3f,0x0f,0x02,0xc1,0xaf,0xbd,0x03,0x01,0x13,0x8a,0x6b,
+            0x3a,0x91,0x11,0x41,0x4f,0x67,0xdc,0xea,0x97,0xf2,0xcf,0xce,0xf0,0xb4,0xe6,0x73,
+            0x96,0xac,0x74,0x22,0xe7,0xad,0x35,0x85,0xe2,0xf9,0x37,0xe8,0x1c,0x75,0xdf,0x6e,
+            0x47,0xf1,0x1a,0x71,0x1d,0x29,0xc5,0x89,0x6f,0xb7,0x62,0x0e,0xaa,0x18,0xbe,0x1b,
+            0xfc,0x56,0x3e,0x4b,0xc6,0xd2,0x79,0x20,0x9a,0xdb,0xc0,0xfe,0x78,0xcd,0x5a,0xf4,
+            0x1f,0xdd,0xa8,0x33,0x88,0x07,0xc7,0x31,0xb1,0x12,0x10,0x59,0x27,0x80,0xec,0x5f,
+            0x60,0x51,0x7f,0xa9,0x19,0xb5,0x4a,0x0d,0x2d,0xe5,0x7a,0x9f,0x93,0xc9,0x9c,0xef,
+            0xa0,0xe0,0x3b,0x4d,0xae,0x2a,0xf5,0xb0,0xc8,0xeb,0xbb,0x3c,0x83,0x53,0x99,0x61,
+            0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d
+        };
+
+        private static readonly byte[] Rcon = new byte[] { 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36 };
+
+        public byte[] Key { get; set; }
+        public byte[] IV { get; set; }
+        public int KeySize { get; set; } = 256;
+        public PaddingMode Padding { get; set; } = PaddingMode.PKCS7;
+        public CipherMode Mode { get; set; } = CipherMode.CBC;
+
+        private Aes()
+        {
+            GenerateKey();
+            GenerateIV();
+        }
+
+        public static Aes Create() => new Aes();
+        public void GenerateKey() => Key = RandomNumberGenerator.GetBytes(KeySize / 8);
+        public void GenerateIV() => IV = RandomNumberGenerator.GetBytes(16);
+
+        public byte[] EncryptCbc(byte[] plaintext, byte[] iv, PaddingMode paddingMode = PaddingMode.PKCS7)
+        {
+            if (plaintext == null) throw new ArgumentNullException("plaintext");
+            if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes.", "iv");
+            byte[] padded = ApplyPadding(plaintext, paddingMode);
+            byte[] roundKeys = ExpandKey(Key, out int nr);
+            byte[] output = new byte[padded.Length];
+            byte[] prev = new byte[16];
+            for (int i = 0; i < 16; i++) prev[i] = iv[i];
+
+            byte[] block = new byte[16];
+            for (int off = 0; off < padded.Length; off += 16)
+            {
+                for (int i = 0; i < 16; i++) block[i] = (byte)(padded[off + i] ^ prev[i]);
+                EncryptBlock(block, roundKeys, nr);
+                for (int i = 0; i < 16; i++) { output[off + i] = block[i]; prev[i] = block[i]; }
+            }
+            return output;
+        }
+
+        public byte[] DecryptCbc(byte[] ciphertext, byte[] iv, PaddingMode paddingMode = PaddingMode.PKCS7)
+        {
+            if (ciphertext == null || (ciphertext.Length % 16) != 0) throw new CryptographicException("Invalid AES ciphertext length.");
+            if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes.", "iv");
+            byte[] roundKeys = ExpandKey(Key, out int nr);
+            byte[] output = new byte[ciphertext.Length];
+            byte[] prev = new byte[16];
+            for (int i = 0; i < 16; i++) prev[i] = iv[i];
+
+            byte[] block = new byte[16];
+            for (int off = 0; off < ciphertext.Length; off += 16)
+            {
+                for (int i = 0; i < 16; i++) block[i] = ciphertext[off + i];
+                DecryptBlock(block, roundKeys, nr);
+                for (int i = 0; i < 16; i++)
+                {
+                    output[off + i] = (byte)(block[i] ^ prev[i]);
+                    prev[i] = ciphertext[off + i];
+                }
+            }
+            return RemovePadding(output, paddingMode);
+        }
+
+        public byte[] EncryptEcb(byte[] plaintext, PaddingMode paddingMode = PaddingMode.PKCS7)
+        {
+            byte[] padded = ApplyPadding(plaintext ?? throw new ArgumentNullException("plaintext"), paddingMode);
+            byte[] roundKeys = ExpandKey(Key, out int nr);
+            byte[] output = new byte[padded.Length];
+            byte[] block = new byte[16];
+            for (int off = 0; off < padded.Length; off += 16)
+            {
+                for (int i = 0; i < 16; i++) block[i] = padded[off + i];
+                EncryptBlock(block, roundKeys, nr);
+                for (int i = 0; i < 16; i++) output[off + i] = block[i];
+            }
+            return output;
+        }
+
+        public byte[] DecryptEcb(byte[] ciphertext, PaddingMode paddingMode = PaddingMode.PKCS7)
+        {
+            if (ciphertext == null || (ciphertext.Length % 16) != 0) throw new CryptographicException("Invalid AES ciphertext length.");
+            byte[] roundKeys = ExpandKey(Key, out int nr);
+            byte[] output = new byte[ciphertext.Length];
+            byte[] block = new byte[16];
+            for (int off = 0; off < ciphertext.Length; off += 16)
+            {
+                for (int i = 0; i < 16; i++) block[i] = ciphertext[off + i];
+                DecryptBlock(block, roundKeys, nr);
+                for (int i = 0; i < 16; i++) output[off + i] = block[i];
+            }
+            return RemovePadding(output, paddingMode);
+        }
+
+        private static byte[] ApplyPadding(byte[] data, PaddingMode mode)
+        {
+            if (mode == PaddingMode.None)
+            {
+                if ((data.Length % 16) != 0) throw new CryptographicException("Data length must be a multiple of 16 bytes when PaddingMode.None.");
+                return data;
+            }
+            int pad = 16 - (data.Length % 16);
+            byte[] res = new byte[data.Length + pad];
+            for (int i = 0; i < data.Length; i++) res[i] = data[i];
+            byte pv = mode == PaddingMode.PKCS7 ? (byte)pad : (byte)0;
+            for (int i = data.Length; i < res.Length; i++) res[i] = pv;
+            return res;
+        }
+
+        private static byte[] RemovePadding(byte[] data, PaddingMode mode)
+        {
+            if (mode != PaddingMode.PKCS7 || data.Length == 0) return data;
+            int pad = data[data.Length - 1];
+            if (pad < 1 || pad > 16 || pad > data.Length) throw new CryptographicException("Invalid PKCS7 padding.");
+            for (int i = 0; i < pad; i++)
+                if (data[data.Length - 1 - i] != pad) throw new CryptographicException("Invalid PKCS7 padding.");
+            byte[] res = new byte[data.Length - pad];
+            for (int i = 0; i < res.Length; i++) res[i] = data[i];
+            return res;
+        }
+
+        private static byte[] ExpandKey(byte[] key, out int nr)
+        {
+            if (key == null || (key.Length != 16 && key.Length != 24 && key.Length != 32))
+                throw new CryptographicException("AES key must be 128, 192, or 256 bits.");
+            int nk = key.Length / 4;
+            nr = nk + 6;
+            byte[] w = new byte[16 * (nr + 1)];
+            for (int i = 0; i < key.Length; i++) w[i] = key[i];
+            int bytesGen = key.Length;
+            int rconIdx = 1;
+            byte[] temp = new byte[4];
+            while (bytesGen < w.Length)
+            {
+                for (int i = 0; i < 4; i++) temp[i] = w[bytesGen - 4 + i];
+                if (bytesGen % key.Length == 0)
+                {
+                    byte t = temp[0]; temp[0] = SBox[temp[1]]; temp[1] = SBox[temp[2]]; temp[2] = SBox[temp[3]]; temp[3] = SBox[t];
+                    temp[0] ^= Rcon[rconIdx++];
+                }
+                else if (nk > 6 && (bytesGen % key.Length) == 16)
+                {
+                    for (int i = 0; i < 4; i++) temp[i] = SBox[temp[i]];
+                }
+                for (int i = 0; i < 4; i++) { w[bytesGen] = (byte)(w[bytesGen - key.Length] ^ temp[i]); bytesGen++; }
+            }
+            return w;
+        }
+
+        private static byte GMul(byte a, byte b)
+        {
+            byte p = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                if ((b & 1) != 0) p ^= a;
+                bool hi = (a & 0x80) != 0;
+                a <<= 1;
+                if (hi) a ^= 0x1b;
+                b >>= 1;
+            }
+            return p;
+        }
+
+        private static void EncryptBlock(byte[] s, byte[] rk, int nr)
+        {
+            for (int i = 0; i < 16; i++) s[i] ^= rk[i];
+            for (int r = 1; r <= nr; r++)
+            {
+                for (int i = 0; i < 16; i++) s[i] = SBox[s[i]];
+                // ShiftRows
+                byte t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
+                t = s[2]; s[2] = s[10]; s[10] = t; t = s[6]; s[6] = s[14]; s[14] = t;
+                t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
+                if (r < nr)
+                {
+                    for (int c = 0; c < 4; c++)
+                    {
+                        int o = c * 4;
+                        byte a0 = s[o], a1 = s[o + 1], a2 = s[o + 2], a3 = s[o + 3];
+                        s[o] = (byte)(GMul(a0, 2) ^ GMul(a1, 3) ^ a2 ^ a3);
+                        s[o + 1] = (byte)(a0 ^ GMul(a1, 2) ^ GMul(a2, 3) ^ a3);
+                        s[o + 2] = (byte)(a0 ^ a1 ^ GMul(a2, 2) ^ GMul(a3, 3));
+                        s[o + 3] = (byte)(GMul(a0, 3) ^ a1 ^ a2 ^ GMul(a3, 2));
+                    }
+                }
+                int ro = r * 16;
+                for (int i = 0; i < 16; i++) s[i] ^= rk[ro + i];
+            }
+        }
+
+        private static void DecryptBlock(byte[] s, byte[] rk, int nr)
+        {
+            int ro = nr * 16;
+            for (int i = 0; i < 16; i++) s[i] ^= rk[ro + i];
+            for (int r = nr - 1; r >= 0; r--)
+            {
+                // InvShiftRows
+                byte t = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
+                t = s[2]; s[2] = s[10]; s[10] = t; t = s[6]; s[6] = s[14]; s[14] = t;
+                t = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
+                for (int i = 0; i < 16; i++) s[i] = InvSBox[s[i]];
+                ro = r * 16;
+                for (int i = 0; i < 16; i++) s[i] ^= rk[ro + i];
+                if (r > 0)
+                {
+                    for (int c = 0; c < 4; c++)
+                    {
+                        int o = c * 4;
+                        byte a0 = s[o], a1 = s[o + 1], a2 = s[o + 2], a3 = s[o + 3];
+                        s[o] = (byte)(GMul(a0, 0x0e) ^ GMul(a1, 0x0b) ^ GMul(a2, 0x0d) ^ GMul(a3, 0x09));
+                        s[o + 1] = (byte)(GMul(a0, 0x09) ^ GMul(a1, 0x0e) ^ GMul(a2, 0x0b) ^ GMul(a3, 0x0d));
+                        s[o + 2] = (byte)(GMul(a0, 0x0d) ^ GMul(a1, 0x09) ^ GMul(a2, 0x0e) ^ GMul(a3, 0x0b));
+                        s[o + 3] = (byte)(GMul(a0, 0x0b) ^ GMul(a1, 0x0d) ^ GMul(a2, 0x09) ^ GMul(a3, 0x0e));
+                    }
+                }
+            }
+        }
+
+        public void Dispose() { }
+    }
+}

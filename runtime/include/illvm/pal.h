@@ -1,0 +1,181 @@
+#ifndef ILLVM_PAL_H
+#define ILLVM_PAL_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * 平台抽象层（PAL - Platform Abstraction Layer）接口。
+ * 约束：仅 runtime/src/pal/<platform>/ 允许直接调用操作系统 API，
+ *       arc/ 与 core/ 模块只能通过本头文件与操作系统交互。
+ */
+
+typedef enum IllvmStdStream {
+    ILLVM_STD_IN  = 0,
+    ILLVM_STD_OUT = 1,
+    ILLVM_STD_ERR = 2
+} IllvmStdStream;
+
+/* 内存管理 */
+void* illvm_pal_alloc_zero(size_t bytes);
+void* illvm_pal_alloc(size_t bytes);
+void  illvm_pal_free(void* ptr);
+
+/* 控制台标准流 */
+int32_t illvm_pal_stream_write(IllvmStdStream stream, const void* data, uint32_t length);
+int32_t illvm_pal_stream_read_byte(IllvmStdStream stream, char* out_ch);
+int32_t illvm_pal_stream_read(int32_t stream, void* buf, uint32_t len);
+
+/* 控制台完整能力（颜色/清屏/标题/光标/窗口/缓冲区/按键/代码页/Ctrl+C） */
+typedef int32_t (*IllvmCtrlHandler)(int32_t ctrl_type);
+void*    illvm_pal_console_get_std_handle(int32_t stream);
+int32_t  illvm_pal_console_is_redirected(int32_t stream);
+int32_t  illvm_pal_console_get_fg_color(void);
+int32_t  illvm_pal_console_get_bg_color(void);
+void     illvm_pal_console_set_fg_color(int32_t color);
+void     illvm_pal_console_set_bg_color(int32_t color);
+void     illvm_pal_console_reset_color(void);
+void     illvm_pal_console_clear(void);
+uint32_t illvm_pal_console_get_title(char* buf, uint32_t cap);
+void     illvm_pal_console_set_title(const char* title);
+int32_t  illvm_pal_console_get_cursor_left(void);
+int32_t  illvm_pal_console_get_cursor_top(void);
+void     illvm_pal_console_set_cursor_pos(int32_t left, int32_t top);
+int32_t  illvm_pal_console_get_cursor_size(void);
+void     illvm_pal_console_set_cursor_size(int32_t size);
+int32_t  illvm_pal_console_get_cursor_visible(void);
+void     illvm_pal_console_set_cursor_visible(int32_t visible);
+int32_t  illvm_pal_console_get_window_left(void);
+int32_t  illvm_pal_console_get_window_top(void);
+int32_t  illvm_pal_console_get_window_width(void);
+int32_t  illvm_pal_console_get_window_height(void);
+void     illvm_pal_console_set_window_pos(int32_t left, int32_t top);
+void     illvm_pal_console_set_window_size(int32_t width, int32_t height);
+int32_t  illvm_pal_console_get_largest_window_width(void);
+int32_t  illvm_pal_console_get_largest_window_height(void);
+int32_t  illvm_pal_console_get_buffer_width(void);
+int32_t  illvm_pal_console_get_buffer_height(void);
+void     illvm_pal_console_set_buffer_size(int32_t width, int32_t height);
+void     illvm_pal_console_move_buffer_area(int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, int32_t dstLeft, int32_t dstTop, uint16_t srcChar, int32_t fgColor, int32_t bgColor);
+int32_t  illvm_pal_console_key_available(void);
+int32_t  illvm_pal_console_read_key(int32_t intercept, uint16_t* out_char, int32_t* out_vk, int32_t* out_mods);
+int32_t  illvm_pal_console_get_treat_ctrl_c(void);
+void     illvm_pal_console_set_treat_ctrl_c(int32_t value);
+void     illvm_pal_console_beep(int32_t freq, int32_t duration);
+int32_t  illvm_pal_console_get_input_cp(void);
+void     illvm_pal_console_set_input_cp(int32_t cp);
+int32_t  illvm_pal_console_get_output_cp(void);
+void     illvm_pal_console_set_output_cp(int32_t cp);
+int32_t  illvm_pal_console_get_lock_state(int32_t is_num_lock);
+void     illvm_pal_console_set_ctrl_handler(IllvmCtrlHandler handler);
+
+/* 文件系统 */
+int32_t illvm_pal_file_write_all(const char* path, const void* data, uint32_t length);
+void*   illvm_pal_file_read_all(const char* path, uint32_t* out_length);
+int32_t illvm_pal_file_exists(const char* path);
+int32_t illvm_pal_file_delete(const char* path);
+int32_t illvm_pal_file_copy(const char* src, const char* dst, int32_t overwrite);
+int32_t illvm_pal_file_move(const char* src, const char* dst);
+int32_t illvm_pal_dir_exists(const char* path);
+int32_t illvm_pal_dir_create(const char* path);
+int32_t illvm_pal_dir_delete(const char* path);
+int32_t illvm_pal_set_current_dir(const char* path);
+int32_t illvm_pal_file_get_attributes(const char* path);
+int32_t illvm_pal_file_set_attributes(const char* path, int32_t attrs);
+
+/* 流式文件句柄（FileStream）与目录枚举 */
+void*   illvm_pal_fs_open(const char* path, int32_t mode, int32_t access, int32_t share);
+int32_t illvm_pal_fs_read(void* handle, void* buf, int32_t count);
+int32_t illvm_pal_fs_write(void* handle, const void* buf, int32_t count);
+int64_t illvm_pal_fs_seek(void* handle, int64_t offset, int32_t origin);
+int64_t illvm_pal_fs_length(void* handle);
+int32_t illvm_pal_fs_set_length(void* handle, int64_t value);
+void    illvm_pal_fs_flush(void* handle);
+void    illvm_pal_fs_close(void* handle);
+void*   illvm_pal_dir_find_first(const char* pattern, char* name_buf, uint32_t cap, int32_t* is_dir);
+int32_t illvm_pal_dir_find_next(void* find_handle, char* name_buf, uint32_t cap, int32_t* is_dir);
+void    illvm_pal_dir_find_close(void* find_handle);
+
+/* 进程、环境与命令行 */
+void        illvm_pal_exit(uint32_t exit_code);
+const char* illvm_pal_get_command_line(void);
+uint32_t    illvm_pal_get_env(const char* name, char* buf, uint32_t cap);
+int32_t     illvm_pal_set_env(const char* name, const char* value);
+uint32_t    illvm_pal_expand_env(const char* src, char* dst, uint32_t cap);
+uint32_t    illvm_pal_get_current_dir(char* buf, uint32_t cap);
+uint32_t    illvm_pal_get_module_path(char* buf, uint32_t cap);
+uint32_t    illvm_pal_get_computer_name(char* buf, uint32_t cap);
+uint32_t    illvm_pal_get_system_dir(char* buf, uint32_t cap);
+int32_t     illvm_pal_get_process_id(void);
+int32_t     illvm_pal_processor_count(void);
+int32_t     illvm_pal_run_process(const char* cmd_line, int32_t* out_exit_code);
+void*       illvm_pal_process_start(const char* cmd_line, const char* working_dir, int32_t* out_pid);
+int32_t     illvm_pal_process_wait(void* handle, int32_t timeout_ms, int32_t* out_exit_code);
+int32_t     illvm_pal_process_kill(void* handle);
+void        illvm_pal_process_close(void* handle);
+
+/* 线程局部存储（TLS，用于零 CRT 异常槽） */
+uint32_t illvm_pal_tls_alloc(void);
+void*    illvm_pal_tls_get(uint32_t key);
+void     illvm_pal_tls_set(uint32_t key, void* value);
+
+/* 系统时间与高精度计时器 */
+int64_t  illvm_pal_utc_ticks(void);
+int64_t  illvm_pal_tick_count64(void);
+int64_t  illvm_pal_qpc_ticks(void);
+int64_t  illvm_pal_qpc_freq(void);
+
+/* 线程与轻量独占锁 */
+typedef void (*IllvmThreadEntry)(void* arg);
+void*    illvm_pal_thread_create(IllvmThreadEntry entry, void* arg);
+void     illvm_pal_thread_join(void* handle);
+void     illvm_pal_thread_sleep(int32_t milliseconds);
+int32_t  illvm_pal_thread_yield(void);
+int32_t  illvm_pal_current_thread_id(void);
+void*    illvm_pal_lock_create(void);
+void     illvm_pal_lock_enter(void* lock_handle);
+int32_t  illvm_pal_lock_try_enter(void* lock_handle);
+void     illvm_pal_lock_exit(void* lock_handle);
+void     illvm_pal_lock_destroy(void* lock_handle);
+
+/* OS 同步对象（Event / Mutex / Semaphore） */
+void*    illvm_pal_event_create(int32_t manual_reset, int32_t initial_state);
+int32_t  illvm_pal_event_set(void* handle);
+int32_t  illvm_pal_event_reset(void* handle);
+int32_t  illvm_pal_sync_wait(void* handle, int32_t timeout_ms);
+void     illvm_pal_sync_close(void* handle);
+void*    illvm_pal_mutex_create(int32_t initial_owner);
+int32_t  illvm_pal_mutex_release(void* handle);
+void*    illvm_pal_semaphore_create(int32_t initial_count, int32_t max_count);
+int32_t  illvm_pal_semaphore_release(void* handle, int32_t release_count);
+
+/* 网络套接字与 DNS（仅在引用网络模块时按需链接 ws2_32） */
+int64_t  illvm_pal_tcp_listen(int32_t port);
+int64_t  illvm_pal_tcp_accept(int64_t listen_sock);
+int64_t  illvm_pal_tcp_connect(const char* ipv4, int32_t port);
+int32_t  illvm_pal_tcp_send(int64_t sock, const void* data, int32_t length);
+int32_t  illvm_pal_tcp_recv(int64_t sock, void* buffer, int32_t max_length);
+void     illvm_pal_tcp_close(int64_t sock);
+
+int64_t  illvm_pal_sock_create(int32_t af, int32_t type, int32_t protocol);
+int32_t  illvm_pal_sock_bind_v4(int64_t sock, uint32_t ip_net, int32_t port);
+int32_t  illvm_pal_sock_listen(int64_t sock, int32_t backlog);
+int64_t  illvm_pal_sock_accept(int64_t sock, uint32_t* out_ip_net, int32_t* out_port);
+int32_t  illvm_pal_sock_connect_v4(int64_t sock, uint32_t ip_net, int32_t port);
+int32_t  illvm_pal_sock_sendto_v4(int64_t sock, const void* data, int32_t len, uint32_t ip_net, int32_t port);
+int32_t  illvm_pal_sock_recvfrom_v4(int64_t sock, void* buf, int32_t max_len, uint32_t* out_ip_net, int32_t* out_port);
+int32_t  illvm_pal_sock_shutdown(int64_t sock, int32_t how);
+int32_t  illvm_pal_sock_set_opt_int(int64_t sock, int32_t level, int32_t optname, int32_t value);
+int32_t  illvm_pal_sock_last_error(void);
+int32_t  illvm_pal_dns_resolve_v4(const char* host, uint32_t* out_ip_net);
+int32_t  illvm_pal_dns_get_hostname(char* buf, int32_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ILLVM_PAL_H */

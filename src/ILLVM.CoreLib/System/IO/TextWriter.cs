@@ -1,0 +1,75 @@
+using System.Text;
+
+namespace System.IO
+{
+    /// <summary>表示可以编写一个有序字符系列的编写器（与原版 .NET System.IO.TextWriter 对齐）。</summary>
+    public abstract class TextWriter : IDisposable
+    {
+        protected string CoreNewLine = "\r\n";
+
+        public abstract Encoding Encoding { get; }
+
+        public virtual string NewLine
+        {
+            get => CoreNewLine;
+            set => CoreNewLine = value ?? "\r\n";
+        }
+
+        public virtual void Close() => Dispose();
+        public virtual void Dispose() { }
+        public virtual void Flush() { }
+
+        public virtual void Write(char value) { }
+
+        public virtual void Write(char[] buffer)
+        {
+            if (buffer != null) Write(buffer, 0, buffer.Length);
+        }
+
+        public virtual void Write(char[] buffer, int index, int count)
+        {
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            if (index < 0 || count < 0 || index + count > buffer.Length)
+                throw new ArgumentOutOfRangeException("count");
+            for (int i = 0; i < count; i++)
+                Write(buffer[index + i]);
+        }
+
+        public virtual void Write(ReadOnlySpan<char> buffer)
+        {
+            for (int i = 0; i < buffer.Length; i++)
+                Write(buffer[i]);
+        }
+
+        public virtual void Write(string value)
+        {
+            if (value == null) return;
+            for (int i = 0; i < value.Length; i++)
+                Write(value[i]);
+        }
+
+        public virtual void Write(bool value) => Write(value ? "True" : "False");
+        public virtual void Write(int value) => Write(value.ToString());
+        public virtual void Write(uint value) => Write(value.ToString());
+        public virtual void Write(long value) => Write(value.ToString());
+        public virtual void Write(ulong value) => Write(value.ToString());
+        public virtual void Write(float value) => Write(value.ToString());
+        public virtual void Write(double value) => Write(value.ToString());
+        public virtual void Write(decimal value) => Write(value.ToString());
+
+        public virtual void WriteLine() => Write(CoreNewLine);
+        public virtual void WriteLine(char value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(char[] buffer) { Write(buffer); WriteLine(); }
+        public virtual void WriteLine(char[] buffer, int index, int count) { Write(buffer, index, count); WriteLine(); }
+        public virtual void WriteLine(ReadOnlySpan<char> buffer) { Write(buffer); WriteLine(); }
+        public virtual void WriteLine(string value) { if (value != null) Write(value); WriteLine(); }
+        public virtual void WriteLine(bool value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(int value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(uint value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(long value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(ulong value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(float value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(double value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(decimal value) { Write(value); WriteLine(); }
+    }
+}

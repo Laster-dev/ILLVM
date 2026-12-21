@@ -1,0 +1,2690 @@
+using System.Diagnostics;
+
+namespace ILLVM.Tests;
+
+/// <summary>
+/// ILLVM 自动化端到端测试套件：
+/// 动态编译 C# 测试源码 -> 调用 illvm.exe 生成零 CRT 原生 .exe -> 运行并断言输出、ARC 零泄漏及禁用特性拦截。
+/// </summary>
+internal static class Program
+{
+    private static readonly string Root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+    private static readonly string CompilerExe = Path.Combine(Root, "src", "ILLVM.Compiler", "bin", "Release", "net11.0", "illvm.exe");
+    private static readonly string CoreLibCsproj = Path.Combine(Root, "src", "ILLVM.CoreLib", "ILLVM.CoreLib.csproj");
+    private static readonly string RuntimeDir = Path.Combine(Root, "runtime");
+
+    private static int _passed;
+    private static int _failed;
+
+    public static int Main()
+    {
+        Console.WriteLine("=== ILLVM Automated End-to-End Test Suite ===");
+
+        // Ensure compiler & CoreLib are built in Release
+        RunChecked("dotnet", $"build \"{Path.Combine(Root, "src", "ILLVM.Compiler", "ILLVM.Compiler.csproj")}\" -c Release");
+
+        TestM5StdLibAndArcZeroLeak();
+        TestM6InterfacesWeakRefForeachAndArgs();
+        TestPhase1ExceptionsUsingAndIsInst();
+        TestPhase14DelegatesNullableSpanAndArray();
+        TestPhase3StdLibAndCollections();
+        TestPhase4OsIoAndDiagnostics();
+        TestPhase5ThreadingAndTcpSockets();
+        TestPhase6EscapeAnalysis();
+        TestModule1ConsoleFullParity();
+        TestModule2AMathBitConverterBuffer();
+        TestModule2BCharIndexRange();
+        TestModule2CStringAndConvert();
+        TestModule3TextAndEncoding();
+        TestModule4IOStreamsAndFileSystem();
+        TestModule5CollectionsAndLinq();
+        TestModule6ThreadingPrimitives();
+        TestModule7FullNetworkStack();
+        TestModule8EnvironmentAndDiagnostics();
+        TestDeepParityApis();
+        TestCoreTypesParityApis();
+        TestHighLevelStdLib();
+        TestFullBclExpansion();
+        TestValidatorRejectsForbiddenFeatures();
+
+        Console.WriteLine();
+        Console.WriteLine($"=== Summary: {_passed} passed, {_failed} failed ===");
+        return _failed == 0 ? 0 : 1;
+    }
+
+    private static void TestM5StdLibAndArcZeroLeak()
+    {
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.IO;
+            using System.Text;
+            using System.Runtime;
+
+            public static class Config
+            {
+                public static int Magic = 777;
+                public static string AppName = "ILLVM-M5-" + Magic.ToString();
+            }
+
+            public static class TestProgram
+            {
+                private static int Classify(int x)
+                {
+                    switch (x)
+                    {
+                        case 0: return 10;
+                        case 1: return 20;
+                        case 2: return 30;
+                        default: return -1;
+                    }
+                }
+
+                private static void RunAll()
+                {
+                    // .cctor static initializers
+                    Console.WriteLine("Config=" + Config.AppName + ":" + Config.Magic.ToString());
+
+                    // switch jump table
+                    Console.WriteLine("Switch=" + Classify(2).ToString() + "," + Classify(9).ToString());
+
+                    // Math + int.Parse
+                    int parsed = int.Parse(" -42 ");
+                    Console.WriteLine("Abs=" + Math.Abs(parsed).ToString() + ",Sqrt=" + ((int)Math.Sqrt(81.0)).ToString());
+
+                    // StringBuilder + String ops
+                    StringBuilder sb = new StringBuilder();
+                    sb.Append("Hello").Append(", ").Append("World! ").Append(2026);
+                    string built = sb.ToString();
+                    Console.WriteLine("SB=" + built);
+                    Console.WriteLine("Sub=" + built.Substring(7, 5) + ",Has=" + built.Contains("World").ToString() + ",Starts=" + built.StartsWith("Hello").ToString());
+
+                    // 标准 Dictionary<string, int> & Dictionary<int, string> & Dictionary<string, string>
+                    Dictionary<string, int> scores = new Dictionary<string, int>();
+                    scores["alice"] = 95;
+                    scores["bob"] = 88;
+                    scores["alice"] = 99;
+                    scores.Remove("bob");
+                    scores.Add("bob", 88);
+                    int aliceScore;
+                    scores.TryGetValue("alice", out aliceScore);
+                    Console.WriteLine("Map=" + scores.Count.ToString() + "," + aliceScore.ToString() + "," + scores["bob"].ToString());
+
+                    Dictionary<int, string> idNames = new Dictionary<int, string>();
+                    idNames[100] = "C#";
+                    idNames[200] = "LLVM";
+                    Console.WriteLine("IntDict=" + idNames[100] + "+" + idNames[200]);
+
+                    // Pure Win32 File IO
+                    string tmpFile = "illvm_test_io.txt";
+                    File.WriteAllText(tmpFile, "Line1:" + built);
+                    bool exists1 = File.Exists(tmpFile);
+                    string readBack = File.ReadAllText(tmpFile);
+                    File.Delete(tmpFile);
+                    bool exists2 = File.Exists(tmpFile);
+                    Console.WriteLine("File=" + exists1.ToString() + "," + exists2.ToString() + "," + readBack);
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    // Only Config.AppName (1 dynamic string) is alive until Main exits (released in illvm_user_main)
+                    Console.WriteLine("LiveBeforeExit=" + Arc.LiveObjectCount().ToString());
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m5_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "M5Test", code);
+            var exe = Path.Combine(tempDir, "M5Test.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("M5 compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] M5Test.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("M5 native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("M5 zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("M5 .cctor works", runOut.Contains("Config=ILLVM-M5-777:777"), runOut);
+            Assert("M5 switch works", runOut.Contains("Switch=30,-1"), runOut);
+            Assert("M5 Math + int.Parse works", runOut.Contains("Abs=42,Sqrt=9"), runOut);
+            Assert("M5 StringBuilder works", runOut.Contains("SB=Hello, World! 2026"), runOut);
+            Assert("M5 String Substring/Contains/StartsWith works", runOut.Contains("Sub=World,Has=True,Starts=True"), runOut);
+            Assert("M5 Dictionary<string, int> works", runOut.Contains("Map=2,99,88"), runOut);
+            Assert("M5 Dictionary<int, string> works", runOut.Contains("IntDict=C#+LLVM"), runOut);
+            Assert("M5 Win32 File IO works", runOut.Contains("File=True,False,Line1:Hello, World! 2026"), runOut);
+            Assert("M5 LiveBeforeExit == 1 (static field released on exit)", runOut.Contains("LiveBeforeExit=1"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestM6InterfacesWeakRefForeachAndArgs()
+    {
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Runtime;
+
+            public interface IGreeter
+            {
+                string Greet();
+            }
+
+            public class Human : IGreeter
+            {
+                private string _name;
+                public Human(string name) { _name = name; }
+                public string Greet() => "Hi, I'm " + _name;
+            }
+
+            public class Bot : IGreeter
+            {
+                private int _id;
+                public Bot(int id) { _id = id; }
+                public string Greet() => "Beep #" + _id.ToString();
+            }
+
+            public class ScopedResource : IDisposable
+            {
+                public static int DisposedCount = 0;
+                public void Dispose()
+                {
+                    DisposedCount = DisposedCount + 1;
+                }
+            }
+
+            public class Parent
+            {
+                public string Name;
+                public Child Child;
+                public Parent(string name) { Name = name; }
+            }
+
+            public class Child
+            {
+                public WeakReference<Parent> Owner;
+                public Child(Parent owner)
+                {
+                    Owner = new WeakReference<Parent>(owner);
+                }
+            }
+
+            public static class M6Program
+            {
+                private static WeakReference<Parent> CreateCycleAndReturnWeak()
+                {
+                    Parent p = new Parent("Root");
+                    Child c = new Child(p);
+                    p.Child = c; // Parent -> Child (强引用), Child -> WeakReference<Parent> (弱引用，无循环泄漏)
+
+                    Parent upgraded;
+                    bool alive = c.Owner.TryGetTarget(out upgraded);
+                    Console.WriteLine("WeakAlive=" + (alive ? upgraded.Name : "null"));
+
+                    ScopedResource res = new ScopedResource();
+                    return new WeakReference<Parent>(p);
+                }
+
+                private static void RunInterfaceAndForeach()
+                {
+                    List<IGreeter> list = new List<IGreeter>();
+                    list.Add(new Human("Alice"));
+                    list.Add(new Bot(7));
+
+                    foreach (IGreeter g in list)
+                    {
+                        Console.WriteLine("Greet=" + g.Greet());
+                    }
+                }
+
+                public static int Main(string[] args)
+                {
+                    Console.WriteLine("ArgCount=" + args.Length.ToString());
+                    foreach (string a in args)
+                    {
+                        Console.WriteLine("Arg=" + a);
+                    }
+
+                    RunInterfaceAndForeach();
+
+                    WeakReference<Parent> dangling = CreateCycleAndReturnWeak();
+                    Parent afterExit;
+                    bool stillAlive = dangling.TryGetTarget(out afterExit);
+                    Console.WriteLine("WeakAfterExit=" + (stillAlive ? afterExit.Name : "null"));
+                    Console.WriteLine("Disposed=" + ScopedResource.DisposedCount.ToString());
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m6_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "M6Test", code);
+            var exe = Path.Combine(tempDir, "M6Test.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("M6 compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] M6Test.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "alpha \"hello world\" 123", workingDir: tempDir);
+            Assert("M6 native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("M6 zero ARC memory leaks (cycle broken!)", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}\nSTDOUT:\n{runOut}");
+            Assert("M6 Main(string[] args) count", runOut.Contains("ArgCount=3"), runOut);
+            Assert("M6 Main(string[] args) quoted arg", runOut.Contains("Arg=hello world"), runOut);
+            Assert("M6 interface dispatch + foreach (Human)", runOut.Contains("Greet=Hi, I'm Alice"), runOut);
+            Assert("M6 interface dispatch + foreach (Bot)", runOut.Contains("Greet=Beep #7"), runOut);
+            Assert("M6 WeakRef<T>.TryGet() alive in scope", runOut.Contains("WeakAlive=Root"), runOut);
+            Assert("M6 WeakRef<T>.TryGet() null after scope exit", runOut.Contains("WeakAfterExit=null"), runOut);
+            Assert("M6 IDisposable automatic RAII Dispose()", runOut.Contains("Disposed=1"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestPhase1ExceptionsUsingAndIsInst()
+    {
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Runtime;
+
+            public class BaseItem { }
+            public class SubItem : BaseItem { public int Code = 99; }
+            public class OtherItem : BaseItem { }
+
+            public class GuardedResource : IDisposable
+            {
+                public static int ManualDisposeCalls = 0;
+                private bool _disposed;
+                public void Dispose()
+                {
+                    if (!_disposed)
+                    {
+                        _disposed = true;
+                        ManualDisposeCalls = ManualDisposeCalls + 1;
+                    }
+                }
+            }
+
+            public static class EhProgram
+            {
+                public static int FinallyRuns = 0;
+
+                private static void ThrowDeep(int mode)
+                {
+                    // 在抛异常前分配局部变量，验证展开栈帧时 100% 释放无泄漏
+                    List<string> temp = new List<string>();
+                    temp.Add("temp-" + mode.ToString());
+
+                    if (mode == 1)
+                        throw new ArgumentException("bad-arg");
+                    if (mode == 2)
+                        throw new InvalidOperationException("bad-state");
+                }
+
+                private static void MiddleWithFinally(int mode)
+                {
+                    try
+                    {
+                        ThrowDeep(mode);
+                    }
+                    finally
+                    {
+                        FinallyRuns = FinallyRuns + 1;
+                    }
+                }
+
+                private static void TestUsingWithThrow()
+                {
+                    using (GuardedResource res = new GuardedResource())
+                    {
+                        ThrowDeep(1);
+                    }
+                }
+
+                public static int Main()
+                {
+                    // 1. 精确类型 catch + 跨多层栈帧 finally 展开
+                    try
+                    {
+                        MiddleWithFinally(1);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        Console.WriteLine("CaughtArg=" + ex.Message);
+                    }
+
+                    // 2. 基类 Exception 捕获子类 InvalidOperationException + rethrow
+                    try
+                    {
+                        try
+                        {
+                            MiddleWithFinally(2);
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            Console.WriteLine("Rethrowing=yes");
+                            throw;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("CaughtBase=" + ex.Message);
+                    }
+
+                    // 3. 正常路径 finally
+                    try
+                    {
+                        MiddleWithFinally(0);
+                    }
+                    catch (Exception)
+                    {
+                        Console.WriteLine("ShouldNotHappen");
+                    }
+
+                    // 4. using 语句在抛异常时确保 Dispose() 执行
+                    try
+                    {
+                        TestUsingWithThrow();
+                    }
+                    catch (ArgumentException)
+                    {
+                        Console.WriteLine("UsingDisposed=" + GuardedResource.ManualDisposeCalls.ToString());
+                    }
+
+                    Console.WriteLine("FinallyRuns=" + FinallyRuns.ToString());
+
+                    // 5. is / as 运行时子类型检查（基于静态 type_id，零反射）
+                    BaseItem a = new SubItem();
+                    BaseItem b = new OtherItem();
+                    SubItem sa = a as SubItem;
+                    SubItem sb = b as SubItem;
+                    Console.WriteLine("IsInst=" + (a is SubItem).ToString() + "," + (b is SubItem).ToString() + "," + (sa != null ? sa.Code.ToString() : "0") + "," + (sb == null).ToString());
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_eh_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "EhTest", code);
+            var exe = Path.Combine(tempDir, "EhTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Phase1.3 EH compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] EhTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Phase1.3 EH native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Phase1.3 EH zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}\nSTDOUT:\n{runOut}");
+            Assert("Phase1.3 exact catch (ArgumentException)", runOut.Contains("CaughtArg=bad-arg"), runOut);
+            Assert("Phase1.3 rethrow + base catch (Exception)", runOut.Contains("Rethrowing=yes") && runOut.Contains("CaughtBase=bad-state"), runOut);
+            Assert("Phase1.3 finally runs on both throw & normal paths", runOut.Contains("FinallyRuns=3"), runOut);
+            Assert("Phase1.3 using statement disposes on throw", runOut.Contains("UsingDisposed=1"), runOut);
+            Assert("Phase1.3 is / as subtype check", runOut.Contains("IsInst=True,False,99,True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestPhase14DelegatesNullableSpanAndArray()
+    {
+        const string code = """
+            using System;
+            using System.Runtime;
+
+            public class Multiplier
+            {
+                private int _factor;
+                public Multiplier(int factor) { _factor = factor; }
+                public int Apply(int x) => x * _factor;
+            }
+
+            public struct InnerHolder
+            {
+                public string Tag;
+            }
+
+            public struct OuterHolder
+            {
+                public InnerHolder Inner;
+            }
+
+            public static class Phase14Program
+            {
+                private static int ApplyOp(int a, int b, Func<int, int, int> op) => op(a, b);
+
+                private static void RunAll()
+                {
+                    // 1. 静态 Lambda 委托 + 实例方法委托
+                    Func<int, int, int> add = static (x, y) => x + y;
+                    Multiplier m = new Multiplier(7);
+                    Func<int, int> mul7 = m.Apply;
+                    Console.WriteLine("Dlg=" + ApplyOp(10, 25, add).ToString() + "," + mul7(6).ToString());
+
+                    // 2. Nullable<T> (int?) + ?? 运算符 + null.Value 抛 InvalidOperationException
+                    int? a = 42;
+                    int? b = null;
+                    int fallback = b ?? 100;
+                    string nullErr = "none";
+                    try
+                    {
+                        int boom = b.Value;
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        nullErr = ex.Message;
+                    }
+                    Console.WriteLine("Nullable=" + a.HasValue.ToString() + "," + a.Value.ToString() + "," + fallback.ToString() + "," + nullErr.StartsWith("Nullable").ToString());
+
+                    // 3. Span<T> / ReadOnlySpan<T> 切片、Fill、CopyTo
+                    int[] arr = new int[5];
+                    Span<int> span = arr;
+                    span.Slice(1, 3).Fill(9);
+                    int[] dst = new int[3];
+                    span.Slice(1, 3).CopyTo(dst);
+                    ReadOnlySpan<int> ro = dst;
+                    Console.WriteLine("Span=" + ro.Length.ToString() + "," + ro[0].ToString() + "," + ro[2].ToString() + "," + arr[0].ToString());
+
+                    // 4. Array.Copy / Clear / Resize
+                    Array.Resize(ref dst, 5);
+                    dst[4] = 77;
+                    Array.Clear(dst, 0, 2);
+                    Console.WriteLine("Array=" + dst.Length.ToString() + "," + dst[0].ToString() + "," + dst[2].ToString() + "," + dst[4].ToString());
+
+                    // 5. 嵌套 struct 持有动态 ARC 字符串（退出作用域必须递归释放，零泄漏）
+                    OuterHolder oh = new OuterHolder();
+                    oh.Inner.Tag = "nested-" + fallback.ToString();
+                    Console.WriteLine("Nested=" + oh.Inner.Tag);
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_p14_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Phase14Test", code);
+            var exe = Path.Combine(tempDir, "Phase14Test.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Phase1.4 compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Phase14Test.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Phase1.4 native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Phase1.4 zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}\nSTDOUT:\n{runOut}");
+            Assert("Phase1.4 static lambda + instance delegate", runOut.Contains("Dlg=35,42"), runOut);
+            Assert("Phase1.4 Nullable<int> + ?? + Value throw", runOut.Contains("Nullable=True,42,100,True"), runOut);
+            Assert("Phase1.4 Span<T> / ReadOnlySpan<T>", runOut.Contains("Span=3,9,9,0"), runOut);
+            Assert("Phase1.4 Array.Resize / Clear", runOut.Contains("Array=5,0,9,77"), runOut);
+            Assert("Phase1.4 nested struct ARC cleanup", runOut.Contains("Nested=nested-100"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestPhase3StdLibAndCollections()
+    {
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Runtime;
+
+            public static class Phase3Program
+            {
+                private static void RunAll()
+                {
+                    // 1. $"" 零装箱字符串插值 + int.TryParse + double.ToString
+                    int parsed;
+                    bool ok1 = int.TryParse(" 256 ", out parsed);
+                    bool ok2 = int.TryParse("abc", out _);
+                    double pi = 3.14;
+                    string interp = $"Parsed={parsed},Ok={ok1}/{ok2},Pi={pi}";
+                    Console.WriteLine("Interp=" + interp);
+
+                    // 2. String 高频 API: Trim / ToUpper / Replace / Split / Join / EndsWith
+                    string raw = "  a,b,c  ";
+                    string[] parts = raw.Trim().ToUpper().Replace("B", "BETA").Split(',');
+                    string joined = string.Join("-", parts);
+                    Console.WriteLine($"Str={joined},End={joined.EndsWith("C")}");
+
+                    // 3. DateTime / TimeSpan / Random / Guid
+                    DateTime now = DateTime.UtcNow;
+                    DateTime later = now + TimeSpan.FromSeconds(5);
+                    TimeSpan diff = later - now;
+                    Random rng = new Random(12345);
+                    int r1 = rng.Next(10, 20);
+                    Guid g = Guid.NewGuid();
+                    string gStr = g.ToString();
+                    Console.WriteLine($"Time={diff.TotalSeconds},RngOk={r1 >= 10 && r1 < 20},GuidLen={gStr.Length},GuidDash={gStr[8] == (byte)'-'}");
+
+                    // 4. HashSet<string> + foreach
+                    HashSet<string> set = new HashSet<string>();
+                    set.Add("x");
+                    set.Add("y");
+                    set.Add("x");
+                    set.Remove("y");
+                    set.Add("z");
+                    int setSeen = 0;
+                    foreach (string s in set) setSeen = setSeen + s.Length;
+                    Console.WriteLine($"HashSet={set.Count},{set.Contains("x")},{set.Contains("y")},{setSeen}");
+
+                    // 5. Queue<int> (触发扩容) & Stack<string>
+                    Queue<int> q = new Queue<int>();
+                    for (int i = 1; i <= 6; i++) q.Enqueue(i);
+                    int qFirst = q.Dequeue();
+                    int qSecond = q.Dequeue();
+
+                    Stack<string> st = new Stack<string>();
+                    st.Push("first");
+                    st.Push("second");
+                    string top = st.Pop();
+                    Console.WriteLine($"QS={qFirst},{qSecond},{q.Count},{top},{st.Count}");
+
+                    // 6. Dictionary<string, int> foreach + List<int> Insert/RemoveAt/ToArray
+                    Dictionary<string, int> d = new Dictionary<string, int>();
+                    d["a"] = 10;
+                    d["b"] = 20;
+                    int dSum = 0;
+                    foreach (KeyValuePair<string, int> kv in d)
+                    {
+                        dSum = dSum + kv.Value;
+                    }
+
+                    List<int> list = new List<int>();
+                    list.Add(1);
+                    list.Add(3);
+                    list.Insert(1, 2);
+                    list.RemoveAt(0);
+                    int[] arr = list.ToArray();
+                    Console.WriteLine($"DictList={dSum},{arr.Length},{arr[0]},{arr[1]},{list.Contains(3)}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_p3_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Phase3Test", code);
+            var exe = Path.Combine(tempDir, "Phase3Test.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Phase3 compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Phase3Test.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Phase3 native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Phase3 zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}\nSTDOUT:\n{runOut}");
+            Assert("Phase3 $ interpolation + TryParse + double", runOut.Contains("Interp=Parsed=256,Ok=True/False,Pi=3.14"), runOut);
+            Assert("Phase3 String Trim/ToUpper/Replace/Split/Join", runOut.Contains("Str=A-BETA-C,End=True"), runOut);
+            Assert("Phase3 DateTime/TimeSpan/Random/Guid", runOut.Contains("Time=5,RngOk=True,GuidLen=36,GuidDash=True"), runOut);
+            Assert("Phase3 HashSet<string> + foreach", runOut.Contains("HashSet=2,True,False,2"), runOut);
+            Assert("Phase3 Queue<int> & Stack<string>", runOut.Contains("QS=1,2,4,second,1"), runOut);
+            Assert("Phase3 Dictionary foreach + List extensions", runOut.Contains("DictList=30,2,2,3,True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestPhase4OsIoAndDiagnostics()
+    {
+        const string code = """
+            using System;
+            using System.Diagnostics;
+            using System.IO;
+            using System.Runtime;
+
+            public static class Phase4Program
+            {
+                private static void RunAll()
+                {
+                    // 1. Environment
+                    string cwd = Environment.CurrentDirectory;
+                    string os = Environment.GetEnvironmentVariable("OS");
+                    int cpus = Environment.ProcessorCount;
+                    long ticks = Environment.TickCount64;
+                    Console.WriteLine($"Env={cwd.Length > 0},{os != null && os.Contains("Windows")},{cpus >= 1},{ticks > 0}");
+
+                    // 2. Path
+                    string p = Path.Combine("sub", "data.bin");
+                    Console.WriteLine($"Path={p},{Path.GetFileName(p)},{Path.GetFileNameWithoutExtension(p)},{Path.GetExtension(p)},{Path.GetDirectoryName(p)}");
+
+                    // 3. Directory + File (bytes / copy / move / delete)
+                    string dir = "p4_sub";
+                    Directory.CreateDirectory(dir);
+                    bool d1 = Directory.Exists(dir);
+                    string f1 = Path.Combine(dir, "a.bin");
+                    string f2 = Path.Combine(dir, "b.bin");
+                    string f3 = Path.Combine(dir, "c.bin");
+                    byte[] payload = new byte[4];
+                    payload[0] = 10; payload[1] = 20; payload[2] = 30; payload[3] = 40;
+                    File.WriteAllBytes(f1, payload);
+                    File.Copy(f1, f2, true);
+                    File.Move(f2, f3);
+                    byte[] loaded = File.ReadAllBytes(f3);
+                    File.Delete(f1);
+                    File.Delete(f3);
+                    Directory.Delete(dir);
+                    bool d2 = Directory.Exists(dir);
+                    Console.WriteLine($"DirFile={d1},{d2},{loaded.Length},{loaded[0]},{loaded[3]}");
+
+                    // 4. MemoryStream + using
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        ms.Write(payload, 0, 4);
+                        ms.WriteByte(50);
+                        ms.Position = 0;
+                        byte[] rd = new byte[5];
+                        int n = ms.Read(rd, 0, 5);
+                        Console.WriteLine($"MS={n},{ms.Length},{rd[4]}");
+                    }
+
+                    // 5. Stopwatch + Process.Run + Debug.Assert
+                    Stopwatch sw = Stopwatch.StartNew();
+                    int acc = 0;
+                    for (int i = 0; i < 10000; i++) acc = acc + i;
+                    sw.Stop();
+                    Debug.Assert(acc > 0, "acc must be positive");
+                    int procExit = Process.Run("cmd.exe", "/c exit 42");
+                    Console.WriteLine($"Diag={sw.ElapsedTicks >= 0},{Stopwatch.Frequency > 0},{procExit}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_p4_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Phase4Test", code);
+            var exe = Path.Combine(tempDir, "Phase4Test.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Phase4 compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Phase4Test.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Phase4 native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Phase4 zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}\nSTDOUT:\n{runOut}");
+            Assert("Phase4 Environment APIs", runOut.Contains("Env=True,True,True,True"), runOut);
+            Assert("Phase4 Path APIs", runOut.Contains("Path=sub\\data.bin,data.bin,data,.bin,sub"), runOut);
+            Assert("Phase4 Directory + File bytes/copy/move", runOut.Contains("DirFile=True,False,4,10,40"), runOut);
+            Assert("Phase4 MemoryStream + using", runOut.Contains("MS=5,5,50"), runOut);
+            Assert("Phase4 Stopwatch + Process.Run(exit 42)", runOut.Contains("Diag=True,True,42"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestPhase5ThreadingAndTcpSockets()
+    {
+        const string code = """
+            using System;
+            using System.Net.Sockets;
+            using System.Threading;
+            using System.Runtime;
+
+            public class SharedState
+            {
+                public int AtomicCounter;
+                public int LockedCounter;
+                public Lock Guard;
+
+                public SharedState()
+                {
+                    Guard = new Lock();
+                }
+
+                public void Worker()
+                {
+                    for (int i = 0; i < 2000; i++)
+                    {
+                        Interlocked.Increment(ref AtomicCounter);
+                    }
+                    for (int i = 0; i < 500; i++)
+                    {
+                        using (Guard.EnterScope())
+                        {
+                            LockedCounter = LockedCounter + 1;
+                        }
+                    }
+                }
+            }
+
+            public class EchoServer
+            {
+                private TcpListener _listener;
+                public string Received;
+
+                public EchoServer(TcpListener listener)
+                {
+                    _listener = listener;
+                }
+
+                public void ServeOne()
+                {
+                    using (TcpClient client = _listener.AcceptTcpClient())
+                    {
+                        Received = client.ReceiveText(256);
+                        client.SendText("ECHO:" + Received);
+                    }
+                }
+            }
+
+            public static class Phase5Program
+            {
+                private static void RunAll()
+                {
+                    // 1. 4 线程并发 Interlocked + SRWLOCK + 原子 ARC
+                    SharedState state = new SharedState();
+                    Thread[] threads = new Thread[4];
+                    for (int i = 0; i < 4; i++)
+                    {
+                        threads[i] = new Thread(state.Worker);
+                        threads[i].Start();
+                    }
+                    for (int i = 0; i < 4; i++)
+                    {
+                        threads[i].Join();
+                    }
+                    Console.WriteLine($"Threads={state.AtomicCounter},{state.LockedCounter},{Thread.CurrentThreadId > 0}");
+
+                    // 2. 双线程本地 TCP 服务端/客户端回环通信（纯 Winsock，零 CRT）
+                    using (TcpListener listener = new TcpListener(19876))
+                    {
+                        listener.Start();
+                        EchoServer server = new EchoServer(listener);
+                        Thread srvThread = new Thread(server.ServeOne);
+                        srvThread.Start();
+
+                        string reply;
+                        using (TcpClient client = new TcpClient("127.0.0.1", 19876))
+                        {
+                            client.SendText("ILLVM-TCP");
+                            reply = client.ReceiveText(256);
+                        }
+                        srvThread.Join();
+                        Console.WriteLine($"Tcp={server.Received},{reply}");
+                    }
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_p5_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Phase5Test", code);
+            var exe = Path.Combine(tempDir, "Phase5Test.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Phase5 compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Phase5Test.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Phase5 native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Phase5 zero ARC memory leaks across threads", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}\nSTDOUT:\n{runOut}");
+            Assert("Phase5 4-thread Interlocked(8000) + Lock(2000)", runOut.Contains("Threads=8000,2000,True"), runOut);
+            Assert("Phase5 TCP loopback server/client", runOut.Contains("Tcp=ILLVM-TCP,ECHO:ILLVM-TCP"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestValidatorRejectsForbiddenFeatures()
+    {
+        const string badCode = """
+            using System;
+
+            public static class BadProgram
+            {
+                public static int Main()
+                {
+                    object boxed = 123; // ILLVM002: boxing forbidden
+                    return boxed != null ? 0 : 1;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_val_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "BadTest", badCode);
+            var exe = Path.Combine(tempDir, "BadTest.exe");
+
+            var (ccCode, _, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\"");
+            Assert("ILValidator rejects boxing (exit != 0)", ccCode != 0, $"Expected failure, got exit 0");
+            Assert("ILValidator reports ILLVM002", ccErr.Contains("ILLVM002"), $"STDERR:\n{ccErr}");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestPhase6EscapeAnalysis()
+    {
+        var code = """
+            using System;
+            using System.Runtime;
+
+            public class Point
+            {
+                public int X;
+                public int Y;
+                public Point(int x, int y) { X = x; Y = y; }
+                public int DistanceSq() => X * X + Y * Y;
+            }
+
+            public class Holder
+            {
+                public string Tag;
+                public Holder(string tag) { Tag = tag; }
+            }
+
+            public class ScopedRes : IDisposable
+            {
+                public static int DisposedCount = 0;
+                public int Id;
+                public ScopedRes(int id) { Id = id; }
+                public void Dispose() { DisposedCount++; }
+            }
+
+            public static class Program
+            {
+                private static Point s_global;
+
+                // 1. 不逃逸的局部 class + 实例方法：零堆分配（delta == 0）
+                private static int ComputeLocalPoint(out long liveDelta)
+                {
+                    long before = Arc.LiveObjectCount();
+                    var p = new Point(3, 4);
+                    liveDelta = Arc.LiveObjectCount() - before;
+                    return p.DistanceSq();
+                }
+
+                // 2. 循环内不逃逸 class：每轮零堆分配（delta == 0）
+                private static int LoopLocalPoints(out long liveDelta)
+                {
+                    long before = Arc.LiveObjectCount();
+                    int sum = 0;
+                    long maxDelta = 0;
+                    for (int i = 1; i <= 50; i++)
+                    {
+                        var p = new Point(i, i);
+                        sum += p.DistanceSq();
+                        long d = Arc.LiveObjectCount() - before;
+                        if (d > maxDelta) maxDelta = d;
+                    }
+                    liveDelta = maxDelta;
+                    return sum;
+                }
+
+                // 3. 循环内持有 ARC 字段的栈对象：上一轮字符串在重用时被确定性释放（峰值 1，退出归零）
+                private static int LoopWithArcField(out long peakDelta)
+                {
+                    long before = Arc.LiveObjectCount();
+                    int totalLen = 0;
+                    long peak = 0;
+                    for (int i = 0; i < 20; i++)
+                    {
+                        var h = new Holder("item-" + i.ToString());
+                        totalLen += h.Tag.Length;
+                        long d = Arc.LiveObjectCount() - before;
+                        if (d > peak) peak = d;
+                    }
+                    peakDelta = peak;
+                    return totalLen;
+                }
+
+                // 4. 不逃逸 IDisposable：栈分配但仍确定性调用 Dispose()
+                private static void RunScopedDisposable(out long liveDelta)
+                {
+                    long before = Arc.LiveObjectCount();
+                    var r = new ScopedRes(7);
+                    liveDelta = Arc.LiveObjectCount() - before;
+                }
+
+                // 5. 逃逸负例：返回对象必须留在堆上
+                private static Point MakeEscaped(int x, int y) => new Point(x, y);
+
+                // 6. 逃逸负例：循环中跨迭代别名（prev 与 cur 同时存活）绝不可复写同一栈槽位
+                private static int LoopAliasing()
+                {
+                    Point prev = null;
+                    int sum = 0;
+                    for (int i = 1; i <= 5; i++)
+                    {
+                        var cur = new Point(i, 0);
+                        if (prev != null)
+                            sum += prev.X * 10 + cur.X;
+                        prev = cur;
+                    }
+                    // (1*10+2) + (2*10+3) + (3*10+4) + (4*10+5) = 12 + 23 + 34 + 45 = 114
+                    return sum;
+                }
+
+                // 7. 逃逸负例：存入静态字段
+                private static void StoreToStatic()
+                {
+                    s_global = new Point(9, 8);
+                }
+
+                public static int Main()
+                {
+                    long liveLocal;
+                    int d = ComputeLocalPoint(out liveLocal);
+                    Console.WriteLine($"Local={d},Live={liveLocal}");
+
+                    long liveLoop;
+                    int loopSum = LoopLocalPoints(out liveLoop);
+                    Console.WriteLine($"Loop={loopSum},Live={liveLoop}");
+
+                    long beforeArc = Arc.LiveObjectCount();
+                    long peakArc;
+                    int lenSum = LoopWithArcField(out peakArc);
+                    long afterArcDelta = Arc.LiveObjectCount() - beforeArc;
+                    Console.WriteLine($"ArcField={lenSum},Peak={peakArc},After={afterArcDelta}");
+
+                    long liveDisp;
+                    RunScopedDisposable(out liveDisp);
+                    Console.WriteLine($"Disp={ScopedRes.DisposedCount},Live={liveDisp}");
+
+                    long beforeEsc = Arc.LiveObjectCount();
+                    var esc = MakeEscaped(6, 7);
+                    long escDelta = Arc.LiveObjectCount() - beforeEsc;
+                    Console.WriteLine($"Escaped={esc.DistanceSq()},Live={escDelta}");
+                    esc = null;
+
+                    int aliasSum = LoopAliasing();
+                    Console.WriteLine($"Alias={aliasSum}");
+
+                    StoreToStatic();
+                    Console.WriteLine($"Static={s_global.X},{s_global.Y}");
+                    s_global = null;
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_p6_ea_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Phase6EaTest", code);
+            var exe = Path.Combine(tempDir, "Phase6EaTest.exe");
+            var irPath = Path.Combine(tempDir, "Phase6EaTest.ll");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --emit-ir \"{irPath}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Phase6.1 EA compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var irText = File.ReadAllText(irPath);
+            Assert("Phase6.1 IR emits stack alloca for Point", irText.Contains("= alloca %class.Point"), "Missing alloca %class.Point in IR");
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Phase6EaTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Phase6.1 EA native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Phase6.1 EA zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Phase6.1 local class stack-allocated (Live=0)", runOut.Contains("Local=25,Live=0"), runOut);
+            Assert("Phase6.1 loop class stack-allocated (Live=0)", runOut.Contains("Loop=85850,Live=0"), runOut);
+            Assert("Phase6.1 loop ARC field bounded & released (After=0)", runOut.Contains("Peak=1,After=0"), runOut);
+            Assert("Phase6.1 stack IDisposable calls Dispose (Live=0)", runOut.Contains("Disp=1,Live=0"), runOut);
+            Assert("Phase6.1 escaped return stays on heap (Live=1)", runOut.Contains("Escaped=85,Live=1"), runOut);
+            Assert("Phase6.1 loop aliasing stays safe (Alias=114)", runOut.Contains("Alias=114"), runOut);
+            Assert("Phase6.1 static escape stays intact", runOut.Contains("Static=9,8"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule1ConsoleFullParity()
+    {
+        var code = """
+            using System;
+            using System.IO;
+            using System.Text;
+
+            public sealed class CaptureWriter : TextWriter
+            {
+                private readonly StringBuilder _sb = new StringBuilder();
+                public override Encoding Encoding => Encoding.UTF8;
+                public override void Write(char value) => _sb.Append(value);
+                public override void Write(string value) { if (value != null) _sb.Append(value); }
+                public string Dump() => _sb.ToString();
+            }
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. 全部强类型 Write/WriteLine 重载（char, char[], ReadOnlySpan<char>, decimal, uint, ulong, float）
+                    Console.Write('A');
+                    char[] arr = new char[] { 'B', 'C', 'D', 'E' };
+                    Console.Write(arr, 1, 2); // CD
+                    ReadOnlySpan<char> sp = new ReadOnlySpan<char>(arr, 0, 2);
+                    Console.Write(sp); // BC
+                    Console.Write('|');
+                    decimal dec = new decimal(123456, 0, 0, false, 2); // 1234.56
+                    Console.Write(dec);
+                    Console.Write('|');
+                    Console.Write(4000000000U);
+                    Console.Write('|');
+                    Console.Write(18000000000000000000UL);
+                    Console.Write('|');
+                    Console.WriteLine(1.5f);
+
+                    // 2. ConsoleKeyInfo / ConsoleKey / ConsoleModifiers / ConsoleColor
+                    var ki1 = new ConsoleKeyInfo('x', ConsoleKey.X, true, false, true);
+                    var ki2 = new ConsoleKeyInfo('x', ConsoleKey.X, true, false, true);
+                    bool kiEq = (ki1 == ki2) && ki1.Key == ConsoleKey.X && ki1.Modifiers == (ConsoleModifiers.Shift | ConsoleModifiers.Control);
+                    Console.WriteLine($"KeyInfo={kiEq},Color={(int)ConsoleColor.Cyan}");
+
+                    // 3. 标准流重定向、编码、句柄与光标元组
+                    bool redir = Console.IsOutputRedirected;
+                    var pos = Console.GetCursorPosition();
+                    using var hOut = Console.OpenStandardOutputHandle();
+                    Console.WriteLine($"Redir={redir},Pos={pos.Left},{pos.Top},HandleValid={!hOut.IsInvalid},Enc={Console.OutputEncoding.CodePage}");
+
+                    // 4. Console.SetOut / TextWriter 拦截与恢复
+                    var origOut = Console.Out;
+                    var cap = new CaptureWriter();
+                    Console.SetOut(cap);
+                    Console.Write("Captured:");
+                    Console.Write(99);
+                    Console.SetOut(origOut);
+                    Console.WriteLine($"SetOut={cap.Dump()}");
+
+                    // 5. Console.Error 写入
+                    Console.Error.WriteLine("ERR_LINE_OK");
+
+                    // 6. OpenStandardOutput 字节流写入
+                    using var outStream = Console.OpenStandardOutput();
+                    byte[] raw = new byte[] { (byte)'R', (byte)'A', (byte)'W', (byte)'\n' };
+                    outStream.Write(raw, 0, raw.Length);
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m1_console_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "ConsoleParityTest", code);
+            var exe = Path.Combine(tempDir, "ConsoleParityTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module1 Console compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] ConsoleParityTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module1 Console native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module1 Console zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module1 Console Write overloads (char/span/decimal/uint/ulong/float)", runOut.Contains("ACDBC|1234.56|4000000000|18000000000000000000|1.5"), runOut);
+            Assert("Module1 ConsoleKeyInfo/Key/Modifiers/Color", runOut.Contains("KeyInfo=True,Color=11"), runOut);
+            Assert("Module1 Redirected/CursorPos/SafeFileHandle/Encoding", runOut.Contains("Redir=True,Pos=0,0,HandleValid=True"), runOut);
+            Assert("Module1 SetOut TextWriter interception", runOut.Contains("SetOut=Captured:99"), runOut);
+            Assert("Module1 Console.Error writes to stderr", runErr.Contains("ERR_LINE_OK"), runErr);
+            Assert("Module1 OpenStandardOutput writes raw bytes", runOut.Contains("RAW"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule2AMathBitConverterBuffer()
+    {
+        var code = """
+            using System;
+
+            public static class Program
+            {
+                private static bool Near(double a, double b, double eps = 1e-6) => Math.Abs(a - b) < eps;
+
+                public static int Main()
+                {
+                    // 1. 零 CRT IEEE-754 三角、对数、幂、立方根、取整、舍入
+                    bool trig = Near(Math.Sin(Math.PI / 6.0), 0.5)
+                             && Near(Math.Cos(Math.PI / 3.0), 0.5)
+                             && Near(Math.Tan(Math.PI / 4.0), 1.0)
+                             && Near(Math.Asin(0.5), Math.PI / 6.0)
+                             && Near(Math.Acos(0.5), Math.PI / 3.0)
+                             && Near(Math.Atan2(1.0, 1.0), Math.PI / 4.0);
+                    bool expLog = Near(Math.Exp(1.0), Math.E, 1e-5)
+                               && Near(Math.Log(Math.E), 1.0, 1e-5)
+                               && Near(Math.Log10(1000.0), 3.0)
+                               && Near(Math.Log2(1024.0), 10.0)
+                               && Near(Math.Pow(2.0, 10.0), 1024.0)
+                               && Near(Math.Cbrt(27.0), 3.0);
+                    bool rnd = Math.Floor(2.9) == 2.0
+                            && Math.Ceiling(2.1) == 3.0
+                            && Math.Truncate(-2.9) == -2.0
+                            && Math.Round(2.5, MidpointRounding.ToEven) == 2.0
+                            && Math.Round(2.5, MidpointRounding.AwayFromZero) == 3.0
+                            && Math.Clamp(15, 0, 10) == 10;
+                    var dr = Math.DivRem(17, 5);
+                    bool divOk = dr.Quotient == 3 && dr.Remainder == 2 && Math.BigMul(100000, 100000) == 10000000000L;
+                    bool mathfOk = Near(MathF.Sin(MathF.PI / 2f), 1.0, 1e-4) && Near(MathF.Sqrt(16f), 4.0, 1e-4);
+                    Console.WriteLine($"Math={trig},{expLog},{rnd},{divOk},{mathfOk}");
+
+                    // 2. BitConverter（GetBytes / To* / TryWriteBytes / ToString / IEEE-754 位转换）
+                    byte[] bInt = BitConverter.GetBytes(0x12345678);
+                    int roundInt = BitConverter.ToInt32(bInt, 0);
+                    byte[] bDbl = BitConverter.GetBytes(3.14159265);
+                    double roundDbl = BitConverter.ToDouble(bDbl, 0);
+                    string hex = BitConverter.ToString(bInt);
+                    byte[] spanBuf = new byte[4];
+                    bool wrote = BitConverter.TryWriteBytes(new Span<byte>(spanBuf), 0x0A0B0C0D);
+                    int fromSpan = BitConverter.ToInt32(new ReadOnlySpan<byte>(spanBuf));
+                    Console.WriteLine($"BitConv={roundInt == 0x12345678},{Near(roundDbl, 3.14159265)},{hex},{wrote && fromSpan == 0x0A0B0C0D}");
+
+                    // 3. Buffer（ByteLength / GetByte / SetByte / BlockCopy）
+                    int[] src = new int[] { 10, 20, 30 };
+                    int[] dst = new int[3];
+                    Buffer.BlockCopy(src, 0, dst, 0, Buffer.ByteLength(src));
+                    Buffer.SetByte(dst, 0, 99);
+                    Console.WriteLine($"Buffer={Buffer.ByteLength(src)},{Buffer.GetByte(dst, 0)},{dst[1]},{dst[2]}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m2a_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module2ATest", code);
+            var exe = Path.Combine(tempDir, "Module2ATest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module2A compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module2ATest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module2A native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module2A zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module2A zero-CRT Math & MathF accuracy", runOut.Contains("Math=True,True,True,True,True"), runOut);
+            Assert("Module2A BitConverter round-trip & hex", runOut.Contains("BitConv=True,True,78-56-34-12,True"), runOut);
+            Assert("Module2A Buffer ByteLength/GetByte/SetByte/BlockCopy", runOut.Contains("Buffer=12,99,20,30"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule2BCharIndexRange()
+    {
+        var code = """
+            using System;
+            using System.Globalization;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. System.Char 全量分类、转换与解析
+                    bool cls = char.IsDigit('7') && !char.IsDigit('a')
+                            && char.IsLetter('Z') && char.IsLetterOrDigit('9')
+                            && char.IsAsciiHexDigit('f') && char.IsAsciiHexDigitUpper('A') && !char.IsAsciiHexDigitUpper('a')
+                            && char.IsWhiteSpace('\t') && char.IsPunctuation('!') && char.IsBetween('m', 'a', 'z');
+                    bool conv = char.ToUpper('k') == 'K' && char.ToLower('Q') == 'q'
+                             && 'a'.Equals('A', StringComparison.OrdinalIgnoreCase)
+                             && char.GetUnicodeCategory('9') == UnicodeCategory.DecimalDigitNumber
+                             && char.GetNumericValue('8') == 8.0;
+                    char parsed;
+                    bool parseOk = char.TryParse("X", out parsed) && parsed == 'X' && char.Parse("!") == '!';
+                    Console.WriteLine($"Char={cls},{conv},{parseOk}");
+
+                    // 2. System.Index 与 System.Range（支持 ^1 与 a..b 切片）
+                    Index idx = ^2;
+                    Range rng = 1..^1;
+                    var seg = rng.GetOffsetAndLength(10);
+                    Console.WriteLine($"IdxRng={idx.GetOffset(10)},{seg.Offset},{seg.Length},{rng.ToString()}");
+
+                    // 3. StringSplitOptions 位标志
+                    var opts = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
+                    Console.WriteLine($"Opts={(int)opts}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m2b_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module2BTest", code);
+            var exe = Path.Combine(tempDir, "Module2BTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module2B compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module2BTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module2B native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module2B zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module2B Char classification/conversion/parse", runOut.Contains("Char=True,True,True"), runOut);
+            Assert("Module2B Index & Range (^2, 1..^1)", runOut.Contains("IdxRng=8,1,8,1..^1"), runOut);
+            Assert("Module2B StringSplitOptions flags", runOut.Contains("Opts=3"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule2CStringAndConvert()
+    {
+        var code = """
+            using System;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. new string(char, int) / new string(char[]) / Pad / Insert / Remove / OrdinalIgnoreCase / SplitOptions
+                    string stars = new string('*', 5);
+                    string fromChars = new string(new char[] { 'I', 'L', 'L', 'V', 'M' });
+                    string padded = "42".PadLeft(5, '0');
+                    string edited = "Hello World".Insert(5, ",").Remove(0, 6).Trim();
+                    bool ic = "Hello".Equals("hElLo", StringComparison.OrdinalIgnoreCase)
+                           && "Hello World".Contains("WORLD", StringComparison.OrdinalIgnoreCase)
+                           && "abc.txt".EndsWith(".TXT", StringComparison.OrdinalIgnoreCase);
+                    string[] parts = " a , , b , c ".Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    string joined = string.Join('-', parts);
+                    Console.WriteLine($"Str={stars}|{fromChars}|{padded}|{edited}|{ic}|{joined}");
+
+                    // 2. Convert Base64 往返
+                    byte[] raw = new byte[] { (byte)'H', (byte)'e', (byte)'l', (byte)'l', (byte)'o', (byte)'!' };
+                    string b64 = Convert.ToBase64String(raw);
+                    byte[] decB64 = Convert.FromBase64String(b64);
+                    bool b64Ok = b64 == "SGVsbG8h" && decB64.Length == 6 && decB64[0] == (byte)'H' && decB64[5] == (byte)'!';
+
+                    // 3. Convert Hex 与进制解析/格式化
+                    string hexUp = Convert.ToHexString(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF });
+                    string hexLo = Convert.ToHexStringLower(new byte[] { 0x0A, 0xFF });
+                    byte[] fromHex = Convert.FromHexString("DEADBEEF");
+                    bool hexOk = hexUp == "DEADBEEF" && hexLo == "0aff" && fromHex.Length == 4 && fromHex[0] == 0xDE && fromHex[3] == 0xEF;
+                    bool radixOk = Convert.ToInt32("101010", 2) == 42
+                                && Convert.ToInt32("FF", 16) == 255
+                                && Convert.ToString(255, 16) == "ff"
+                                && Convert.ToString(10, 2) == "1010";
+                    Console.WriteLine($"Conv={b64Ok},{hexOk},{radixOk}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m2c_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module2CTest", code);
+            var exe = Path.Combine(tempDir, "Module2CTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module2C compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module2CTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module2C native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module2C zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module2C String new/Pad/Insert/Remove/IgnoreCase/Split/Join", runOut.Contains("Str=*****|ILLVM|00042|World|True|a-b-c"), runOut);
+            Assert("Module2C Convert Base64/Hex/Radix", runOut.Contains("Conv=True,True,True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule3TextAndEncoding()
+    {
+        var code = """
+            using System;
+            using System.Text;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. Encoding: UTF8 / ASCII / Unicode (UTF-16LE) / BigEndianUnicode / Convert
+                    byte[] utf8 = Encoding.UTF8.GetBytes("Hello");
+                    string fromUtf8 = Encoding.UTF8.GetString(utf8);
+                    byte[] utf16le = Encoding.Unicode.GetBytes("AB");
+                    byte[] utf16be = Encoding.BigEndianUnicode.GetBytes("AB");
+                    bool encOk = fromUtf8 == "Hello" && utf8.Length == 5
+                              && utf16le.Length == 4 && utf16le[0] == (byte)'A' && utf16le[1] == 0
+                              && utf16be.Length == 4 && utf16be[0] == 0 && utf16be[1] == (byte)'A';
+                    byte[] convBack = Encoding.Convert(Encoding.Unicode, Encoding.ASCII, utf16le);
+                    string convStr = Encoding.ASCII.GetString(convBack);
+                    bool getEncOk = Encoding.GetEncoding("utf-16").CodePage == 1200 && Encoding.UTF8.GetPreamble().Length == 3;
+                    Console.WriteLine($"Enc={encOk},{convStr},{getEncOk}");
+
+                    // 2. StringBuilder: Insert / Remove / Replace / AppendJoin / Chars indexer / ToString(start, len)
+                    var sb = new StringBuilder("Hello World");
+                    sb.Insert(5, ",");
+                    sb.Replace("World", "ILLVM");
+                    sb[0] = 'h';
+                    string sub = sb.ToString(7, 5); // ILLVM
+                    sb.Remove(5, 1); // hello ILLVM
+                    sb.Append(' ').AppendJoin('-', new string[] { "A", "B", "C" });
+                    Console.WriteLine($"SB={sub}|{sb.ToString()}|CapOk={sb.Capacity >= sb.Length}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m3_text_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module3TextTest", code);
+            var exe = Path.Combine(tempDir, "Module3TextTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module3 Text compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module3TextTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module3 Text native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module3 Text zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module3 Encoding UTF8/ASCII/UTF16-LE/BE/Convert", runOut.Contains("Enc=True,AB,True"), runOut);
+            Assert("Module3 StringBuilder Insert/Replace/Indexer/Remove/AppendJoin", runOut.Contains("SB=ILLVM|hello ILLVM A-B-C|CapOk=True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule4IOStreamsAndFileSystem()
+    {
+        var code = """
+            using System;
+            using System.IO;
+            using System.Text;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    string root = "illvm_m4_fs_test";
+                    string sub = Path.Combine(root, "nested");
+                    Directory.CreateDirectory(root);
+                    Directory.CreateDirectory(sub);
+
+                    // 1. FileStream 随机读写、Seek、SetLength、ARC 自动关闭
+                    string binPath = Path.Combine(root, "data.bin");
+                    using (var fs = new FileStream(binPath, FileMode.Create, FileAccess.ReadWrite))
+                    {
+                        using (var bw = new BinaryWriter(fs, Encoding.UTF8, leaveOpen: true))
+                        {
+                            bw.Write(123456);
+                            bw.Write(3.14159);
+                            bw.Write(true);
+                            bw.Write("ILLVM-IO");
+                        }
+                        fs.Seek(0, SeekOrigin.Begin);
+                        using (var br = new BinaryReader(fs, Encoding.UTF8, leaveOpen: true))
+                        {
+                            int a = br.ReadInt32();
+                            double b = br.ReadDouble();
+                            bool c = br.ReadBoolean();
+                            string d = br.ReadString();
+                            Console.WriteLine($"Bin={a},{Math.Abs(b - 3.14159) < 1e-5},{c},{d},Len={fs.Length}");
+                        }
+                    }
+
+                    // 2. StreamWriter / StreamReader + File.WriteAllLines / AppendAllLines / ReadAllLines
+                    string txt1 = Path.Combine(root, "a.txt");
+                    string txt2 = Path.Combine(sub, "b.txt");
+                    File.WriteAllLines(txt1, new string[] { "L1", "L2" });
+                    File.AppendAllLines(txt1, new string[] { "L3" });
+                    string[] lines = File.ReadAllLines(txt1);
+
+                    using (var sw = new StreamWriter(txt2))
+                    {
+                        sw.WriteLine("NestedLine1");
+                        sw.WriteLine("NestedLine2");
+                    }
+                    string firstNested;
+                    using (var sr = new StreamReader(txt2))
+                    {
+                        firstNested = sr.ReadLine();
+                    }
+                    Console.WriteLine($"Text={lines.Length},{lines[0]}|{lines[2]},{firstNested}");
+
+                    // 3. StringWriter / StringReader
+                    using var strW = new StringWriter();
+                    strW.WriteLine("Alpha");
+                    strW.WriteLine("Beta");
+                    using var strR = new StringReader(strW.ToString());
+                    string r1 = strR.ReadLine();
+                    string r2 = strR.ReadLine();
+                    Console.WriteLine($"StrRW={r1},{r2}");
+
+                    // 4. Directory 递归枚举 (*.txt) + FileInfo / DirectoryInfo + 递归删除
+                    string[] allTxt = Directory.GetFiles(root, "*.txt", SearchOption.AllDirectories);
+                    var fi = new FileInfo(binPath);
+                    var di = new DirectoryInfo(root);
+                    bool infoOk = fi.Exists && fi.Length > 0 && di.Exists && di.GetDirectories().Length == 1;
+                    Console.WriteLine($"Dir={allTxt.Length},{infoOk}");
+
+                    Directory.Delete(root, recursive: true);
+                    Console.WriteLine($"Cleaned={!Directory.Exists(root)}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m4_io_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module4IOTest", code);
+            var exe = Path.Combine(tempDir, "Module4IOTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module4 IO compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module4IOTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module4 IO native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module4 IO zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module4 FileStream + BinaryReader/Writer round-trip", runOut.Contains("Bin=123456,True,True,ILLVM-IO"), runOut);
+            Assert("Module4 File.WriteAllLines/ReadAllLines + StreamReader/Writer", runOut.Contains("Text=3,L1|L3,NestedLine1"), runOut);
+            Assert("Module4 StringReader/StringWriter", runOut.Contains("StrRW=Alpha,Beta"), runOut);
+            Assert("Module4 Directory recursive GetFiles + FileInfo/DirectoryInfo", runOut.Contains("Dir=2,True"), runOut);
+            Assert("Module4 Directory.Delete(recursive: true)", runOut.Contains("Cleaned=True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule5CollectionsAndLinq()
+    {
+        var code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. Array.Sort / BinarySearch / Reverse / Fill / FindAll
+                    int[] nums = new int[] { 42, 7, 19, 3, 25, 11 };
+                    Array.Sort(nums);
+                    int idx19 = Array.BinarySearch(nums, 19);
+                    int[] gt15 = Array.FindAll(nums, static x => x > 15);
+                    Array.Reverse(nums);
+                    Console.WriteLine($"Arr={nums[0]},{nums[5]},Idx={idx19},Gt15={gt15.Length}");
+
+                    // 2. List<string>.Sort / RemoveAll / BinarySearch / Reverse
+                    var words = new List<string>();
+                    words.Add("pear");
+                    words.Add("apple");
+                    words.Add("orange");
+                    words.Add("banana");
+                    words.Sort();
+                    int banIdx = words.BinarySearch("banana");
+                    int removed = words.RemoveAll(static s => s.StartsWith("p"));
+                    Console.WriteLine($"List={words[0]},{words[2]},Ban={banIdx},Rem={removed}");
+
+                    // 3. LinkedList<string>（ARC WeakReference 打破双向链表循环引用，零泄漏）
+                    var ll = new LinkedList<string>();
+                    ll.AddLast("first");
+                    ll.AddLast("second");
+                    ll.AddFirst("zero");
+                    string prevOfLast = ll.Last.Previous.Value;
+                    ll.RemoveFirst();
+                    Console.WriteLine($"LL={ll.Count},{ll.First.Value},{prevOfLast}");
+
+                    // 4. PriorityQueue<string, int> 最小堆
+                    var pq = new PriorityQueue<string, int>();
+                    pq.Enqueue("low", 10);
+                    pq.Enqueue("urgent", 1);
+                    pq.Enqueue("mid", 5);
+                    string p1 = pq.Dequeue();
+                    string p2 = pq.Dequeue();
+                    string p3 = pq.Dequeue();
+                    Console.WriteLine($"PQ={p1},{p2},{p3}");
+
+                    // 5. 零装箱 System.Linq 链式查询（Range / Where / Select / Distinct / OrderBy / Sum / Min / Max）
+                    var query = Enumerable.Range(1, 10)
+                        .Where(static x => x % 2 == 0)
+                        .Select(static x => x * x);
+                    int sum = query.Sum(); // 4 + 16 + 36 + 64 + 100 = 220
+                    int min = query.Min();
+                    int max = query.Max();
+                    int[] dup = new int[] { 5, 2, 5, 1, 2, 4 };
+                    var sortedUnique = dup.Distinct().OrderBy(static x => x);
+                    Console.WriteLine($"Linq={sum},{min},{max},Uniq={sortedUnique.Count},{sortedUnique[0]}..{sortedUnique[3]}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m5_col_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module5ColTest", code);
+            var exe = Path.Combine(tempDir, "Module5ColTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module5 Collections+Linq compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module5ColTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module5 Collections+Linq native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module5 Collections+Linq zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module5 Array Sort/BinarySearch/FindAll/Reverse", runOut.Contains("Arr=42,3,Idx=3,Gt15=3"), runOut);
+            Assert("Module5 List<string> Sort/BinarySearch/RemoveAll", runOut.Contains("List=apple,orange,Ban=1,Rem=1"), runOut);
+            Assert("Module5 LinkedList<string> (WeakRef prev, 0 leaks)", runOut.Contains("LL=2,first,first"), runOut);
+            Assert("Module5 PriorityQueue<string, int> min-heap", runOut.Contains("PQ=urgent,mid,low"), runOut);
+            Assert("Module5 System.Linq Range/Where/Select/Sum/Distinct/OrderBy", runOut.Contains("Linq=220,4,100,Uniq=4,1..5"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule6ThreadingPrimitives()
+    {
+        var code = """
+            using System;
+            using System.Threading;
+
+            public static class Program
+            {
+                private static ManualResetEventSlim s_ready;
+                private static AutoResetEvent s_step;
+                private static Mutex s_mutex;
+                private static long s_atomic64;
+                private static int s_shared;
+
+                private static void Worker()
+                {
+                    s_ready.Wait();
+                    for (int i = 0; i < 200; i++)
+                    {
+                        Interlocked.Increment(ref s_atomic64);
+                        s_mutex.WaitOne();
+                        s_shared++;
+                        s_mutex.ReleaseMutex();
+                    }
+                    s_step.Set();
+                }
+
+                public static int Main()
+                {
+                    // 1. ManualResetEventSlim + AutoResetEvent + Mutex + 64-bit Interlocked
+                    s_ready = new ManualResetEventSlim(false);
+                    s_step = new AutoResetEvent(false);
+                    s_mutex = new Mutex(false);
+                    s_atomic64 = 0;
+                    s_shared = 0;
+
+                    var t1 = new Thread(Worker);
+                    var t2 = new Thread(Worker);
+                    t1.Start();
+                    t2.Start();
+
+                    bool timedOutBeforeSet = !s_ready.Wait(10);
+                    s_ready.Set();
+
+                    s_step.WaitOne();
+                    s_step.WaitOne();
+                    t1.Join();
+                    t2.Join();
+                    Console.WriteLine($"Sync={timedOutBeforeSet},{Interlocked.Read(ref s_atomic64)},{s_shared}");
+
+                    s_ready.Dispose(); s_ready = null;
+                    s_step.Dispose(); s_step = null;
+                    s_mutex.Dispose(); s_mutex = null;
+
+                    // 2. SemaphoreSlim + Lock.TryEnter + Volatile
+                    using var sem = new SemaphoreSlim(2, 2);
+                    bool w1 = sem.Wait(0);
+                    bool w2 = sem.Wait(0);
+                    bool w3 = sem.Wait(0); // false (count == 0)
+                    sem.Release(2);
+                    int cntAfter = sem.CurrentCount;
+
+                    using var lk = new Lock();
+                    bool tryOk = lk.TryEnter();
+                    if (tryOk) lk.Exit();
+                    int vSlot = 0;
+                    Volatile.Write(ref vSlot, 77);
+                    Console.WriteLine($"Sem={w1},{w2},{w3},{cntAfter},TryLock={tryOk},Vol={Volatile.Read(ref vSlot)}");
+
+                    // 3. CancellationTokenSource + OperationCanceledException
+                    using var cts = new CancellationTokenSource();
+                    var token = cts.Token;
+                    bool beforeCancel = token.IsCancellationRequested;
+                    cts.Cancel();
+                    bool caught = false;
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        caught = true;
+                    }
+                    Console.WriteLine($"Cancel={beforeCancel},{token.IsCancellationRequested},{caught}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m6_thr_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module6ThrTest", code);
+            var exe = Path.Combine(tempDir, "Module6ThrTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module6 Threading compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module6ThrTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module6 Threading native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module6 Threading zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module6 ManualResetEventSlim + AutoResetEvent + Mutex + Interlocked64", runOut.Contains("Sync=True,400,400"), runOut);
+            Assert("Module6 SemaphoreSlim + Lock.TryEnter + Volatile", runOut.Contains("Sem=True,True,False,2,TryLock=True,Vol=77"), runOut);
+            Assert("Module6 CancellationTokenSource + OperationCanceledException", runOut.Contains("Cancel=False,True,True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule7FullNetworkStack()
+    {
+        var code = """
+            using System;
+            using System.IO;
+            using System.Net;
+            using System.Net.Sockets;
+            using System.Text;
+            using System.Threading;
+
+            public static class Program
+            {
+                private static ManualResetEventSlim s_srvReady;
+                private static string s_serverGot;
+
+                private static void TcpStreamServer()
+                {
+                    using var listener = new TcpListener(IPAddress.Loopback, 48777);
+                    listener.Start();
+                    s_srvReady.Set();
+                    using var client = listener.AcceptTcpClient();
+                    var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
+                    using var writer = new StreamWriter(stream, Encoding.UTF8, leaveOpen: true);
+                    writer.AutoFlush = true;
+                    s_serverGot = reader.ReadLine();
+                    writer.WriteLine("ECHO:" + s_serverGot);
+                }
+
+                public static int Main()
+                {
+                    // 1. IPAddress / IPEndPoint / Dns
+                    var ip = IPAddress.Parse("127.0.0.1");
+                    var ep = new IPEndPoint(ip, 8080);
+                    string host = Dns.GetHostName();
+                    var resolved = Dns.GetHostAddresses("127.0.0.1");
+                    bool ipOk = ip.Equals(IPAddress.Loopback) && IPAddress.IsLoopback(ip)
+                             && ep.ToString() == "127.0.0.1:8080"
+                             && host.Length > 0 && resolved[0].Equals(IPAddress.Loopback);
+                    Console.WriteLine($"IP={ipOk}");
+
+                    // 2. UdpClient 本地回环收发
+                    using (var udpRecv = new UdpClient(new IPEndPoint(IPAddress.Loopback, 48778)))
+                    using (var udpSend = new UdpClient())
+                    {
+                        byte[] payload = Encoding.UTF8.GetBytes("UDP-PING");
+                        udpSend.Send(payload, payload.Length, new IPEndPoint(IPAddress.Loopback, 48778));
+                        IPEndPoint fromEp = null;
+                        byte[] got = udpRecv.Receive(ref fromEp);
+                        string msg = Encoding.UTF8.GetString(got);
+                        Console.WriteLine($"UDP={msg},FromLoopback={IPAddress.IsLoopback(fromEp.Address)}");
+                    }
+
+                    // 3. TcpListener(IPAddress) + TcpClient.GetStream() + StreamReader/StreamWriter
+                    s_srvReady = new ManualResetEventSlim(false);
+                    var t = new Thread(TcpStreamServer);
+                    t.Start();
+                    s_srvReady.Wait();
+
+                    string reply;
+                    using (var client = new TcpClient("127.0.0.1", 48777))
+                    {
+                        var ns = client.GetStream();
+                        using var sw = new StreamWriter(ns, Encoding.UTF8, leaveOpen: true);
+                        using var sr = new StreamReader(ns, Encoding.UTF8, leaveOpen: true);
+                        sw.AutoFlush = true;
+                        sw.WriteLine("HELLO-NETSTREAM");
+                        reply = sr.ReadLine();
+                    }
+                    t.Join();
+                    Console.WriteLine($"TCP={s_serverGot}|{reply}");
+
+                    s_srvReady.Dispose(); s_srvReady = null;
+                    s_serverGot = null;
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m7_net_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module7NetTest", code);
+            var exe = Path.Combine(tempDir, "Module7NetTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module7 Network compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module7NetTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module7 Network native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module7 Network zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module7 IPAddress / IPEndPoint / Dns", runOut.Contains("IP=True"), runOut);
+            Assert("Module7 UdpClient loopback send/receive", runOut.Contains("UDP=UDP-PING,FromLoopback=True"), runOut);
+            Assert("Module7 TcpListener + TcpClient.GetStream() + StreamReader/Writer", runOut.Contains("TCP=HELLO-NETSTREAM|ECHO:HELLO-NETSTREAM"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestModule8EnvironmentAndDiagnostics()
+    {
+        var code = """
+            using System;
+            using System.Diagnostics;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. Environment: MachineName / UserName / ProcessId / ProcessPath / SystemDirectory / CommandLine / Args / TickCount64 / Is64BitProcess
+                    string machine = Environment.MachineName;
+                    string user = Environment.UserName;
+                    int pid = Environment.ProcessId;
+                    string procPath = Environment.ProcessPath;
+                    string sysDir = Environment.SystemDirectory;
+                    string cmdLine = Environment.CommandLine;
+                    string[] args = Environment.GetCommandLineArgs();
+                    long tick64 = Environment.TickCount64;
+                    bool envBasicsOk = !string.IsNullOrEmpty(machine)
+                                    && !string.IsNullOrEmpty(user)
+                                    && pid > 0
+                                    && !string.IsNullOrEmpty(procPath)
+                                    && !string.IsNullOrEmpty(sysDir)
+                                    && !string.IsNullOrEmpty(cmdLine)
+                                    && args.Length >= 1
+                                    && Environment.Is64BitProcess
+                                    && tick64 > 0;
+                    Console.WriteLine($"EnvBasics={envBasicsOk}");
+
+                    // 2. Environment: SetEnvironmentVariable / GetEnvironmentVariable / ExpandEnvironmentVariables / GetFolderPath
+                    Environment.SetEnvironmentVariable("ILLVM_M8_TEST", "NATIVE_AOT_OK");
+                    string gotVar = Environment.GetEnvironmentVariable("ILLVM_M8_TEST");
+                    string expanded = Environment.ExpandEnvironmentVariables("Val=%ILLVM_M8_TEST%!");
+                    Environment.SetEnvironmentVariable("ILLVM_M8_TEST", null);
+                    string cleared = Environment.GetEnvironmentVariable("ILLVM_M8_TEST");
+                    string sysFolder = Environment.GetFolderPath(Environment.SpecialFolder.System);
+                    string userFolder = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    bool envVarsOk = gotVar == "NATIVE_AOT_OK"
+                                  && expanded == "Val=NATIVE_AOT_OK!"
+                                  && cleared == null
+                                  && !string.IsNullOrEmpty(sysFolder)
+                                  && !string.IsNullOrEmpty(userFolder);
+                    Console.WriteLine($"EnvVars={envVarsOk}");
+
+                    // 3. OperatingSystem
+                    bool osOk = OperatingSystem.IsWindows()
+                             && !OperatingSystem.IsLinux()
+                             && !OperatingSystem.IsMacOS()
+                             && OperatingSystem.IsOSPlatform("WINDOWS");
+                    Console.WriteLine($"OS={osOk}");
+
+                    // 4. Diagnostics: Process + ProcessStartInfo + Stopwatch
+                    var sw = Stopwatch.StartNew();
+                    using var proc = Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 17"));
+                    bool exited = proc.WaitForExit(10000);
+                    sw.Stop();
+                    bool procOk = proc.Id > 0
+                               && exited
+                               && proc.HasExited
+                               && proc.ExitCode == 17
+                               && Stopwatch.IsHighResolution
+                               && sw.ElapsedTicks >= 0;
+                    Console.WriteLine($"Proc={procOk},Exit={proc.ExitCode}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m8_env_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module8EnvTest", code);
+            var exe = Path.Combine(tempDir, "Module8EnvTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module8 Env+Diagnostics compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module8EnvTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module8 Env+Diagnostics native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module8 Env+Diagnostics zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module8 Environment basics (MachineName/UserName/PID/Path/Args/Tick64)", runOut.Contains("EnvBasics=True"), runOut);
+            Assert("Module8 Environment vars (Set/Get/Expand/SpecialFolder)", runOut.Contains("EnvVars=True"), runOut);
+            Assert("Module8 OperatingSystem.IsWindows()", runOut.Contains("OS=True"), runOut);
+            Assert("Module8 Process + ProcessStartInfo + Stopwatch", runOut.Contains("Proc=True,Exit=17"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestDeepParityApis()
+    {
+        var code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Globalization;
+            using System.IO;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. Path: GetFullPath / GetRelativePath / ChangeExtension / TryJoin / GetPathRoot
+                    string full = Path.GetFullPath(@"C:\work\proj\..\app\bin\a.txt");
+                    string rel = Path.GetRelativePath(@"C:\work\app", full);
+                    string chg = Path.ChangeExtension("demo.cs", ".ll");
+                    char[] joinBuf = new char[32];
+                    bool joined = Path.TryJoin("dir".AsSpan(), "sub".AsSpan(), "file.bin".AsSpan(), joinBuf, out int written);
+                    string joinedStr = new string(joinBuf, 0, written);
+                    Console.WriteLine($"Path={full == @"C:\work\app\bin\a.txt"},{rel == @"bin\a.txt"},{chg == "demo.ll"},{joined && joinedStr == @"dir\sub\file.bin"}");
+
+                    // 2. TimeSpan & DateTime: Calendar math / LeapYear / Parse / ToString / FileTime / OADate
+                    var ts = TimeSpan.Parse("1.02:30:45");
+                    var ts2 = ts.Multiply(2.0);
+                    bool tsOk = ts.Days == 1 && ts.Hours == 2 && ts.Minutes == 30 && ts.Seconds == 45
+                             && ts2.Days == 2 && ts2.Hours == 5 && ts2.Minutes == 1 && ts2.Seconds == 30;
+                    var dt = new DateTime(2024, 2, 29, 14, 30, 0, DateTimeKind.Utc);
+                    var dtNextYear = dt.AddYears(1); // 2025-02-28
+                    var dtParsed = DateTime.Parse("2024-02-29T14:30:00Z");
+                    var dtRoundTrip = DateTime.FromFileTimeUtc(dt.ToFileTimeUtc());
+                    bool dtOk = DateTime.IsLeapYear(2024) && !DateTime.IsLeapYear(2025)
+                             && dt.Year == 2024 && dt.Month == 2 && dt.Day == 29 && dt.DayOfWeek == DayOfWeek.Thursday
+                             && dtNextYear.Year == 2025 && dtNextYear.Month == 2 && dtNextYear.Day == 28
+                             && dtParsed == dt && dtRoundTrip == dt
+                             && dt.ToString("O") == "2024-02-29T14:30:00Z";
+                    Console.WriteLine($"Time={tsOk},{dtOk}");
+
+                    // 3. Int32 & Double: BitOps / Hex Parse / Format / Scientific Double.Parse / Math
+                    int hexVal = int.Parse("FF", NumberStyles.HexNumber);
+                    bool intOk = hexVal == 255
+                              && 255.ToString("X4") == "00FF"
+                              && int.PopCount(0b101101) == 4
+                              && int.LeadingZeroCount(1) == 31
+                              && int.TrailingZeroCount(8) == 3
+                              && int.IsPow2(64) && !int.IsPow2(63)
+                              && int.Log2(1024) == 10 && int.Log10(9999) == 3;
+                    double dVal = double.Parse("3.14e2");
+                    bool dblOk = Math.Abs(dVal - 314.0) < 1e-6
+                              && double.IsFinite(dVal) && double.IsPow2(8.0) && !double.IsPow2(6.0)
+                              && Math.Abs(double.Hypot(3.0, 4.0) - 5.0) < 1e-9
+                              && Math.Abs(double.Lerp(10.0, 20.0, 0.25) - 12.5) < 1e-9
+                              && Math.Abs(double.SinPi(0.5) - 1.0) < 1e-9;
+                    Console.WriteLine($"Num={intOk},{dblOk}");
+
+                    // 4. Environment.OSVersion / Version + Directory.EnumerateFiles + File.ReadLines
+                    bool envOk = Environment.Version.Major == 11
+                              && Environment.OSVersion.Platform == PlatformID.Win32NT
+                              && OperatingSystem.IsWindowsVersionAtLeast(10, 0)
+                              && Environment.GetLogicalDrives().Length >= 1;
+                    string tmpFile = "deep_parity_lines.txt";
+                    var srcLines = new List<string>();
+                    srcLines.Add("alpha");
+                    srcLines.Add("beta");
+                    File.WriteAllLines(tmpFile, (IEnumerable<string>)srcLines);
+                    int lineCount = 0;
+                    using (var e = File.ReadLines(tmpFile).GetEnumerator())
+                    {
+                        while (e.MoveNext()) lineCount++;
+                    }
+                    File.Delete(tmpFile);
+                    Console.WriteLine($"EnvIO={envOk},{lineCount == 2}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_deep_parity_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "DeepParityTest", code);
+            var exe = Path.Combine(tempDir, "DeepParityTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("DeepParity compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] DeepParityTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("DeepParity native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("DeepParity zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("DeepParity Path GetFullPath/GetRelativePath/ChangeExtension/TryJoin", runOut.Contains("Path=True,True,True,True"), runOut);
+            Assert("DeepParity TimeSpan + DateTime calendar/ISO/FileTime", runOut.Contains("Time=True,True"), runOut);
+            Assert("DeepParity Int32 bitops/hex + Double sci-parse/math", runOut.Contains("Num=True,True"), runOut);
+            Assert("DeepParity Environment.OSVersion/Version + File.ReadLines", runOut.Contains("EnvIO=True,True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestCoreTypesParityApis()
+    {
+        var code = """
+            using System;
+            using System.Globalization;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. Boolean, Byte, SByte, Int16, UInt16
+                    bool b1 = bool.Parse("true");
+                    bool b2 = bool.TryParse("FALSE", out bool bVal) && !bVal;
+                    byte byHex = byte.Parse("FE", NumberStyles.HexNumber);
+                    sbyte sbVal = sbyte.Parse("-120");
+                    short i16Val = short.Parse("-30000");
+                    ushort u16Val = ushort.Parse("FFFF", NumberStyles.HexNumber);
+                    bool bbOk = b1 && b2 && byHex == 254
+                             && byte.PopCount(0xF0) == 4
+                             && byte.RotateLeft(0x81, 1) == 0x03
+                             && byte.IsPow2(128) && !byte.IsPow2(127)
+                             && sbVal == -120 && sbyte.Abs(sbVal) == 120 && sbyte.IsNegative(sbVal)
+                             && i16Val == -30000 && short.Abs(i16Val) == 30000
+                             && u16Val == 65535 && ushort.PopCount(u16Val) == 16 && ushort.IsPow2(4096);
+                    Console.WriteLine($"BoolByte={bbOk}");
+
+                    // 2. UInt32 / Int64 / UInt64
+                    uint u32 = uint.Parse("DEADBEEF", NumberStyles.HexNumber);
+                    long i64 = long.Parse("-9223372036854775808");
+                    ulong u64 = ulong.Parse("18446744073709551615");
+                    bool int64Ok = u32 == 0xDEADBEEFu
+                                && i64 == long.MinValue
+                                && u64 == ulong.MaxValue
+                                && ulong.PopCount(u64) == 64UL
+                                && ulong.LeadingZeroCount(1UL) == 63UL
+                                && ulong.TrailingZeroCount(1UL << 40) == 40UL
+                                && long.IsPow2(1L << 50);
+                    Console.WriteLine($"Int64={int64Ok}");
+
+                    // 3. Single
+                    float f = float.Parse("2.5e1");
+                    bool fltOk = MathF.Abs(f - 25.0f) < 1e-4f
+                              && float.IsFinite(f) && float.IsPow2(16.0f) && !float.IsPow2(15.0f)
+                              && MathF.Abs(float.Hypot(3.0f, 4.0f) - 5.0f) < 1e-5f
+                              && MathF.Abs(float.Lerp(0.0f, 10.0f, 0.3f) - 3.0f) < 1e-5f
+                              && MathF.Abs(float.SinPi(0.5f) - 1.0f) < 1e-5f;
+                    Console.WriteLine($"Single={fltOk}");
+
+                    // 4. Guid (v4 / v7 / Parse / ToByteArray round-trip)
+                    Guid g4 = Guid.NewGuid();
+                    Guid g7 = Guid.CreateVersion7();
+                    Guid gParsed = Guid.Parse(g4.ToString("B"));
+                    Guid gFromBytes = new Guid(g7.ToByteArray());
+                    bool guidOk = g4.Version == 4 && g7.Version == 7
+                               && gParsed == g4 && gFromBytes == g7
+                               && g4.ToString("N").Length == 32;
+                    Console.WriteLine($"Guid={guidOk}");
+
+                    // 5. Random (NextInt64 / NextSingle / NextBytes / Shuffle / GetHexString)
+                    var rng = new Random(12345);
+                    long r64 = rng.NextInt64(100, 200);
+                    float rf = rng.NextSingle();
+                    byte[] rBytes = new byte[16];
+                    rng.NextBytes(rBytes);
+                    int[] arr = new int[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+                    rng.Shuffle(arr);
+                    int sum = 0;
+                    for (int i = 0; i < arr.Length; i++) sum += arr[i];
+                    string hex = rng.GetHexString(16, lowercase: true);
+                    bool rngOk = r64 >= 100 && r64 < 200
+                              && rf >= 0.0f && rf < 1.0f
+                              && sum == 36
+                              && hex.Length == 16;
+                    Console.WriteLine($"Random={rngOk}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_core_parity_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "CoreTypesParityTest", code);
+            var exe = Path.Combine(tempDir, "CoreTypesParityTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("CoreTypesParity compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] CoreTypesParityTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("CoreTypesParity native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("CoreTypesParity zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("CoreTypesParity Boolean & Byte", runOut.Contains("BoolByte=True"), runOut);
+            Assert("CoreTypesParity UInt32 / Int64 / UInt64", runOut.Contains("Int64=True"), runOut);
+            Assert("CoreTypesParity Single parse & IEEE-754 math", runOut.Contains("Single=True"), runOut);
+            Assert("CoreTypesParity Guid v4/v7/Parse/ToByteArray", runOut.Contains("Guid=True"), runOut);
+            Assert("CoreTypesParity Random NextInt64/Shuffle/GetHexString", runOut.Contains("Random=True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestHighLevelStdLib()
+    {
+        const string code = """
+            using System;
+            using System.Collections.Concurrent;
+            using System.IO;
+            using System.IO.Compression;
+            using System.Net;
+            using System.Net.Http;
+            using System.Net.Sockets;
+            using System.Runtime;
+            using System.Security.Cryptography;
+            using System.Text;
+            using System.Text.Json;
+            using System.Text.Json.Nodes;
+            using System.Text.RegularExpressions;
+            using System.Threading;
+
+            public static class TestProgram
+            {
+                private static ConcurrentDictionary<string, int> s_dict;
+                private static TcpListener s_httpServer;
+                private static ManualResetEventSlim s_serverReady;
+
+                private static void WorkerA()
+                {
+                    for (int i = 0; i < 100; i++)
+                        s_dict.AddOrUpdate("k", 1, (k, v) => v + 1);
+                }
+
+                private static void HttpLoopbackServer()
+                {
+                    s_serverReady.Set();
+                    using TcpClient client = s_httpServer.AcceptTcpClient();
+                    using NetworkStream ns = client.GetStream();
+                    byte[] reqBuf = new byte[2048];
+                    int n = ns.Read(reqBuf, 0, reqBuf.Length);
+                    string reqText = Encoding.UTF8.GetString(reqBuf, 0, n);
+                    string body = reqText.Contains("POST") ? "{\"echo\":\"posted\"}" : "{\"msg\":\"hello-winhttp\"}";
+                    string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.Length.ToString() + "\r\nConnection: close\r\n\r\n" + body;
+                    byte[] respBytes = Encoding.UTF8.GetBytes(resp);
+                    ns.Write(respBytes, 0, respBytes.Length);
+                    ns.Flush();
+                }
+
+                private static void RunAll()
+                {
+                    // 1. System.Collections.Concurrent
+                    s_dict = new ConcurrentDictionary<string, int>();
+                    var t1 = new Thread(WorkerA);
+                    var t2 = new Thread(WorkerA);
+                    t1.Start(); t2.Start();
+                    t1.Join(); t2.Join();
+                    int sumK = s_dict["k"];
+                    s_dict.TryAdd("x", 10);
+                    bool updOk = s_dict.TryUpdate("x", 42, 10);
+                    s_dict = null;
+
+                    var cq = new ConcurrentQueue<int>();
+                    cq.Enqueue(11); cq.Enqueue(22);
+                    cq.TryDequeue(out int q1);
+                    var cs = new ConcurrentStack<string>();
+                    cs.PushRange(new string[] { "a", "b", "c" });
+                    string[] popped = new string[2];
+                    int popCnt = cs.TryPopRange(popped);
+                    var cb = new ConcurrentBag<int>();
+                    cb.Add(99);
+                    cb.TryTake(out int bagVal);
+                    Console.WriteLine($"CONC={sumK},{updOk},{q1},{popCnt},{popped[0]},{bagVal}");
+
+                    // 2. System.Security.Cryptography (NIST / RFC test vectors + Win32 BCryptGenRandom)
+                    byte[] abc = Encoding.UTF8.GetBytes("abc");
+                    string sha256 = Convert.ToHexString(SHA256.HashData(abc));
+                    string sha1 = Convert.ToHexString(SHA1.HashData(abc));
+                    string md5 = Convert.ToHexString(MD5.HashData(abc));
+                    string sha512 = Convert.ToHexString(SHA512.HashData(abc));
+                    byte[] key = Encoding.UTF8.GetBytes("secret-key");
+                    byte[] mac = HMACSHA256.HashData(key, abc);
+                    bool macOk = HMACSHA256.Verify(key, abc, mac);
+                    bool ctEq = CryptographicOperations.FixedTimeEquals(mac, mac);
+                    string rngHex = RandomNumberGenerator.GetHexString(16, lowercase: true);
+                    int rngInt = RandomNumberGenerator.GetInt32(10, 20);
+                    Console.WriteLine($"CRYPTO={sha256 == "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"},{sha1 == "A9993E364706816ABA3E25717850C26C9CD0D89D"},{md5 == "900150983CD24FB0D6963F7D28E17F72"},{sha512.StartsWith("DDAF35A193617ABACC417349AE204131")},{macOk},{ctEq},{rngHex.Length},{rngInt >= 10 && rngInt < 20}");
+
+                    // 3. System.Text.Json (Parser + DOM + Utf8JsonWriter + JsonNode)
+                    string rawJson = "{\"name\":\"ILLVM\\u0021\",\"ver\":11,\"ok\":true,\"arr\":[1,2,3], /*comment*/}";
+                    var docOpts = new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+                    using (var doc = JsonDocument.Parse(rawJson, docOpts))
+                    {
+                        JsonElement root = doc.RootElement;
+                        string jName = root.GetProperty("name").GetString();
+                        int jVer = root.GetProperty("ver").GetInt32();
+                        bool jOk = root.GetProperty("ok").GetBoolean();
+                        int jArr2 = root.GetProperty("arr")[2].GetInt32();
+
+                        using var ms = new MemoryStream();
+                        using (var writer = new Utf8JsonWriter(ms))
+                        {
+                            writer.WriteStartObject();
+                            writer.WriteString("k", jName);
+                            writer.WriteNumber("v", jVer + jArr2);
+                            writer.WriteBoolean("b", jOk);
+                            writer.WriteEndObject();
+                        }
+                        string written = Encoding.UTF8.GetString(ms.ToArray());
+                        var node = JsonNode.Parse(written);
+                        node["extra"] = "yes";
+                        Console.WriteLine($"JSON={jName},{jVer},{jOk},{jArr2},{node.ToJsonString()}");
+                    }
+
+                    // 4. System.Text.RegularExpressions
+                    var rx = new Regex(@"(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})");
+                    Match m = rx.Match("Date: 2026-12-21 end");
+                    string replaced = rx.Replace("2026-12-21", "${d}/${m}/${y}");
+                    string[] split = Regex.Split("a,b;c:d", @"[,;:]");
+                    int cnt = Regex.Count("cat bat hat", @"[cbh]at");
+                    Console.WriteLine($"REGEX={m.Success},{m.Groups["y"].Value},{m.Groups["m"].Value},{replaced},{split.Length},{cnt}");
+
+                    // 5. System.IO.Compression (Deflate, GZip, ZLib round-trip + compression ratio)
+                    var payloadSb = new StringBuilder();
+                    for (int i = 0; i < 40; i++) payloadSb.Append("ILLVM zero-CRT native AOT compression test! ");
+                    byte[] orig = Encoding.UTF8.GetBytes(payloadSb.ToString());
+
+                    byte[] gzBytes;
+                    using (var gzMs = new MemoryStream())
+                    {
+                        using (var gz = new GZipStream(gzMs, CompressionLevel.Optimal, leaveOpen: true))
+                            gz.Write(orig, 0, orig.Length);
+                        gzBytes = gzMs.ToArray();
+                    }
+                    byte[] gzOut;
+                    using (var inMs = new MemoryStream(gzBytes))
+                    using (var gz = new GZipStream(inMs, CompressionMode.Decompress))
+                    using (var outMs = new MemoryStream())
+                    {
+                        gz.CopyTo(outMs);
+                        gzOut = outMs.ToArray();
+                    }
+
+                    byte[] zlBytes;
+                    using (var zlMs = new MemoryStream())
+                    {
+                        using (var zl = new ZLibStream(zlMs, CompressionLevel.Optimal, leaveOpen: true))
+                            zl.Write(orig, 0, orig.Length);
+                        zlBytes = zlMs.ToArray();
+                    }
+                    byte[] zlOut;
+                    using (var inMs = new MemoryStream(zlBytes))
+                    using (var zl = new ZLibStream(inMs, CompressionMode.Decompress))
+                    using (var outMs = new MemoryStream())
+                    {
+                        zl.CopyTo(outMs);
+                        zlOut = outMs.ToArray();
+                    }
+                    Console.WriteLine($"COMP={gzBytes.Length < orig.Length},{gzOut.Length == orig.Length},{Encoding.UTF8.GetString(gzOut) == payloadSb.ToString()},{zlBytes.Length < orig.Length},{zlOut.Length == orig.Length}");
+
+                    // 6. System.Uri + System.Net.Http (Live Loopback via Win32 WinHTTP PAL)
+                    var uri = new Uri("http://127.0.0.1:8080/api/test?a=1#frag");
+                    string esc = Uri.EscapeDataString("a b+c");
+                    string unesc = Uri.UnescapeDataString(esc);
+
+                    int port = 18923;
+                    s_httpServer = new TcpListener(IPAddress.Loopback, port);
+                    s_httpServer.Start();
+                    s_serverReady = new ManualResetEventSlim(false);
+                    var srvThread = new Thread(HttpLoopbackServer);
+                    srvThread.Start();
+                    s_serverReady.Wait();
+
+                    using (var http = new HttpClient())
+                    {
+                        string respBody = http.GetString("http://127.0.0.1:" + port.ToString() + "/hello");
+                        using var jdoc = JsonDocument.Parse(respBody);
+                        Console.WriteLine($"HTTP={uri.Host},{uri.Port},{unesc},{jdoc.RootElement.GetProperty("msg").GetString()}");
+                    }
+
+                    srvThread.Join();
+                    s_httpServer.Stop();
+                    s_httpServer = null;
+                    s_serverReady.Dispose();
+                    s_serverReady = null;
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    Console.WriteLine("Live=" + Arc.LiveObjectCount().ToString());
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_HighLevelStdLibTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "HighLevelStdLibTest", code);
+        var exe = Path.Combine(dir, "HighLevelStdLibTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("HighLevelStdLib compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] HighLevelStdLibTest.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("HighLevelStdLib native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("HighLevelStdLib zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("HighLevelStdLib ConcurrentDictionary/Queue/Stack/Bag", rOut.Contains("CONC=200,True,11,2,c,99"), rOut);
+        Assert("HighLevelStdLib SHA256/SHA512/SHA1/MD5/HMAC/BCryptRNG", rOut.Contains("CRYPTO=True,True,True,True,True,True,16,True"), rOut);
+        Assert("HighLevelStdLib System.Text.Json DOM/Writer/Nodes", rOut.Contains("JSON=ILLVM!,11,True,3,{\"k\":\"ILLVM!\",\"v\":14,\"b\":true,\"extra\":\"yes\"}"), rOut);
+        Assert("HighLevelStdLib System.Text.RegularExpressions", rOut.Contains("REGEX=True,2026,12,21/12/2026,4,3"), rOut);
+        Assert("HighLevelStdLib GZipStream & ZLibStream RFC compression", rOut.Contains("COMP=True,True,True,True,True"), rOut);
+        Assert("HighLevelStdLib Uri & WinHTTP HttpClient loopback", rOut.Contains("HTTP=127.0.0.1,8080,a b+c,hello-winhttp"), rOut);
+    }
+
+    private static void TestFullBclExpansion()
+    {
+        const string code = """
+            using System;
+            using System.Buffers;
+            using System.Collections.Generic;
+            using System.IO;
+            using System.IO.Compression;
+            using System.Linq;
+            using System.Numerics;
+            using System.Security.Cryptography;
+            using System.Text;
+            using System.Threading;
+            using System.Xml.Linq;
+
+            public static class TestProgram
+            {
+                private static CountdownEvent s_cde;
+                private static Barrier s_barrier;
+                private static int s_barrierSum;
+                private static int s_timerTicks;
+
+                private static void CdeWorker()
+                {
+                    s_cde.Signal();
+                }
+
+                private static void BarrierWorker()
+                {
+                    Interlocked.Increment(ref s_barrierSum);
+                    s_barrier.SignalAndWait();
+                    Interlocked.Add(ref s_barrierSum, 10);
+                    s_barrier.SignalAndWait();
+                }
+
+                private static void TimerTick()
+                {
+                    Interlocked.Increment(ref s_timerTicks);
+                }
+
+                private static void RunAll()
+                {
+                    // 1. ZipArchive round-trip
+                    byte[] zipBytes;
+                    using (var zms = new MemoryStream())
+                    {
+                        using (var za = new ZipArchive(zms, ZipArchiveMode.Create, leaveOpen: true))
+                        {
+                            var e1 = za.CreateEntry("docs/hello.txt");
+                            using (Stream s = e1.Open())
+                            {
+                                byte[] d = Encoding.UTF8.GetBytes("Hello ZIP from ILLVM! Hello ZIP from ILLVM!");
+                                s.Write(d, 0, d.Length);
+                            }
+                            var e2 = za.CreateEntry("meta.json");
+                            using (Stream s = e2.Open())
+                            {
+                                byte[] d = Encoding.UTF8.GetBytes("{\"v\":1}");
+                                s.Write(d, 0, d.Length);
+                            }
+                        }
+                        zipBytes = zms.ToArray();
+                    }
+                    using (var zms = new MemoryStream(zipBytes))
+                    using (var za = new ZipArchive(zms, ZipArchiveMode.Read))
+                    {
+                        var e1 = za.GetEntry("docs/hello.txt");
+                        using var sr = new StreamReader(e1.Open(), Encoding.UTF8);
+                        string txt = sr.ReadToEnd();
+                        Console.WriteLine($"ZIP={za.Entries.Count},{e1.Name},{txt.StartsWith("Hello ZIP")}");
+                    }
+
+                    // 2. AES-256-CBC + SHA384 + HMACSHA512 + PBKDF2 + HKDF
+                    using (var aes = Aes.Create())
+                    {
+                        byte[] pt = Encoding.UTF8.GetBytes("Secret zero-CRT AES-256-CBC payload!");
+                        byte[] ct = aes.EncryptCbc(pt, aes.IV);
+                        byte[] dec = aes.DecryptCbc(ct, aes.IV);
+                        bool aesOk = Encoding.UTF8.GetString(dec) == "Secret zero-CRT AES-256-CBC payload!" && ct.Length >= pt.Length;
+
+                        string sha384 = Convert.ToHexString(SHA384.HashData(Encoding.UTF8.GetBytes("abc")));
+                        byte[] k = Encoding.UTF8.GetBytes("key");
+                        byte[] msg = Encoding.UTF8.GetBytes("msg");
+                        byte[] h512 = HMACSHA512.HashData(k, msg);
+                        bool h512Ok = HMACSHA512.Verify(k, msg, h512);
+                        byte[] dk1 = Rfc2898DeriveBytes.Pbkdf2("password", Encoding.UTF8.GetBytes("salt"), 10, HashAlgorithmName.SHA256, 32);
+                        byte[] dk2 = HKDF.DeriveKey(HashAlgorithmName.SHA256, k, 32, msg);
+                        Console.WriteLine($"CRYPTO2={aesOk},{sha384.StartsWith("CB00753F45A35E8BB5A03D699AC65007")},{h512Ok},{dk1.Length},{dk2.Length}");
+                    }
+
+                    // 3. SortedList / SortedDictionary / SortedSet / OrderedDictionary
+                    var sd = new SortedDictionary<string, int>();
+                    sd["c"] = 3; sd["a"] = 1; sd["b"] = 2;
+                    var ss = new SortedSet<int>();
+                    ss.Add(30); ss.Add(10); ss.Add(20); ss.Add(10);
+                    var od = new OrderedDictionary<string, int>();
+                    od.Add("z", 1); od.Add("a", 2); od.Add("m", 3);
+                    Console.WriteLine($"SORTED={sd.Keys[0]},{sd.Keys[2]},{ss.Count},{ss.Min},{ss.Max},{od.GetAt(0).Key},{od.GetAt(2).Key}");
+
+                    // 4. System.Numerics (BitOperations, Complex, BigInteger)
+                    int pop = BitOperations.PopCount(0b10110101u);
+                    uint pow2 = BitOperations.RoundUpToPowerOf2(17u);
+                    var c1 = new Complex(3.0, 4.0);
+                    var big2_100 = BigInteger.Pow(2, 100);
+                    var gcd = BigInteger.GreatestCommonDivisor(48, 18);
+                    var mp = BigInteger.ModPow(2, 10, 1000);
+                    Console.WriteLine($"NUM={pop},{pow2},{(int)c1.Magnitude},{big2_100.ToString()},{gcd.ToString()},{mp.ToString()}");
+
+                    // 5. Memory<T>, ArrayPool<T>, ArrayBufferWriter<T>
+                    byte[] rented = ArrayPool<byte>.Shared.Rent(100);
+                    int rentedLen = rented.Length;
+                    ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+                    var abw = new ArrayBufferWriter<byte>(16);
+                    Span<byte> sp = abw.GetSpan(4);
+                    sp[0] = 65; sp[1] = 66; sp[2] = 67;
+                    abw.Advance(3);
+                    string abwStr = Encoding.UTF8.GetString(abw.WrittenSpan);
+                    Console.WriteLine($"BUF={rentedLen >= 100},{abw.WrittenCount},{abwStr}");
+
+                    // 6. Advanced Threading (ReaderWriterLockSlim, CountdownEvent, Barrier, ThreadLocal, Timer)
+                    using (var rwl = new ReaderWriterLockSlim())
+                    {
+                        rwl.EnterWriteLock();
+                        bool wr = rwl.IsWriteLockHeld;
+                        rwl.ExitWriteLock();
+                        rwl.EnterReadLock();
+                        int rc = rwl.CurrentReadCount;
+                        rwl.ExitReadLock();
+
+                        s_cde = new CountdownEvent(2);
+                        var ct1 = new Thread(CdeWorker);
+                        var ct2 = new Thread(CdeWorker);
+                        ct1.Start(); ct2.Start();
+                        s_cde.Wait();
+                        ct1.Join(); ct2.Join();
+                        s_cde.Dispose(); s_cde = null;
+
+                        s_barrierSum = 0;
+                        s_barrier = new Barrier(2);
+                        var bt1 = new Thread(BarrierWorker);
+                        var bt2 = new Thread(BarrierWorker);
+                        bt1.Start(); bt2.Start();
+                        bt1.Join(); bt2.Join();
+                        s_barrier.Dispose(); s_barrier = null;
+
+                        using var tl = new ThreadLocal<int>();
+                        tl.Value = 77;
+
+                        s_timerTicks = 0;
+                        using (var timer = new Timer(TimerTick, 5, 10))
+                        {
+                            Thread.Sleep(45);
+                        }
+                        Console.WriteLine($"THR2={wr},{rc},{s_barrierSum},{tl.Value},{s_timerTicks >= 1}");
+                    }
+
+                    // 7. System.Xml.Linq (XDocument / XElement / XAttribute / CDATA / Entities)
+                    string xml = "<?xml version=\"1.0\"?><!--hdr--><root ver=\"2\"><item id=\"a\">Tom &amp; Jerry</item><item id=\"b\"><![CDATA[x<y]]></item></root>";
+                    var xdoc = XDocument.Parse(xml);
+                    var items = xdoc.Root.Elements("item");
+                    string v0 = items[0].Value;
+                    string v1 = items[1].Value;
+                    string id1 = items[1].Attribute("id").Value;
+                    Console.WriteLine($"XML={xdoc.Root.Attribute("ver").Value},{items.Count},{v0},{v1},{id1}");
+
+                    // 8. Expanded LINQ
+                    var a = Enumerable.Range(1, 4); // 1,2,3,4
+                    var b = Enumerable.Range(3, 4); // 3,4,5,6
+                    var inter = a.Intersect(b); // 3,4
+                    var chunks = a.Chunk(2);
+                    Console.WriteLine($"LINQ2={inter.Count},{inter.Sum()},{chunks.Count},{a.TakeLast(2).Sum()}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_FullBclExpansionTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "FullBclExpansionTest", code);
+        var exe = Path.Combine(dir, "FullBclExpansionTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("FullBclExpansion compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] FullBclExpansionTest.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("FullBclExpansion native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("FullBclExpansion zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("FullBclExpansion ZipArchive Deflate round-trip", rOut.Contains("ZIP=2,hello.txt,True"), rOut);
+        Assert("FullBclExpansion AES-256-CBC/SHA384/HMAC512/PBKDF2/HKDF", rOut.Contains("CRYPTO2=True,True,True,32,32"), rOut);
+        Assert("FullBclExpansion SortedDictionary/SortedSet/OrderedDictionary", rOut.Contains("SORTED=a,c,3,10,30,z,m"), rOut);
+        Assert("FullBclExpansion BitOperations/Complex/BigInteger(2^100)", rOut.Contains("NUM=5,32,5,1267650600228229401496703205376,6,24"), rOut);
+        Assert("FullBclExpansion ArrayPool & ArrayBufferWriter", rOut.Contains("BUF=True,3,ABC"), rOut);
+        Assert("FullBclExpansion RWL/CountdownEvent/Barrier/ThreadLocal/Timer", rOut.Contains("THR2=True,1,22,77,True"), rOut);
+        Assert("FullBclExpansion System.Xml.Linq XDocument/XElement", rOut.Contains("XML=2,2,Tom & Jerry,x<y,b"), rOut);
+        Assert("FullBclExpansion Expanded LINQ (Intersect/Chunk/TakeLast)", rOut.Contains("LINQ2=2,7,2,7"), rOut);
+    }
+
+    private static string BuildCSharpToIL(string dir, string name, string sourceCode)
+    {
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "Program.cs"), sourceCode);
+        var csproj = $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <OutputType>Exe</OutputType>
+                <UseAppHost>false</UseAppHost>
+                <NoStdLib>true</NoStdLib>
+                <NoConfig>true</NoConfig>
+                <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+                <ImplicitUsings>disable</ImplicitUsings>
+                <Nullable>disable</Nullable>
+                <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+                <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+                <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+                <DebugType>portable</DebugType>
+              </PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="{CoreLibCsproj}" />
+              </ItemGroup>
+            </Project>
+            """;
+        var csprojPath = Path.Combine(dir, $"{name}.csproj");
+        File.WriteAllText(csprojPath, csproj);
+        RunChecked("dotnet", $"build \"{csprojPath}\" -c Release");
+        return Path.Combine(dir, "bin", "Release", "net11.0", $"{name}.dll");
+    }
+
+    private static void RunChecked(string file, string args)
+    {
+        var (code, stdout, stderr) = RunProcess(file, args);
+        if (code != 0)
+            throw new InvalidOperationException($"Command failed: {file} {args}\nOUT:\n{stdout}\nERR:\n{stderr}");
+    }
+
+    private static (int Code, string Stdout, string Stderr) RunProcess(string file, string args, string? workingDir = null)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = file,
+            Arguments = args,
+            WorkingDirectory = workingDir ?? Root,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        using var proc = Process.Start(psi)!;
+        var stdout = proc.StandardOutput.ReadToEnd();
+        var stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit();
+        return (proc.ExitCode, stdout, stderr);
+    }
+
+    private static void Assert(string name, bool condition, string detail)
+    {
+        if (condition)
+        {
+            _passed++;
+            Console.WriteLine($"  [PASS] {name}");
+        }
+        else
+        {
+            _failed++;
+            Console.WriteLine($"  [FAIL] {name}\n         {detail}");
+        }
+    }
+}

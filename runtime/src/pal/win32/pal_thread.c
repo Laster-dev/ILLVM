@@ -1,0 +1,140 @@
+/*
+ * Win32 平台抽象层 - 原生线程（CreateThread）与轻量读写锁（SRWLOCK）
+ */
+#include "illvm/pal.h"
+
+typedef void* HANDLE;
+typedef uint32_t DWORD;
+typedef int32_t BOOL;
+typedef DWORD (__stdcall *Win32ThreadProc)(void* lpParameter);
+
+#define INFINITE 0xFFFFFFFFu
+
+__declspec(dllimport) HANDLE __stdcall CreateThread(
+    void* lpThreadAttributes, size_t dwStackSize, Win32ThreadProc lpStartAddress,
+    void* lpParameter, DWORD dwCreationFlags, DWORD* lpThreadId);
+__declspec(dllimport) DWORD  __stdcall WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds);
+__declspec(dllimport) BOOL   __stdcall CloseHandle(HANDLE hObject);
+__declspec(dllimport) void   __stdcall Sleep(DWORD dwMilliseconds);
+__declspec(dllimport) BOOL   __stdcall SwitchToThread(void);
+__declspec(dllimport) DWORD  __stdcall GetCurrentThreadId(void);
+__declspec(dllimport) void   __stdcall AcquireSRWLockExclusive(void* SRWLock);
+__declspec(dllimport) uint8_t __stdcall TryAcquireSRWLockExclusive(void* SRWLock);
+__declspec(dllimport) void   __stdcall ReleaseSRWLockExclusive(void* SRWLock);
+__declspec(dllimport) HANDLE __stdcall CreateEventA(void* lpAttr, BOOL bManualReset, BOOL bInitialState, const char* lpName);
+__declspec(dllimport) BOOL   __stdcall SetEvent(HANDLE hEvent);
+__declspec(dllimport) BOOL   __stdcall ResetEvent(HANDLE hEvent);
+__declspec(dllimport) HANDLE __stdcall CreateMutexA(void* lpAttr, BOOL bInitialOwner, const char* lpName);
+__declspec(dllimport) BOOL   __stdcall ReleaseMutex(HANDLE hMutex);
+__declspec(dllimport) HANDLE __stdcall CreateSemaphoreA(void* lpAttr, int32_t lInitialCount, int32_t lMaximumCount, const char* lpName);
+__declspec(dllimport) BOOL   __stdcall ReleaseSemaphore(HANDLE hSemaphore, int32_t lReleaseCount, int32_t* lpPreviousCount);
+
+typedef struct ThreadStartPack {
+    IllvmThreadEntry entry;
+    void*            arg;
+} ThreadStartPack;
+
+static DWORD __stdcall win32_thread_trampoline(void* param) {
+    ThreadStartPack* pack = (ThreadStartPack*)param;
+    IllvmThreadEntry entry = pack->entry;
+    void* arg = pack->arg;
+    illvm_pal_free(pack);
+    entry(arg);
+    return 0;
+}
+
+void* illvm_pal_thread_create(IllvmThreadEntry entry, void* arg) {
+    if (!entry) return (void*)0;
+    ThreadStartPack* pack = (ThreadStartPack*)illvm_pal_alloc(sizeof(ThreadStartPack));
+    if (!pack) return (void*)0;
+    pack->entry = entry;
+    pack->arg = arg;
+    HANDLE h = CreateThread((void*)0, 0, win32_thread_trampoline, pack, 0, (DWORD*)0);
+    if (!h) {
+        illvm_pal_free(pack);
+        return (void*)0;
+    }
+    return h;
+}
+
+void illvm_pal_thread_join(void* handle) {
+    if (!handle) return;
+    WaitForSingleObject((HANDLE)handle, INFINITE);
+    CloseHandle((HANDLE)handle);
+}
+
+void illvm_pal_thread_sleep(int32_t milliseconds) {
+    if (milliseconds < 0) milliseconds = 0;
+    Sleep((DWORD)milliseconds);
+}
+
+int32_t illvm_pal_thread_yield(void) {
+    return SwitchToThread() ? 1 : 0;
+}
+
+int32_t illvm_pal_current_thread_id(void) {
+    return (int32_t)GetCurrentThreadId();
+}
+
+void* illvm_pal_lock_create(void) {
+    /* SRWLOCK 在 Windows x64 上为 8 字节指针大小，全零即 SRWLOCK_INIT */
+    return illvm_pal_alloc_zero(sizeof(void*));
+}
+
+void illvm_pal_lock_enter(void* lock_handle) {
+    if (lock_handle) AcquireSRWLockExclusive(lock_handle);
+}
+
+int32_t illvm_pal_lock_try_enter(void* lock_handle) {
+    if (!lock_handle) return 0;
+    return TryAcquireSRWLockExclusive(lock_handle) ? 1 : 0;
+}
+
+void illvm_pal_lock_exit(void* lock_handle) {
+    if (lock_handle) ReleaseSRWLockExclusive(lock_handle);
+}
+
+void illvm_pal_lock_destroy(void* lock_handle) {
+    illvm_pal_free(lock_handle);
+}
+
+void* illvm_pal_event_create(int32_t manual_reset, int32_t initial_state) {
+    return CreateEventA((void*)0, manual_reset ? 1 : 0, initial_state ? 1 : 0, (const char*)0);
+}
+
+int32_t illvm_pal_event_set(void* handle) {
+    return handle && SetEvent((HANDLE)handle) ? 1 : 0;
+}
+
+int32_t illvm_pal_event_reset(void* handle) {
+    return handle && ResetEvent((HANDLE)handle) ? 1 : 0;
+}
+
+int32_t illvm_pal_sync_wait(void* handle, int32_t timeout_ms) {
+    if (!handle) return 0;
+    DWORD ms = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
+    return WaitForSingleObject((HANDLE)handle, ms) == 0 ? 1 : 0;
+}
+
+void illvm_pal_sync_close(void* handle) {
+    if (handle) CloseHandle((HANDLE)handle);
+}
+
+void* illvm_pal_mutex_create(int32_t initial_owner) {
+    return CreateMutexA((void*)0, initial_owner ? 1 : 0, (const char*)0);
+}
+
+int32_t illvm_pal_mutex_release(void* handle) {
+    return handle && ReleaseMutex((HANDLE)handle) ? 1 : 0;
+}
+
+void* illvm_pal_semaphore_create(int32_t initial_count, int32_t max_count) {
+    return CreateSemaphoreA((void*)0, initial_count, max_count, (const char*)0);
+}
+
+int32_t illvm_pal_semaphore_release(void* handle, int32_t release_count) {
+    if (!handle) return -1;
+    int32_t prev = 0;
+    if (!ReleaseSemaphore((HANDLE)handle, release_count, &prev)) return -1;
+    return prev;
+}

@@ -1,0 +1,317 @@
+using System.Runtime.CompilerServices;
+
+namespace System.Collections.Generic
+{
+    /// <summary>
+    /// 按键排序的键值对集合（对齐 System.Collections.Generic.SortedList&lt;TKey, TValue&gt;，二分查找、零 GC、全 ARC 托管）。
+    /// </summary>
+    public class SortedList<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
+    {
+        private readonly List<TKey> _keys;
+        private readonly List<TValue> _values;
+        private readonly IComparer<TKey> _comparer;
+
+        public SortedList() : this(0, null) { }
+        public SortedList(int capacity) : this(capacity, null) { }
+        public SortedList(IComparer<TKey> comparer) : this(0, comparer) { }
+        public SortedList(int capacity, IComparer<TKey> comparer)
+        {
+            _keys = new List<TKey>(capacity);
+            _values = new List<TValue>(capacity);
+            _comparer = comparer;
+        }
+
+        public int Count => _keys.Count;
+        public int Capacity { get => _keys.Capacity; set { _keys.Capacity = value; _values.Capacity = value; } }
+        public IComparer<TKey> Comparer => _comparer ?? Comparer<TKey>.Default;
+        public List<TKey> Keys => _keys;
+        public List<TValue> Values => _values;
+
+        private int CompareKeys(TKey a, TKey b)
+            => _comparer != null ? _comparer.Compare(a, b) : CompilerIntrinsics.GenericCompare(a, b);
+
+        public int IndexOfKey(TKey key)
+        {
+            int lo = 0, hi = _keys.Count - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                int c = CompareKeys(_keys[mid], key);
+                if (c == 0) return mid;
+                if (c < 0) lo = mid + 1;
+                else hi = mid - 1;
+            }
+            return ~lo;
+        }
+
+        public int IndexOfValue(TValue value) => _values.IndexOf(value);
+        public bool ContainsKey(TKey key) => IndexOfKey(key) >= 0;
+        public bool ContainsValue(TValue value) => _values.Contains(value);
+
+        public TValue this[TKey key]
+        {
+            get
+            {
+                int i = IndexOfKey(key);
+                if (i < 0) throw new KeyNotFoundException();
+                return _values[i];
+            }
+            set
+            {
+                int i = IndexOfKey(key);
+                if (i >= 0) _values[i] = value;
+                else { int ins = ~i; _keys.Insert(ins, key); _values.Insert(ins, value); }
+            }
+        }
+
+        public void Add(TKey key, TValue value)
+        {
+            int i = IndexOfKey(key);
+            if (i >= 0) throw new ArgumentException("An entry with the same key already exists.");
+            int ins = ~i;
+            _keys.Insert(ins, key);
+            _values.Insert(ins, value);
+        }
+
+        public bool TryAdd(TKey key, TValue value)
+        {
+            int i = IndexOfKey(key);
+            if (i >= 0) return false;
+            int ins = ~i;
+            _keys.Insert(ins, key);
+            _values.Insert(ins, value);
+            return true;
+        }
+
+        public bool TryGetValue(TKey key, out TValue value)
+        {
+            int i = IndexOfKey(key);
+            if (i >= 0) { value = _values[i]; return true; }
+            value = default(TValue);
+            return false;
+        }
+
+        public bool Remove(TKey key)
+        {
+            int i = IndexOfKey(key);
+            if (i < 0) return false;
+            _keys.RemoveAt(i);
+            _values.RemoveAt(i);
+            return true;
+        }
+
+        public void RemoveAt(int index) { _keys.RemoveAt(index); _values.RemoveAt(index); }
+        public void Clear() { _keys.Clear(); _values.Clear(); }
+        public TKey GetKeyAtIndex(int index) => _keys[index];
+        public TValue GetValueAtIndex(int index) => _values[index];
+        public void SetValueAtIndex(int index, TValue value) => _values[index] = value;
+
+        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator()
+        {
+            var list = new List<KeyValuePair<TKey, TValue>>(_keys.Count);
+            for (int i = 0; i < _keys.Count; i++) list.Add(new KeyValuePair<TKey, TValue>(_keys[i], _values[i]));
+            return ((IEnumerable<KeyValuePair<TKey, TValue>>)list).GetEnumerator();
+        }
+    }
+
+    /// <summary>
+    /// 按键排序的泛型字典（对齐 System.Collections.Generic.SortedDictionary&lt;TKey, TValue&gt;，零 GC、全 ARC 托管）。
+    /// </summary>
+    public class SortedDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
+    {
+        private readonly SortedList<TKey, TValue> _inner;
+
+        public SortedDictionary() { _inner = new SortedList<TKey, TValue>(); }
+        public SortedDictionary(IComparer<TKey> comparer) { _inner = new SortedList<TKey, TValue>(comparer); }
+
+        public int Count => _inner.Count;
+        public IComparer<TKey> Comparer => _inner.Comparer;
+        public List<TKey> Keys => _inner.Keys;
+        public List<TValue> Values => _inner.Values;
+        public TValue this[TKey key] { get => _inner[key]; set => _inner[key] = value; }
+
+        public void Add(TKey key, TValue value) => _inner.Add(key, value);
+        public bool TryAdd(TKey key, TValue value) => _inner.TryAdd(key, value);
+        public bool ContainsKey(TKey key) => _inner.ContainsKey(key);
+        public bool ContainsValue(TValue value) => _inner.ContainsValue(value);
+        public bool TryGetValue(TKey key, out TValue value) => _inner.TryGetValue(key, out value);
+        public bool Remove(TKey key) => _inner.Remove(key);
+        public void Clear() => _inner.Clear();
+        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() => _inner.GetEnumerator();
+    }
+
+    /// <summary>
+    /// 按序维护的不重复元素集合（对齐 System.Collections.Generic.SortedSet&lt;T&gt;，零 GC、全 ARC 托管）。
+    /// </summary>
+    public class SortedSet<T> : IEnumerable<T>
+    {
+        private readonly List<T> _items = new List<T>();
+        private readonly IComparer<T> _comparer;
+
+        public SortedSet() : this((IComparer<T>)null) { }
+        public SortedSet(IComparer<T> comparer) { _comparer = comparer; }
+        public SortedSet(IEnumerable<T> collection, IComparer<T> comparer = null) : this(comparer)
+        {
+            if (collection == null) throw new ArgumentNullException("collection");
+            using var e = collection.GetEnumerator();
+            while (e.MoveNext()) Add(e.Current);
+        }
+
+        public int Count => _items.Count;
+        public IComparer<T> Comparer => _comparer ?? Comparer<T>.Default;
+        public T Min => _items.Count > 0 ? _items[0] : default(T);
+        public T Max => _items.Count > 0 ? _items[_items.Count - 1] : default(T);
+
+        private int CompareItems(T a, T b)
+            => _comparer != null ? _comparer.Compare(a, b) : CompilerIntrinsics.GenericCompare(a, b);
+
+        private int BinarySearch(T item)
+        {
+            int lo = 0, hi = _items.Count - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                int c = CompareItems(_items[mid], item);
+                if (c == 0) return mid;
+                if (c < 0) lo = mid + 1;
+                else hi = mid - 1;
+            }
+            return ~lo;
+        }
+
+        public bool Add(T item)
+        {
+            int i = BinarySearch(item);
+            if (i >= 0) return false;
+            _items.Insert(~i, item);
+            return true;
+        }
+
+        public bool Contains(T item) => BinarySearch(item) >= 0;
+
+        public bool Remove(T item)
+        {
+            int i = BinarySearch(item);
+            if (i < 0) return false;
+            _items.RemoveAt(i);
+            return true;
+        }
+
+        public bool TryGetValue(T equalValue, out T actualValue)
+        {
+            int i = BinarySearch(equalValue);
+            if (i >= 0) { actualValue = _items[i]; return true; }
+            actualValue = default(T);
+            return false;
+        }
+
+        public void Clear() => _items.Clear();
+        public void CopyTo(T[] array, int index = 0) => _items.CopyTo(array, index);
+        public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)_items).GetEnumerator();
+    }
+
+    /// <summary>
+    /// 保持插入顺序的泛型字典（对齐 .NET 9/11 System.Collections.Generic.OrderedDictionary&lt;TKey, TValue&gt;）。
+    /// </summary>
+    public class OrderedDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
+    {
+        private readonly List<TKey> _keys;
+        private readonly List<TValue> _values;
+        private readonly IEqualityComparer<TKey> _comparer;
+
+        public OrderedDictionary() : this(0, null) { }
+        public OrderedDictionary(int capacity) : this(capacity, null) { }
+        public OrderedDictionary(IEqualityComparer<TKey> comparer) : this(0, comparer) { }
+        public OrderedDictionary(int capacity, IEqualityComparer<TKey> comparer)
+        {
+            _keys = new List<TKey>(capacity);
+            _values = new List<TValue>(capacity);
+            _comparer = comparer;
+        }
+
+        public int Count => _keys.Count;
+        public List<TKey> Keys => _keys;
+        public List<TValue> Values => _values;
+        public IEqualityComparer<TKey> Comparer => _comparer ?? EqualityComparer<TKey>.Default;
+
+        private bool KeyEquals(TKey a, TKey b)
+            => _comparer != null ? _comparer.Equals(a, b) : CompilerIntrinsics.GenericEquals(a, b);
+
+        public int IndexOf(TKey key)
+        {
+            for (int i = 0; i < _keys.Count; i++)
+                if (KeyEquals(_keys[i], key)) return i;
+            return -1;
+        }
+
+        public bool ContainsKey(TKey key) => IndexOf(key) >= 0;
+        public bool ContainsValue(TValue value) => _values.Contains(value);
+
+        public TValue this[TKey key]
+        {
+            get
+            {
+                int i = IndexOf(key);
+                if (i < 0) throw new KeyNotFoundException();
+                return _values[i];
+            }
+            set
+            {
+                int i = IndexOf(key);
+                if (i >= 0) _values[i] = value;
+                else { _keys.Add(key); _values.Add(value); }
+            }
+        }
+
+        public void Add(TKey key, TValue value)
+        {
+            if (IndexOf(key) >= 0) throw new ArgumentException("Duplicate key.");
+            _keys.Add(key);
+            _values.Add(value);
+        }
+
+        public bool TryAdd(TKey key, TValue value)
+        {
+            if (IndexOf(key) >= 0) return false;
+            _keys.Add(key);
+            _values.Add(value);
+            return true;
+        }
+
+        public void Insert(int index, TKey key, TValue value)
+        {
+            if (IndexOf(key) >= 0) throw new ArgumentException("Duplicate key.");
+            _keys.Insert(index, key);
+            _values.Insert(index, value);
+        }
+
+        public bool TryGetValue(TKey key, out TValue value)
+        {
+            int i = IndexOf(key);
+            if (i >= 0) { value = _values[i]; return true; }
+            value = default(TValue);
+            return false;
+        }
+
+        public bool Remove(TKey key)
+        {
+            int i = IndexOf(key);
+            if (i < 0) return false;
+            _keys.RemoveAt(i);
+            _values.RemoveAt(i);
+            return true;
+        }
+
+        public void RemoveAt(int index) { _keys.RemoveAt(index); _values.RemoveAt(index); }
+        public void Clear() { _keys.Clear(); _values.Clear(); }
+        public KeyValuePair<TKey, TValue> GetAt(int index) => new KeyValuePair<TKey, TValue>(_keys[index], _values[index]);
+        public void SetAt(int index, TValue value) => _values[index] = value;
+
+        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator()
+        {
+            var list = new List<KeyValuePair<TKey, TValue>>(_keys.Count);
+            for (int i = 0; i < _keys.Count; i++) list.Add(new KeyValuePair<TKey, TValue>(_keys[i], _values[i]));
+            return ((IEnumerable<KeyValuePair<TKey, TValue>>)list).GetEnumerator();
+        }
+    }
+}

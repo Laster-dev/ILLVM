@@ -1,0 +1,415 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace System.Net
+{
+    public enum HttpStatusCode
+    {
+        Continue = 100,
+        SwitchingProtocols = 101,
+        OK = 200,
+        Created = 201,
+        Accepted = 202,
+        NoContent = 204,
+        PartialContent = 206,
+        MovedPermanently = 301,
+        Found = 302,
+        SeeOther = 303,
+        NotModified = 304,
+        TemporaryRedirect = 307,
+        PermanentRedirect = 308,
+        BadRequest = 400,
+        Unauthorized = 401,
+        Forbidden = 403,
+        NotFound = 404,
+        MethodNotAllowed = 405,
+        RequestTimeout = 408,
+        Conflict = 409,
+        Gone = 410,
+        TooManyRequests = 429,
+        InternalServerError = 500,
+        NotImplemented = 501,
+        BadGateway = 502,
+        ServiceUnavailable = 503,
+        GatewayTimeout = 504
+    }
+}
+
+namespace System.Net.Http
+{
+    public class HttpRequestException : Exception
+    {
+        public HttpStatusCode? StatusCode { get; }
+        public HttpRequestException() : base("An error occurred while sending the request.") { }
+        public HttpRequestException(string message) : base(message) { }
+        public HttpRequestException(string message, HttpStatusCode? statusCode) : base(message) { StatusCode = statusCode; }
+    }
+
+    public sealed class HttpMethod : IEquatable<HttpMethod>
+    {
+        public static HttpMethod Get { get; } = new HttpMethod("GET");
+        public static HttpMethod Post { get; } = new HttpMethod("POST");
+        public static HttpMethod Put { get; } = new HttpMethod("PUT");
+        public static HttpMethod Delete { get; } = new HttpMethod("DELETE");
+        public static HttpMethod Patch { get; } = new HttpMethod("PATCH");
+        public static HttpMethod Head { get; } = new HttpMethod("HEAD");
+        public static HttpMethod Options { get; } = new HttpMethod("OPTIONS");
+        public static HttpMethod Trace { get; } = new HttpMethod("TRACE");
+        public static HttpMethod Connect { get; } = new HttpMethod("CONNECT");
+        public static HttpMethod Query { get; } = new HttpMethod("QUERY");
+
+        public string Method { get; }
+
+        public HttpMethod(string method)
+        {
+            if (string.IsNullOrWhiteSpace(method)) throw new ArgumentException("Method cannot be empty.", "method");
+            Method = method;
+        }
+
+        public static HttpMethod Parse(ReadOnlySpan<char> method) => new HttpMethod(new string(method));
+
+        public bool Equals(HttpMethod other)
+            => other != null && string.Equals(Method, other.Method, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode() => Method.ToUpperInvariant().GetHashCode();
+
+        public static bool operator ==(HttpMethod left, HttpMethod right)
+            => ((object)left == (object)right) || ((object)left != null && left.Equals(right));
+
+        public static bool operator !=(HttpMethod left, HttpMethod right) => !(left == right);
+        public string ToString() => Method;
+    }
+
+    public abstract class HttpHeaders : IEnumerable<KeyValuePair<string, IEnumerable<string>>>
+    {
+        private readonly List<string> _names = new List<string>();
+        private readonly List<List<string>> _values = new List<List<string>>();
+
+        public void Add(string name, string value)
+        {
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Header name cannot be empty.", "name");
+            int idx = FindIndex(name);
+            if (idx >= 0) _values[idx].Add(value ?? string.Empty);
+            else
+            {
+                _names.Add(name);
+                var list = new List<string>();
+                list.Add(value ?? string.Empty);
+                _values.Add(list);
+            }
+        }
+
+        public bool TryAddWithoutValidation(string name, string value)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            Add(name, value);
+            return true;
+        }
+
+        public bool Contains(string name) => FindIndex(name) >= 0;
+
+        public bool Remove(string name)
+        {
+            int idx = FindIndex(name);
+            if (idx < 0) return false;
+            _names.RemoveAt(idx);
+            _values.RemoveAt(idx);
+            return true;
+        }
+
+        public void Clear() { _names.Clear(); _values.Clear(); }
+
+        public bool TryGetValues(string name, out IEnumerable<string> values)
+        {
+            int idx = FindIndex(name);
+            if (idx >= 0) { values = _values[idx]; return true; }
+            values = null;
+            return false;
+        }
+
+        public IEnumerable<string> GetValues(string name)
+        {
+            if (!TryGetValues(name, out IEnumerable<string> vals))
+                throw new InvalidOperationException("Header not found: " + name);
+            return vals;
+        }
+
+        internal string FormatForWinHttp()
+        {
+            if (_names.Count == 0) return string.Empty;
+            var sb = new StringBuilder();
+            for (int i = 0; i < _names.Count; i++)
+            {
+                sb.Append(_names[i]);
+                sb.Append(": ");
+                List<string> vals = _values[i];
+                for (int j = 0; j < vals.Count; j++)
+                {
+                    if (j > 0) sb.Append(", ");
+                    sb.Append(vals[j]);
+                }
+                sb.Append("\r\n");
+            }
+            return sb.ToString();
+        }
+
+        private int FindIndex(string name)
+        {
+            if (name == null) return -1;
+            for (int i = 0; i < _names.Count; i++)
+                if (string.Equals(_names[i], name, StringComparison.OrdinalIgnoreCase)) return i;
+            return -1;
+        }
+
+        public IEnumerator<KeyValuePair<string, IEnumerable<string>>> GetEnumerator()
+        {
+            var list = new List<KeyValuePair<string, IEnumerable<string>>>(_names.Count);
+            for (int i = 0; i < _names.Count; i++)
+                list.Add(new KeyValuePair<string, IEnumerable<string>>(_names[i], _values[i]));
+            return ((IEnumerable<KeyValuePair<string, IEnumerable<string>>>)list).GetEnumerator();
+        }
+    }
+
+    public sealed class HttpRequestHeaders : HttpHeaders { }
+    public sealed class HttpResponseHeaders : HttpHeaders { }
+    public sealed class HttpContentHeaders : HttpHeaders { }
+
+    public abstract class HttpContent : IDisposable
+    {
+        public HttpContentHeaders Headers { get; } = new HttpContentHeaders();
+        public abstract byte[] ReadAsByteArray();
+        public virtual string ReadAsString() => Encoding.UTF8.GetString(ReadAsByteArray());
+        public virtual Stream ReadAsStream() => new MemoryStream(ReadAsByteArray(), writable: false);
+        public virtual void Dispose() { }
+    }
+
+    public class ByteArrayContent : HttpContent
+    {
+        private readonly byte[] _data;
+
+        public ByteArrayContent(byte[] content)
+        {
+            if (content == null) throw new ArgumentNullException("content");
+            _data = content;
+        }
+
+        public ByteArrayContent(byte[] content, int offset, int count)
+        {
+            if (content == null) throw new ArgumentNullException("content");
+            _data = new byte[count];
+            for (int i = 0; i < count; i++) _data[i] = content[offset + i];
+        }
+
+        public override byte[] ReadAsByteArray() => _data;
+    }
+
+    public class StringContent : ByteArrayContent
+    {
+        public StringContent(string content) : this(content, Encoding.UTF8, "text/plain") { }
+        public StringContent(string content, Encoding encoding) : this(content, encoding, "text/plain") { }
+        public StringContent(string content, Encoding encoding, string mediaType)
+            : base((encoding ?? Encoding.UTF8).GetBytes(content ?? string.Empty))
+        {
+            Headers.Add("Content-Type", (mediaType ?? "text/plain") + "; charset=utf-8");
+        }
+    }
+
+    public class StreamContent : HttpContent
+    {
+        private readonly Stream _stream;
+        public StreamContent(Stream content)
+        {
+            if (content == null) throw new ArgumentNullException("content");
+            _stream = content;
+        }
+
+        public override byte[] ReadAsByteArray()
+        {
+            using var ms = new MemoryStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = _stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+            return ms.ToArray();
+        }
+    }
+
+    public class HttpRequestMessage : IDisposable
+    {
+        public HttpMethod Method { get; set; }
+        public Uri RequestUri { get; set; }
+        public HttpContent Content { get; set; }
+        public HttpRequestHeaders Headers { get; } = new HttpRequestHeaders();
+        public Version Version { get; set; } = new Version(1, 1);
+
+        public HttpRequestMessage() : this(HttpMethod.Get, (Uri)null) { }
+        public HttpRequestMessage(HttpMethod method, string requestUri) : this(method, requestUri != null ? new Uri(requestUri, UriKind.RelativeOrAbsolute) : null) { }
+        public HttpRequestMessage(HttpMethod method, Uri requestUri)
+        {
+            Method = method ?? HttpMethod.Get;
+            RequestUri = requestUri;
+        }
+
+        public void Dispose() { Content?.Dispose(); }
+    }
+
+    public class HttpResponseMessage : IDisposable
+    {
+        public HttpStatusCode StatusCode { get; set; }
+        public string ReasonPhrase { get; set; }
+        public HttpResponseHeaders Headers { get; } = new HttpResponseHeaders();
+        public HttpContent Content { get; set; }
+        public HttpRequestMessage RequestMessage { get; set; }
+        public Version Version { get; set; } = new Version(1, 1);
+
+        public bool IsSuccessStatusCode => (int)StatusCode >= 200 && (int)StatusCode <= 299;
+
+        public HttpResponseMessage(HttpStatusCode statusCode = HttpStatusCode.OK)
+        {
+            StatusCode = statusCode;
+        }
+
+        public HttpResponseMessage EnsureSuccessStatusCode()
+        {
+            if (!IsSuccessStatusCode)
+                throw new HttpRequestException("Response status code does not indicate success: " + ((int)StatusCode).ToString(), StatusCode);
+            return this;
+        }
+
+        public void Dispose() { Content?.Dispose(); }
+    }
+
+    /// <summary>
+    /// 标准同步 HTTP/HTTPS 客户端（基于 Win32 WinHTTP PAL，支持原生 TLS 1.2/1.3，零 CRT、零 GC、全 ARC 托管）。
+    /// </summary>
+    public class HttpClient : IDisposable
+    {
+        [DllImport("illvm_runtime", EntryPoint = "illvm_http_send")]
+        private static extern bool NativeHttpSend(
+            string method,
+            string host,
+            int port,
+            int isHttps,
+            string pathAndQuery,
+            string reqHeaders,
+            byte[] reqBody,
+            int timeoutMs,
+            out int outStatusCode,
+            out string outRespHeaders,
+            out byte[] outRespBody);
+
+        public Uri BaseAddress { get; set; }
+        public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(100);
+        public HttpRequestHeaders DefaultRequestHeaders { get; } = new HttpRequestHeaders();
+        public long MaxResponseContentBufferSize { get; set; } = int.MaxValue;
+
+        public HttpResponseMessage Send(HttpRequestMessage request) => Send(request, CancellationToken.None);
+
+        public HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request == null) throw new ArgumentNullException("request");
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Uri uri = request.RequestUri;
+            if (uri == null) uri = BaseAddress;
+            else if (!uri.IsAbsoluteUri && BaseAddress != null) uri = new Uri(BaseAddress, uri.OriginalString);
+            if (uri == null || !uri.IsAbsoluteUri)
+                throw new InvalidOperationException("An invalid request URI was provided.");
+
+            bool isHttps = uri.Scheme == "https";
+            var hdrSb = new StringBuilder();
+            hdrSb.Append(DefaultRequestHeaders.FormatForWinHttp());
+            hdrSb.Append(request.Headers.FormatForWinHttp());
+            byte[] body = null;
+            if (request.Content != null)
+            {
+                hdrSb.Append(request.Content.Headers.FormatForWinHttp());
+                body = request.Content.ReadAsByteArray();
+            }
+
+            int timeoutMs = (int)Timeout.TotalMilliseconds;
+            if (timeoutMs <= 0) timeoutMs = 100000;
+
+            if (!NativeHttpSend(
+                request.Method.Method,
+                uri.Host,
+                uri.Port,
+                isHttps ? 1 : 0,
+                uri.PathAndQuery,
+                hdrSb.ToString(),
+                body,
+                timeoutMs,
+                out int statusCode,
+                out string respHeadersRaw,
+                out byte[] respBody))
+            {
+                throw new HttpRequestException("WinHTTP request failed for " + uri.OriginalString);
+            }
+
+            var resp = new HttpResponseMessage((HttpStatusCode)statusCode)
+            {
+                RequestMessage = request,
+                Content = new ByteArrayContent(respBody ?? Array.Empty<byte>())
+            };
+
+            if (!string.IsNullOrEmpty(respHeadersRaw))
+            {
+                string[] lines = respHeadersRaw.Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0) continue;
+                    if (i == 0 && line.StartsWith("HTTP/"))
+                    {
+                        int sp1 = line.IndexOf(' ');
+                        if (sp1 > 0)
+                        {
+                            int sp2 = line.IndexOf(' ', sp1 + 1);
+                            if (sp2 > 0) resp.ReasonPhrase = line.Substring(sp2 + 1);
+                        }
+                        continue;
+                    }
+                    int colon = line.IndexOf(':');
+                    if (colon > 0)
+                    {
+                        string k = line.Substring(0, colon).Trim();
+                        string v = line.Substring(colon + 1).Trim();
+                        resp.Headers.TryAddWithoutValidation(k, v);
+                    }
+                }
+            }
+
+            return resp;
+        }
+
+        public HttpResponseMessage Get(string requestUri) => Send(new HttpRequestMessage(HttpMethod.Get, requestUri));
+        public HttpResponseMessage Get(Uri requestUri) => Send(new HttpRequestMessage(HttpMethod.Get, requestUri));
+
+        public string GetString(string requestUri)
+        {
+            using var resp = Get(requestUri);
+            resp.EnsureSuccessStatusCode();
+            return resp.Content.ReadAsString();
+        }
+
+        public byte[] GetByteArray(string requestUri)
+        {
+            using var resp = Get(requestUri);
+            resp.EnsureSuccessStatusCode();
+            return resp.Content.ReadAsByteArray();
+        }
+
+        public HttpResponseMessage Post(string requestUri, HttpContent content)
+            => Send(new HttpRequestMessage(HttpMethod.Post, requestUri) { Content = content });
+
+        public HttpResponseMessage Put(string requestUri, HttpContent content)
+            => Send(new HttpRequestMessage(HttpMethod.Put, requestUri) { Content = content });
+
+        public HttpResponseMessage Delete(string requestUri)
+            => Send(new HttpRequestMessage(HttpMethod.Delete, requestUri));
+
+        public void Dispose() { }
+    }
+}

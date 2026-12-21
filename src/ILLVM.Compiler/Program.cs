@@ -1,0 +1,157 @@
+using ILLVM.Compiler.Analysis;
+using ILLVM.Compiler.CodeGen;
+using ILLVM.Compiler.Toolchain;
+using ILLVM.Compiler.Validation;
+using Mono.Cecil;
+
+namespace ILLVM.Compiler;
+
+/// <summary>
+/// ILLVM 命令行编译器入口：将 .NET IL 程序集 (.dll) 静态编译为无 GC / 无 CRT 的原生可执行文件。
+/// 编译流水线：加载 IL -> 可达性分析与泛型单态化 -> 禁用特性校验 -> 生成 LLVM IR (.ll) -> 调用 Clang/lld 链接。
+/// </summary>
+internal static class Program
+{
+    public static int Main(string[] args)
+    {
+        if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
+        {
+            PrintUsage();
+            return args.Length == 0 ? 1 : 0;
+        }
+
+        string? inputDll = null;
+        string? outputExe = null;
+        string? emitIrPath = null;
+        string? runtimeDir = null;
+        string? clangPath = null;
+        bool debugArc = false;
+        bool debugInfo = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "-o":
+                case "--output":
+                    outputExe = NextArg(args, ref i, "--output");
+                    break;
+                case "--emit-ir":
+                    emitIrPath = NextArg(args, ref i, "--emit-ir");
+                    break;
+                case "--runtime":
+                    runtimeDir = NextArg(args, ref i, "--runtime");
+                    break;
+                case "--clang":
+                    clangPath = NextArg(args, ref i, "--clang");
+                    break;
+                case "--debug-arc":
+                    debugArc = true;
+                    break;
+                case "--debug":
+                case "-g":
+                    debugInfo = true;
+                    break;
+                default:
+                    if (inputDll == null && !args[i].StartsWith('-'))
+                        inputDll = args[i];
+                    else
+                        throw new ArgumentException($"Unknown argument: {args[i]}");
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(inputDll) || !File.Exists(inputDll))
+        {
+            Console.Error.WriteLine($"error ILLVM000: Input assembly not found: {inputDll}");
+            return 1;
+        }
+
+        inputDll = Path.GetFullPath(inputDll);
+        outputExe ??= Path.ChangeExtension(inputDll, ".native.exe");
+        emitIrPath ??= Path.ChangeExtension(outputExe, ".ll");
+        runtimeDir ??= LocateRuntimeDir();
+
+        try
+        {
+            var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(Path.GetDirectoryName(inputDll)!);
+
+            var readerParams = new ReaderParameters
+            {
+                AssemblyResolver = resolver,
+                ReadSymbols = File.Exists(Path.ChangeExtension(inputDll, ".pdb"))
+            };
+
+            string ir;
+            HashSet<string> nativeLibs;
+            using (var assembly = AssemblyDefinition.ReadAssembly(inputDll, readerParams))
+            {
+                // 1. Reachability analysis
+                var reachability = ReachabilityAnalyzer.Analyze(assembly);
+
+                // 2. Validate forbidden IL features
+                var diagnostics = ILValidator.Validate(reachability.ManagedMethods);
+                if (diagnostics.Count > 0)
+                {
+                    foreach (var diag in diagnostics)
+                        Console.Error.WriteLine(diag.ToString());
+                    return 1;
+                }
+
+                // 3. Emit LLVM IR (with optional CodeView debug metadata)
+                var emitter = new LlvmIrEmitter(emitDebugInfo: debugInfo);
+                ir = emitter.Emit(reachability);
+                nativeLibs = reachability.NativeLibraries;
+            } // Close assembly & portable PDB handle before lld writes native CodeView PDB
+
+            var irDir = Path.GetDirectoryName(Path.GetFullPath(emitIrPath));
+            if (!string.IsNullOrEmpty(irDir))
+                Directory.CreateDirectory(irDir);
+            File.WriteAllText(emitIrPath, ir);
+
+            // 4. Compile & link with Clang + prebuilt runtime static library
+            var clang = ClangDriver.FindClang(clangPath);
+            ClangDriver.CompileAndLink(clang, emitIrPath, runtimeDir, outputExe, debugArc, nativeLibs, debugInfo);
+
+            Console.WriteLine($"[ILLVM] Built native binary: {outputExe}");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error ILLVM999: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static string NextArg(string[] args, ref int index, string flag)
+    {
+        if (index + 1 >= args.Length)
+            throw new ArgumentException($"Missing value for {flag}");
+        return args[++index];
+    }
+
+    private static string LocateRuntimeDir()
+    {
+        var dir = AppContext.BaseDirectory;
+        for (int i = 0; i < 8 && dir != null; i++)
+        {
+            var candidate = Path.Combine(dir, "runtime");
+            if (Directory.Exists(Path.Combine(candidate, "src")))
+                return candidate;
+            dir = Directory.GetParent(dir)?.FullName;
+        }
+
+        var cwdCandidate = Path.Combine(Environment.CurrentDirectory, "runtime");
+        if (Directory.Exists(Path.Combine(cwdCandidate, "src")))
+            return cwdCandidate;
+
+        throw new DirectoryNotFoundException("Could not locate runtime/ directory. Pass --runtime <dir>.");
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine("ILLVM - IL to LLVM IR Static AOT Compiler (No-GC / ARC / Zero-CRT)");
+        Console.WriteLine("Usage: illvm <input.dll> [-o <output.exe>] [--emit-ir <file.ll>] [--runtime <runtime_dir>] [--clang <clang.exe>] [--debug] [--debug-arc]");
+    }
+}

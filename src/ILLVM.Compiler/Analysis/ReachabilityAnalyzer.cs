@@ -1,0 +1,313 @@
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace ILLVM.Compiler.Analysis;
+
+/// <summary>可达性分析（Tree-Shaking）结果，包含最终需要编译的全部特化方法、类型、静态字段及外部原生库。</summary>
+public sealed class ReachabilityResult
+{
+    public required SpecializedMethod EntryPoint { get; init; }
+    public List<SpecializedMethod> ManagedMethods { get; } = new();
+    public List<SpecializedMethod> StaticConstructors { get; } = new();
+    public List<SpecializedMethod> InterfaceCalls { get; } = new();
+    public List<MethodDefinition> PInvokeMethods { get; } = new();
+    public List<SpecializedType> ReachableTypes { get; } = new();
+    public List<(FieldDefinition Field, TypeReference ConcreteDeclType, TypeReference ConcreteFieldType)> StaticFields { get; } = new();
+    public HashSet<string> NativeLibraries { get; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// 静态可达性分析器（Tree-Shaking + 泛型实例化发现）：
+/// 从入口点 Main 出发，广度优先遍历所有实际调用到的方法、类型、静态构造函数、虚方法覆写及 P/Invoke 声明，
+/// 未使用的标准库代码不会被编译进最终原生二进制。
+/// </summary>
+public static class ReachabilityAnalyzer
+{
+    public static ReachabilityResult Analyze(AssemblyDefinition mainAssembly)
+    {
+        var entryDef = mainAssembly.EntryPoint
+            ?? FindMainMethod(mainAssembly)
+            ?? throw new InvalidOperationException("No entry point (Main method) found in assembly.");
+
+        var entry = new SpecializedMethod(entryDef, [], []);
+        var result = new ReachabilityResult { EntryPoint = entry };
+
+        var visitedMethods = new HashSet<string>();
+        var visitedPInvokes = new HashSet<string>();
+        var visitedTypes = new HashSet<string>();
+        var visitedStaticFields = new HashSet<string>();
+        var visitedCctors = new HashSet<string>();
+        var visitedIfaceCalls = new HashSet<string>();
+        var queue = new Queue<SpecializedMethod>();
+
+        void EnqueueMethod(SpecializedMethod m)
+        {
+            if (visitedMethods.Add(m.Key))
+                queue.Enqueue(m);
+        }
+
+        void EnsureStaticCtor(TypeDefinition def, TypeReference[] typeArgs)
+        {
+            var cctor = def.Methods.FirstOrDefault(m => m.IsStatic && m.IsConstructor && m.HasBody);
+            if (cctor != null)
+            {
+                var specCctor = new SpecializedMethod(cctor, typeArgs, []);
+                if (visitedCctors.Add(specCctor.Key))
+                {
+                    result.StaticConstructors.Add(specCctor);
+                    EnqueueMethod(specCctor);
+                }
+            }
+        }
+
+        void RegisterType(TypeReference? typeRef)
+        {
+            if (typeRef == null) return;
+            if (typeRef is ByReferenceType byRef) { RegisterType(byRef.ElementType); return; }
+            if (typeRef is PointerType ptr) { RegisterType(ptr.ElementType); return; }
+            if (typeRef is ArrayType arr) { RegisterType(arr.ElementType); return; }
+
+            if (typeRef.IsPrimitive || typeRef.FullName is "System.Void" or "System.Object" or "System.String" or "System.ValueType" or "System.Array")
+                return;
+
+            var def = typeRef.Resolve();
+            if (def == null || def.IsEnum) return;
+
+            var typeArgs = GenericContext.ExtractTypeArgs(typeRef);
+            var spec = new SpecializedType(def, typeArgs);
+            if (!visitedTypes.Add(spec.Key)) return;
+
+            result.ReachableTypes.Add(spec);
+
+            foreach (var ta in typeArgs)
+                RegisterType(ta);
+
+            if (def.BaseType != null && def.BaseType.FullName != "System.Object" && def.BaseType.FullName != "System.ValueType")
+                RegisterType(spec.Context.Substitute(def.BaseType));
+
+            foreach (var f in def.Fields)
+            {
+                if (!f.IsStatic)
+                    RegisterType(spec.Context.Substitute(f.FieldType));
+            }
+
+            // Enqueue static constructor (.cctor) if present
+            EnsureStaticCtor(def, typeArgs);
+
+            // 仅对可实例化的具体 class 入队虚方法（含基类链继承的虚实现与 IDisposable.Dispose），
+            // 避免未实例化的 abstract 基类（如 TextWriter/Stream）将全部虚重载拖入最终二进制。
+            if (!def.IsValueType && !def.IsInterface && !def.IsAbstract)
+            {
+                var cur = spec;
+                while (cur != null)
+                {
+                    foreach (var m in cur.Definition.Methods)
+                    {
+                        if (m.IsVirtual && !m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody)
+                            EnqueueMethod(new SpecializedMethod(m, cur.TypeArgs, []));
+                    }
+                    if (cur.Definition.BaseType == null || cur.Definition.BaseType.FullName == "System.Object")
+                        break;
+                    var nextRef = cur.Context.Substitute(cur.Definition.BaseType);
+                    var nextDef = nextRef.Resolve();
+                    cur = nextDef != null ? new SpecializedType(nextDef, GenericContext.ExtractTypeArgs(nextRef)) : null;
+                }
+            }
+        }
+
+        EnqueueMethod(entry);
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            var def = current.Definition;
+            var ctx = current.Context;
+
+            if (def.IsPInvokeImpl || HasDllImportAttribute(def))
+            {
+                if (visitedPInvokes.Add(def.FullName))
+                {
+                    result.PInvokeMethods.Add(def);
+                    var dll = GetPInvokeDllName(def);
+                    if (!string.IsNullOrEmpty(dll) && !dll.Equals("illvm_runtime", StringComparison.OrdinalIgnoreCase))
+                        result.NativeLibraries.Add(dll);
+                    var ep = GetPInvokeEntryPoint(def);
+                    if (ep.StartsWith("illvm_tcp_", StringComparison.Ordinal) ||
+                        ep.StartsWith("illvm_pal_tcp_", StringComparison.Ordinal) ||
+                        ep.StartsWith("illvm_sock_", StringComparison.Ordinal) ||
+                        ep.StartsWith("illvm_pal_sock_", StringComparison.Ordinal) ||
+                        ep.StartsWith("illvm_dns_", StringComparison.Ordinal) ||
+                        ep.StartsWith("illvm_pal_dns_", StringComparison.Ordinal))
+                        result.NativeLibraries.Add("ws2_32");
+                }
+                continue;
+            }
+
+            if (!def.HasBody)
+                continue;
+
+            result.ManagedMethods.Add(current);
+
+            if (def.HasThis)
+                RegisterType(MakeConcreteDeclaringType(def.DeclaringType, current.TypeArgs));
+            RegisterType(ctx.Substitute(def.ReturnType));
+            foreach (var p in def.Parameters)
+                RegisterType(ctx.Substitute(p.ParameterType));
+            foreach (var v in def.Body.Variables)
+                RegisterType(ctx.Substitute(v.VariableType));
+
+            if (def.Body.HasExceptionHandlers)
+            {
+                foreach (var eh in def.Body.ExceptionHandlers)
+                {
+                    if (eh.CatchType != null)
+                        RegisterType(ctx.Substitute(eh.CatchType));
+                }
+            }
+
+            TypeReference? constrainedType = null;
+            foreach (var instr in def.Body.Instructions)
+            {
+                if (instr.OpCode.Code == Code.Constrained && instr.Operand is TypeReference cTypeRef)
+                {
+                    constrainedType = ctx.Substitute(cTypeRef);
+                    RegisterType(constrainedType);
+                    continue;
+                }
+
+                if (instr.Operand is MethodReference methodRef)
+                {
+                    var activeConstrained = constrainedType;
+                    constrainedType = null;
+                    var resolved = methodRef.Resolve();
+                    if (resolved != null)
+                    {
+                        var concreteDecl = ctx.Substitute(methodRef.DeclaringType);
+                        var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+                        TypeReference[] methodArgs = methodRef is GenericInstanceMethod gim
+                            ? gim.GenericArguments.Select(ctx.Substitute).ToArray()
+                            : [];
+
+                        if (activeConstrained != null && activeConstrained.IsValueType)
+                        {
+                            var vtDef = activeConstrained.Resolve();
+                            if (vtDef != null)
+                            {
+                                var impl = ILLVM.Compiler.CodeGen.IrModuleContext.FindConstrainedImpl(vtDef, resolved);
+                                if (impl != null)
+                                {
+                                    EnqueueMethod(new SpecializedMethod(impl, GenericContext.ExtractTypeArgs(activeConstrained), methodArgs));
+                                    continue;
+                                }
+                            }
+                        }
+
+                        if (instr.OpCode.Code == Code.Newobj || resolved.HasThis)
+                            RegisterType(concreteDecl);
+
+                        if (resolved.DeclaringType.IsInterface)
+                        {
+                            var ifaceCall = new SpecializedMethod(resolved, typeArgs, methodArgs);
+                            if (visitedIfaceCalls.Add(ifaceCall.Key))
+                                result.InterfaceCalls.Add(ifaceCall);
+                        }
+                        else if (!resolved.IsAbstract)
+                        {
+                            EnqueueMethod(new SpecializedMethod(resolved, typeArgs, methodArgs));
+                        }
+                    }
+                }
+                else if (instr.Operand is FieldReference fieldRef)
+                {
+                    var resolved = fieldRef.Resolve();
+                    if (resolved != null)
+                    {
+                        var concreteDecl = ctx.Substitute(fieldRef.DeclaringType);
+                        var fieldCtx = new GenericContext(GenericContext.ExtractTypeArgs(concreteDecl), []);
+                        var concreteFieldType = fieldCtx.Substitute(resolved.FieldType);
+
+                        RegisterType(concreteDecl);
+                        RegisterType(concreteFieldType);
+
+                        if (resolved.IsStatic)
+                        {
+                            var sfKey = $"{GenericContext.FormatTypeKey(concreteDecl)}::{resolved.Name}";
+                            if (visitedStaticFields.Add(sfKey))
+                                result.StaticFields.Add((resolved, concreteDecl, concreteFieldType));
+
+                            // 基元类型（如 Boolean.TrueString）与 String.Empty 会被 RegisterType 跳过，
+                            // 此处显式确保其静态构造函数 (.cctor) 入队初始化。
+                            var declDef = concreteDecl.Resolve();
+                            if (declDef != null)
+                                EnsureStaticCtor(declDef, GenericContext.ExtractTypeArgs(concreteDecl));
+                        }
+                    }
+                }
+                else if (instr.Operand is TypeReference typeRef)
+                {
+                    RegisterType(ctx.Substitute(typeRef));
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static TypeReference MakeConcreteDeclaringType(TypeDefinition decl, TypeReference[] typeArgs)
+    {
+        if (typeArgs.Length == 0) return decl;
+        var git = new GenericInstanceType(decl);
+        foreach (var ta in typeArgs)
+            git.GenericArguments.Add(ta);
+        return git;
+    }
+
+    public static bool HasDllImportAttribute(MethodDefinition method)
+    {
+        return method.CustomAttributes.Any(a =>
+            a.AttributeType.FullName == "System.Runtime.InteropServices.DllImportAttribute");
+    }
+
+    public static string? GetPInvokeDllName(MethodDefinition method)
+    {
+        if (method.HasPInvokeInfo && method.PInvokeInfo.Module != null)
+            return method.PInvokeInfo.Module.Name;
+
+        var attr = method.CustomAttributes.FirstOrDefault(a =>
+            a.AttributeType.FullName == "System.Runtime.InteropServices.DllImportAttribute");
+        if (attr != null && attr.ConstructorArguments.Count > 0 && attr.ConstructorArguments[0].Value is string s)
+            return s;
+
+        return null;
+    }
+
+    public static string GetPInvokeEntryPoint(MethodDefinition method)
+    {
+        if (method.HasPInvokeInfo && !string.IsNullOrEmpty(method.PInvokeInfo.EntryPoint))
+            return method.PInvokeInfo.EntryPoint;
+
+        var attr = method.CustomAttributes.FirstOrDefault(a =>
+            a.AttributeType.FullName == "System.Runtime.InteropServices.DllImportAttribute");
+        if (attr != null)
+        {
+            var ep = attr.Properties.FirstOrDefault(p => p.Name == "EntryPoint");
+            if (ep.Argument.Value is string s && !string.IsNullOrEmpty(s))
+                return s;
+        }
+
+        return method.Name;
+    }
+
+    private static MethodDefinition? FindMainMethod(AssemblyDefinition assembly)
+    {
+        foreach (var type in assembly.MainModule.Types)
+        {
+            foreach (var method in type.Methods)
+            {
+                if (method.IsStatic && method.Name == "Main")
+                    return method;
+            }
+        }
+        return null;
+    }
+}

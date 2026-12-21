@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "HelloArc (Native)": {
+      "commandName": "Executable",
+      "executablePath": "$(TargetDir)$(AssemblyName).exe",
+      "workingDirectory": "$(TargetDir)",
+      "debugEngines": "native"
+    }
+  }
+}

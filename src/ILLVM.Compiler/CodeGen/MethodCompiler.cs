@@ -1,0 +1,2501 @@
+using System.Globalization;
+using System.Text;
+using ILLVM.Compiler.Analysis;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace ILLVM.Compiler.CodeGen;
+
+/// <summary>
+/// 单个特化方法的 IL -> LLVM IR 编译器：
+/// 负责基本块划分、工作表评估栈类型分析、ARC 全路径 retain/release 织入、
+/// IL 指令翻译、零开销泛型内建方法展开与源码行号 !dbg 绑定。
+/// </summary>
+public sealed class MethodCompiler
+{
+    private readonly record struct StackSlot(string LlvmType, bool IsArc);
+
+    private readonly IrModuleContext _mod;
+    private readonly TypeLayoutEngine _types;
+    private readonly StringBuilder _funcs;
+    private readonly EscapeAnalysisResult? _escapeAnalysis;
+    private int _nextTempId;
+    private int _nextLabelId;
+    private bool _needsEhUnwind;
+    private bool _hasCatchHandlers;
+    private bool _hasFinallyHandlers;
+    private Dictionary<ExceptionHandler, List<(int LeaveId, int TargetOffset)>> _finallyLeaves = new();
+    private Dictionary<int, TypeLayoutInfo> _stackNewobjSlots = new();
+    private TypeReference? _constrainedType;
+
+    public MethodCompiler(IrModuleContext moduleContext, EscapeAnalysisResult? escapeAnalysis = null)
+    {
+        _mod = moduleContext;
+        _types = moduleContext.Types;
+        _funcs = moduleContext.Funcs;
+        _escapeAnalysis = escapeAnalysis;
+    }
+
+    public void EmitMethod(SpecializedMethod method)
+    {
+        _nextTempId = 0;
+        _nextLabelId = 0;
+        _needsEhUnwind = false;
+        _constrainedType = null;
+        var def = method.Definition;
+        var ctx = method.Context;
+        var fnName = LlvmTypeMapper.MangleMethodName(method);
+        var concreteRetType = ctx.Substitute(def.ReturnType);
+        var retType = _types.MapType(concreteRetType);
+
+        var handlers = def.Body.HasExceptionHandlers ? def.Body.ExceptionHandlers.ToList() : new List<ExceptionHandler>();
+        _hasCatchHandlers = handlers.Any(h => h.HandlerType == ExceptionHandlerType.Catch);
+        _hasFinallyHandlers = handlers.Any(h => h.HandlerType == ExceptionHandlerType.Finally);
+        _finallyLeaves = CollectFinallyLeaveTargets(def.Body.Instructions, handlers);
+
+        int totalArgs = IrModuleContext.GetTotalArgCount(def);
+        var paramDefs = new List<string>(totalArgs);
+        for (int i = 0; i < totalArgs; i++)
+        {
+            var (pt, _, _) = _mod.GetArgInfo(method, i);
+            paramDefs.Add($"{pt} %arg.{i}");
+        }
+
+        var body = def.Body;
+        var instructions = body.Instructions;
+
+        // 1. 识别所有基本块入口偏移量（包含 try/catch/finally 边界）
+        var leaders = CollectBasicBlockLeaders(instructions, handlers);
+
+        // 2. 通过工作表算法分析每个可达指令的评估栈状态
+        var entryStacks = AnalyzeStackTypes(method, handlers, out var usedStackSlots);
+        if (_hasCatchHandlers)
+            usedStackSlots.Add((0, new StackSlot("ptr", true)));
+
+        // 3. 可选生成 CodeView 方法调试元数据
+        int subprogramId = -1;
+        int subprogramFileId = -1;
+        int subprogramLine = 1;
+        int entryDbgLoc = -1;
+        if (_mod.DebugInfo.Enabled && def.DebugInformation.HasSequencePoints)
+        {
+            var firstSp = def.DebugInformation.SequencePoints.FirstOrDefault(sp => !sp.IsHidden);
+            if (firstSp != null)
+            {
+                subprogramFileId = _mod.DebugInfo.GetOrCreateDIFile(firstSp.Document.Url);
+                subprogramLine = firstSp.StartLine;
+                subprogramId = _mod.DebugInfo.CreateDISubprogram(def.Name, fnName, subprogramFileId, subprogramLine);
+                entryDbgLoc = _mod.DebugInfo.GetOrCreateDILocation(subprogramId, firstSp.StartLine, firstSp.StartColumn);
+            }
+        }
+
+        var localNames = CollectLocalVariableNames(def);
+
+        string dbgHeader = subprogramId >= 0 ? $" !dbg !{subprogramId}" : "";
+        _funcs.AppendLine($"define {retType} @{fnName}({string.Join(", ", paramDefs)}){dbgHeader} {{");
+        _funcs.AppendLine("entry:");
+        int entryBlockStart = _funcs.Length;
+
+        // 分配参数槽位（ARC 参数及含 ARC 字段的值类型参数：入口 retain，退出统一 release）
+        for (int i = 0; i < totalArgs; i++)
+        {
+            var (pt, isArc, cecilType) = _mod.GetArgInfo(method, i);
+            _funcs.AppendLine($"  %p.{i} = alloca {pt}");
+            _funcs.AppendLine($"  store {pt} %arg.{i}, ptr %p.{i}");
+            if (isArc)
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr %arg.{i})");
+            else if (LlvmTypeMapper.IsAggregate(pt) && HasStructArcFields(cecilType))
+                EmitRetainStructArcFields(cecilType, $"%p.{i}");
+
+            if (subprogramId >= 0)
+            {
+                string pName = (def.HasThis && i == 0) ? "this" : def.Parameters[def.HasThis ? i - 1 : i].Name;
+                if (!string.IsNullOrEmpty(pName))
+                {
+                    int diTy = _mod.DebugInfo.GetOrCreateDIType(pt, LlvmTypeMapper.IsUnsigned(cecilType), cecilType.MetadataType == MetadataType.String);
+                    int diVar = _mod.DebugInfo.CreateDILocalVariable(pName, subprogramId, subprogramFileId, subprogramLine, diTy, argIndex: i + 1);
+                    _funcs.AppendLine($"  call void @llvm.dbg.declare(metadata ptr %p.{i}, metadata !{diVar}, metadata !DIExpression())");
+                }
+            }
+        }
+
+        // 分配局部变量槽位（零初始化）
+        for (int i = 0; i < body.Variables.Count; i++)
+        {
+            var vt = ctx.Substitute(body.Variables[i].VariableType);
+            var lt = _types.MapType(vt);
+            _funcs.AppendLine($"  %l.{i} = alloca {lt}");
+            _funcs.AppendLine($"  store {lt} {IrModuleContext.ZeroLiteral(lt)}, ptr %l.{i}");
+
+            if (subprogramId >= 0 && localNames.TryGetValue(i, out var lName) && !string.IsNullOrEmpty(lName) && !lName.StartsWith('<'))
+            {
+                int diTy = _mod.DebugInfo.GetOrCreateDIType(lt, LlvmTypeMapper.IsUnsigned(vt), vt.MetadataType == MetadataType.String);
+                int diVar = _mod.DebugInfo.CreateDILocalVariable(lName, subprogramId, subprogramFileId, subprogramLine, diTy);
+                _funcs.AppendLine($"  call void @llvm.dbg.declare(metadata ptr %l.{i}, metadata !{diVar}, metadata !DIExpression())");
+            }
+        }
+
+        if (_hasCatchHandlers)
+        {
+            _funcs.AppendLine("  %eh.caught = alloca ptr");
+            _funcs.AppendLine("  store ptr null, ptr %eh.caught");
+        }
+        if (_hasFinallyHandlers)
+        {
+            _funcs.AppendLine("  %eh.leave_target = alloca i32");
+            _funcs.AppendLine("  store i32 0, ptr %eh.leave_target");
+        }
+
+        // 分配评估栈槽位（按深度 + LLVM 类型去重）
+        foreach (var (depth, llvmType) in usedStackSlots
+            .Select(x => (x.Depth, x.Slot.LlvmType))
+            .Distinct()
+            .OrderBy(x => x.Depth)
+            .ThenBy(x => x.LlvmType))
+        {
+            _funcs.AppendLine($"  {StackSlotName(depth, llvmType)} = alloca {llvmType}");
+        }
+
+        // 逃逸分析优化：为局部不逃逸的 class newobj 在函数入口预分配栈槽位（零堆分配）
+        _stackNewobjSlots = new Dictionary<int, TypeLayoutInfo>();
+        if (_escapeAnalysis != null && _escapeAnalysis.StackAllocatableNewobjs.TryGetValue(method.Key, out var stackOffsets))
+        {
+            foreach (var instr in instructions)
+            {
+                if (instr.OpCode.Code == Code.Newobj &&
+                    stackOffsets.Contains(instr.Offset) &&
+                    instr.Operand is MethodReference ctorRef)
+                {
+                    var concreteDecl = ctx.Substitute(ctorRef.DeclaringType);
+                    var layout = _types.GetOrCreateLayout(concreteDecl);
+                    if (!layout.IsValueType)
+                    {
+                        _stackNewobjSlots[instr.Offset] = layout;
+                        _funcs.AppendLine($"  %ea.{instr.Offset:X} = alloca {layout.LlvmTypeName}");
+                        _funcs.AppendLine($"  %ea.{instr.Offset:X}.init = alloca i1");
+                        _funcs.AppendLine($"  store i1 false, ptr %ea.{instr.Offset:X}.init");
+                    }
+                }
+            }
+        }
+
+        if (instructions.Count > 0)
+        {
+            _funcs.AppendLine($"  br label %bb_{instructions[0].Offset:X}");
+        }
+        else
+        {
+            EmitReleaseAllSlots(method);
+            _funcs.AppendLine(retType == "void" ? "  ret void" : $"  ret {retType} {IrModuleContext.ZeroLiteral(retType)}");
+        }
+
+        if (entryDbgLoc >= 0)
+            DebugInfoEmitter.AttachDbgToRange(_funcs, entryBlockStart, entryDbgLoc);
+
+        // 4. 逐基本块发射指令
+        var currentStack = new List<StackSlot>();
+        bool blockTerminated = true;
+        int currentDbgLoc = entryDbgLoc;
+
+        for (int idx = 0; idx < instructions.Count; idx++)
+        {
+            var instr = instructions[idx];
+            if (!entryStacks.TryGetValue(instr.Offset, out var expectedStack))
+                continue;
+
+            if (subprogramId >= 0)
+            {
+                var sp = def.DebugInformation.GetSequencePoint(instr);
+                if (sp != null && !sp.IsHidden)
+                    currentDbgLoc = _mod.DebugInfo.GetOrCreateDILocation(subprogramId, sp.StartLine, sp.StartColumn);
+            }
+
+            if (leaders.Contains(instr.Offset))
+            {
+                if (!blockTerminated)
+                {
+                    int brStart = _funcs.Length;
+                    _funcs.AppendLine($"  br label %bb_{instr.Offset:X}");
+                    if (currentDbgLoc >= 0)
+                        DebugInfoEmitter.AttachDbgToRange(_funcs, brStart, currentDbgLoc);
+                }
+                _funcs.AppendLine($"bb_{instr.Offset:X}:");
+                currentStack = new List<StackSlot>(expectedStack);
+                blockTerminated = false;
+            }
+            else if (blockTerminated)
+            {
+                continue;
+            }
+
+            int instrStart = _funcs.Length;
+            blockTerminated = EmitInstruction(method, instr, currentStack, handlers);
+            if (currentDbgLoc >= 0)
+                DebugInfoEmitter.AttachDbgToRange(_funcs, instrStart, currentDbgLoc);
+        }
+
+        if (_needsEhUnwind)
+        {
+            _funcs.AppendLine("bb_eh_unwind:");
+            int unwindStart = _funcs.Length;
+            EmitReleaseAllSlots(method);
+            _funcs.AppendLine(retType == "void" ? "  ret void" : $"  ret {retType} {IrModuleContext.ZeroLiteral(retType)}");
+            if (entryDbgLoc >= 0)
+                DebugInfoEmitter.AttachDbgToRange(_funcs, unwindStart, entryDbgLoc);
+        }
+
+        _funcs.AppendLine("}");
+        _funcs.AppendLine();
+    }
+
+    private static Dictionary<int, string> CollectLocalVariableNames(MethodDefinition def)
+    {
+        var names = new Dictionary<int, string>();
+        if (def.DebugInformation?.Scope == null) return names;
+
+        void Walk(ScopeDebugInformation scope)
+        {
+            foreach (var v in scope.Variables)
+                names.TryAdd(v.Index, v.Name);
+            foreach (var child in scope.Scopes)
+                Walk(child);
+        }
+
+        Walk(def.DebugInformation.Scope);
+        return names;
+    }
+
+    private static Dictionary<ExceptionHandler, List<(int LeaveId, int TargetOffset)>> CollectFinallyLeaveTargets(
+        Mono.Collections.Generic.Collection<Instruction> instructions,
+        List<ExceptionHandler> handlers)
+    {
+        var map = new Dictionary<ExceptionHandler, List<(int LeaveId, int TargetOffset)>>();
+        var finHandlers = handlers.Where(h => h.HandlerType == ExceptionHandlerType.Finally).ToList();
+        if (finHandlers.Count == 0) return map;
+
+        foreach (var fin in finHandlers)
+            map[fin] = new List<(int LeaveId, int TargetOffset)>();
+
+        foreach (var instr in instructions)
+        {
+            if (instr.OpCode.Code is not (Code.Leave or Code.Leave_S)) continue;
+            int targetOff = ((Instruction)instr.Operand).Offset;
+            foreach (var fin in finHandlers)
+            {
+                if (IsInsideTry(fin, instr.Offset) && !IsInsideTry(fin, targetOff))
+                {
+                    var list = map[fin];
+                    if (!list.Any(x => x.TargetOffset == targetOff))
+                        list.Add((list.Count + 1, targetOff));
+                }
+            }
+        }
+        return map;
+    }
+
+    private static bool IsInsideTry(ExceptionHandler eh, int offset) =>
+        offset >= eh.TryStart.Offset && offset < eh.TryEnd.Offset;
+
+    private static bool IsInsideHandler(ExceptionHandler eh, int offset) =>
+        offset >= eh.HandlerStart.Offset && (eh.HandlerEnd == null || offset < eh.HandlerEnd.Offset);
+
+    private static HashSet<int> CollectBasicBlockLeaders(
+        Mono.Collections.Generic.Collection<Instruction> instructions,
+        List<ExceptionHandler> handlers)
+    {
+        var leaders = new HashSet<int>();
+        if (instructions.Count > 0)
+            leaders.Add(instructions[0].Offset);
+
+        foreach (var eh in handlers)
+        {
+            leaders.Add(eh.TryStart.Offset);
+            if (eh.TryEnd != null) leaders.Add(eh.TryEnd.Offset);
+            leaders.Add(eh.HandlerStart.Offset);
+            if (eh.HandlerEnd != null) leaders.Add(eh.HandlerEnd.Offset);
+        }
+
+        foreach (var instr in instructions)
+        {
+            if (instr.Operand is Instruction target)
+            {
+                leaders.Add(target.Offset);
+                if (instr.Next != null)
+                    leaders.Add(instr.Next.Offset);
+            }
+            else if (instr.Operand is Instruction[] switchTargets)
+            {
+                foreach (var st in switchTargets)
+                    leaders.Add(st.Offset);
+                if (instr.Next != null)
+                    leaders.Add(instr.Next.Offset);
+            }
+            else if (instr.OpCode.Code is Code.Ret or Code.Throw or Code.Rethrow or Code.Endfinally && instr.Next != null)
+            {
+                leaders.Add(instr.Next.Offset);
+            }
+        }
+        return leaders;
+    }
+
+    /// <summary>释放函数内所有局部槽位（含 struct 内部 ARC 字段）与参数槽位的 ARC 引用。</summary>
+    private void EmitReleaseAllSlots(SpecializedMethod method)
+    {
+        var def = method.Definition;
+        var ctx = method.Context;
+
+        for (int i = 0; i < def.Body.Variables.Count; i++)
+        {
+            var vt = ctx.Substitute(def.Body.Variables[i].VariableType);
+            if (TypeLayoutEngine.IsArcManaged(vt))
+            {
+                var tmp = NextTemp();
+                _funcs.AppendLine($"  {tmp} = load ptr, ptr %l.{i}");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+            }
+            else if (TypeLayoutEngine.IsUserStruct(vt))
+            {
+                EmitReleaseStructArcFields(vt, $"%l.{i}");
+            }
+        }
+
+        if (_hasCatchHandlers)
+        {
+            var tmp = NextTemp();
+            _funcs.AppendLine($"  {tmp} = load ptr, ptr %eh.caught");
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+        }
+
+        int totalArgs = IrModuleContext.GetTotalArgCount(def);
+        for (int i = 0; i < totalArgs; i++)
+        {
+            var (pt, isArc, cecilType) = _mod.GetArgInfo(method, i);
+            if (isArc)
+            {
+                var tmp = NextTemp();
+                _funcs.AppendLine($"  {tmp} = load ptr, ptr %p.{i}");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+            }
+            else if (LlvmTypeMapper.IsAggregate(pt) && HasStructArcFields(cecilType))
+            {
+                EmitReleaseStructArcFields(cecilType, $"%p.{i}");
+            }
+        }
+
+        // 确定性析构所有已初始化的栈分配 class 实例（先调 IDisposable.Dispose，再释放其内部 ARC 字段）
+        foreach (var (ilOffset, layout) in _stackNewobjSlots)
+        {
+            var isInit = NextTemp();
+            var dtorLbl = $"ea_exit_dtor_{_nextLabelId++}";
+            var contLbl = $"ea_exit_cont_{_nextLabelId++}";
+            _funcs.AppendLine($"  {isInit} = load i1, ptr %ea.{ilOffset:X}.init");
+            _funcs.AppendLine($"  br i1 {isInit}, label %{dtorLbl}, label %{contLbl}");
+            _funcs.AppendLine($"{dtorLbl}:");
+            _funcs.AppendLine($"  call void @{layout.DestroyFunctionName}(ptr %ea.{ilOffset:X})");
+            _funcs.AppendLine($"  store i1 false, ptr %ea.{ilOffset:X}.init");
+            _funcs.AppendLine($"  br label %{contLbl}");
+            _funcs.AppendLine($"{contLbl}:");
+        }
+    }
+
+    private static TypeReference MakeTypeRef(SpecializedType st)
+    {
+        if (st.TypeArgs.Length == 0) return st.Definition;
+        var git = new GenericInstanceType(st.Definition);
+        foreach (var a in st.TypeArgs) git.GenericArguments.Add(a);
+        return git;
+    }
+
+    private bool HasStructArcFields(TypeReference type)
+    {
+        if (!TypeLayoutEngine.IsUserStruct(type)) return false;
+        var resolved = type.Resolve();
+        if (resolved == null || resolved.IsEnum) return false;
+        var layout = _types.GetOrCreateLayout(type);
+        foreach (var sf in layout.InstanceFields)
+        {
+            if (sf.IsArcManaged || HasStructArcFields(sf.ConcreteFieldType))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>递归 retain struct（及其嵌套 struct）内所有 ARC 引用字段。</summary>
+    private void EmitRetainStructArcFields(TypeReference structType, string structPtrExpr)
+    {
+        var resolvedStruct = structType.Resolve();
+        if (resolvedStruct == null || resolvedStruct.IsEnum) return;
+        var sLayout = _types.GetOrCreateLayout(structType);
+        foreach (var sf in sLayout.InstanceFields)
+        {
+            if (sf.IsArcManaged)
+            {
+                var fp = NextTemp();
+                var fv = NextTemp();
+                _funcs.AppendLine($"  {fp} = getelementptr inbounds {sLayout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {sf.LlvmFieldIndex}");
+                _funcs.AppendLine($"  {fv} = load ptr, ptr {fp}");
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {fv})");
+            }
+            else if (TypeLayoutEngine.IsUserStruct(sf.ConcreteFieldType))
+            {
+                var fp = NextTemp();
+                _funcs.AppendLine($"  {fp} = getelementptr inbounds {sLayout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {sf.LlvmFieldIndex}");
+                EmitRetainStructArcFields(sf.ConcreteFieldType, fp);
+            }
+        }
+    }
+
+    /// <summary>递归释放按值保存在寄存器中的 struct 副本内的所有 ARC 引用字段。</summary>
+    private void EmitReleaseStructValueArcFields(TypeReference structType, string structValExpr)
+    {
+        if (!HasStructArcFields(structType)) return;
+        var layout = _types.GetOrCreateLayout(structType);
+        var tmp = NextTemp();
+        _funcs.AppendLine($"  {tmp} = alloca {layout.LlvmTypeName}");
+        _funcs.AppendLine($"  store {layout.LlvmTypeName} {structValExpr}, ptr {tmp}");
+        EmitReleaseStructArcFields(structType, tmp);
+    }
+
+    /// <summary>递归释放 struct（及其嵌套 struct）内所有 ARC 引用字段。</summary>
+    private void EmitReleaseStructArcFields(TypeReference structType, string structPtrExpr)
+    {
+        var resolvedStruct = structType.Resolve();
+        if (resolvedStruct == null || resolvedStruct.IsEnum) return;
+        var sLayout = _types.GetOrCreateLayout(structType);
+        foreach (var sf in sLayout.InstanceFields)
+        {
+            if (sf.IsArcManaged)
+            {
+                var fp = NextTemp();
+                var fv = NextTemp();
+                _funcs.AppendLine($"  {fp} = getelementptr inbounds {sLayout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {sf.LlvmFieldIndex}");
+                _funcs.AppendLine($"  {fv} = load ptr, ptr {fp}");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {fv})");
+            }
+            else if (TypeLayoutEngine.IsUserStruct(sf.ConcreteFieldType))
+            {
+                var fp = NextTemp();
+                _funcs.AppendLine($"  {fp} = getelementptr inbounds {sLayout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {sf.LlvmFieldIndex}");
+                EmitReleaseStructArcFields(sf.ConcreteFieldType, fp);
+            }
+        }
+    }
+
+    private bool EmitInstruction(SpecializedMethod method, Instruction instr, List<StackSlot> stack, List<ExceptionHandler> handlers)
+    {
+        var def = method.Definition;
+        var ctx = method.Context;
+
+        switch (instr.OpCode.Code)
+        {
+            case Code.Nop:
+            case Code.Castclass:
+            case Code.Box:
+            case Code.Unbox_Any:
+                return false;
+
+            case Code.Isinst:
+            {
+                var targetType = ctx.Substitute((TypeReference)instr.Operand);
+                var helper = _mod.GetOrEmitIsInstanceHelper(targetType);
+                var (objVal, objSlot) = Pop(stack);
+                var ok = NextTemp();
+                int id = _nextLabelId++;
+                _funcs.AppendLine($"  {ok} = call i1 @{helper}(ptr {objVal})");
+                _funcs.AppendLine($"  br i1 {ok}, label %bb_is_ok_{id}, label %bb_is_no_{id}");
+                _funcs.AppendLine($"bb_is_ok_{id}:");
+                int depth = stack.Count;
+                stack.Add(new StackSlot("ptr", true));
+                _funcs.AppendLine($"  store ptr {objVal}, ptr {StackSlotName(depth, "ptr")}");
+                _funcs.AppendLine($"  br label %bb_is_end_{id}");
+                _funcs.AppendLine($"bb_is_no_{id}:");
+                if (objSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
+                _funcs.AppendLine($"  store ptr null, ptr {StackSlotName(depth, "ptr")}");
+                _funcs.AppendLine($"  br label %bb_is_end_{id}");
+                _funcs.AppendLine($"bb_is_end_{id}:");
+                return false;
+            }
+
+            case Code.Throw:
+            {
+                var (exVal, _) = Pop(stack);
+                _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {exVal})");
+                EmitExceptionDispatch(method, instr.Offset, stack, handlers, excludeHandler: null);
+                return true;
+            }
+
+            case Code.Rethrow:
+            {
+                var exVal = NextTemp();
+                _funcs.AppendLine($"  {exVal} = load ptr, ptr %eh.caught");
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {exVal})");
+                _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {exVal})");
+                EmitExceptionDispatch(method, instr.Offset, stack, handlers, excludeHandler: null);
+                return true;
+            }
+
+            case Code.Leave:
+            case Code.Leave_S:
+            {
+                EmitReleaseActiveStack(stack);
+                stack.Clear();
+                int targetOff = ((Instruction)instr.Operand).Offset;
+                var fin = handlers.FirstOrDefault(h =>
+                    h.HandlerType == ExceptionHandlerType.Finally &&
+                    IsInsideTry(h, instr.Offset) &&
+                    !IsInsideTry(h, targetOff));
+                if (fin != null && _finallyLeaves.TryGetValue(fin, out var leaveList))
+                {
+                    int leaveId = leaveList.First(x => x.TargetOffset == targetOff).LeaveId;
+                    _funcs.AppendLine($"  store i32 {leaveId}, ptr %eh.leave_target");
+                    _funcs.AppendLine($"  br label %bb_{fin.HandlerStart.Offset:X}");
+                }
+                else
+                {
+                    _funcs.AppendLine($"  br label %bb_{targetOff:X}");
+                }
+                return true;
+            }
+
+            case Code.Endfinally:
+            {
+                var fin = handlers.FirstOrDefault(h =>
+                    h.HandlerType == ExceptionHandlerType.Finally &&
+                    IsInsideHandler(h, instr.Offset));
+                var lv = NextTemp();
+                int id = _nextLabelId++;
+                _funcs.AppendLine($"  {lv} = load i32, ptr %eh.leave_target");
+                _funcs.AppendLine($"  switch i32 {lv}, label %bb_eh_after_fin_{id} [");
+                var chainedTargets = new List<(int LeaveId, ExceptionHandler OuterFin, int OuterLeaveId)>();
+                if (fin != null && _finallyLeaves.TryGetValue(fin, out var leaveList))
+                {
+                    foreach (var (leaveId, targetOff) in leaveList)
+                    {
+                        var outerFin = handlers.FirstOrDefault(h =>
+                            h != fin &&
+                            h.HandlerType == ExceptionHandlerType.Finally &&
+                            IsInsideTry(h, fin.HandlerStart.Offset) &&
+                            !IsInsideTry(h, targetOff));
+                        if (outerFin != null && _finallyLeaves.TryGetValue(outerFin, out var outerList))
+                        {
+                            int outerLeaveId = outerList.First(x => x.TargetOffset == targetOff).LeaveId;
+                            _funcs.AppendLine($"    i32 {leaveId}, label %bb_eh_chain_{id}_{leaveId}");
+                            chainedTargets.Add((leaveId, outerFin, outerLeaveId));
+                        }
+                        else
+                        {
+                            _funcs.AppendLine($"    i32 {leaveId}, label %bb_{targetOff:X}");
+                        }
+                    }
+                }
+                _funcs.AppendLine("  ]");
+                foreach (var (leaveId, outerFin, outerLeaveId) in chainedTargets)
+                {
+                    _funcs.AppendLine($"bb_eh_chain_{id}_{leaveId}:");
+                    _funcs.AppendLine($"  store i32 {outerLeaveId}, ptr %eh.leave_target");
+                    _funcs.AppendLine($"  br label %bb_{outerFin.HandlerStart.Offset:X}");
+                }
+                _funcs.AppendLine($"bb_eh_after_fin_{id}:");
+                int searchOffset = fin != null ? fin.TryStart.Offset : instr.Offset;
+                EmitExceptionDispatch(method, searchOffset, stack, handlers, excludeHandler: fin);
+                return true;
+            }
+
+            // Constants
+            case Code.Ldc_I4_M1: Push(stack, new StackSlot("i32", false), "-1"); return false;
+            case Code.Ldc_I4_0: Push(stack, new StackSlot("i32", false), "0"); return false;
+            case Code.Ldc_I4_1: Push(stack, new StackSlot("i32", false), "1"); return false;
+            case Code.Ldc_I4_2: Push(stack, new StackSlot("i32", false), "2"); return false;
+            case Code.Ldc_I4_3: Push(stack, new StackSlot("i32", false), "3"); return false;
+            case Code.Ldc_I4_4: Push(stack, new StackSlot("i32", false), "4"); return false;
+            case Code.Ldc_I4_5: Push(stack, new StackSlot("i32", false), "5"); return false;
+            case Code.Ldc_I4_6: Push(stack, new StackSlot("i32", false), "6"); return false;
+            case Code.Ldc_I4_7: Push(stack, new StackSlot("i32", false), "7"); return false;
+            case Code.Ldc_I4_8: Push(stack, new StackSlot("i32", false), "8"); return false;
+            case Code.Ldc_I4_S: Push(stack, new StackSlot("i32", false), ((sbyte)instr.Operand).ToString(CultureInfo.InvariantCulture)); return false;
+            case Code.Ldc_I4: Push(stack, new StackSlot("i32", false), ((int)instr.Operand).ToString(CultureInfo.InvariantCulture)); return false;
+            case Code.Ldc_I8: Push(stack, new StackSlot("i64", false), ((long)instr.Operand).ToString(CultureInfo.InvariantCulture)); return false;
+            case Code.Ldc_R4: Push(stack, new StackSlot("float", false), FormatDouble((float)instr.Operand)); return false;
+            case Code.Ldc_R8: Push(stack, new StackSlot("double", false), FormatDouble((double)instr.Operand)); return false;
+            case Code.Ldnull: Push(stack, new StackSlot("ptr", true), "null"); return false;
+            case Code.Ldstr:
+            {
+                var sym = _mod.InternString((string)instr.Operand);
+                Push(stack, new StackSlot("ptr", true), sym);
+                return false;
+            }
+            case Code.Ldftn:
+            {
+                var mr = (MethodReference)instr.Operand;
+                var resolved = mr.Resolve() ?? throw new InvalidOperationException($"Cannot resolve ldftn target '{mr.FullName}'.");
+                var concreteDecl = ctx.Substitute(mr.DeclaringType);
+                var tArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+                TypeReference[] mArgs = mr is GenericInstanceMethod gim
+                    ? gim.GenericArguments.Select(ctx.Substitute).ToArray()
+                    : [];
+                var specTarget = new SpecializedMethod(resolved, tArgs, mArgs);
+                Push(stack, new StackSlot("ptr", false), "@" + LlvmTypeMapper.MangleMethodName(specTarget));
+                return false;
+            }
+
+            // Arguments
+            case Code.Ldarg_0: EmitLoadArg(method, 0, stack); return false;
+            case Code.Ldarg_1: EmitLoadArg(method, 1, stack); return false;
+            case Code.Ldarg_2: EmitLoadArg(method, 2, stack); return false;
+            case Code.Ldarg_3: EmitLoadArg(method, 3, stack); return false;
+            case Code.Ldarg_S:
+            case Code.Ldarg:
+                EmitLoadArg(method, ResolveArgIndex(def, (ParameterDefinition)instr.Operand), stack);
+                return false;
+            case Code.Ldarga_S:
+            case Code.Ldarga:
+                Push(stack, new StackSlot("ptr", false), $"%p.{ResolveArgIndex(def, (ParameterDefinition)instr.Operand)}");
+                return false;
+            case Code.Starg_S:
+            case Code.Starg:
+                EmitStoreArg(method, ResolveArgIndex(def, (ParameterDefinition)instr.Operand), stack);
+                return false;
+
+            // Locals
+            case Code.Ldloc_0: EmitLoadLocal(method, 0, stack); return false;
+            case Code.Ldloc_1: EmitLoadLocal(method, 1, stack); return false;
+            case Code.Ldloc_2: EmitLoadLocal(method, 2, stack); return false;
+            case Code.Ldloc_3: EmitLoadLocal(method, 3, stack); return false;
+            case Code.Ldloc_S:
+            case Code.Ldloc:
+                EmitLoadLocal(method, ((VariableDefinition)instr.Operand).Index, stack);
+                return false;
+            case Code.Ldloca_S:
+            case Code.Ldloca:
+                Push(stack, new StackSlot("ptr", false), $"%l.{((VariableDefinition)instr.Operand).Index}");
+                return false;
+            case Code.Stloc_0: EmitStoreLocal(method, 0, stack); return false;
+            case Code.Stloc_1: EmitStoreLocal(method, 1, stack); return false;
+            case Code.Stloc_2: EmitStoreLocal(method, 2, stack); return false;
+            case Code.Stloc_3: EmitStoreLocal(method, 3, stack); return false;
+            case Code.Stloc_S:
+            case Code.Stloc:
+                EmitStoreLocal(method, ((VariableDefinition)instr.Operand).Index, stack);
+                return false;
+
+            // Indirect loads / stores
+            case Code.Ldind_I1: EmitLdind(stack, "i8", unsigned: false); return false;
+            case Code.Ldind_U1: EmitLdind(stack, "i8", unsigned: true); return false;
+            case Code.Ldind_I2: EmitLdind(stack, "i16", unsigned: false); return false;
+            case Code.Ldind_U2: EmitLdind(stack, "i16", unsigned: true); return false;
+            case Code.Ldind_I4: EmitLdind(stack, "i32", unsigned: false); return false;
+            case Code.Ldind_U4: EmitLdind(stack, "i32", unsigned: true); return false;
+            case Code.Ldind_I8: EmitLdind(stack, "i64", unsigned: false); return false;
+            case Code.Ldind_R4: EmitLdind(stack, "float", unsigned: false); return false;
+            case Code.Ldind_R8: EmitLdind(stack, "double", unsigned: false); return false;
+            case Code.Ldind_I: EmitLdind(stack, "ptr", unsigned: false); return false;
+            case Code.Ldind_Ref:
+            {
+                var (addr, _) = Pop(stack);
+                var val = NextTemp();
+                _funcs.AppendLine($"  {val} = load ptr, ptr {addr}");
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {val})");
+                Push(stack, new StackSlot("ptr", true), val);
+                return false;
+            }
+            case Code.Ldobj:
+            {
+                var tr = ctx.Substitute((TypeReference)instr.Operand);
+                var lt = _types.MapType(tr);
+                bool isArc = TypeLayoutEngine.IsArcManaged(tr);
+                var (addr, _) = Pop(stack);
+                var val = NextTemp();
+                _funcs.AppendLine($"  {val} = load {lt}, ptr {addr}");
+                if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {val})");
+                else if (HasStructArcFields(tr)) EmitRetainStructArcFields(tr, addr);
+                var st = WidenToStackType(lt);
+                Push(stack, new StackSlot(st, isArc), CoerceValue(val, lt, st, LlvmTypeMapper.IsUnsigned(tr)));
+                return false;
+            }
+
+            case Code.Stind_I1: EmitStind(stack, "i8"); return false;
+            case Code.Stind_I2: EmitStind(stack, "i16"); return false;
+            case Code.Stind_I4: EmitStind(stack, "i32"); return false;
+            case Code.Stind_I8: EmitStind(stack, "i64"); return false;
+            case Code.Stind_R4: EmitStind(stack, "float"); return false;
+            case Code.Stind_R8: EmitStind(stack, "double"); return false;
+            case Code.Stind_I: EmitStind(stack, "ptr"); return false;
+            case Code.Stind_Ref:
+            {
+                var (val, _) = Pop(stack);
+                var (addr, _) = Pop(stack);
+                var old = NextTemp();
+                _funcs.AppendLine($"  {old} = load ptr, ptr {addr}");
+                _funcs.AppendLine($"  store ptr {val}, ptr {addr}");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+                return false;
+            }
+            case Code.Stobj:
+            {
+                var tr = ctx.Substitute((TypeReference)instr.Operand);
+                var lt = _types.MapType(tr);
+                bool isArc = TypeLayoutEngine.IsArcManaged(tr);
+                var (val, valSlot) = Pop(stack);
+                var (addr, _) = Pop(stack);
+                if (isArc)
+                {
+                    var old = NextTemp();
+                    _funcs.AppendLine($"  {old} = load ptr, ptr {addr}");
+                    _funcs.AppendLine($"  store ptr {val}, ptr {addr}");
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+                }
+                else if (HasStructArcFields(tr))
+                {
+                    var old = NextTemp();
+                    _funcs.AppendLine($"  {old} = load {lt}, ptr {addr}");
+                    var coerced = CoerceValue(val, valSlot.LlvmType, lt, LlvmTypeMapper.IsUnsigned(tr));
+                    _funcs.AppendLine($"  store {lt} {coerced}, ptr {addr}");
+                    EmitReleaseStructValueArcFields(tr, old);
+                }
+                else
+                {
+                    var coerced = CoerceValue(val, valSlot.LlvmType, lt, LlvmTypeMapper.IsUnsigned(tr));
+                    _funcs.AppendLine($"  store {lt} {coerced}, ptr {addr}");
+                }
+                return false;
+            }
+
+            case Code.Initobj:
+            {
+                var tr = ctx.Substitute((TypeReference)instr.Operand);
+                var lt = _types.MapType(tr);
+                bool isArc = TypeLayoutEngine.IsArcManaged(tr);
+                var (addr, _) = Pop(stack);
+                if (isArc)
+                {
+                    var old = NextTemp();
+                    _funcs.AppendLine($"  {old} = load ptr, ptr {addr}");
+                    _funcs.AppendLine($"  store ptr null, ptr {addr}");
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+                }
+                else
+                {
+                    _funcs.AppendLine($"  store {lt} {IrModuleContext.ZeroLiteral(lt)}, ptr {addr}");
+                }
+                return false;
+            }
+
+            // Arrays
+            case Code.Newarr: EmitNewarr(ctx.Substitute((TypeReference)instr.Operand), stack); return false;
+            case Code.Ldlen:
+            {
+                var (arrPtr, arrSlot) = Pop(stack);
+                var len = NextTemp();
+                _funcs.AppendLine($"  {len} = call i32 @illvm_array_length(ptr {arrPtr})");
+                if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
+                Push(stack, new StackSlot("i32", false), len);
+                return false;
+            }
+
+            case Code.Ldelem_I1: EmitLdelem(stack, "i8", isArc: false, unsigned: false); return false;
+            case Code.Ldelem_U1: EmitLdelem(stack, "i8", isArc: false, unsigned: true); return false;
+            case Code.Ldelem_I2: EmitLdelem(stack, "i16", isArc: false, unsigned: false); return false;
+            case Code.Ldelem_U2: EmitLdelem(stack, "i16", isArc: false, unsigned: true); return false;
+            case Code.Ldelem_I4: EmitLdelem(stack, "i32", isArc: false, unsigned: false); return false;
+            case Code.Ldelem_U4: EmitLdelem(stack, "i32", isArc: false, unsigned: true); return false;
+            case Code.Ldelem_I8: EmitLdelem(stack, "i64", isArc: false, unsigned: false); return false;
+            case Code.Ldelem_R4: EmitLdelem(stack, "float", isArc: false, unsigned: false); return false;
+            case Code.Ldelem_R8: EmitLdelem(stack, "double", isArc: false, unsigned: false); return false;
+            case Code.Ldelem_I: EmitLdelem(stack, "ptr", isArc: false, unsigned: false); return false;
+            case Code.Ldelem_Ref: EmitLdelem(stack, "ptr", isArc: true, unsigned: false); return false;
+            case Code.Ldelem_Any:
+            {
+                var elemType = ctx.Substitute((TypeReference)instr.Operand);
+                EmitLdelem(stack, _types.MapType(elemType), TypeLayoutEngine.IsArcManaged(elemType), LlvmTypeMapper.IsUnsigned(elemType));
+                return false;
+            }
+
+            case Code.Stelem_I1: EmitStelem(stack, "i8", isArc: false); return false;
+            case Code.Stelem_I2: EmitStelem(stack, "i16", isArc: false); return false;
+            case Code.Stelem_I4: EmitStelem(stack, "i32", isArc: false); return false;
+            case Code.Stelem_I8: EmitStelem(stack, "i64", isArc: false); return false;
+            case Code.Stelem_R4: EmitStelem(stack, "float", isArc: false); return false;
+            case Code.Stelem_R8: EmitStelem(stack, "double", isArc: false); return false;
+            case Code.Stelem_I: EmitStelem(stack, "ptr", isArc: false); return false;
+            case Code.Stelem_Ref: EmitStelem(stack, "ptr", isArc: true); return false;
+            case Code.Stelem_Any:
+            {
+                var elemType = ctx.Substitute((TypeReference)instr.Operand);
+                EmitStelem(stack, _types.MapType(elemType), TypeLayoutEngine.IsArcManaged(elemType));
+                return false;
+            }
+            case Code.Ldelema:
+            {
+                var elemType = ctx.Substitute((TypeReference)instr.Operand);
+                var lt = _types.MapType(elemType);
+                var (idxVal, idxSlot) = Pop(stack);
+                var (arrPtr, arrSlot) = Pop(stack);
+                var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
+                var basePtr = NextTemp();
+                var elemPtr = NextTemp();
+                _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+                _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {lt}, ptr {basePtr}, i64 {idx64}");
+                if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
+                Push(stack, new StackSlot("ptr", false), elemPtr);
+                return false;
+            }
+
+            // Fields
+            case Code.Ldfld: EmitLoadField((FieldReference)instr.Operand, ctx, stack); return false;
+            case Code.Stfld: EmitStoreField((FieldReference)instr.Operand, ctx, stack); return false;
+            case Code.Ldflda: EmitLoadFieldAddress((FieldReference)instr.Operand, ctx, stack); return false;
+            case Code.Ldsfld: EmitLoadStaticField((FieldReference)instr.Operand, ctx, stack); return false;
+            case Code.Stsfld: EmitStoreStaticField((FieldReference)instr.Operand, ctx, stack); return false;
+            case Code.Ldsflda:
+            {
+                var fr = (FieldReference)instr.Operand;
+                var fd = fr.Resolve()!;
+                var decl = ctx.Substitute(fr.DeclaringType);
+                Push(stack, new StackSlot("ptr", false), LlvmTypeMapper.MangleStaticFieldName(decl, fd));
+                return false;
+            }
+
+            case Code.Newobj:
+                EmitNewobj(instr.Offset, (MethodReference)instr.Operand, ctx, stack);
+                EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
+                return false;
+
+            // Stack
+            case Code.Pop:
+            {
+                var (val, slot) = Pop(stack);
+                if (slot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
+                else if (LlvmTypeMapper.IsAggregate(slot.LlvmType))
+                {
+                    var layout = _types.TryGetLayoutByLlvmName(slot.LlvmType);
+                    if (layout != null && layout.IsValueType)
+                    {
+                        var tr = MakeTypeRef(layout.SpecType);
+                        if (HasStructArcFields(tr))
+                            EmitReleaseStructValueArcFields(tr, val);
+                    }
+                }
+                return false;
+            }
+            case Code.Dup:
+            {
+                var (val, slot) = Pop(stack);
+                if (slot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {val})");
+                else if (LlvmTypeMapper.IsAggregate(slot.LlvmType))
+                {
+                    var layout = _types.TryGetLayoutByLlvmName(slot.LlvmType);
+                    if (layout != null && layout.IsValueType)
+                    {
+                        var tr = MakeTypeRef(layout.SpecType);
+                        if (HasStructArcFields(tr))
+                        {
+                            var tmp = NextTemp();
+                            _funcs.AppendLine($"  {tmp} = alloca {slot.LlvmType}");
+                            _funcs.AppendLine($"  store {slot.LlvmType} {val}, ptr {tmp}");
+                            EmitRetainStructArcFields(tr, tmp);
+                        }
+                    }
+                }
+                Push(stack, slot, val);
+                Push(stack, slot, val);
+                return false;
+            }
+
+            // Arithmetic & Bitwise
+            case Code.Add: EmitBinaryOp(stack, "add", "fadd"); return false;
+            case Code.Sub: EmitBinaryOp(stack, "sub", "fsub"); return false;
+            case Code.Mul: EmitBinaryOp(stack, "mul", "fmul"); return false;
+            case Code.Div: EmitBinaryOp(stack, "sdiv", "fdiv"); return false;
+            case Code.Div_Un: EmitBinaryOp(stack, "udiv", "fdiv"); return false;
+            case Code.Rem: EmitBinaryOp(stack, "srem", "frem"); return false;
+            case Code.Rem_Un: EmitBinaryOp(stack, "urem", "frem"); return false;
+            case Code.And: EmitBinaryOp(stack, "and", null); return false;
+            case Code.Or: EmitBinaryOp(stack, "or", null); return false;
+            case Code.Xor: EmitBinaryOp(stack, "xor", null); return false;
+            case Code.Shl: EmitShiftOp(stack, "shl"); return false;
+            case Code.Shr: EmitShiftOp(stack, "ashr"); return false;
+            case Code.Shr_Un: EmitShiftOp(stack, "lshr"); return false;
+            case Code.Neg:
+            {
+                var (v, slot) = Pop(stack);
+                var tmp = NextTemp();
+                _funcs.AppendLine(LlvmTypeMapper.IsFloatingPoint(slot.LlvmType)
+                    ? $"  {tmp} = fneg {slot.LlvmType} {v}"
+                    : $"  {tmp} = sub {slot.LlvmType} 0, {v}");
+                Push(stack, slot, tmp);
+                return false;
+            }
+            case Code.Not:
+            {
+                var (v, slot) = Pop(stack);
+                var tmp = NextTemp();
+                _funcs.AppendLine($"  {tmp} = xor {slot.LlvmType} {v}, -1");
+                Push(stack, slot, tmp);
+                return false;
+            }
+
+            // Conversions
+            case Code.Conv_I1: EmitIntConv(stack, "i8", signed: true, widenToI32: true); return false;
+            case Code.Conv_U1: EmitIntConv(stack, "i8", signed: false, widenToI32: true); return false;
+            case Code.Conv_I2: EmitIntConv(stack, "i16", signed: true, widenToI32: true); return false;
+            case Code.Conv_U2: EmitIntConv(stack, "i16", signed: false, widenToI32: true); return false;
+            case Code.Conv_I4: EmitIntConv(stack, "i32", signed: true, widenToI32: false); return false;
+            case Code.Conv_U4: EmitIntConv(stack, "i32", signed: false, widenToI32: false); return false;
+            case Code.Conv_I8: EmitIntConv(stack, "i64", signed: true, widenToI32: false); return false;
+            case Code.Conv_U8: EmitIntConv(stack, "i64", signed: false, widenToI32: false); return false;
+            case Code.Conv_I: EmitNativePtrConv(stack, signed: true); return false;
+            case Code.Conv_U: EmitNativePtrConv(stack, signed: false); return false;
+            case Code.Conv_R4: EmitFloatConv(stack, "float", unsigned: false); return false;
+            case Code.Conv_R8: EmitFloatConv(stack, "double", unsigned: false); return false;
+            case Code.Conv_R_Un: EmitFloatConv(stack, "double", unsigned: true); return false;
+
+            // Comparisons
+            case Code.Ceq: EmitCompare(stack, "eq", "oeq"); return false;
+            case Code.Cgt: EmitCompare(stack, "sgt", "ogt"); return false;
+            case Code.Cgt_Un: EmitCompare(stack, "ugt", "ugt"); return false;
+            case Code.Clt: EmitCompare(stack, "slt", "olt"); return false;
+            case Code.Clt_Un: EmitCompare(stack, "ult", "ult"); return false;
+
+            // Branches & Switch
+            case Code.Br:
+            case Code.Br_S:
+                _funcs.AppendLine($"  br label %bb_{((Instruction)instr.Operand).Offset:X}");
+                return true;
+            case Code.Brtrue:
+            case Code.Brtrue_S: return EmitCondBranch(instr, stack, branchIfTrue: true);
+            case Code.Brfalse:
+            case Code.Brfalse_S: return EmitCondBranch(instr, stack, branchIfTrue: false);
+            case Code.Beq:
+            case Code.Beq_S: return EmitBinaryBranch(instr, stack, "eq", "oeq");
+            case Code.Bne_Un:
+            case Code.Bne_Un_S: return EmitBinaryBranch(instr, stack, "ne", "une");
+            case Code.Blt:
+            case Code.Blt_S: return EmitBinaryBranch(instr, stack, "slt", "olt");
+            case Code.Blt_Un:
+            case Code.Blt_Un_S: return EmitBinaryBranch(instr, stack, "ult", "ult");
+            case Code.Ble:
+            case Code.Ble_S: return EmitBinaryBranch(instr, stack, "sle", "ole");
+            case Code.Ble_Un:
+            case Code.Ble_Un_S: return EmitBinaryBranch(instr, stack, "ule", "ule");
+            case Code.Bgt:
+            case Code.Bgt_S: return EmitBinaryBranch(instr, stack, "sgt", "ogt");
+            case Code.Bgt_Un:
+            case Code.Bgt_Un_S: return EmitBinaryBranch(instr, stack, "ugt", "ugt");
+            case Code.Bge:
+            case Code.Bge_S: return EmitBinaryBranch(instr, stack, "sge", "oge");
+            case Code.Bge_Un:
+            case Code.Bge_Un_S: return EmitBinaryBranch(instr, stack, "uge", "uge");
+            case Code.Switch:
+            {
+                var targets = (Instruction[])instr.Operand;
+                var nextOffset = instr.Next.Offset;
+                var (val, valSlot) = Pop(stack);
+                var idx32 = CoerceValue(val, valSlot.LlvmType, "i32", unsigned: true);
+                _funcs.AppendLine($"  switch i32 {idx32}, label %bb_{nextOffset:X} [");
+                for (int i = 0; i < targets.Length; i++)
+                    _funcs.AppendLine($"    i32 {i}, label %bb_{targets[i].Offset:X}");
+                _funcs.AppendLine("  ]");
+                return true;
+            }
+
+            // Calls & Return
+            case Code.Constrained:
+                _constrainedType = ctx.Substitute((TypeReference)instr.Operand);
+                return false;
+            case Code.Call:
+                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: false))
+                    EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
+                return false;
+            case Code.Callvirt:
+                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: true))
+                    EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
+                return false;
+            case Code.Ret:
+            {
+                var concreteRet = ctx.Substitute(def.ReturnType);
+                var retType = _types.MapType(concreteRet);
+                if (retType == "void")
+                {
+                    EmitReleaseAllSlots(method);
+                    _funcs.AppendLine("  ret void");
+                }
+                else
+                {
+                    var (val, valSlot) = Pop(stack);
+                    var coerced = CoerceValue(val, valSlot.LlvmType, retType, LlvmTypeMapper.IsUnsigned(concreteRet));
+                    EmitReleaseAllSlots(method);
+                    _funcs.AppendLine($"  ret {retType} {coerced}");
+                }
+                return true;
+            }
+
+            default:
+                throw new NotSupportedException(
+                    $"IL opcode '{instr.OpCode.Name}' at IL_{instr.Offset:X4} in '{method.Key}' is not implemented yet.");
+        }
+    }
+
+    private void EmitNewarr(TypeReference elemType, List<StackSlot> stack)
+    {
+        var elemLlvm = _types.MapType(elemType);
+        bool isArcElem = TypeLayoutEngine.IsArcManaged(elemType);
+        var (lenVal, lenSlot) = Pop(stack);
+        var len32 = CoerceValue(lenVal, lenSlot.LlvmType, "i32", unsigned: false);
+
+        var szPtr = NextTemp();
+        var sz64 = NextTemp();
+        var sz32 = NextTemp();
+        var arr = NextTemp();
+        _funcs.AppendLine($"  {szPtr} = getelementptr {elemLlvm}, ptr null, i32 1");
+        _funcs.AppendLine($"  {sz64} = ptrtoint ptr {szPtr} to i64");
+        _funcs.AppendLine($"  {sz32} = trunc i64 {sz64} to i32");
+        _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc(i32 {len32}, i32 {sz32}, i32 {(isArcElem ? 1 : 0)})");
+        Push(stack, new StackSlot("ptr", true), arr);
+    }
+
+    private void EmitLdelem(List<StackSlot> stack, string elemLlvm, bool isArc, bool unsigned)
+    {
+        var (idxVal, idxSlot) = Pop(stack);
+        var (arrPtr, arrSlot) = Pop(stack);
+        var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
+        var basePtr = NextTemp();
+        var elemPtr = NextTemp();
+        var loaded = NextTemp();
+        _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+        _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {elemLlvm}, ptr {basePtr}, i64 {idx64}");
+        _funcs.AppendLine($"  {loaded} = load {elemLlvm}, ptr {elemPtr}");
+
+        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {loaded})");
+        if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
+
+        var st = WidenToStackType(elemLlvm);
+        Push(stack, new StackSlot(st, isArc), CoerceValue(loaded, elemLlvm, st, unsigned));
+    }
+
+    private void EmitStelem(List<StackSlot> stack, string elemLlvm, bool isArc)
+    {
+        var (val, valSlot) = Pop(stack);
+        var (idxVal, idxSlot) = Pop(stack);
+        var (arrPtr, arrSlot) = Pop(stack);
+        var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
+        var basePtr = NextTemp();
+        var elemPtr = NextTemp();
+        _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+        _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {elemLlvm}, ptr {basePtr}, i64 {idx64}");
+
+        if (isArc)
+        {
+            var old = NextTemp();
+            _funcs.AppendLine($"  {old} = load ptr, ptr {elemPtr}");
+            _funcs.AppendLine($"  store ptr {val}, ptr {elemPtr}");
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+        }
+        else
+        {
+            var coerced = CoerceValue(val, valSlot.LlvmType, elemLlvm, unsigned: false);
+            _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {elemPtr}");
+        }
+
+        if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
+    }
+
+    private void EmitNewobj(int ilOffset, MethodReference ctorRef, GenericContext ctx, List<StackSlot> stack)
+    {
+        var ctorDef = ctorRef.Resolve()
+            ?? throw new InvalidOperationException($"Cannot resolve constructor '{ctorRef.FullName}'.");
+        var concreteDecl = ctx.Substitute(ctorRef.DeclaringType);
+        var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+        var specCtor = new SpecializedMethod(ctorDef, typeArgs, []);
+
+        // 字符串构造函数特化：new string(char, int) / new string(char[]) / new string(char[], int, int)
+        if (ctorDef.DeclaringType.FullName == "System.String")
+        {
+            int pCount = ctorDef.Parameters.Count;
+            var args = new (string Val, StackSlot Slot)[pCount];
+            for (int i = pCount - 1; i >= 0; i--) args[i] = Pop(stack);
+
+            string strObj = NextTemp();
+            if (pCount == 2 && ctorDef.Parameters[0].ParameterType.MetadataType == MetadataType.Char)
+            {
+                var ch = CoerceValue(args[0].Val, args[0].Slot.LlvmType, "i32", unsigned: true);
+                var cnt = CoerceValue(args[1].Val, args[1].Slot.LlvmType, "i32", unsigned: false);
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_char_count(i32 {ch}, i32 {cnt})");
+            }
+            else if (pCount == 1 && ctorDef.Parameters[0].ParameterType.IsArray)
+            {
+                var len = NextTemp();
+                _funcs.AppendLine($"  {len} = call i32 @illvm_array_length(ptr {args[0].Val})");
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_chars(ptr {args[0].Val}, i32 0, i32 {len})");
+                if (args[0].Slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {args[0].Val})");
+            }
+            else if (pCount == 3 && ctorDef.Parameters[0].ParameterType.IsArray)
+            {
+                var st = CoerceValue(args[1].Val, args[1].Slot.LlvmType, "i32", unsigned: false);
+                var ln = CoerceValue(args[2].Val, args[2].Slot.LlvmType, "i32", unsigned: false);
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_chars(ptr {args[0].Val}, i32 {st}, i32 {ln})");
+                if (args[0].Slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {args[0].Val})");
+            }
+            else if (pCount == 1 && ctorDef.Parameters[0].ParameterType.Name.StartsWith("ReadOnlySpan"))
+            {
+                var spanType = ctorDef.Parameters[0].ParameterType;
+                var spanLlvm = args[0].Slot.LlvmType;
+                var arr = NextTemp();
+                var st = NextTemp();
+                var ln = NextTemp();
+                _funcs.AppendLine($"  {arr} = extractvalue {spanLlvm} {args[0].Val}, 0");
+                _funcs.AppendLine($"  {st} = extractvalue {spanLlvm} {args[0].Val}, 1");
+                _funcs.AppendLine($"  {ln} = extractvalue {spanLlvm} {args[0].Val}, 2");
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_chars(ptr {arr}, i32 {st}, i32 {ln})");
+                EmitReleaseStructValueArcFields(spanType, args[0].Val);
+            }
+            else
+            {
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_char_count(i32 0, i32 0)");
+            }
+            Push(stack, new StackSlot("ptr", true), strObj);
+            return;
+        }
+
+        // 委托对象构造：new Delegate(object target, IntPtr fnPtr) -> 分配 %IllvmDelegate
+        if (TypeLayoutEngine.IsDelegateType(ctorDef.DeclaringType))
+        {
+            var (fnPtrVal, _) = Pop(stack);
+            var (targetVal, _) = Pop(stack); // 若非 null，已是栈上 +1 ARC 引用，直接转移所有权进委托
+            var szPtr = NextTemp();
+            var sz = NextTemp();
+            var dlg = NextTemp();
+            var tp = NextTemp();
+            var fp = NextTemp();
+            _funcs.AppendLine($"  {szPtr} = getelementptr %IllvmDelegate, ptr null, i32 1");
+            _funcs.AppendLine($"  {sz} = ptrtoint ptr {szPtr} to i64");
+            _funcs.AppendLine($"  {dlg} = call ptr @illvm_arc_alloc(i64 {sz}, ptr @illvm_vtable_delegate)");
+            _funcs.AppendLine($"  {tp} = getelementptr inbounds %IllvmDelegate, ptr {dlg}, i32 0, i32 1");
+            _funcs.AppendLine($"  store ptr {targetVal}, ptr {tp}");
+            _funcs.AppendLine($"  {fp} = getelementptr inbounds %IllvmDelegate, ptr {dlg}, i32 0, i32 2");
+            _funcs.AppendLine($"  store ptr {fnPtrVal}, ptr {fp}");
+            Push(stack, new StackSlot("ptr", true), dlg);
+            return;
+        }
+
+        var layout = _types.GetOrCreateLayout(concreteDecl);
+
+        int argCount = ctorDef.Parameters.Count;
+        var popped = new (string Val, StackSlot Slot)[argCount];
+        for (int i = argCount - 1; i >= 0; i--)
+            popped[i] = Pop(stack);
+
+        if (layout.IsValueType)
+        {
+            var tmpStruct = NextTemp();
+            _funcs.AppendLine($"  {tmpStruct} = alloca {layout.LlvmTypeName}");
+            _funcs.AppendLine($"  store {layout.LlvmTypeName} zeroinitializer, ptr {tmpStruct}");
+
+            var formattedArgs = new List<string> { $"ptr {tmpStruct}" };
+            for (int i = 0; i < argCount; i++)
+            {
+                var pt = specCtor.Context.Substitute(ctorDef.Parameters[i].ParameterType);
+                var expected = _types.MapType(pt);
+                var coerced = CoerceValue(popped[i].Val, popped[i].Slot.LlvmType, expected, LlvmTypeMapper.IsUnsigned(pt));
+                formattedArgs.Add($"{expected} {coerced}");
+            }
+
+            _funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(specCtor)}({string.Join(", ", formattedArgs)})");
+            for (int i = 0; i < argCount; i++)
+            {
+                if (popped[i].Slot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {popped[i].Val})");
+                else
+                {
+                    var pt = specCtor.Context.Substitute(ctorDef.Parameters[i].ParameterType);
+                    if (HasStructArcFields(pt))
+                        EmitReleaseStructValueArcFields(pt, popped[i].Val);
+                }
+            }
+
+            var loaded = NextTemp();
+            _funcs.AppendLine($"  {loaded} = load {layout.LlvmTypeName}, ptr {tmpStruct}");
+            Push(stack, new StackSlot(layout.LlvmTypeName, false), loaded);
+        }
+        else
+        {
+            string obj;
+            if (_stackNewobjSlots.TryGetValue(ilOffset, out var stackLayout))
+            {
+                // 逃逸分析命中：降级为栈分配（alloca），零堆分配、零原子 ARC 计数
+                obj = $"%ea.{ilOffset:X}";
+
+                // 若在循环中重用同一栈槽位，先确定性析构上一轮迭代的对象
+                var wasInit = NextTemp();
+                var reinitDtor = $"ea_reinit_dtor_{_nextLabelId++}";
+                var reinitCont = $"ea_reinit_cont_{_nextLabelId++}";
+                _funcs.AppendLine($"  {wasInit} = load i1, ptr %ea.{ilOffset:X}.init");
+                _funcs.AppendLine($"  br i1 {wasInit}, label %{reinitDtor}, label %{reinitCont}");
+                _funcs.AppendLine($"{reinitDtor}:");
+                _funcs.AppendLine($"  call void @{stackLayout.DestroyFunctionName}(ptr {obj})");
+                _funcs.AppendLine($"  store i1 false, ptr %ea.{ilOffset:X}.init");
+                _funcs.AppendLine($"  br label %{reinitCont}");
+                _funcs.AppendLine($"{reinitCont}:");
+
+                // 清零对象内存并写入常驻对象头（ref_count = -1，使 retain/release 变为零副作用）
+                _funcs.AppendLine($"  store {stackLayout.LlvmTypeName} zeroinitializer, ptr {obj}");
+                var hdrVt = NextTemp();
+                var hdrRc = NextTemp();
+                var hdrWc = NextTemp();
+                _funcs.AppendLine($"  {hdrVt} = getelementptr inbounds %IllvmObjectHeader, ptr {obj}, i32 0, i32 0");
+                _funcs.AppendLine($"  store ptr {stackLayout.VTableGlobalName}, ptr {hdrVt}");
+                _funcs.AppendLine($"  {hdrRc} = getelementptr inbounds %IllvmObjectHeader, ptr {obj}, i32 0, i32 1");
+                _funcs.AppendLine($"  store i32 -1, ptr {hdrRc}");
+                _funcs.AppendLine($"  {hdrWc} = getelementptr inbounds %IllvmObjectHeader, ptr {obj}, i32 0, i32 2");
+                _funcs.AppendLine($"  store i32 1, ptr {hdrWc}");
+                _funcs.AppendLine($"  store i1 true, ptr %ea.{ilOffset:X}.init");
+            }
+            else
+            {
+                var szPtr = NextTemp();
+                var sz = NextTemp();
+                obj = NextTemp();
+                _funcs.AppendLine($"  {szPtr} = getelementptr {layout.LlvmTypeName}, ptr null, i32 1");
+                _funcs.AppendLine($"  {sz} = ptrtoint ptr {szPtr} to i64");
+                _funcs.AppendLine($"  {obj} = call ptr @illvm_arc_alloc(i64 {sz}, ptr {layout.VTableGlobalName})");
+            }
+
+            var formattedArgs = new List<string> { $"ptr {obj}" };
+            for (int i = 0; i < argCount; i++)
+            {
+                var pt = specCtor.Context.Substitute(ctorDef.Parameters[i].ParameterType);
+                var expected = _types.MapType(pt);
+                var coerced = CoerceValue(popped[i].Val, popped[i].Slot.LlvmType, expected, LlvmTypeMapper.IsUnsigned(pt));
+                formattedArgs.Add($"{expected} {coerced}");
+            }
+
+            _funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(specCtor)}({string.Join(", ", formattedArgs)})");
+            for (int i = 0; i < argCount; i++)
+            {
+                if (popped[i].Slot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {popped[i].Val})");
+                else
+                {
+                    var pt = specCtor.Context.Substitute(ctorDef.Parameters[i].ParameterType);
+                    if (HasStructArcFields(pt))
+                        EmitReleaseStructValueArcFields(pt, popped[i].Val);
+                }
+            }
+
+            Push(stack, new StackSlot("ptr", true), obj);
+        }
+    }
+
+    private void EmitLoadField(FieldReference fieldRef, GenericContext ctx, List<StackSlot> stack)
+    {
+        var fieldInfo = _types.ResolveField(fieldRef, ctx);
+        var concreteDecl = ctx.Substitute(fieldRef.DeclaringType);
+        var declLayout = _types.GetOrCreateLayout(concreteDecl);
+        var (targetVal, targetSlot) = Pop(stack);
+
+        string loaded;
+        bool targetIsByValStruct = declLayout.IsValueType && targetSlot.LlvmType == declLayout.LlvmTypeName;
+        if (targetIsByValStruct)
+        {
+            loaded = NextTemp();
+            _funcs.AppendLine($"  {loaded} = extractvalue {declLayout.LlvmTypeName} {targetVal}, {fieldInfo.LlvmFieldIndex}");
+        }
+        else
+        {
+            var fp = NextTemp();
+            loaded = NextTemp();
+            _funcs.AppendLine($"  {fp} = getelementptr inbounds {declLayout.LlvmTypeName}, ptr {targetVal}, i32 0, i32 {fieldInfo.LlvmFieldIndex}");
+            _funcs.AppendLine($"  {loaded} = load {fieldInfo.LlvmType}, ptr {fp}");
+        }
+
+        // 先 retain 被读取的字段（ARC 对象或含 ARC 字段的 struct），再 release 源对象/源 struct 副本
+        if (fieldInfo.IsArcManaged)
+            _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {loaded})");
+        else if (HasStructArcFields(fieldInfo.ConcreteFieldType))
+        {
+            var tmpField = NextTemp();
+            _funcs.AppendLine($"  {tmpField} = alloca {fieldInfo.LlvmType}");
+            _funcs.AppendLine($"  store {fieldInfo.LlvmType} {loaded}, ptr {tmpField}");
+            EmitRetainStructArcFields(fieldInfo.ConcreteFieldType, tmpField);
+        }
+
+        if (targetSlot.IsArc)
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {targetVal})");
+        else if (targetIsByValStruct && HasStructArcFields(concreteDecl))
+            EmitReleaseStructValueArcFields(concreteDecl, targetVal);
+
+        var st = WidenToStackType(fieldInfo.LlvmType);
+        Push(stack, new StackSlot(st, fieldInfo.IsArcManaged), CoerceValue(loaded, fieldInfo.LlvmType, st, LlvmTypeMapper.IsUnsigned(fieldInfo.ConcreteFieldType)));
+    }
+
+    private void EmitStoreField(FieldReference fieldRef, GenericContext ctx, List<StackSlot> stack)
+    {
+        var fieldInfo = _types.ResolveField(fieldRef, ctx);
+        var declLayout = _types.GetOrCreateLayout(ctx.Substitute(fieldRef.DeclaringType));
+        var (newVal, newSlot) = Pop(stack);
+        var (targetVal, targetSlot) = Pop(stack);
+
+        var fp = NextTemp();
+        _funcs.AppendLine($"  {fp} = getelementptr inbounds {declLayout.LlvmTypeName}, ptr {targetVal}, i32 0, i32 {fieldInfo.LlvmFieldIndex}");
+
+        if (fieldInfo.IsArcManaged)
+        {
+            var oldVal = NextTemp();
+            _funcs.AppendLine($"  {oldVal} = load ptr, ptr {fp}");
+            _funcs.AppendLine($"  store ptr {newVal}, ptr {fp}");
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldVal})");
+        }
+        else if (HasStructArcFields(fieldInfo.ConcreteFieldType))
+        {
+            var oldVal = NextTemp();
+            _funcs.AppendLine($"  {oldVal} = load {fieldInfo.LlvmType}, ptr {fp}");
+            var coerced = CoerceValue(newVal, newSlot.LlvmType, fieldInfo.LlvmType, LlvmTypeMapper.IsUnsigned(fieldInfo.ConcreteFieldType));
+            _funcs.AppendLine($"  store {fieldInfo.LlvmType} {coerced}, ptr {fp}");
+            EmitReleaseStructValueArcFields(fieldInfo.ConcreteFieldType, oldVal);
+        }
+        else
+        {
+            var coerced = CoerceValue(newVal, newSlot.LlvmType, fieldInfo.LlvmType, LlvmTypeMapper.IsUnsigned(fieldInfo.ConcreteFieldType));
+            _funcs.AppendLine($"  store {fieldInfo.LlvmType} {coerced}, ptr {fp}");
+        }
+
+        if (targetSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {targetVal})");
+    }
+
+    private void EmitLoadFieldAddress(FieldReference fieldRef, GenericContext ctx, List<StackSlot> stack)
+    {
+        var fieldInfo = _types.ResolveField(fieldRef, ctx);
+        var declLayout = _types.GetOrCreateLayout(ctx.Substitute(fieldRef.DeclaringType));
+        var (targetVal, targetSlot) = Pop(stack);
+        var fp = NextTemp();
+        _funcs.AppendLine($"  {fp} = getelementptr inbounds {declLayout.LlvmTypeName}, ptr {targetVal}, i32 0, i32 {fieldInfo.LlvmFieldIndex}");
+        if (targetSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {targetVal})");
+        Push(stack, new StackSlot("ptr", false), fp);
+    }
+
+    private void EmitLoadStaticField(FieldReference fieldRef, GenericContext ctx, List<StackSlot> stack)
+    {
+        var fieldDef = fieldRef.Resolve()!;
+        var concreteDecl = ctx.Substitute(fieldRef.DeclaringType);
+        var fieldCtx = new GenericContext(GenericContext.ExtractTypeArgs(concreteDecl), []);
+        var concreteFieldType = fieldCtx.Substitute(fieldDef.FieldType);
+
+        var sym = LlvmTypeMapper.MangleStaticFieldName(concreteDecl, fieldDef);
+        var lt = _types.MapType(concreteFieldType);
+        bool isArc = TypeLayoutEngine.IsArcManaged(concreteFieldType);
+
+        var tmp = NextTemp();
+        _funcs.AppendLine($"  {tmp} = load {lt}, ptr {sym}");
+        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+
+        var st = WidenToStackType(lt);
+        Push(stack, new StackSlot(st, isArc), CoerceValue(tmp, lt, st, LlvmTypeMapper.IsUnsigned(concreteFieldType)));
+    }
+
+    private void EmitStoreStaticField(FieldReference fieldRef, GenericContext ctx, List<StackSlot> stack)
+    {
+        var fieldDef = fieldRef.Resolve()!;
+        var concreteDecl = ctx.Substitute(fieldRef.DeclaringType);
+        var fieldCtx = new GenericContext(GenericContext.ExtractTypeArgs(concreteDecl), []);
+        var concreteFieldType = fieldCtx.Substitute(fieldDef.FieldType);
+
+        var sym = LlvmTypeMapper.MangleStaticFieldName(concreteDecl, fieldDef);
+        var lt = _types.MapType(concreteFieldType);
+        bool isArc = TypeLayoutEngine.IsArcManaged(concreteFieldType);
+
+        var (newVal, newSlot) = Pop(stack);
+        if (isArc)
+        {
+            var oldVal = NextTemp();
+            _funcs.AppendLine($"  {oldVal} = load ptr, ptr {sym}");
+            _funcs.AppendLine($"  store ptr {newVal}, ptr {sym}");
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldVal})");
+        }
+        else
+        {
+            var coerced = CoerceValue(newVal, newSlot.LlvmType, lt, LlvmTypeMapper.IsUnsigned(concreteFieldType));
+            _funcs.AppendLine($"  store {lt} {coerced}, ptr {sym}");
+        }
+    }
+
+    private void EmitReleaseActiveStack(List<StackSlot> stack)
+    {
+        for (int i = stack.Count - 1; i >= 0; i--)
+        {
+            if (stack[i].IsArc)
+            {
+                var tmp = NextTemp();
+                _funcs.AppendLine($"  {tmp} = load ptr, ptr {StackSlotName(i, stack[i].LlvmType)}");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+            }
+        }
+    }
+
+    private void EmitCheckExceptionAfterCall(
+        SpecializedMethod method, int instrOffset, List<StackSlot> stack, List<ExceptionHandler> handlers)
+    {
+        var ehCur = NextTemp();
+        var hasEh = NextTemp();
+        int id = _nextLabelId++;
+        _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
+        _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
+        _funcs.AppendLine($"  br i1 {hasEh}, label %bb_eh_disp_{id}, label %bb_eh_ok_{id}");
+        _funcs.AppendLine($"bb_eh_disp_{id}:");
+        EmitExceptionDispatch(method, instrOffset, stack, handlers, excludeHandler: null);
+        _funcs.AppendLine($"bb_eh_ok_{id}:");
+    }
+
+    private void EmitExceptionDispatch(
+        SpecializedMethod method,
+        int offset,
+        List<StackSlot> activeStack,
+        List<ExceptionHandler> handlers,
+        ExceptionHandler? excludeHandler)
+    {
+        EmitReleaseActiveStack(activeStack);
+
+        var enclosing = handlers.Where(h =>
+            h != excludeHandler &&
+            IsInsideTry(h, offset) &&
+            (excludeHandler == null || h.TryStart.Offset <= excludeHandler.TryStart.Offset && h.TryEnd.Offset >= excludeHandler.TryEnd.Offset))
+            .ToList();
+
+        if (enclosing.Count == 0)
+        {
+            _needsEhUnwind = true;
+            _funcs.AppendLine("  br label %bb_eh_unwind");
+            return;
+        }
+
+        var ehCur = NextTemp();
+        _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
+
+        for (int i = 0; i < enclosing.Count; i++)
+        {
+            var eh = enclosing[i];
+            if (eh.HandlerType == ExceptionHandlerType.Finally)
+            {
+                _funcs.AppendLine("  store i32 0, ptr %eh.leave_target");
+                _funcs.AppendLine($"  br label %bb_{eh.HandlerStart.Offset:X}");
+                return;
+            }
+            if (eh.HandlerType == ExceptionHandlerType.Catch)
+            {
+                var catchType = method.Context.Substitute(eh.CatchType);
+                var isInstFn = _mod.GetOrEmitIsInstanceHelper(catchType);
+                var matched = NextTemp();
+                int id = _nextLabelId++;
+                _funcs.AppendLine($"  {matched} = call i1 @{isInstFn}(ptr {ehCur})");
+                _funcs.AppendLine($"  br i1 {matched}, label %bb_catch_take_{id}, label %bb_catch_next_{id}");
+                _funcs.AppendLine($"bb_catch_take_{id}:");
+                var taken = NextTemp();
+                var oldCaught = NextTemp();
+                _funcs.AppendLine($"  {taken} = call ptr @illvm_eh_take()");
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {taken})");
+                _funcs.AppendLine($"  {oldCaught} = load ptr, ptr %eh.caught");
+                _funcs.AppendLine($"  store ptr {taken}, ptr %eh.caught");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldCaught})");
+                _funcs.AppendLine($"  store ptr {taken}, ptr {StackSlotName(0, "ptr")}");
+                _funcs.AppendLine($"  br label %bb_{eh.HandlerStart.Offset:X}");
+                _funcs.AppendLine($"bb_catch_next_{id}:");
+            }
+        }
+
+        _needsEhUnwind = true;
+        _funcs.AppendLine("  br label %bb_eh_unwind");
+    }
+
+    private bool EmitCall(MethodReference methodRef, GenericContext ctx, List<StackSlot> stack, bool isVirtualCall)
+    {
+        var constrainedType = _constrainedType;
+        _constrainedType = null;
+
+        var resolved = methodRef.Resolve()
+            ?? throw new InvalidOperationException($"Cannot resolve method '{methodRef.FullName}'.");
+
+        var concreteDecl = ctx.Substitute(methodRef.DeclaringType);
+        var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+        TypeReference[] methodArgs = methodRef is GenericInstanceMethod gim
+            ? gim.GenericArguments.Select(ctx.Substitute).ToArray()
+            : [];
+
+        bool derefConstrainedRefThis = false;
+        if (constrainedType != null)
+        {
+            if (constrainedType.IsValueType)
+            {
+                var vtDef = constrainedType.Resolve();
+                var impl = vtDef != null ? IrModuleContext.FindConstrainedImpl(vtDef, resolved) : null;
+                if (impl != null)
+                {
+                    resolved = impl;
+                    concreteDecl = constrainedType;
+                    typeArgs = GenericContext.ExtractTypeArgs(constrainedType);
+                    isVirtualCall = false;
+                }
+            }
+            else
+            {
+                derefConstrainedRefThis = true;
+            }
+        }
+
+        var specCallee = new SpecializedMethod(resolved, typeArgs, methodArgs);
+
+        bool isPInvoke = resolved.IsPInvokeImpl || ReachabilityAnalyzer.HasDllImportAttribute(resolved);
+
+        // 零开销泛型内建方法展开
+        if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.CompilerIntrinsics")
+        {
+            if (resolved.Name == "GenericGetHashCode" && methodArgs.Length == 1)
+            {
+                EmitIntrinsicHashCode(methodArgs[0], stack);
+                return false;
+            }
+            if (resolved.Name == "GenericEquals" && methodArgs.Length == 1)
+            {
+                EmitIntrinsicEquals(methodArgs[0], stack);
+                return false;
+            }
+            if (resolved.Name == "GenericCompare" && methodArgs.Length == 1)
+            {
+                EmitIntrinsicCompare(methodArgs[0], stack);
+                return false;
+            }
+        }
+
+        // 委托调用：Delegate.Invoke(args...) -> 从 %IllvmDelegate 取出 target 和 fnPtr 间接调用
+        if (TypeLayoutEngine.IsDelegateType(resolved.DeclaringType) && resolved.Name == "Invoke")
+        {
+            EmitDelegateInvoke(specCallee, stack);
+            return true;
+        }
+
+        int totalArgs = IrModuleContext.GetTotalArgCount(resolved);
+        var popped = new (string Val, StackSlot Slot)[totalArgs];
+        for (int i = totalArgs - 1; i >= 0; i--)
+            popped[i] = Pop(stack);
+
+        if (derefConstrainedRefThis && totalArgs > 0)
+        {
+            var deref = NextTemp();
+            _funcs.AppendLine($"  {deref} = load ptr, ptr {popped[0].Val}");
+            _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {deref})");
+            popped[0] = (deref, new StackSlot("ptr", true));
+        }
+
+        var formattedArgs = new List<string>(totalArgs);
+        for (int i = 0; i < totalArgs; i++)
+        {
+            var (expectedLlvm, _, cecilType) = _mod.GetArgInfo(specCallee, i);
+            var coerced = CoerceValue(popped[i].Val, popped[i].Slot.LlvmType, expectedLlvm, LlvmTypeMapper.IsUnsigned(cecilType));
+            var paramAttr = (isPInvoke && expectedLlvm == "i1") ? "i1 zeroext" : expectedLlvm;
+            formattedArgs.Add($"{paramAttr} {coerced}");
+        }
+
+        var concreteRet = specCallee.Context.Substitute(resolved.ReturnType);
+        var retLlvm = _types.MapType(concreteRet);
+        bool retIsArc = TypeLayoutEngine.IsArcManaged(concreteRet);
+
+        bool isInterfaceCall = !isPInvoke && resolved.DeclaringType.IsInterface;
+        bool useVTableDispatch = isVirtualCall && !isPInvoke && !isInterfaceCall && resolved.IsVirtual && !resolved.IsFinal
+            && !resolved.DeclaringType.IsValueType && resolved.DeclaringType.FullName != "System.Object";
+
+        string calleeExpr;
+        if (isInterfaceCall)
+        {
+            calleeExpr = "@" + IrModuleContext.MangleInterfaceDispatchName(specCallee);
+        }
+        else if (useVTableDispatch)
+        {
+            var declLayout = _types.GetOrCreateLayout(concreteDecl);
+            var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(resolved, specCallee.Context);
+            int slotIdx = declLayout.VTableSlotLookup[sigKey];
+            var thisVal = popped[0].Val;
+            var vtFieldPtr = NextTemp();
+            var vtPtr = NextTemp();
+            var fnSlotPtr = NextTemp();
+            var fnPtr = NextTemp();
+            _funcs.AppendLine($"  {vtFieldPtr} = getelementptr inbounds %IllvmObjectHeader, ptr {thisVal}, i32 0, i32 0");
+            _funcs.AppendLine($"  {vtPtr} = load ptr, ptr {vtFieldPtr}");
+            _funcs.AppendLine($"  {fnSlotPtr} = getelementptr inbounds {declLayout.VTableTypeName}, ptr {vtPtr}, i32 0, i32 {3 + slotIdx}");
+            _funcs.AppendLine($"  {fnPtr} = load ptr, ptr {fnSlotPtr}");
+            calleeExpr = fnPtr;
+        }
+        else
+        {
+            string sym = isPInvoke
+                ? ReachabilityAnalyzer.GetPInvokeEntryPoint(resolved)
+                : LlvmTypeMapper.MangleMethodName(specCallee);
+            calleeExpr = "@" + sym;
+        }
+
+        string? resVal = null;
+        if (retLlvm == "void")
+        {
+            _funcs.AppendLine($"  call void {calleeExpr}({string.Join(", ", formattedArgs)})");
+        }
+        else
+        {
+            resVal = NextTemp();
+            _funcs.AppendLine($"  {resVal} = call {retLlvm} {calleeExpr}({string.Join(", ", formattedArgs)})");
+        }
+
+        for (int i = 0; i < totalArgs; i++)
+        {
+            if (popped[i].Slot.IsArc)
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {popped[i].Val})");
+            else if (LlvmTypeMapper.IsAggregate(popped[i].Slot.LlvmType))
+            {
+                var (_, _, cecilType) = _mod.GetArgInfo(specCallee, i);
+                if (HasStructArcFields(cecilType))
+                    EmitReleaseStructValueArcFields(cecilType, popped[i].Val);
+            }
+        }
+
+        if (resVal != null)
+        {
+            var stackType = WidenToStackType(retLlvm);
+            Push(stack, new StackSlot(stackType, retIsArc), CoerceValue(resVal, retLlvm, stackType, LlvmTypeMapper.IsUnsigned(concreteRet)));
+        }
+        return !isPInvoke;
+    }
+
+    private void EmitIntrinsicHashCode(TypeReference keyType, List<StackSlot> stack)
+    {
+        var (val, slot) = Pop(stack);
+        string hashRes;
+        if (keyType.MetadataType == MetadataType.String)
+        {
+            hashRes = NextTemp();
+            _funcs.AppendLine($"  {hashRes} = call i32 @illvm_string_hash(ptr {val})");
+        }
+        else if (slot.LlvmType == "i32")
+        {
+            hashRes = val;
+        }
+        else if (slot.LlvmType == "i64")
+        {
+            var hi = NextTemp();
+            var xored = NextTemp();
+            hashRes = NextTemp();
+            _funcs.AppendLine($"  {hi} = lshr i64 {val}, 32");
+            _funcs.AppendLine($"  {xored} = xor i64 {val}, {hi}");
+            _funcs.AppendLine($"  {hashRes} = trunc i64 {xored} to i32");
+        }
+        else if (slot.LlvmType == "ptr")
+        {
+            var asInt = NextTemp();
+            var shifted = NextTemp();
+            hashRes = NextTemp();
+            _funcs.AppendLine($"  {asInt} = ptrtoint ptr {val} to i64");
+            _funcs.AppendLine($"  {shifted} = lshr i64 {asInt}, 4");
+            _funcs.AppendLine($"  {hashRes} = trunc i64 {shifted} to i32");
+        }
+        else
+        {
+            hashRes = "0";
+        }
+
+        if (slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
+        Push(stack, new StackSlot("i32", false), hashRes);
+    }
+
+    private void EmitIntrinsicEquals(TypeReference keyType, List<StackSlot> stack)
+    {
+        var (rhs, rhsSlot) = Pop(stack);
+        var (lhs, lhsSlot) = Pop(stack);
+        string eqRes;
+        if (keyType.MetadataType == MetadataType.String)
+        {
+            eqRes = NextTemp();
+            _funcs.AppendLine($"  {eqRes} = call i32 @illvm_string_equals(ptr {lhs}, ptr {rhs})");
+        }
+        else if (LlvmTypeMapper.IsFloatingPoint(lhsSlot.LlvmType))
+        {
+            var cmp = NextTemp();
+            eqRes = NextTemp();
+            _funcs.AppendLine($"  {cmp} = fcmp oeq {lhsSlot.LlvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {eqRes} = zext i1 {cmp} to i32");
+        }
+        else
+        {
+            var cmp = NextTemp();
+            eqRes = NextTemp();
+            _funcs.AppendLine($"  {cmp} = icmp eq {lhsSlot.LlvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {eqRes} = zext i1 {cmp} to i32");
+        }
+
+        if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+        if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+        Push(stack, new StackSlot("i32", false), eqRes);
+    }
+
+    private void EmitIntrinsicCompare(TypeReference keyType, List<StackSlot> stack)
+    {
+        var (rhs, rhsSlot) = Pop(stack);
+        var (lhs, lhsSlot) = Pop(stack);
+        string cmpRes;
+        if (keyType.MetadataType == MetadataType.String)
+        {
+            cmpRes = NextTemp();
+            _funcs.AppendLine($"  {cmpRes} = call i32 @illvm_string_compare(ptr {lhs}, ptr {rhs})");
+        }
+        else if (LlvmTypeMapper.IsFloatingPoint(lhsSlot.LlvmType))
+        {
+            var lt = NextTemp();
+            var gt = NextTemp();
+            var selGt = NextTemp();
+            cmpRes = NextTemp();
+            _funcs.AppendLine($"  {lt} = fcmp olt {lhsSlot.LlvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {gt} = fcmp ogt {lhsSlot.LlvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {selGt} = select i1 {gt}, i32 1, i32 0");
+            _funcs.AppendLine($"  {cmpRes} = select i1 {lt}, i32 -1, i32 {selGt}");
+        }
+        else if (lhsSlot.LlvmType == "ptr")
+        {
+            var lt = NextTemp();
+            var gt = NextTemp();
+            var selGt = NextTemp();
+            cmpRes = NextTemp();
+            _funcs.AppendLine($"  {lt} = icmp ult ptr {lhs}, {rhs}");
+            _funcs.AppendLine($"  {gt} = icmp ugt ptr {lhs}, {rhs}");
+            _funcs.AppendLine($"  {selGt} = select i1 {gt}, i32 1, i32 0");
+            _funcs.AppendLine($"  {cmpRes} = select i1 {lt}, i32 -1, i32 {selGt}");
+        }
+        else
+        {
+            bool unsigned = LlvmTypeMapper.IsUnsigned(keyType);
+            var lt = NextTemp();
+            var gt = NextTemp();
+            var selGt = NextTemp();
+            cmpRes = NextTemp();
+            _funcs.AppendLine($"  {lt} = icmp {(unsigned ? "ult" : "slt")} {lhsSlot.LlvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {gt} = icmp {(unsigned ? "ugt" : "sgt")} {lhsSlot.LlvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {selGt} = select i1 {gt}, i32 1, i32 0");
+            _funcs.AppendLine($"  {cmpRes} = select i1 {lt}, i32 -1, i32 {selGt}");
+        }
+
+        if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+        if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+        Push(stack, new StackSlot("i32", false), cmpRes);
+    }
+
+    private void EmitDelegateInvoke(SpecializedMethod invokeMethod, List<StackSlot> stack)
+    {
+        var resolved = invokeMethod.Definition;
+        int paramCount = resolved.Parameters.Count;
+        var poppedArgs = new (string Val, StackSlot Slot)[paramCount];
+        for (int i = paramCount - 1; i >= 0; i--)
+            poppedArgs[i] = Pop(stack);
+
+        var (dlgVal, dlgSlot) = Pop(stack);
+
+        var formattedArgs = new List<string>(paramCount);
+        for (int i = 0; i < paramCount; i++)
+        {
+            var pt = invokeMethod.Context.Substitute(resolved.Parameters[i].ParameterType);
+            var expected = _types.MapType(pt);
+            var coerced = CoerceValue(poppedArgs[i].Val, poppedArgs[i].Slot.LlvmType, expected, LlvmTypeMapper.IsUnsigned(pt));
+            formattedArgs.Add($"{expected} {coerced}");
+        }
+
+        var concreteRet = invokeMethod.Context.Substitute(resolved.ReturnType);
+        var retLlvm = _types.MapType(concreteRet);
+        bool retIsArc = TypeLayoutEngine.IsArcManaged(concreteRet);
+
+        var tp = NextTemp();
+        var targetVal = NextTemp();
+        var fp = NextTemp();
+        var fnPtr = NextTemp();
+        var isStatic = NextTemp();
+        int id = _nextLabelId++;
+
+        _funcs.AppendLine($"  {tp} = getelementptr inbounds %IllvmDelegate, ptr {dlgVal}, i32 0, i32 1");
+        _funcs.AppendLine($"  {targetVal} = load ptr, ptr {tp}");
+        _funcs.AppendLine($"  {fp} = getelementptr inbounds %IllvmDelegate, ptr {dlgVal}, i32 0, i32 2");
+        _funcs.AppendLine($"  {fnPtr} = load ptr, ptr {fp}");
+        _funcs.AppendLine($"  {isStatic} = icmp eq ptr {targetVal}, null");
+
+        string? resSlot = null;
+        if (retLlvm != "void")
+        {
+            resSlot = NextTemp();
+            _funcs.AppendLine($"  {resSlot} = alloca {retLlvm}");
+        }
+
+        var instanceArgs = new List<string>(paramCount + 1) { $"ptr {targetVal}" };
+        instanceArgs.AddRange(formattedArgs);
+
+        _funcs.AppendLine($"  br i1 {isStatic}, label %bb_dlg_static_{id}, label %bb_dlg_inst_{id}");
+        _funcs.AppendLine($"bb_dlg_static_{id}:");
+        if (retLlvm == "void")
+            _funcs.AppendLine($"  call void {fnPtr}({string.Join(", ", formattedArgs)})");
+        else
+        {
+            var r0 = NextTemp();
+            _funcs.AppendLine($"  {r0} = call {retLlvm} {fnPtr}({string.Join(", ", formattedArgs)})");
+            _funcs.AppendLine($"  store {retLlvm} {r0}, ptr {resSlot}");
+        }
+        _funcs.AppendLine($"  br label %bb_dlg_end_{id}");
+
+        _funcs.AppendLine($"bb_dlg_inst_{id}:");
+        if (retLlvm == "void")
+            _funcs.AppendLine($"  call void {fnPtr}({string.Join(", ", instanceArgs)})");
+        else
+        {
+            var r1 = NextTemp();
+            _funcs.AppendLine($"  {r1} = call {retLlvm} {fnPtr}({string.Join(", ", instanceArgs)})");
+            _funcs.AppendLine($"  store {retLlvm} {r1}, ptr {resSlot}");
+        }
+        _funcs.AppendLine($"  br label %bb_dlg_end_{id}");
+        _funcs.AppendLine($"bb_dlg_end_{id}:");
+
+        if (dlgSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {dlgVal})");
+        for (int i = 0; i < paramCount; i++)
+            if (poppedArgs[i].Slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {poppedArgs[i].Val})");
+
+        if (resSlot != null)
+        {
+            var loaded = NextTemp();
+            _funcs.AppendLine($"  {loaded} = load {retLlvm}, ptr {resSlot}");
+            var stackType = WidenToStackType(retLlvm);
+            Push(stack, new StackSlot(stackType, retIsArc), CoerceValue(loaded, retLlvm, stackType, LlvmTypeMapper.IsUnsigned(concreteRet)));
+        }
+    }
+
+    private void EmitLoadArg(SpecializedMethod method, int index, List<StackSlot> stack)
+    {
+        var (lt, isArc, cecilType) = _mod.GetArgInfo(method, index);
+        var tmp = NextTemp();
+        _funcs.AppendLine($"  {tmp} = load {lt}, ptr %p.{index}");
+        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+        else if (LlvmTypeMapper.IsAggregate(lt) && HasStructArcFields(cecilType)) EmitRetainStructArcFields(cecilType, $"%p.{index}");
+        var st = WidenToStackType(lt);
+        Push(stack, new StackSlot(st, isArc), CoerceValue(tmp, lt, st, LlvmTypeMapper.IsUnsigned(cecilType)));
+    }
+
+    private void EmitStoreArg(SpecializedMethod method, int index, List<StackSlot> stack)
+    {
+        var (lt, isArc, cecilType) = _mod.GetArgInfo(method, index);
+        var (val, valSlot) = Pop(stack);
+        if (isArc)
+        {
+            var old = NextTemp();
+            _funcs.AppendLine($"  {old} = load ptr, ptr %p.{index}");
+            _funcs.AppendLine($"  store ptr {val}, ptr %p.{index}");
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+        }
+        else if (LlvmTypeMapper.IsAggregate(lt) && HasStructArcFields(cecilType))
+        {
+            var oldVal = NextTemp();
+            _funcs.AppendLine($"  {oldVal} = load {lt}, ptr %p.{index}");
+            _funcs.AppendLine($"  store {lt} {val}, ptr %p.{index}");
+            EmitReleaseStructValueArcFields(cecilType, oldVal);
+        }
+        else
+        {
+            var coerced = CoerceValue(val, valSlot.LlvmType, lt, LlvmTypeMapper.IsUnsigned(cecilType));
+            _funcs.AppendLine($"  store {lt} {coerced}, ptr %p.{index}");
+        }
+    }
+
+    private void EmitLoadLocal(SpecializedMethod method, int index, List<StackSlot> stack)
+    {
+        var varType = method.Context.Substitute(method.Definition.Body.Variables[index].VariableType);
+        var lt = _types.MapType(varType);
+        bool isArc = TypeLayoutEngine.IsArcManaged(varType);
+        var tmp = NextTemp();
+        _funcs.AppendLine($"  {tmp} = load {lt}, ptr %l.{index}");
+        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+        else if (HasStructArcFields(varType)) EmitRetainStructArcFields(varType, $"%l.{index}");
+        var st = WidenToStackType(lt);
+        Push(stack, new StackSlot(st, isArc), CoerceValue(tmp, lt, st, LlvmTypeMapper.IsUnsigned(varType)));
+    }
+
+    private void EmitStoreLocal(SpecializedMethod method, int index, List<StackSlot> stack)
+    {
+        var varType = method.Context.Substitute(method.Definition.Body.Variables[index].VariableType);
+        var lt = _types.MapType(varType);
+        bool isArc = TypeLayoutEngine.IsArcManaged(varType);
+        var (val, valSlot) = Pop(stack);
+        if (isArc)
+        {
+            var old = NextTemp();
+            _funcs.AppendLine($"  {old} = load ptr, ptr %l.{index}");
+            _funcs.AppendLine($"  store ptr {val}, ptr %l.{index}");
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+        }
+        else if (HasStructArcFields(varType))
+        {
+            var oldVal = NextTemp();
+            _funcs.AppendLine($"  {oldVal} = load {lt}, ptr %l.{index}");
+            _funcs.AppendLine($"  store {lt} {val}, ptr %l.{index}");
+            EmitReleaseStructValueArcFields(varType, oldVal);
+        }
+        else
+        {
+            var coerced = CoerceValue(val, valSlot.LlvmType, lt, LlvmTypeMapper.IsUnsigned(varType));
+            _funcs.AppendLine($"  store {lt} {coerced}, ptr %l.{index}");
+        }
+    }
+
+    private void EmitLdind(List<StackSlot> stack, string llvmType, bool unsigned)
+    {
+        var (addr, _) = Pop(stack);
+        var tmp = NextTemp();
+        _funcs.AppendLine($"  {tmp} = load {llvmType}, ptr {addr}");
+        var st = WidenToStackType(llvmType);
+        Push(stack, new StackSlot(st, false), CoerceValue(tmp, llvmType, st, unsigned));
+    }
+
+    private void EmitStind(List<StackSlot> stack, string llvmType)
+    {
+        var (val, valSlot) = Pop(stack);
+        var (addr, _) = Pop(stack);
+        var coerced = CoerceValue(val, valSlot.LlvmType, llvmType, unsigned: false);
+        _funcs.AppendLine($"  store {llvmType} {coerced}, ptr {addr}");
+    }
+
+    private void EmitBinaryOp(List<StackSlot> stack, string intOp, string? floatOp)
+    {
+        var (rhs, rhsSlot) = Pop(stack);
+        var (lhs, lhsSlot) = Pop(stack);
+        var resType = PromoteBinaryType(lhsSlot.LlvmType, rhsSlot.LlvmType);
+        if (resType == "ptr")
+        {
+            var l64 = CoerceValue(lhs, lhsSlot.LlvmType, "i64", unsigned: false);
+            var r64 = CoerceValue(rhs, rhsSlot.LlvmType, "i64", unsigned: false);
+            var iRes = NextTemp();
+            var pRes = NextTemp();
+            _funcs.AppendLine($"  {iRes} = {intOp} i64 {l64}, {r64}");
+            _funcs.AppendLine($"  {pRes} = inttoptr i64 {iRes} to ptr");
+            Push(stack, new StackSlot("ptr", false), pRes);
+            return;
+        }
+        lhs = CoerceValue(lhs, lhsSlot.LlvmType, resType, unsigned: false);
+        rhs = CoerceValue(rhs, rhsSlot.LlvmType, resType, unsigned: false);
+        var tmp = NextTemp();
+        var op = LlvmTypeMapper.IsFloatingPoint(resType)
+            ? (floatOp ?? throw new NotSupportedException($"Bitwise op {intOp} not valid on {resType}"))
+            : intOp;
+        _funcs.AppendLine($"  {tmp} = {op} {resType} {lhs}, {rhs}");
+        Push(stack, new StackSlot(resType, false), tmp);
+    }
+
+    private void EmitShiftOp(List<StackSlot> stack, string shiftOp)
+    {
+        var (amount, amountSlot) = Pop(stack);
+        var (value, valSlot) = Pop(stack);
+        var coercedAmt = CoerceValue(amount, amountSlot.LlvmType, valSlot.LlvmType, unsigned: true);
+        var tmp = NextTemp();
+        _funcs.AppendLine($"  {tmp} = {shiftOp} {valSlot.LlvmType} {value}, {coercedAmt}");
+        Push(stack, new StackSlot(valSlot.LlvmType, false), tmp);
+    }
+
+    private void EmitIntConv(List<StackSlot> stack, string targetIntType, bool signed, bool widenToI32)
+    {
+        var (val, srcSlot) = Pop(stack);
+        var conv = CoerceValue(val, srcSlot.LlvmType, targetIntType, unsigned: !signed);
+        if (widenToI32 && targetIntType != "i32")
+            Push(stack, new StackSlot("i32", false), CoerceValue(conv, targetIntType, "i32", unsigned: !signed));
+        else
+            Push(stack, new StackSlot(targetIntType, false), conv);
+    }
+
+    private void EmitNativePtrConv(List<StackSlot> stack, bool signed)
+    {
+        var (val, srcSlot) = Pop(stack);
+        if (srcSlot.LlvmType == "ptr")
+        {
+            Push(stack, new StackSlot("ptr", false), val);
+            return;
+        }
+        var asI64 = CoerceValue(val, srcSlot.LlvmType, "i64", unsigned: !signed);
+        var asPtr = NextTemp();
+        _funcs.AppendLine($"  {asPtr} = inttoptr i64 {asI64} to ptr");
+        Push(stack, new StackSlot("ptr", false), asPtr);
+    }
+
+    private void EmitFloatConv(List<StackSlot> stack, string targetFloatType, bool unsigned)
+    {
+        var (val, srcSlot) = Pop(stack);
+        Push(stack, new StackSlot(targetFloatType, false), CoerceValue(val, srcSlot.LlvmType, targetFloatType, unsigned));
+    }
+
+    private void EmitCompare(List<StackSlot> stack, string intPred, string floatPred)
+    {
+        var (rhs, rhsSlot) = Pop(stack);
+        var (lhs, lhsSlot) = Pop(stack);
+        var cmpType = PromoteBinaryType(lhsSlot.LlvmType, rhsSlot.LlvmType);
+        lhs = CoerceValue(lhs, lhsSlot.LlvmType, cmpType, unsigned: false);
+        rhs = CoerceValue(rhs, rhsSlot.LlvmType, cmpType, unsigned: false);
+        var cmp = NextTemp();
+        _funcs.AppendLine(LlvmTypeMapper.IsFloatingPoint(cmpType)
+            ? $"  {cmp} = fcmp {floatPred} {cmpType} {lhs}, {rhs}"
+            : $"  {cmp} = icmp {intPred} {cmpType} {lhs}, {rhs}");
+
+        if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+        if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+
+        var res = NextTemp();
+        _funcs.AppendLine($"  {res} = zext i1 {cmp} to i32");
+        Push(stack, new StackSlot("i32", false), res);
+    }
+
+    private bool EmitCondBranch(Instruction instr, List<StackSlot> stack, bool branchIfTrue)
+    {
+        var target = (Instruction)instr.Operand;
+        var nextOffset = instr.Next.Offset;
+        var (val, slot) = Pop(stack);
+        var cond = NextTemp();
+        if (slot.LlvmType == "ptr")
+            _funcs.AppendLine($"  {cond} = icmp {(branchIfTrue ? "ne" : "eq")} ptr {val}, null");
+        else if (LlvmTypeMapper.IsFloatingPoint(slot.LlvmType))
+            _funcs.AppendLine($"  {cond} = fcmp {(branchIfTrue ? "une" : "oeq")} {slot.LlvmType} {val}, 0.0");
+        else
+            _funcs.AppendLine($"  {cond} = icmp {(branchIfTrue ? "ne" : "eq")} {slot.LlvmType} {val}, 0");
+
+        if (slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
+        _funcs.AppendLine($"  br i1 {cond}, label %bb_{target.Offset:X}, label %bb_{nextOffset:X}");
+        return true;
+    }
+
+    private bool EmitBinaryBranch(Instruction instr, List<StackSlot> stack, string intPred, string floatPred)
+    {
+        var target = (Instruction)instr.Operand;
+        var nextOffset = instr.Next.Offset;
+        var (rhs, rhsSlot) = Pop(stack);
+        var (lhs, lhsSlot) = Pop(stack);
+        var cmpType = PromoteBinaryType(lhsSlot.LlvmType, rhsSlot.LlvmType);
+        lhs = CoerceValue(lhs, lhsSlot.LlvmType, cmpType, unsigned: false);
+        rhs = CoerceValue(rhs, rhsSlot.LlvmType, cmpType, unsigned: false);
+        var cond = NextTemp();
+        _funcs.AppendLine(LlvmTypeMapper.IsFloatingPoint(cmpType)
+            ? $"  {cond} = fcmp {floatPred} {cmpType} {lhs}, {rhs}"
+            : $"  {cond} = icmp {intPred} {cmpType} {lhs}, {rhs}");
+
+        if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+        if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+        _funcs.AppendLine($"  br i1 {cond}, label %bb_{target.Offset:X}, label %bb_{nextOffset:X}");
+        return true;
+    }
+
+    private void Push(List<StackSlot> stack, StackSlot slot, string value)
+    {
+        int depth = stack.Count;
+        stack.Add(slot);
+        _funcs.AppendLine($"  store {slot.LlvmType} {value}, ptr {StackSlotName(depth, slot.LlvmType)}");
+    }
+
+    private (string Value, StackSlot Slot) Pop(List<StackSlot> stack)
+    {
+        int depth = stack.Count - 1;
+        var slot = stack[depth];
+        stack.RemoveAt(depth);
+        var tmp = NextTemp();
+        _funcs.AppendLine($"  {tmp} = load {slot.LlvmType}, ptr {StackSlotName(depth, slot.LlvmType)}");
+        return (tmp, slot);
+    }
+
+    private string CoerceValue(string val, string fromType, string toType, bool unsigned)
+    {
+        if (fromType == toType) return val;
+
+        var tmp = NextTemp();
+        bool fromFloat = LlvmTypeMapper.IsFloatingPoint(fromType);
+        bool toFloat = LlvmTypeMapper.IsFloatingPoint(toType);
+
+        if (toType == "i1" && !fromFloat && fromType != "ptr")
+        {
+            _funcs.AppendLine($"  {tmp} = icmp ne {fromType} {val}, 0");
+            return tmp;
+        }
+        if (fromType == "ptr")
+        {
+            if (toType == "i1")
+            {
+                _funcs.AppendLine($"  {tmp} = icmp ne ptr {val}, null");
+                return tmp;
+            }
+            _funcs.AppendLine($"  {tmp} = ptrtoint ptr {val} to i64");
+            return toType == "i64" ? tmp : CoerceValue(tmp, "i64", toType, unsigned);
+        }
+        if (toType == "ptr")
+        {
+            var as64 = fromType == "i64" ? val : CoerceValue(val, fromType, "i64", unsigned);
+            _funcs.AppendLine($"  {tmp} = inttoptr i64 {as64} to ptr");
+            return tmp;
+        }
+        if (fromFloat && toFloat)
+        {
+            _funcs.AppendLine($"  {tmp} = {(fromType == "float" && toType == "double" ? "fpext" : "fptrunc")} {fromType} {val} to {toType}");
+            return tmp;
+        }
+        if (!fromFloat && toFloat)
+        {
+            _funcs.AppendLine($"  {tmp} = {(unsigned ? "uitofp" : "sitofp")} {fromType} {val} to {toType}");
+            return tmp;
+        }
+        if (fromFloat && !toFloat)
+        {
+            _funcs.AppendLine($"  {tmp} = {(unsigned ? "fptoui" : "fptosi")} {fromType} {val} to {toType}");
+            return tmp;
+        }
+
+        int fromBits = IntBitWidth(fromType);
+        int toBits = IntBitWidth(toType);
+        if (fromBits < toBits)
+        {
+            _funcs.AppendLine($"  {tmp} = {(unsigned || fromType == "i1" ? "zext" : "sext")} {fromType} {val} to {toType}");
+            return tmp;
+        }
+        if (fromBits > toBits)
+        {
+            _funcs.AppendLine($"  {tmp} = trunc {fromType} {val} to {toType}");
+            return tmp;
+        }
+
+        throw new NotSupportedException($"Cannot coerce LLVM type '{fromType}' to '{toType}'.");
+    }
+
+    private static int ResolveArgIndex(MethodDefinition method, ParameterDefinition param) =>
+        param.Index + (method.HasThis ? 1 : 0);
+
+    private static string PromoteBinaryType(string a, string b)
+    {
+        if (a == b) return a;
+        if (a == "ptr" || b == "ptr") return "ptr";
+        if (a == "double" || b == "double") return "double";
+        if (a == "float" || b == "float") return "float";
+        if (a == "i64" || b == "i64") return "i64";
+        return "i32";
+    }
+
+    private static string WidenToStackType(string llvmType) => llvmType switch
+    {
+        "i1" or "i8" or "i16" => "i32",
+        _ => llvmType
+    };
+
+    private static int IntBitWidth(string llvmType) => llvmType switch
+    {
+        "i1" => 1, "i8" => 8, "i16" => 16, "i32" => 32, "i64" => 64,
+        _ => throw new NotSupportedException($"Not an integer LLVM type: {llvmType}")
+    };
+
+    private static string FormatDouble(double v) => $"0x{(ulong)BitConverter.DoubleToInt64Bits(v):X16}";
+    private string NextTemp() => $"%t{_nextTempId++}";
+    private static string StackSlotName(int depth, string type) => $"%s_{depth}_{LlvmTypeMapper.SanitizeIdentifier(type)}";
+
+    /// <summary>工作表算法：预计算每条可达 IL 指令入口处的评估栈类型与 ARC 标记。</summary>
+    private Dictionary<int, List<StackSlot>> AnalyzeStackTypes(
+        SpecializedMethod method,
+        List<ExceptionHandler> handlers,
+        out HashSet<(int Depth, StackSlot Slot)> usedSlots)
+    {
+        usedSlots = new HashSet<(int Depth, StackSlot Slot)>();
+        var entryStacks = new Dictionary<int, List<StackSlot>>();
+        var instructions = method.Definition.Body.Instructions;
+        if (instructions.Count == 0) return entryStacks;
+
+        var queue = new Queue<(Instruction Instr, List<StackSlot> Stack)>();
+        entryStacks[instructions[0].Offset] = new List<StackSlot>();
+        queue.Enqueue((instructions[0], new List<StackSlot>()));
+
+        // 为每个 catch / finally 块入口种入初始栈状态
+        foreach (var eh in handlers)
+        {
+            if (eh.HandlerType == ExceptionHandlerType.Catch)
+            {
+                var catchStack = new List<StackSlot> { new("ptr", true) };
+                usedSlots.Add((0, new StackSlot("ptr", true)));
+                EnqueueSuccessor(eh.HandlerStart, catchStack, entryStacks, queue);
+            }
+            else if (eh.HandlerType == ExceptionHandlerType.Finally)
+            {
+                EnqueueSuccessor(eh.HandlerStart, new List<StackSlot>(), entryStacks, queue);
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var (instr, inStack) = queue.Dequeue();
+            var stack = new List<StackSlot>(inStack);
+            SimulateStackEffect(method, instr, stack, usedSlots);
+
+            if (instr.OpCode.Code is Code.Ret or Code.Throw or Code.Rethrow or Code.Endfinally) continue;
+            if (instr.OpCode.Code is Code.Br or Code.Br_S or Code.Leave or Code.Leave_S)
+            {
+                EnqueueSuccessor((Instruction)instr.Operand, stack, entryStacks, queue);
+                continue;
+            }
+            if (instr.Operand is Instruction target)
+                EnqueueSuccessor(target, stack, entryStacks, queue);
+            else if (instr.Operand is Instruction[] switchTargets)
+                foreach (var st in switchTargets) EnqueueSuccessor(st, stack, entryStacks, queue);
+
+            if (instr.Next != null)
+                EnqueueSuccessor(instr.Next, stack, entryStacks, queue);
+        }
+
+        return entryStacks;
+    }
+
+    private static void EnqueueSuccessor(
+        Instruction target,
+        List<StackSlot> stack,
+        Dictionary<int, List<StackSlot>> entryStacks,
+        Queue<(Instruction, List<StackSlot>)> queue)
+    {
+        if (!entryStacks.ContainsKey(target.Offset))
+        {
+            var copy = new List<StackSlot>(stack);
+            entryStacks[target.Offset] = copy;
+            queue.Enqueue((target, copy));
+        }
+    }
+
+    private void SimulateStackEffect(
+        SpecializedMethod method,
+        Instruction instr,
+        List<StackSlot> stack,
+        HashSet<(int Depth, StackSlot Slot)> usedSlots)
+    {
+        var def = method.Definition;
+        var ctx = method.Context;
+
+        void PushSim(string t, bool isArc = false)
+        {
+            var slot = new StackSlot(t, isArc);
+            usedSlots.Add((stack.Count, slot));
+            stack.Add(slot);
+        }
+
+        StackSlot PopSim()
+        {
+            int idx = stack.Count - 1;
+            var s = stack[idx];
+            stack.RemoveAt(idx);
+            return s;
+        }
+
+        switch (instr.OpCode.Code)
+        {
+            case Code.Nop:
+            case Code.Castclass:
+            case Code.Box:
+            case Code.Unbox_Any:
+            case Code.Br:
+            case Code.Br_S:
+            case Code.Rethrow:
+            case Code.Endfinally:
+                break;
+
+            case Code.Isinst:
+                PopSim(); PushSim("ptr", true); break;
+
+            case Code.Throw:
+                PopSim(); break;
+
+            case Code.Leave:
+            case Code.Leave_S:
+                stack.Clear(); break;
+
+            case Code.Ldc_I4_M1: case Code.Ldc_I4_0: case Code.Ldc_I4_1: case Code.Ldc_I4_2:
+            case Code.Ldc_I4_3: case Code.Ldc_I4_4: case Code.Ldc_I4_5: case Code.Ldc_I4_6:
+            case Code.Ldc_I4_7: case Code.Ldc_I4_8: case Code.Ldc_I4_S: case Code.Ldc_I4:
+                PushSim("i32"); break;
+            case Code.Ldc_I8: PushSim("i64"); break;
+            case Code.Ldc_R4: PushSim("float"); break;
+            case Code.Ldc_R8: PushSim("double"); break;
+            case Code.Ldnull: PushSim("ptr", true); break;
+            case Code.Ldstr: PushSim("ptr", true); break;
+            case Code.Ldftn: PushSim("ptr", false); break;
+
+            case Code.Ldarg_0: { var (t, a, _) = _mod.GetArgInfo(method, 0); PushSim(WidenToStackType(t), a); break; }
+            case Code.Ldarg_1: { var (t, a, _) = _mod.GetArgInfo(method, 1); PushSim(WidenToStackType(t), a); break; }
+            case Code.Ldarg_2: { var (t, a, _) = _mod.GetArgInfo(method, 2); PushSim(WidenToStackType(t), a); break; }
+            case Code.Ldarg_3: { var (t, a, _) = _mod.GetArgInfo(method, 3); PushSim(WidenToStackType(t), a); break; }
+            case Code.Ldarg_S:
+            case Code.Ldarg:
+            {
+                var (t, a, _) = _mod.GetArgInfo(method, ResolveArgIndex(def, (ParameterDefinition)instr.Operand));
+                PushSim(WidenToStackType(t), a);
+                break;
+            }
+            case Code.Ldarga_S: case Code.Ldarga: case Code.Ldloca_S: case Code.Ldloca:
+                PushSim("ptr", false); break;
+            case Code.Starg_S: case Code.Starg: PopSim(); break;
+
+            case Code.Ldloc_0: { var vt = ctx.Substitute(def.Body.Variables[0].VariableType); PushSim(WidenToStackType(_types.MapType(vt)), TypeLayoutEngine.IsArcManaged(vt)); break; }
+            case Code.Ldloc_1: { var vt = ctx.Substitute(def.Body.Variables[1].VariableType); PushSim(WidenToStackType(_types.MapType(vt)), TypeLayoutEngine.IsArcManaged(vt)); break; }
+            case Code.Ldloc_2: { var vt = ctx.Substitute(def.Body.Variables[2].VariableType); PushSim(WidenToStackType(_types.MapType(vt)), TypeLayoutEngine.IsArcManaged(vt)); break; }
+            case Code.Ldloc_3: { var vt = ctx.Substitute(def.Body.Variables[3].VariableType); PushSim(WidenToStackType(_types.MapType(vt)), TypeLayoutEngine.IsArcManaged(vt)); break; }
+            case Code.Ldloc_S:
+            case Code.Ldloc:
+            {
+                var vt = ctx.Substitute(((VariableDefinition)instr.Operand).VariableType);
+                PushSim(WidenToStackType(_types.MapType(vt)), TypeLayoutEngine.IsArcManaged(vt));
+                break;
+            }
+
+            case Code.Stloc_0: case Code.Stloc_1: case Code.Stloc_2: case Code.Stloc_3:
+            case Code.Stloc_S: case Code.Stloc: case Code.Pop: case Code.Initobj:
+            case Code.Brtrue: case Code.Brtrue_S: case Code.Brfalse: case Code.Brfalse_S:
+            case Code.Switch:
+                PopSim(); break;
+
+            case Code.Newarr: PopSim(); PushSim("ptr", true); break;
+            case Code.Ldlen: PopSim(); PushSim("i32"); break;
+
+            case Code.Ldelem_I1: case Code.Ldelem_U1: case Code.Ldelem_I2:
+            case Code.Ldelem_U2: case Code.Ldelem_I4: case Code.Ldelem_U4:
+                PopSim(); PopSim(); PushSim("i32"); break;
+            case Code.Ldelem_I8: PopSim(); PopSim(); PushSim("i64"); break;
+            case Code.Ldelem_R4: PopSim(); PopSim(); PushSim("float"); break;
+            case Code.Ldelem_R8: PopSim(); PopSim(); PushSim("double"); break;
+            case Code.Ldelem_I: PopSim(); PopSim(); PushSim("ptr", false); break;
+            case Code.Ldelem_Ref: PopSim(); PopSim(); PushSim("ptr", true); break;
+            case Code.Ldelem_Any:
+            {
+                PopSim(); PopSim();
+                var tr = ctx.Substitute((TypeReference)instr.Operand);
+                PushSim(WidenToStackType(_types.MapType(tr)), TypeLayoutEngine.IsArcManaged(tr));
+                break;
+            }
+            case Code.Ldelema: PopSim(); PopSim(); PushSim("ptr", false); break;
+
+            case Code.Stelem_I1: case Code.Stelem_I2: case Code.Stelem_I4: case Code.Stelem_I8:
+            case Code.Stelem_R4: case Code.Stelem_R8: case Code.Stelem_I: case Code.Stelem_Ref:
+            case Code.Stelem_Any:
+                PopSim(); PopSim(); PopSim(); break;
+
+            case Code.Ldind_I1: case Code.Ldind_U1: case Code.Ldind_I2:
+            case Code.Ldind_U2: case Code.Ldind_I4: case Code.Ldind_U4:
+                PopSim(); PushSim("i32"); break;
+            case Code.Ldind_I8: PopSim(); PushSim("i64"); break;
+            case Code.Ldind_R4: PopSim(); PushSim("float"); break;
+            case Code.Ldind_R8: PopSim(); PushSim("double"); break;
+            case Code.Ldind_I: PopSim(); PushSim("ptr", false); break;
+            case Code.Ldind_Ref: PopSim(); PushSim("ptr", true); break;
+            case Code.Ldobj:
+            {
+                PopSim();
+                var tr = ctx.Substitute((TypeReference)instr.Operand);
+                PushSim(WidenToStackType(_types.MapType(tr)), TypeLayoutEngine.IsArcManaged(tr));
+                break;
+            }
+
+            case Code.Stind_I1: case Code.Stind_I2: case Code.Stind_I4: case Code.Stind_I8:
+            case Code.Stind_R4: case Code.Stind_R8: case Code.Stind_I: case Code.Stind_Ref:
+            case Code.Stobj: case Code.Stfld:
+                PopSim(); PopSim(); break;
+
+            case Code.Ldfld:
+            {
+                PopSim();
+                var fi = _types.ResolveField((FieldReference)instr.Operand, ctx);
+                PushSim(WidenToStackType(fi.LlvmType), fi.IsArcManaged);
+                break;
+            }
+            case Code.Ldflda: PopSim(); PushSim("ptr", false); break;
+            case Code.Ldsfld:
+            {
+                var fr = (FieldReference)instr.Operand;
+                var fd = fr.Resolve()!;
+                var concreteDecl = ctx.Substitute(fr.DeclaringType);
+                var fCtx = new GenericContext(GenericContext.ExtractTypeArgs(concreteDecl), []);
+                var ft = fCtx.Substitute(fd.FieldType);
+                PushSim(WidenToStackType(_types.MapType(ft)), TypeLayoutEngine.IsArcManaged(ft));
+                break;
+            }
+            case Code.Stsfld: PopSim(); break;
+            case Code.Ldsflda: PushSim("ptr", false); break;
+
+            case Code.Newobj:
+            {
+                var mr = (MethodReference)instr.Operand;
+                var ctor = mr.Resolve()!;
+                for (int i = 0; i < ctor.Parameters.Count; i++) PopSim();
+                var layout = _types.GetOrCreateLayout(ctx.Substitute(mr.DeclaringType));
+                if (layout.IsValueType) PushSim(layout.LlvmTypeName, false);
+                else PushSim("ptr", true);
+                break;
+            }
+
+            case Code.Dup:
+            {
+                var s = PopSim();
+                PushSim(s.LlvmType, s.IsArc);
+                PushSim(s.LlvmType, s.IsArc);
+                break;
+            }
+
+            case Code.Add: case Code.Sub: case Code.Mul: case Code.Div: case Code.Div_Un:
+            case Code.Rem: case Code.Rem_Un: case Code.And: case Code.Or: case Code.Xor:
+            {
+                var r = PopSim();
+                var l = PopSim();
+                PushSim(PromoteBinaryType(l.LlvmType, r.LlvmType));
+                break;
+            }
+            case Code.Shl: case Code.Shr: case Code.Shr_Un:
+                PopSim(); PushSim(PopSim().LlvmType); break;
+            case Code.Neg: case Code.Not:
+                PushSim(PopSim().LlvmType); break;
+
+            case Code.Conv_I1: case Code.Conv_U1: case Code.Conv_I2:
+            case Code.Conv_U2: case Code.Conv_I4: case Code.Conv_U4:
+                PopSim(); PushSim("i32"); break;
+            case Code.Conv_I8: case Code.Conv_U8: PopSim(); PushSim("i64"); break;
+            case Code.Conv_I: case Code.Conv_U: PopSim(); PushSim("ptr"); break;
+            case Code.Conv_R4: PopSim(); PushSim("float"); break;
+            case Code.Conv_R8: case Code.Conv_R_Un: PopSim(); PushSim("double"); break;
+
+            case Code.Ceq: case Code.Cgt: case Code.Cgt_Un: case Code.Clt: case Code.Clt_Un:
+                PopSim(); PopSim(); PushSim("i32"); break;
+
+            case Code.Beq: case Code.Beq_S: case Code.Bne_Un: case Code.Bne_Un_S:
+            case Code.Blt: case Code.Blt_S: case Code.Blt_Un: case Code.Blt_Un_S:
+            case Code.Ble: case Code.Ble_S: case Code.Ble_Un: case Code.Ble_Un_S:
+            case Code.Bgt: case Code.Bgt_S: case Code.Bgt_Un: case Code.Bgt_Un_S:
+            case Code.Bge: case Code.Bge_S: case Code.Bge_Un: case Code.Bge_Un_S:
+                PopSim(); PopSim(); break;
+
+            case Code.Constrained:
+                break;
+
+            case Code.Call:
+            case Code.Callvirt:
+            {
+                var mr = (MethodReference)instr.Operand;
+                var resolved = mr.Resolve()!;
+                var concreteDecl = ctx.Substitute(mr.DeclaringType);
+                var tArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+                TypeReference[] mArgs = mr is GenericInstanceMethod gim
+                    ? gim.GenericArguments.Select(ctx.Substitute).ToArray()
+                    : [];
+                var calleeCtx = new GenericContext(tArgs, mArgs);
+
+                int total = IrModuleContext.GetTotalArgCount(resolved);
+                for (int i = 0; i < total; i++) PopSim();
+                var concreteRet = calleeCtx.Substitute(resolved.ReturnType);
+                var rt = _types.MapType(concreteRet);
+                if (rt != "void")
+                    PushSim(WidenToStackType(rt), TypeLayoutEngine.IsArcManaged(concreteRet));
+                break;
+            }
+
+            case Code.Ret:
+                if (_types.MapType(ctx.Substitute(def.ReturnType)) != "void")
+                    PopSim();
+                break;
+
+            default:
+                throw new NotSupportedException(
+                    $"IL opcode '{instr.OpCode.Name}' at IL_{instr.Offset:X4} in '{method.Key}' is not implemented yet.");
+        }
+    }
+}

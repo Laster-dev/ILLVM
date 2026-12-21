@@ -1,0 +1,484 @@
+namespace System.IO.Compression
+{
+    /// <summary>
+    /// 标准 RFC 1951 Deflate 压缩/解压流（100% 对齐 .NET 11 System.IO.Compression.DeflateStream 同步 API，纯 C# 零 CRT）。
+    /// </summary>
+    public class DeflateStream : Stream
+    {
+        private readonly Stream _stream;
+        private readonly CompressionMode _mode;
+        private readonly CompressionLevel _level;
+        private readonly bool _leaveOpen;
+        private MemoryStream _writeBuf;
+        private byte[] _readData;
+        private int _readPos;
+        private bool _disposed;
+
+        public DeflateStream(Stream stream, CompressionMode mode) : this(stream, mode, false) { }
+        public DeflateStream(Stream stream, CompressionMode mode, bool leaveOpen)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            _stream = stream;
+            _mode = mode;
+            _level = CompressionLevel.Optimal;
+            _leaveOpen = leaveOpen;
+            if (mode == CompressionMode.Compress) _writeBuf = new MemoryStream();
+        }
+
+        public DeflateStream(Stream stream, CompressionLevel compressionLevel) : this(stream, compressionLevel, false) { }
+        public DeflateStream(Stream stream, CompressionLevel compressionLevel, bool leaveOpen)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            _stream = stream;
+            _mode = CompressionMode.Compress;
+            _level = compressionLevel;
+            _leaveOpen = leaveOpen;
+            _writeBuf = new MemoryStream();
+        }
+
+        public DeflateStream(Stream stream, ZLibCompressionOptions compressionOptions, bool leaveOpen = false)
+            : this(stream, compressionOptions != null && compressionOptions.CompressionLevel == 0 ? CompressionLevel.NoCompression : CompressionLevel.Optimal, leaveOpen) { }
+
+        public Stream BaseStream => _stream;
+        public override bool CanRead => !_disposed && _mode == CompressionMode.Decompress && _stream.CanRead;
+        public override bool CanWrite => !_disposed && _mode == CompressionMode.Compress && _stream.CanWrite;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException("DeflateStream does not support Length.");
+        public override long Position
+        {
+            get => throw new NotSupportedException("DeflateStream does not support Position.");
+            set => throw new NotSupportedException("DeflateStream does not support Position.");
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException("DeflateStream does not support Seek.");
+        public override void SetLength(long value) => throw new NotSupportedException("DeflateStream does not support SetLength.");
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            _writeBuf.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            byte[] tmp = new byte[buffer.Length];
+            for (int i = 0; i < buffer.Length; i++) tmp[i] = buffer[i];
+            Write(tmp, 0, tmp.Length);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            _writeBuf.WriteByte(value);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (_mode != CompressionMode.Decompress) throw new InvalidOperationException("Cannot read from a Compress stream.");
+            EnsureDecompressed();
+            int avail = _readData.Length - _readPos;
+            int toCopy = count < avail ? count : avail;
+            for (int i = 0; i < toCopy; i++) buffer[offset + i] = _readData[_readPos + i];
+            _readPos += toCopy;
+            return toCopy;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            byte[] tmp = new byte[buffer.Length];
+            int n = Read(tmp, 0, tmp.Length);
+            for (int i = 0; i < n; i++) buffer[i] = tmp[i];
+            return n;
+        }
+
+        public override int ReadByte()
+        {
+            byte[] b = new byte[1];
+            return Read(b, 0, 1) == 1 ? b[0] : -1;
+        }
+
+        public override void CopyTo(Stream destination, int bufferSize)
+        {
+            if (destination == null) throw new ArgumentNullException("destination");
+            byte[] buf = new byte[bufferSize > 0 ? bufferSize : 81920];
+            int n;
+            while ((n = Read(buf, 0, buf.Length)) > 0) destination.Write(buf, 0, n);
+        }
+
+        public override void Flush()
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            _stream.Flush();
+        }
+
+        private void EnsureDecompressed()
+        {
+            if (_readData != null) return;
+            using var ms = new MemoryStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = _stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+            byte[] raw = ms.ToArray();
+            _readData = raw.Length == 0 ? Array.Empty<byte>() : DeflateCodec.Decompress(raw, 0, raw.Length);
+            _readPos = 0;
+        }
+
+        public override void Dispose()
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                if (_mode == CompressionMode.Compress && _writeBuf != null)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    _stream.Write(compressed, 0, compressed.Length);
+                    _stream.Flush();
+                    _writeBuf.Dispose();
+                    _writeBuf = null;
+                }
+                if (!_leaveOpen) _stream.Dispose();
+            }
+            base.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 标准 RFC 1952 GZip 压缩/解压流（100% 对齐 .NET 11 System.IO.Compression.GZipStream 同步 API，纯 C# 零 CRT）。
+    /// </summary>
+    public class GZipStream : Stream
+    {
+        private readonly Stream _stream;
+        private readonly CompressionMode _mode;
+        private readonly CompressionLevel _level;
+        private readonly bool _leaveOpen;
+        private MemoryStream _writeBuf;
+        private byte[] _readData;
+        private int _readPos;
+        private bool _disposed;
+
+        public GZipStream(Stream stream, CompressionMode mode) : this(stream, mode, false) { }
+        public GZipStream(Stream stream, CompressionMode mode, bool leaveOpen)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            _stream = stream;
+            _mode = mode;
+            _level = CompressionLevel.Optimal;
+            _leaveOpen = leaveOpen;
+            if (mode == CompressionMode.Compress) _writeBuf = new MemoryStream();
+        }
+
+        public GZipStream(Stream stream, CompressionLevel compressionLevel) : this(stream, compressionLevel, false) { }
+        public GZipStream(Stream stream, CompressionLevel compressionLevel, bool leaveOpen)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            _stream = stream;
+            _mode = CompressionMode.Compress;
+            _level = compressionLevel;
+            _leaveOpen = leaveOpen;
+            _writeBuf = new MemoryStream();
+        }
+
+        public GZipStream(Stream stream, ZLibCompressionOptions compressionOptions, bool leaveOpen = false)
+            : this(stream, compressionOptions != null && compressionOptions.CompressionLevel == 0 ? CompressionLevel.NoCompression : CompressionLevel.Optimal, leaveOpen) { }
+
+        public Stream BaseStream => _stream;
+        public override bool CanRead => !_disposed && _mode == CompressionMode.Decompress && _stream.CanRead;
+        public override bool CanWrite => !_disposed && _mode == CompressionMode.Compress && _stream.CanWrite;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException("GZipStream does not support Length.");
+        public override long Position
+        {
+            get => throw new NotSupportedException("GZipStream does not support Position.");
+            set => throw new NotSupportedException("GZipStream does not support Position.");
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException("GZipStream does not support Seek.");
+        public override void SetLength(long value) => throw new NotSupportedException("GZipStream does not support SetLength.");
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("GZipStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            _writeBuf.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            byte[] tmp = new byte[buffer.Length];
+            for (int i = 0; i < buffer.Length; i++) tmp[i] = buffer[i];
+            Write(tmp, 0, tmp.Length);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            if (_disposed) throw new ObjectDisposedException("GZipStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            _writeBuf.WriteByte(value);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("GZipStream");
+            if (_mode != CompressionMode.Decompress) throw new InvalidOperationException("Cannot read from a Compress stream.");
+            EnsureDecompressed();
+            int avail = _readData.Length - _readPos;
+            int toCopy = count < avail ? count : avail;
+            for (int i = 0; i < toCopy; i++) buffer[offset + i] = _readData[_readPos + i];
+            _readPos += toCopy;
+            return toCopy;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            byte[] tmp = new byte[buffer.Length];
+            int n = Read(tmp, 0, tmp.Length);
+            for (int i = 0; i < n; i++) buffer[i] = tmp[i];
+            return n;
+        }
+
+        public override int ReadByte()
+        {
+            byte[] b = new byte[1];
+            return Read(b, 0, 1) == 1 ? b[0] : -1;
+        }
+
+        public override void CopyTo(Stream destination, int bufferSize)
+        {
+            if (destination == null) throw new ArgumentNullException("destination");
+            byte[] buf = new byte[bufferSize > 0 ? bufferSize : 81920];
+            int n;
+            while ((n = Read(buf, 0, buf.Length)) > 0) destination.Write(buf, 0, n);
+        }
+
+        public override void Flush()
+        {
+            if (_disposed) throw new ObjectDisposedException("GZipStream");
+            _stream.Flush();
+        }
+
+        private void EnsureDecompressed()
+        {
+            if (_readData != null) return;
+            using var ms = new MemoryStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = _stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+            byte[] raw = ms.ToArray();
+            if (raw.Length < 18 || raw[0] != 0x1F || raw[1] != 0x8B || raw[2] != 8)
+                throw new InvalidDataException("Invalid GZip header.");
+
+            int flags = raw[3];
+            int pos = 10;
+            if ((flags & 4) != 0) { int xlen = raw[pos] | (raw[pos + 1] << 8); pos += 2 + xlen; }
+            if ((flags & 8) != 0) { while (pos < raw.Length && raw[pos] != 0) pos++; pos++; }
+            if ((flags & 16) != 0) { while (pos < raw.Length && raw[pos] != 0) pos++; pos++; }
+            if ((flags & 2) != 0) pos += 2;
+
+            byte[] decompressed = DeflateCodec.Decompress(raw, pos, raw.Length - pos - 8);
+            uint expectedCrc = raw[raw.Length - 8] | ((uint)raw[raw.Length - 7] << 8) | ((uint)raw[raw.Length - 6] << 16) | ((uint)raw[raw.Length - 5] << 24);
+            uint actualCrc = DeflateCodec.ComputeCrc32(decompressed, 0, decompressed.Length);
+            if (expectedCrc != actualCrc) throw new InvalidDataException("GZip CRC32 mismatch.");
+
+            _readData = decompressed;
+            _readPos = 0;
+        }
+
+        public override void Dispose()
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                if (_mode == CompressionMode.Compress && _writeBuf != null)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    uint crc = DeflateCodec.ComputeCrc32(raw, 0, raw.Length);
+                    uint isize = (uint)raw.Length;
+
+                    byte[] header = new byte[] { 0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A };
+                    _stream.Write(header, 0, header.Length);
+                    _stream.Write(compressed, 0, compressed.Length);
+                    byte[] trailer = new byte[]
+                    {
+                        (byte)(crc & 0xFF), (byte)((crc >> 8) & 0xFF), (byte)((crc >> 16) & 0xFF), (byte)((crc >> 24) & 0xFF),
+                        (byte)(isize & 0xFF), (byte)((isize >> 8) & 0xFF), (byte)((isize >> 16) & 0xFF), (byte)((isize >> 24) & 0xFF)
+                    };
+                    _stream.Write(trailer, 0, trailer.Length);
+                    _stream.Flush();
+                    _writeBuf.Dispose();
+                    _writeBuf = null;
+                }
+                if (!_leaveOpen) _stream.Dispose();
+            }
+            base.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 标准 RFC 1950 ZLib 压缩/解压流（100% 对齐 .NET 11 System.IO.Compression.ZLibStream 同步 API，纯 C# 零 CRT）。
+    /// </summary>
+    public class ZLibStream : Stream
+    {
+        private readonly Stream _stream;
+        private readonly CompressionMode _mode;
+        private readonly CompressionLevel _level;
+        private readonly bool _leaveOpen;
+        private MemoryStream _writeBuf;
+        private byte[] _readData;
+        private int _readPos;
+        private bool _disposed;
+
+        public ZLibStream(Stream stream, CompressionMode mode) : this(stream, mode, false) { }
+        public ZLibStream(Stream stream, CompressionMode mode, bool leaveOpen)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            _stream = stream;
+            _mode = mode;
+            _level = CompressionLevel.Optimal;
+            _leaveOpen = leaveOpen;
+            if (mode == CompressionMode.Compress) _writeBuf = new MemoryStream();
+        }
+
+        public ZLibStream(Stream stream, CompressionLevel compressionLevel) : this(stream, compressionLevel, false) { }
+        public ZLibStream(Stream stream, CompressionLevel compressionLevel, bool leaveOpen)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            _stream = stream;
+            _mode = CompressionMode.Compress;
+            _level = compressionLevel;
+            _leaveOpen = leaveOpen;
+            _writeBuf = new MemoryStream();
+        }
+
+        public ZLibStream(Stream stream, ZLibCompressionOptions compressionOptions, bool leaveOpen = false)
+            : this(stream, compressionOptions != null && compressionOptions.CompressionLevel == 0 ? CompressionLevel.NoCompression : CompressionLevel.Optimal, leaveOpen) { }
+
+        public Stream BaseStream => _stream;
+        public override bool CanRead => !_disposed && _mode == CompressionMode.Decompress && _stream.CanRead;
+        public override bool CanWrite => !_disposed && _mode == CompressionMode.Compress && _stream.CanWrite;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException("ZLibStream does not support Length.");
+        public override long Position
+        {
+            get => throw new NotSupportedException("ZLibStream does not support Position.");
+            set => throw new NotSupportedException("ZLibStream does not support Position.");
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException("ZLibStream does not support Seek.");
+        public override void SetLength(long value) => throw new NotSupportedException("ZLibStream does not support SetLength.");
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("ZLibStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            _writeBuf.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            byte[] tmp = new byte[buffer.Length];
+            for (int i = 0; i < buffer.Length; i++) tmp[i] = buffer[i];
+            Write(tmp, 0, tmp.Length);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            if (_disposed) throw new ObjectDisposedException("ZLibStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            _writeBuf.WriteByte(value);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("ZLibStream");
+            if (_mode != CompressionMode.Decompress) throw new InvalidOperationException("Cannot read from a Compress stream.");
+            EnsureDecompressed();
+            int avail = _readData.Length - _readPos;
+            int toCopy = count < avail ? count : avail;
+            for (int i = 0; i < toCopy; i++) buffer[offset + i] = _readData[_readPos + i];
+            _readPos += toCopy;
+            return toCopy;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            byte[] tmp = new byte[buffer.Length];
+            int n = Read(tmp, 0, tmp.Length);
+            for (int i = 0; i < n; i++) buffer[i] = tmp[i];
+            return n;
+        }
+
+        public override int ReadByte()
+        {
+            byte[] b = new byte[1];
+            return Read(b, 0, 1) == 1 ? b[0] : -1;
+        }
+
+        public override void CopyTo(Stream destination, int bufferSize)
+        {
+            if (destination == null) throw new ArgumentNullException("destination");
+            byte[] buf = new byte[bufferSize > 0 ? bufferSize : 81920];
+            int n;
+            while ((n = Read(buf, 0, buf.Length)) > 0) destination.Write(buf, 0, n);
+        }
+
+        public override void Flush()
+        {
+            if (_disposed) throw new ObjectDisposedException("ZLibStream");
+            _stream.Flush();
+        }
+
+        private void EnsureDecompressed()
+        {
+            if (_readData != null) return;
+            using var ms = new MemoryStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = _stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+            byte[] raw = ms.ToArray();
+            if (raw.Length < 6 || (raw[0] & 0x0F) != 8 || (((raw[0] << 8) | raw[1]) % 31) != 0)
+                throw new InvalidDataException("Invalid ZLib header.");
+
+            int pos = (raw[1] & 0x20) != 0 ? 6 : 2;
+            byte[] decompressed = DeflateCodec.Decompress(raw, pos, raw.Length - pos - 4);
+            uint expectedAdler = ((uint)raw[raw.Length - 4] << 24) | ((uint)raw[raw.Length - 3] << 16) | ((uint)raw[raw.Length - 2] << 8) | raw[raw.Length - 1];
+            uint actualAdler = DeflateCodec.ComputeAdler32(decompressed, 0, decompressed.Length);
+            if (expectedAdler != actualAdler) throw new InvalidDataException("ZLib Adler-32 checksum mismatch.");
+
+            _readData = decompressed;
+            _readPos = 0;
+        }
+
+        public override void Dispose()
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                if (_mode == CompressionMode.Compress && _writeBuf != null)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    uint adler = DeflateCodec.ComputeAdler32(raw, 0, raw.Length);
+
+                    byte[] header = new byte[] { 0x78, 0x9C };
+                    _stream.Write(header, 0, header.Length);
+                    _stream.Write(compressed, 0, compressed.Length);
+                    byte[] trailer = new byte[]
+                    {
+                        (byte)((adler >> 24) & 0xFF), (byte)((adler >> 16) & 0xFF), (byte)((adler >> 8) & 0xFF), (byte)(adler & 0xFF)
+                    };
+                    _stream.Write(trailer, 0, trailer.Length);
+                    _stream.Flush();
+                    _writeBuf.Dispose();
+                    _writeBuf = null;
+                }
+                if (!_leaveOpen) _stream.Dispose();
+            }
+            base.Dispose();
+        }
+    }
+}

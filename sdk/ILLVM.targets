@@ -1,0 +1,46 @@
+<!--
+  ILLVM MSBuild / Visual Studio 集成脚本
+  功能：
+    1. 关闭无用的 .NET runtimeconfig.json 生成，并将 RunCommand 指向原生 .exe
+    2. 若 Release 版 illvm.exe 尚未构建，自动先编译 ILLVM.Compiler
+    3. 在 Roslyn 生成中间 IL (.dll) 后自动调用 illvm.exe + clang 产出零 CRT 原生可执行文件
+       - Debug 配置：自动附加 -debug-arc (泄漏检测) 与 -debug (生成 CodeView .pdb 供 VS 断点调试)
+       - Release 配置：自动以 -Os + /OPT:REF,/OPT:ICF 输出极小体积二进制
+-->
+<Project>
+  <PropertyGroup>
+    <IllvmRoot Condition="'$(IllvmRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</IllvmRoot>
+    <IllvmCompilerProject>$(IllvmRoot)\src\ILLVM.Compiler\ILLVM.Compiler.csproj</IllvmCompilerProject>
+    <IllvmCompilerExe Condition="'$(IllvmCompilerExe)' == ''">$(IllvmRoot)\src\ILLVM.Compiler\bin\Release\net11.0\illvm.exe</IllvmCompilerExe>
+    <IllvmAnalyzerProject>$(IllvmRoot)\src\ILLVM.Analyzers\ILLVM.Analyzers.csproj</IllvmAnalyzerProject>
+    <IllvmRuntimeDir Condition="'$(IllvmRuntimeDir)' == ''">$(IllvmRoot)\runtime</IllvmRuntimeDir>
+    <IllvmDebugArc Condition="'$(IllvmDebugArc)' == '' and '$(Configuration)' == 'Debug'">true</IllvmDebugArc>
+    <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+    <RunCommand>$(TargetDir)$(AssemblyName).exe</RunCommand>
+  </PropertyGroup>
+
+  <!-- 自动挂载 ILLVM Roslyn 实时代码分析器（VS 敲代码时实时标红禁止语法） -->
+  <ItemGroup Condition="Exists('$(IllvmAnalyzerProject)') and '$(IllvmDisableAnalyzer)' != 'true'">
+    <ProjectReference Include="$(IllvmAnalyzerProject)" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- 若尚未构建编译器本体，自动以 Release 模式构建 -->
+  <Target Name="IllvmEnsureCompiler" BeforeTargets="IllvmCompileNative" Condition="'$(OutputType)' == 'Exe' and !Exists('$(IllvmCompilerExe)') and Exists('$(IllvmCompilerProject)')">
+    <MSBuild Projects="$(IllvmCompilerProject)" Properties="Configuration=Release" Targets="Build" />
+  </Target>
+
+  <!-- 在 Build 完成后将 IL .dll 静态编译为原生 .exe -->
+  <Target Name="IllvmCompileNative" AfterTargets="Build" Condition="'$(OutputType)' == 'Exe'">
+    <PropertyGroup>
+      <_IllvmNativeOutput Condition="'$(IllvmNativeOutput)' != ''">$(IllvmNativeOutput)</_IllvmNativeOutput>
+      <_IllvmNativeOutput Condition="'$(_IllvmNativeOutput)' == ''">$(TargetDir)$(AssemblyName).exe</_IllvmNativeOutput>
+      <_IllvmDebugFlag Condition="'$(IllvmDebugArc)' == 'true'">--debug-arc</_IllvmDebugFlag>
+      <_IllvmDebugInfoFlag Condition="'$(Configuration)' == 'Debug'">--debug</_IllvmDebugInfoFlag>
+    </PropertyGroup>
+
+    <Error Condition="!Exists('$(IllvmCompilerExe)')"
+           Text="ILLVM compiler not found at '$(IllvmCompilerExe)'. Please build ILLVM.Compiler first." />
+
+    <Exec Command="&quot;$(IllvmCompilerExe)&quot; &quot;$(TargetPath)&quot; -o &quot;$(_IllvmNativeOutput)&quot; --runtime &quot;$(IllvmRuntimeDir)&quot; $(_IllvmDebugFlag) $(_IllvmDebugInfoFlag)" />
+  </Target>
+</Project>
