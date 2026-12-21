@@ -30,6 +30,55 @@ public sealed class GenericContext
             return gp.Position < MethodArgs.Length ? MethodArgs[gp.Position] : type;
         }
 
+        if (type is PinnedType pinned)
+        {
+            var elem = Substitute(pinned.ElementType);
+            return ReferenceEquals(elem, pinned.ElementType) ? type : new PinnedType(elem);
+        }
+
+        if (type is RequiredModifierType reqMod)
+        {
+            var elem = Substitute(reqMod.ElementType);
+            var mod = Substitute(reqMod.ModifierType);
+            return ReferenceEquals(elem, reqMod.ElementType) && ReferenceEquals(mod, reqMod.ModifierType)
+                ? type
+                : new RequiredModifierType(mod, elem);
+        }
+
+        if (type is OptionalModifierType optMod)
+        {
+            var elem = Substitute(optMod.ElementType);
+            var mod = Substitute(optMod.ModifierType);
+            return ReferenceEquals(elem, optMod.ElementType) && ReferenceEquals(mod, optMod.ModifierType)
+                ? type
+                : new OptionalModifierType(mod, elem);
+        }
+
+        if (type is FunctionPointerType fnPtr)
+        {
+            var newRet = Substitute(fnPtr.ReturnType);
+            bool changed = !ReferenceEquals(newRet, fnPtr.ReturnType);
+            var newParams = new List<ParameterDefinition>(fnPtr.Parameters.Count);
+            foreach (var p in fnPtr.Parameters)
+            {
+                var newPt = Substitute(p.ParameterType);
+                if (!ReferenceEquals(newPt, p.ParameterType))
+                    changed = true;
+                newParams.Add(new ParameterDefinition(p.Name, p.Attributes, newPt));
+            }
+            if (!changed) return type;
+            var copy = new FunctionPointerType
+            {
+                ReturnType = newRet,
+                HasThis = fnPtr.HasThis,
+                ExplicitThis = fnPtr.ExplicitThis,
+                CallingConvention = fnPtr.CallingConvention
+            };
+            foreach (var np in newParams)
+                copy.Parameters.Add(np);
+            return copy;
+        }
+
         if (type is ByReferenceType byRef)
         {
             var elem = Substitute(byRef.ElementType);
@@ -61,6 +110,7 @@ public sealed class GenericContext
 
     public static TypeReference[] ExtractTypeArgs(TypeReference type)
     {
+        type = TypeLayoutEngine.UnwrapModifiers(type);
         if (type is GenericInstanceType git)
             return git.GenericArguments.ToArray();
         return [];
@@ -68,12 +118,25 @@ public sealed class GenericContext
 
     public static string FormatTypeKey(TypeReference type)
     {
+        type = TypeLayoutEngine.UnwrapModifiers(type);
         if (type is ArrayType arr)
             return $"{FormatTypeKey(arr.ElementType)}[]";
         if (type is ByReferenceType byRef)
             return $"{FormatTypeKey(byRef.ElementType)}&";
         if (type is PointerType ptr)
             return $"{FormatTypeKey(ptr.ElementType)}*";
+        if (type is FunctionPointerType fnPtr)
+        {
+            var sb = new StringBuilder("fnptr(");
+            for (int i = 0; i < fnPtr.Parameters.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(FormatTypeKey(fnPtr.Parameters[i].ParameterType));
+            }
+            sb.Append(")->");
+            sb.Append(FormatTypeKey(fnPtr.ReturnType));
+            return sb.ToString();
+        }
         if (type is GenericInstanceType git)
         {
             var sb = new StringBuilder(git.ElementType.FullName);

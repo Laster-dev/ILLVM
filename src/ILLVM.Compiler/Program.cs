@@ -25,12 +25,17 @@ internal static class Program
         string? emitIrPath = null;
         string? runtimeDir = null;
         string? clangPath = null;
+        string? cacheDir = null;
+        string? optLevel = null;
         bool debugArc = false;
         bool debugInfo = false;
+        bool noCache = false;
+        LtoMode ltoMode = LtoMode.Auto;
 
         for (int i = 0; i < args.Length; i++)
         {
-            switch (args[i])
+            string arg = args[i];
+            switch (arg)
             {
                 case "-o":
                 case "--output":
@@ -45,6 +50,26 @@ internal static class Program
                 case "--clang":
                     clangPath = NextArg(args, ref i, "--clang");
                     break;
+                case "--cache-dir":
+                    cacheDir = NextArg(args, ref i, "--cache-dir");
+                    break;
+                case "--no-cache":
+                    noCache = true;
+                    break;
+                case "--lto":
+                    ltoMode = ParseLtoMode(NextArg(args, ref i, "--lto"));
+                    break;
+                case "--thinlto":
+                    ltoMode = LtoMode.Thin;
+                    break;
+                case "-O0":
+                case "-O1":
+                case "-O2":
+                case "-O3":
+                case "-Os":
+                case "-Oz":
+                    optLevel = arg;
+                    break;
                 case "--debug-arc":
                     debugArc = true;
                     break;
@@ -53,10 +78,22 @@ internal static class Program
                     debugInfo = true;
                     break;
                 default:
-                    if (inputDll == null && !args[i].StartsWith('-'))
-                        inputDll = args[i];
+                    if (arg.StartsWith("--lto=", StringComparison.Ordinal))
+                    {
+                        ltoMode = ParseLtoMode(arg["--lto=".Length..]);
+                    }
+                    else if (arg.StartsWith("--cache-dir=", StringComparison.Ordinal))
+                    {
+                        cacheDir = arg["--cache-dir=".Length..];
+                    }
+                    else if (inputDll == null && !arg.StartsWith('-'))
+                    {
+                        inputDll = arg;
+                    }
                     else
-                        throw new ArgumentException($"Unknown argument: {args[i]}");
+                    {
+                        throw new ArgumentException($"Unknown argument: {arg}");
+                    }
                     break;
             }
         }
@@ -110,9 +147,18 @@ internal static class Program
                 Directory.CreateDirectory(irDir);
             File.WriteAllText(emitIrPath, ir);
 
-            // 4. Compile & link with Clang + prebuilt runtime static library
+            // 4. Compile & link with Clang + content-addressed cache + optional ThinLTO
             var clang = ClangDriver.FindClang(clangPath);
-            ClangDriver.CompileAndLink(clang, emitIrPath, runtimeDir, outputExe, debugArc, nativeLibs, debugInfo);
+            ClangDriver.CompileAndLink(clang, emitIrPath, runtimeDir, outputExe, new ClangCompileOptions
+            {
+                DebugArc = debugArc,
+                DebugInfo = debugInfo,
+                OptimizationLevel = optLevel,
+                Lto = ltoMode,
+                CacheDir = cacheDir,
+                NoCache = noCache,
+                NativeLibraries = nativeLibs
+            });
 
             Console.WriteLine($"[ILLVM] Built native binary: {outputExe}");
             return 0;
@@ -122,6 +168,17 @@ internal static class Program
             Console.Error.WriteLine($"error ILLVM999: {ex.Message}");
             return 1;
         }
+    }
+
+    private static LtoMode ParseLtoMode(string value)
+    {
+        return value.ToLowerInvariant() switch
+        {
+            "none" or "off" or "false" => LtoMode.None,
+            "thin" => LtoMode.Thin,
+            "auto" => LtoMode.Auto,
+            _ => throw new ArgumentException($"Invalid --lto value '{value}'. Expected: none | thin | auto")
+        };
     }
 
     private static string NextArg(string[] args, ref int index, string flag)
@@ -152,6 +209,7 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.WriteLine("ILLVM - IL to LLVM IR Static AOT Compiler (No-GC / ARC / Zero-CRT)");
-        Console.WriteLine("Usage: illvm <input.dll> [-o <output.exe>] [--emit-ir <file.ll>] [--runtime <runtime_dir>] [--clang <clang.exe>] [--debug] [--debug-arc]");
+        Console.WriteLine("Usage: illvm <input.dll> [-o <output.exe>] [--emit-ir <file.ll>] [--runtime <runtime_dir>] [--clang <clang.exe>]");
+        Console.WriteLine("             [-O0|-O1|-O2|-O3|-Os|-Oz] [--lto=none|thin] [--thinlto] [--cache-dir <dir>] [--no-cache] [--debug|-g] [--debug-arc]");
     }
 }

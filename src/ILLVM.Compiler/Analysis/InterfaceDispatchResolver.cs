@@ -1,0 +1,257 @@
+using Mono.Cecil;
+
+namespace ILLVM.Compiler.Analysis;
+
+/// <summary>
+/// 闭世界接口分派与显式接口实现解析器（ReachabilityAnalyzer / EscapeAnalyzer / IrModuleContext 共享单一事实来源）。
+/// </summary>
+public static class InterfaceDispatchResolver
+{
+    /// <summary>
+    /// 判断方法是否为 C# 编译器生成的 private final 显式接口实现（如 System.Collections.IEnumerator.get_Current）。
+    /// 此类方法不参与类继承链的 VTable 槽位分派，仅通过接口分派桩或直接 call 调用。
+    /// </summary>
+    public static bool IsPrivateExplicitInterfaceImpl(MethodDefinition method)
+        => method.IsPrivate && method.IsFinal && method.HasOverrides;
+
+    /// <summary>判断特化具体类型是否实现目标接口（支持泛型接口实参精确匹配及接口继承链）。</summary>
+    public static bool ImplementsInterface(SpecializedType specType, string interfaceFullName, TypeReference[] targetTypeArgs)
+    {
+        var curDef = specType.Definition;
+        TypeReference[] curArgs = specType.TypeArgs;
+        var visited = new HashSet<string>();
+        while (curDef != null && curDef.FullName != "System.Object")
+        {
+            var ctx = new GenericContext(curArgs, []);
+            foreach (var iface in curDef.Interfaces)
+            {
+                var concreteIface = ctx.Substitute(iface.InterfaceType);
+                if (InterfaceMatchesOrInherits(concreteIface, interfaceFullName, targetTypeArgs, visited))
+                    return true;
+            }
+            if (curDef.BaseType == null) break;
+            var concreteBase = ctx.Substitute(curDef.BaseType);
+            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
+            curDef = concreteBase.Resolve();
+        }
+        return false;
+    }
+
+    private static bool InterfaceMatchesOrInherits(
+        TypeReference concreteIface,
+        string targetInterfaceFullName,
+        TypeReference[] targetTypeArgs,
+        HashSet<string> visited)
+    {
+        var key = GenericContext.FormatTypeKey(concreteIface);
+        if (!visited.Add(key))
+            return false;
+
+        var resolved = concreteIface.Resolve();
+        if (resolved == null)
+            return false;
+
+        var ifaceArgs = GenericContext.ExtractTypeArgs(concreteIface);
+        if (resolved.FullName == targetInterfaceFullName)
+        {
+            if (targetTypeArgs.Length == 0)
+                return true;
+            if (ifaceArgs.Length == targetTypeArgs.Length)
+            {
+                bool allMatch = true;
+                for (int i = 0; i < ifaceArgs.Length; i++)
+                {
+                    if (GenericContext.FormatTypeKey(ifaceArgs[i]) != GenericContext.FormatTypeKey(targetTypeArgs[i]))
+                    {
+                        allMatch = false;
+                        break;
+                    }
+                }
+                if (allMatch) return true;
+            }
+        }
+
+        if (resolved.HasInterfaces)
+        {
+            var ifaceCtx = new GenericContext(ifaceArgs, []);
+            foreach (var baseIface in resolved.Interfaces)
+            {
+                var concreteBaseIface = ifaceCtx.Substitute(baseIface.InterfaceType);
+                if (InterfaceMatchesOrInherits(concreteBaseIface, targetInterfaceFullName, targetTypeArgs, visited))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>查找特化类型上的显式接口实现（通过 MethodDefinition.Overrides 精确匹配接口与泛型实参）。</summary>
+    public static SpecializedMethod? FindExplicitInterfaceMethodSpec(
+        SpecializedType specType,
+        string interfaceFullName,
+        TypeReference[] targetTypeArgs,
+        TypeReference[] methodArgs,
+        string name,
+        int paramCount)
+    {
+        var curDef = specType.Definition;
+        var curArgs = specType.TypeArgs;
+        while (curDef != null && curDef.FullName != "System.Object")
+        {
+            var curCtx = new GenericContext(curArgs, []);
+            foreach (var m in curDef.Methods)
+            {
+                if (m.IsStatic || !m.HasBody || !m.HasOverrides) continue;
+                foreach (var ov in m.Overrides)
+                {
+                    var concreteOvDecl = curCtx.Substitute(ov.DeclaringType);
+                    var ovDecl = concreteOvDecl.Resolve();
+                    if (ovDecl != null && ovDecl.FullName == interfaceFullName
+                        && ov.Name == name && ov.Parameters.Count == paramCount)
+                    {
+                        if (targetTypeArgs.Length > 0)
+                        {
+                            var ovArgs = GenericContext.ExtractTypeArgs(concreteOvDecl);
+                            if (ovArgs.Length != targetTypeArgs.Length) continue;
+                            bool allMatch = true;
+                            for (int i = 0; i < ovArgs.Length; i++)
+                            {
+                                if (GenericContext.FormatTypeKey(ovArgs[i]) != GenericContext.FormatTypeKey(targetTypeArgs[i]))
+                                {
+                                    allMatch = false;
+                                    break;
+                                }
+                            }
+                            if (!allMatch) continue;
+                        }
+                        return new SpecializedMethod(m, curArgs, methodArgs);
+                    }
+                }
+            }
+            if (curDef.BaseType == null) break;
+            var concreteBase = curCtx.Substitute(curDef.BaseType);
+            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
+            curDef = concreteBase.Resolve();
+        }
+        return null;
+    }
+
+    public static MethodDefinition? FindExplicitInterfaceMethod(
+        TypeDefinition typeDef, string interfaceFullName, string name, int paramCount)
+    {
+        var cur = typeDef;
+        while (cur != null && cur.FullName != "System.Object")
+        {
+            foreach (var m in cur.Methods)
+            {
+                if (m.IsStatic || !m.HasBody || !m.HasOverrides) continue;
+                foreach (var ov in m.Overrides)
+                {
+                    var ovDecl = ov.DeclaringType.Resolve();
+                    if (ovDecl != null && ovDecl.FullName == interfaceFullName
+                        && ov.Name == name && ov.Parameters.Count == paramCount)
+                    {
+                        return m;
+                    }
+                }
+            }
+            cur = cur.BaseType?.Resolve();
+        }
+        return null;
+    }
+
+    public static MethodDefinition? FindInstanceMethod(TypeDefinition typeDef, string name, int paramCount)
+    {
+        var cur = typeDef;
+        while (cur != null && cur.FullName != "System.Object")
+        {
+            var found = cur.Methods.FirstOrDefault(m =>
+                !m.IsStatic && m.Name == name && m.Parameters.Count == paramCount && m.HasBody);
+            if (found != null) return found;
+            cur = cur.BaseType?.Resolve();
+        }
+        return null;
+    }
+
+    public static SpecializedMethod? FindInstanceMethodSpec(
+        SpecializedType specType, string sigKey, string name, int paramCount, TypeReference[] methodArgs)
+    {
+        var curDef = specType.Definition;
+        var curArgs = specType.TypeArgs;
+        SpecializedMethod? fallback = null;
+        while (curDef != null && curDef.FullName != "System.Object")
+        {
+            var curCtx = new GenericContext(curArgs, methodArgs);
+            foreach (var m in curDef.Methods)
+            {
+                if (m.IsStatic || !m.HasBody || m.Name != name || m.Parameters.Count != paramCount)
+                    continue;
+                if (TypeLayoutEngine.GetVirtualSignatureKey(m, curCtx) == sigKey)
+                    return new SpecializedMethod(m, curArgs, methodArgs);
+                fallback ??= new SpecializedMethod(m, curArgs, methodArgs);
+            }
+            if (curDef.BaseType == null) break;
+            var concreteBase = curCtx.Substitute(curDef.BaseType);
+            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
+            curDef = concreteBase.Resolve();
+        }
+        return fallback;
+    }
+
+    /// <summary>解析具体类对指定接口方法的最终实现（优先显式接口实现，再查 VTable/实例方法）。</summary>
+    public static SpecializedMethod? FindInterfaceImpl(
+        SpecializedType specType,
+        string interfaceFullName,
+        TypeReference[] targetTypeArgs,
+        TypeReference[] methodArgs,
+        string sigKey,
+        string methodName,
+        int paramCount,
+        TypeLayoutInfo? layout = null)
+    {
+        var explicitImpl = FindExplicitInterfaceMethodSpec(specType, interfaceFullName, targetTypeArgs, methodArgs, methodName, paramCount);
+        if (explicitImpl != null)
+            return explicitImpl;
+
+        // Roslyn 为迭代器状态机生成的 MoveNext / Reset 显式覆写 System.Collections.IEnumerator::MoveNext/Reset，
+        // 而 ILLVM.CoreLib 的 IEnumerator<T> 直接声明 MoveNext/Reset 以避免强制非泛型装箱接口。
+        if (interfaceFullName == "System.Collections.Generic.IEnumerator`1" && methodName is "MoveNext" or "Reset")
+        {
+            var nonGenericExplicit = FindExplicitInterfaceMethodSpec(
+                specType, "System.Collections.IEnumerator", [], methodArgs, methodName, paramCount);
+            if (nonGenericExplicit != null)
+                return nonGenericExplicit;
+        }
+
+        if (layout != null && methodArgs.Length == 0 && layout.VTableSlotLookup.TryGetValue(sigKey, out int slotIdx))
+            return layout.VTableSlots[slotIdx].Implementation;
+
+        return FindInstanceMethodSpec(specType, sigKey, methodName, paramCount, methodArgs);
+    }
+
+    /// <summary>查找实现 IDisposable 的具体类的 Dispose() 方法（同时支持显式接口实现与隐式公共实现）。</summary>
+    public static SpecializedMethod? FindDisposeMethod(SpecializedType specType)
+    {
+        var explicitDispose = FindExplicitInterfaceMethodSpec(specType, "System.IDisposable", [], [], "Dispose", 0);
+        if (explicitDispose != null)
+            return explicitDispose;
+
+        var implicitDispose = FindInstanceMethod(specType.Definition, "Dispose", 0);
+        if (implicitDispose != null && implicitDispose.HasBody)
+            return new SpecializedMethod(implicitDispose, specType.TypeArgs, []);
+
+        return null;
+    }
+
+    /// <summary>解析 constrained. &lt;ValueType&gt; callvirt &lt;Interface/Object.Method&gt; 的具体值类型实现方法。</summary>
+    public static MethodDefinition? FindConstrainedImpl(TypeDefinition valueTypeDef, MethodDefinition targetMethod)
+    {
+        if (targetMethod.DeclaringType.IsInterface)
+        {
+            var explicitImpl = FindExplicitInterfaceMethod(
+                valueTypeDef, targetMethod.DeclaringType.FullName, targetMethod.Name, targetMethod.Parameters.Count);
+            if (explicitImpl != null) return explicitImpl;
+        }
+        return FindInstanceMethod(valueTypeDef, targetMethod.Name, targetMethod.Parameters.Count);
+    }
+}

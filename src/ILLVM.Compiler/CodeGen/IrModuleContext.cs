@@ -107,10 +107,16 @@ public sealed class IrModuleContext
             foreach (var f in layout.InstanceFields)
                 members.Add(f.LlvmType);
 
+            if (layout.IsValueType && layout.TrailingPaddingBytes > 0)
+                members.Add($"[{layout.TrailingPaddingBytes} x i8]");
+
             if (members.Count == 0)
                 members.Add("i8");
 
-            TypeDefs.AppendLine($"{layout.LlvmTypeName} = type {{ {string.Join(", ", members)} }}");
+            bool isPacked = layout.IsValueType && layout.Type.PackingSize == 1;
+            TypeDefs.AppendLine(isPacked
+                ? $"{layout.LlvmTypeName} = type <{{ {string.Join(", ", members)} }}>"
+                : $"{layout.LlvmTypeName} = type {{ {string.Join(", ", members)} }}");
         }
     }
 
@@ -154,13 +160,12 @@ public sealed class IrModuleContext
         Funcs.AppendLine($"define internal void @{layout.DestroyFunctionName}(ptr %obj) {{");
         Funcs.AppendLine("entry:");
 
-        // 实现 IDisposable 的类在释放 ARC 字段前自动调用 Dispose() 实现确定性 RAII
-        if (ImplementsInterface(layout.SpecType, "System.IDisposable", []))
+        // 实现 IDisposable 的类在释放 ARC 字段前自动调用 Dispose() 实现确定性 RAII（同时支持显式接口实现）
+        if (InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, "System.IDisposable", []))
         {
-            var disposeMethod = FindInstanceMethod(layout.Type, "Dispose", 0);
-            if (disposeMethod != null && disposeMethod.HasBody)
+            var specDispose = InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType);
+            if (specDispose != null)
             {
-                var specDispose = new SpecializedMethod(disposeMethod, layout.SpecType.TypeArgs, []);
                 Funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(specDispose)}(ptr %obj)");
             }
         }
@@ -214,10 +219,12 @@ public sealed class IrModuleContext
         {
             if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract)
                 continue;
-            if (!ImplementsInterface(layout.SpecType, ifaceFullName, ifaceCall.TypeArgs))
+            if (!InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, ifaceFullName, ifaceCall.TypeArgs))
                 continue;
 
-            var impl = FindVirtualOrInterfaceImpl(layout, ifaceFullName, ifaceCall.TypeArgs, ifaceCall.MethodArgs, sigKey, def.Name, def.Parameters.Count);
+            var impl = InterfaceDispatchResolver.FindInterfaceImpl(
+                layout.SpecType, ifaceFullName, ifaceCall.TypeArgs, ifaceCall.MethodArgs,
+                sigKey, def.Name, def.Parameters.Count, layout);
             if (impl != null && impl.Definition.HasBody)
                 cases.Add((layout.TypeId, impl));
         }
@@ -453,7 +460,7 @@ public sealed class IrModuleContext
         {
             if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type)) continue;
             bool match = targetIsInterface
-                ? ImplementsInterface(layout.SpecType, targetDef!.FullName, GenericContext.ExtractTypeArgs(targetType))
+                ? InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, targetDef!.FullName, GenericContext.ExtractTypeArgs(targetType))
                 : IsSameOrSubclassOf(layout.SpecType, key, targetType.FullName);
             if (match)
                 matchingTypeIds.Add(layout.TypeId);
@@ -492,212 +499,9 @@ public sealed class IrModuleContext
         return false;
     }
 
-    private static bool ImplementsInterface(SpecializedType specType, string interfaceFullName, TypeReference[] targetTypeArgs)
-    {
-        var curDef = specType.Definition;
-        TypeReference[] curArgs = specType.TypeArgs;
-        var visited = new HashSet<string>();
-        while (curDef != null && curDef.FullName != "System.Object")
-        {
-            var ctx = new GenericContext(curArgs, []);
-            foreach (var iface in curDef.Interfaces)
-            {
-                var concreteIface = ctx.Substitute(iface.InterfaceType);
-                if (InterfaceMatchesOrInherits(concreteIface, interfaceFullName, targetTypeArgs, visited))
-                    return true;
-            }
-            if (curDef.BaseType == null) break;
-            var concreteBase = ctx.Substitute(curDef.BaseType);
-            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
-            curDef = concreteBase.Resolve();
-        }
-        return false;
-    }
-
-    private static bool InterfaceMatchesOrInherits(
-        TypeReference concreteIface,
-        string targetInterfaceFullName,
-        TypeReference[] targetTypeArgs,
-        HashSet<string> visited)
-    {
-        var key = GenericContext.FormatTypeKey(concreteIface);
-        if (!visited.Add(key))
-            return false;
-
-        var resolved = concreteIface.Resolve();
-        if (resolved == null)
-            return false;
-
-        var ifaceArgs = GenericContext.ExtractTypeArgs(concreteIface);
-        if (resolved.FullName == targetInterfaceFullName)
-        {
-            if (targetTypeArgs.Length == 0)
-                return true;
-            if (ifaceArgs.Length == targetTypeArgs.Length)
-            {
-                bool allMatch = true;
-                for (int i = 0; i < ifaceArgs.Length; i++)
-                {
-                    if (GenericContext.FormatTypeKey(ifaceArgs[i]) != GenericContext.FormatTypeKey(targetTypeArgs[i]))
-                    {
-                        allMatch = false;
-                        break;
-                    }
-                }
-                if (allMatch) return true;
-            }
-        }
-
-        if (resolved.HasInterfaces)
-        {
-            var ifaceCtx = new GenericContext(ifaceArgs, []);
-            foreach (var baseIface in resolved.Interfaces)
-            {
-                var concreteBaseIface = ifaceCtx.Substitute(baseIface.InterfaceType);
-                if (InterfaceMatchesOrInherits(concreteBaseIface, targetInterfaceFullName, targetTypeArgs, visited))
-                    return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static SpecializedMethod? FindExplicitInterfaceMethodSpec(
-        SpecializedType specType, string interfaceFullName, TypeReference[] targetTypeArgs, TypeReference[] methodArgs, string name, int paramCount)
-    {
-        var curDef = specType.Definition;
-        var curArgs = specType.TypeArgs;
-        while (curDef != null && curDef.FullName != "System.Object")
-        {
-            var curCtx = new GenericContext(curArgs, []);
-            foreach (var m in curDef.Methods)
-            {
-                if (m.IsStatic || !m.HasBody || !m.HasOverrides) continue;
-                foreach (var ov in m.Overrides)
-                {
-                    var concreteOvDecl = curCtx.Substitute(ov.DeclaringType);
-                    var ovDecl = concreteOvDecl.Resolve();
-                    if (ovDecl != null && ovDecl.FullName == interfaceFullName
-                        && ov.Name == name && ov.Parameters.Count == paramCount)
-                    {
-                        if (targetTypeArgs.Length > 0)
-                        {
-                            var ovArgs = GenericContext.ExtractTypeArgs(concreteOvDecl);
-                            if (ovArgs.Length != targetTypeArgs.Length) continue;
-                            bool allMatch = true;
-                            for (int i = 0; i < ovArgs.Length; i++)
-                            {
-                                if (GenericContext.FormatTypeKey(ovArgs[i]) != GenericContext.FormatTypeKey(targetTypeArgs[i]))
-                                {
-                                    allMatch = false;
-                                    break;
-                                }
-                            }
-                            if (!allMatch) continue;
-                        }
-                        return new SpecializedMethod(m, curArgs, methodArgs);
-                    }
-                }
-            }
-            if (curDef.BaseType == null) break;
-            var concreteBase = curCtx.Substitute(curDef.BaseType);
-            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
-            curDef = concreteBase.Resolve();
-        }
-        return null;
-    }
-
-    private static MethodDefinition? FindExplicitInterfaceMethod(TypeDefinition typeDef, string interfaceFullName, string name, int paramCount)
-    {
-        var cur = typeDef;
-        while (cur != null && cur.FullName != "System.Object")
-        {
-            foreach (var m in cur.Methods)
-            {
-                if (m.IsStatic || !m.HasBody || !m.HasOverrides) continue;
-                foreach (var ov in m.Overrides)
-                {
-                    var ovDecl = ov.DeclaringType.Resolve();
-                    if (ovDecl != null && ovDecl.FullName == interfaceFullName
-                        && ov.Name == name && ov.Parameters.Count == paramCount)
-                    {
-                        return m;
-                    }
-                }
-            }
-            cur = cur.BaseType?.Resolve();
-        }
-        return null;
-    }
-
-    private static MethodDefinition? FindInstanceMethod(TypeDefinition typeDef, string name, int paramCount)
-    {
-        var cur = typeDef;
-        while (cur != null && cur.FullName != "System.Object")
-        {
-            var found = cur.Methods.FirstOrDefault(m =>
-                !m.IsStatic && m.Name == name && m.Parameters.Count == paramCount && m.HasBody);
-            if (found != null) return found;
-            cur = cur.BaseType?.Resolve();
-        }
-        return null;
-    }
-
-    private static SpecializedMethod? FindInstanceMethodSpec(
-        SpecializedType specType, string sigKey, string name, int paramCount, TypeReference[] methodArgs)
-    {
-        var curDef = specType.Definition;
-        var curArgs = specType.TypeArgs;
-        SpecializedMethod? fallback = null;
-        while (curDef != null && curDef.FullName != "System.Object")
-        {
-            var curCtx = new GenericContext(curArgs, methodArgs);
-            foreach (var m in curDef.Methods)
-            {
-                if (m.IsStatic || !m.HasBody || m.Name != name || m.Parameters.Count != paramCount)
-                    continue;
-                if (TypeLayoutEngine.GetVirtualSignatureKey(m, curCtx) == sigKey)
-                    return new SpecializedMethod(m, curArgs, methodArgs);
-                fallback ??= new SpecializedMethod(m, curArgs, methodArgs);
-            }
-            if (curDef.BaseType == null) break;
-            var concreteBase = curCtx.Substitute(curDef.BaseType);
-            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
-            curDef = concreteBase.Resolve();
-        }
-        return fallback;
-    }
-
-    private static SpecializedMethod? FindVirtualOrInterfaceImpl(
-        TypeLayoutInfo layout,
-        string interfaceFullName,
-        TypeReference[] targetTypeArgs,
-        TypeReference[] methodArgs,
-        string sigKey,
-        string methodName,
-        int paramCount)
-    {
-        var explicitImpl = FindExplicitInterfaceMethodSpec(layout.SpecType, interfaceFullName, targetTypeArgs, methodArgs, methodName, paramCount);
-        if (explicitImpl != null)
-            return explicitImpl;
-
-        if (methodArgs.Length == 0 && layout.VTableSlotLookup.TryGetValue(sigKey, out int slotIdx))
-            return layout.VTableSlots[slotIdx].Implementation;
-
-        return FindInstanceMethodSpec(layout.SpecType, sigKey, methodName, paramCount, methodArgs);
-    }
-
     /// <summary>
     /// 解析 constrained. &lt;ValueType&gt; callvirt &lt;Interface/Object.Method&gt; 的具体值类型实现方法（零装箱直接静态分派）。
     /// </summary>
     public static MethodDefinition? FindConstrainedImpl(TypeDefinition valueTypeDef, MethodDefinition targetMethod)
-    {
-        if (targetMethod.DeclaringType.IsInterface)
-        {
-            var explicitImpl = FindExplicitInterfaceMethod(
-                valueTypeDef, targetMethod.DeclaringType.FullName, targetMethod.Name, targetMethod.Parameters.Count);
-            if (explicitImpl != null) return explicitImpl;
-        }
-        return FindInstanceMethod(valueTypeDef, targetMethod.Name, targetMethod.Parameters.Count);
-    }
+        => InterfaceDispatchResolver.FindConstrainedImpl(valueTypeDef, targetMethod);
 }

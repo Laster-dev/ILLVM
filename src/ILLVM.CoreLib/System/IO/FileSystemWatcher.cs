@@ -159,6 +159,7 @@ namespace System.IO
         private Thread _workerThread;
         private int _workerThreadId;
         private int _stopRequested;
+        private int _selfStopped;
 
         private List<FileSystemEventHandler> _createdHandlers = new List<FileSystemEventHandler>();
         private List<FileSystemEventHandler> _changedHandlers = new List<FileSystemEventHandler>();
@@ -511,6 +512,7 @@ namespace System.IO
 
             Volatile.Write(ref _dirHandle, (long)(nint)handle);
             Volatile.Write(ref _stopRequested, 0);
+            Volatile.Write(ref _selfStopped, 0);
             Volatile.Write(ref _workerThreadId, 0);
             _enabled = true;
 
@@ -522,10 +524,17 @@ namespace System.IO
 
         private void StopRaisingEvents()
         {
-            if (!_enabled && Volatile.Read(ref _dirHandle) == 0L && _workerThread == null)
+            Thread t = _workerThread;
+            if (!_enabled && Volatile.Read(ref _dirHandle) == 0L && t == null)
                 return;
 
             _enabled = false;
+            int workerId = Volatile.Read(ref _workerThreadId);
+            bool isSelfStop = (workerId != 0 && workerId == Thread.CurrentThreadId);
+            if (isSelfStop)
+            {
+                Volatile.Write(ref _selfStopped, 1);
+            }
             Volatile.Write(ref _stopRequested, 1);
 
             long h = Volatile.Read(ref _dirHandle);
@@ -534,12 +543,13 @@ namespace System.IO
                 NativeCancel((IntPtr)(nint)h);
             }
 
-            Thread t = _workerThread;
-            int workerId = Volatile.Read(ref _workerThreadId);
-            if (t != null && (workerId == 0 || workerId != Thread.CurrentThreadId))
+            if (!isSelfStop)
             {
-                t.Join();
-                _workerThread = null;
+                if (t != null)
+                {
+                    t.Join();
+                    _workerThread = null;
+                }
                 CloseDirectoryHandle();
             }
         }
@@ -595,7 +605,7 @@ namespace System.IO
             finally
             {
                 Volatile.Write(ref _workerThreadId, 0);
-                if (Volatile.Read(ref _stopRequested) != 0)
+                if (Volatile.Read(ref _selfStopped) != 0)
                 {
                     CloseDirectoryHandle();
                     _workerThread = null;

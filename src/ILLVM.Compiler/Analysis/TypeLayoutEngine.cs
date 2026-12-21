@@ -26,6 +26,9 @@ public sealed class TypeLayoutInfo
     public required string LlvmTypeName { get; init; }
     public required bool IsValueType { get; init; }
     public required int TypeId { get; init; }
+    public int ByteSize { get; set; }
+    public int ByteAlign { get; set; } = 1;
+    public int TrailingPaddingBytes { get; set; }
     public List<FieldLayoutInfo> InstanceFields { get; } = new();
     public Dictionary<string, FieldLayoutInfo> FieldLookup { get; } = new();
     public List<VTableSlotInfo> VTableSlots { get; } = new();
@@ -66,9 +69,20 @@ public sealed class TypeLayoutEngine
         return null;
     }
 
+    /// <summary>剥离 PinnedType / modreq / modopt 修饰包装，返回底层核心类型。</summary>
+    public static TypeReference UnwrapModifiers(TypeReference type)
+    {
+        while (type is PinnedType or RequiredModifierType or OptionalModifierType)
+            type = ((TypeSpecification)type).ElementType;
+        return type;
+    }
+
     /// <summary>判断类型是否由 ARC 自动引用计数管理（所有引用类型：class / GenericInstance class / string / array）。</summary>
     public static bool IsArcManaged(TypeReference type)
     {
+        type = UnwrapModifiers(type);
+        if (type is FunctionPointerType)
+            return false;
         if (type.IsValueType || type.IsByReference || type.IsPointer)
             return false;
         if (type is GenericInstanceType git)
@@ -90,6 +104,7 @@ public sealed class TypeLayoutEngine
 
     public static bool IsUserStruct(TypeReference type)
     {
+        type = UnwrapModifiers(type);
         if (!type.IsValueType) return false;
         return type.MetadataType is MetadataType.ValueType or MetadataType.GenericInstance;
     }
@@ -109,7 +124,8 @@ public sealed class TypeLayoutEngine
 
     public string MapType(TypeReference type)
     {
-        if (type.IsByReference || type.IsPointer || type.IsArray)
+        type = UnwrapModifiers(type);
+        if (type.IsByReference || type.IsPointer || type.IsArray || type is FunctionPointerType)
             return "ptr";
 
         if (type is GenericInstanceType git)
@@ -141,6 +157,7 @@ public sealed class TypeLayoutEngine
 
     public TypeLayoutInfo GetOrCreateLayout(TypeReference typeRef)
     {
+        typeRef = UnwrapModifiers(typeRef);
         if (typeRef is GenericInstanceType git)
         {
             var def = git.ElementType.Resolve()
@@ -197,14 +214,57 @@ public sealed class TypeLayoutEngine
             layout.FieldLookup.TryAdd(field.Name, fl);
         }
 
-        // Build VTable slots for classes
-        if (!isStruct)
+        // 计算值类型的字节大小、对齐及显式 StructLayout(Size = N) / fixed buffer 尾部填充
+        if (isStruct)
+        {
+            int pack = typeDef.PackingSize > 0 ? typeDef.PackingSize : 0;
+            int offset = 0;
+            int maxAlign = 1;
+            foreach (var fl in layout.InstanceFields)
+            {
+                var (fSize, fAlign) = GetLlvmTypeSizeAndAlign(fl.LlvmType);
+                int effAlign = pack > 0 ? Math.Min(fAlign, pack) : fAlign;
+                offset = AlignUp(offset, effAlign);
+                offset += fSize;
+                if (effAlign > maxAlign) maxAlign = effAlign;
+            }
+            int classSize = typeDef.ClassSize > 0 ? typeDef.ClassSize : 0;
+            int trailingPadding = classSize > offset ? classSize - offset : 0;
+            int finalEnd = offset + trailingPadding;
+            layout.TrailingPaddingBytes = trailingPadding;
+            layout.ByteSize = finalEnd == 0 ? 1 : AlignUp(finalEnd, maxAlign);
+            layout.ByteAlign = maxAlign;
+        }
+        else
         {
             BuildVTable(layout);
         }
 
         _orderedLayouts.Add(layout);
         return layout;
+    }
+
+    private (int Size, int Align) GetLlvmTypeSizeAndAlign(string llvmType)
+    {
+        return llvmType switch
+        {
+            "i1" or "i8" => (1, 1),
+            "i16" => (2, 2),
+            "i32" or "float" => (4, 4),
+            "i64" or "double" or "ptr" => (8, 8),
+            _ when llvmType.StartsWith("%struct.", StringComparison.Ordinal) =>
+                TryGetLayoutByLlvmName(llvmType) is { } sub
+                    ? (Math.Max(1, sub.ByteSize), Math.Max(1, sub.ByteAlign))
+                    : (8, 8),
+            _ => (8, 8)
+        };
+    }
+
+    private static int AlignUp(int value, int align)
+    {
+        if (align <= 1) return value;
+        int rem = value % align;
+        return rem == 0 ? value : value + (align - rem);
     }
 
     /// <summary>构建单继承虚方法表：先继承基类 VTable 槽位顺序，再按签名覆写 override 或追加新的 virtual 方法。</summary>
@@ -231,6 +291,8 @@ public sealed class TypeLayoutEngine
         foreach (var method in typeDef.Methods)
         {
             if (!method.IsVirtual || method.IsStatic || method.HasGenericParameters)
+                continue;
+            if (InterfaceDispatchResolver.IsPrivateExplicitInterfaceImpl(method))
                 continue;
 
             var sigKey = GetVirtualSignatureKey(method, layout.SpecType.Context);

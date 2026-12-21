@@ -377,10 +377,17 @@ public static class EscapeAnalyzer
                         break;
 
                     case Code.Ldfld:
-                    case Code.Ldflda:
                         Pop();
                         PushEmpty();
                         break;
+
+                    case Code.Ldflda:
+                    {
+                        var target = Pop();
+                        MarkEscaped(target); // 取类字段地址（ref/fixed 指针）保守视为逃逸，避免悬空栈指针
+                        PushEmpty();
+                        break;
+                    }
 
                     case Code.Stfld:
                     {
@@ -477,6 +484,35 @@ public static class EscapeAnalyzer
                     case Code.Initobj:
                         Pop();
                         break;
+
+                    case Code.Cpobj:
+                        Pop();
+                        Pop();
+                        break;
+
+                    case Code.Cpblk:
+                    case Code.Initblk:
+                        Pop();
+                        Pop();
+                        Pop();
+                        break;
+
+                    case Code.Localloc:
+                        Pop();
+                        PushEmpty();
+                        break;
+
+                    case Code.Calli:
+                    {
+                        var cs = (CallSite)instr.Operand;
+                        Pop(); // function pointer
+                        int csArgs = cs.Parameters.Count + (cs.HasThis ? 1 : 0);
+                        for (int p = 0; p < csArgs; p++)
+                            MarkEscaped(Pop());
+                        if (cs.ReturnType.MetadataType != MetadataType.Void)
+                            PushEmpty();
+                        break;
+                    }
 
                     case Code.Castclass:
                     case Code.Isinst:
@@ -589,13 +625,12 @@ public static class EscapeAnalyzer
                             ApplyCalleeEscape(specCtor, isVirtual: false, allCallArgs, argEscapesMap, concreteClasses, virtualTargetCache, MarkEscaped);
 
                             // 若类型实现了 IDisposable，退出栈帧析构时会调用 Dispose(this)，需确认 Dispose 不让 this 逃逸
-                            if (ImplementsInterface(ctorDef.DeclaringType, "System.IDisposable"))
+                            var specCtorType = new SpecializedType(ctorDef.DeclaringType, typeArgs);
+                            if (InterfaceDispatchResolver.ImplementsInterface(specCtorType, "System.IDisposable", []))
                             {
-                                var disposeDef = ctorDef.DeclaringType.Methods.FirstOrDefault(
-                                    dm => dm.Name == "Dispose" && dm.Parameters.Count == 0 && dm.HasBody);
-                                if (disposeDef != null)
+                                var specDispose = InterfaceDispatchResolver.FindDisposeMethod(specCtorType);
+                                if (specDispose != null)
                                 {
-                                    var specDispose = new SpecializedMethod(disposeDef, typeArgs, []);
                                     if (!argEscapesMap.TryGetValue(specDispose.Key, out var dispEsc) || dispEsc.Length == 0 || dispEsc[0])
                                         escaped[originId] = true;
                                 }
@@ -722,6 +757,7 @@ public static class EscapeAnalyzer
                     case Code.Constrained:
                     case Code.Readonly:
                     case Code.Volatile:
+                    case Code.Unaligned:
                         break;
 
                     default:
@@ -851,19 +887,31 @@ public static class EscapeAnalyzer
         List<TypeLayoutInfo> concreteClasses)
     {
         var targets = new List<SpecializedMethod>();
-        var declDef = specCallee.Definition.DeclaringType;
+        var def = specCallee.Definition;
+        var declDef = def.DeclaringType;
         var declFullName = declDef.FullName;
-        var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(specCallee.Definition, specCallee.Context);
+        var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(def, specCallee.Context);
         bool isIface = declDef.IsInterface;
 
         foreach (var layout in concreteClasses)
         {
-            bool match = isIface
-                ? ImplementsInterface(layout.Type, declFullName)
-                : IsDerivedFromOrSame(layout.Type, declFullName);
-            if (!match) continue;
-            if (layout.VTableSlotLookup.TryGetValue(sigKey, out int slotIdx))
-                targets.Add(layout.VTableSlots[slotIdx].Implementation);
+            if (isIface)
+            {
+                if (!InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, declFullName, specCallee.TypeArgs))
+                    continue;
+                var impl = InterfaceDispatchResolver.FindInterfaceImpl(
+                    layout.SpecType, declFullName, specCallee.TypeArgs, specCallee.MethodArgs,
+                    sigKey, def.Name, def.Parameters.Count, layout);
+                if (impl != null && impl.Definition.HasBody)
+                    targets.Add(impl);
+            }
+            else
+            {
+                if (!IsDerivedFromOrSame(layout.Type, declFullName))
+                    continue;
+                if (layout.VTableSlotLookup.TryGetValue(sigKey, out int slotIdx))
+                    targets.Add(layout.VTableSlots[slotIdx].Implementation);
+            }
         }
 
         return targets;
@@ -876,21 +924,6 @@ public static class EscapeAnalyzer
         {
             if (cur.FullName == baseFullName)
                 return true;
-            cur = cur.BaseType?.Resolve();
-        }
-        return false;
-    }
-
-    private static bool ImplementsInterface(TypeDefinition type, string ifaceFullName)
-    {
-        var cur = type;
-        while (cur != null)
-        {
-            foreach (var ii in cur.Interfaces)
-            {
-                if (ii.InterfaceType.FullName == ifaceFullName)
-                    return true;
-            }
             cur = cur.BaseType?.Resolve();
         }
         return false;

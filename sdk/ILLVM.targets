@@ -5,7 +5,8 @@
     2. 若 Release 版 illvm.exe 尚未构建，自动先编译 ILLVM.Compiler
     3. 在 Roslyn 生成中间 IL (.dll) 后自动调用 illvm.exe + clang 产出零 CRT 原生可执行文件
        - Debug 配置：自动附加 -debug-arc (泄漏检测) 与 -debug (生成 CodeView .pdb 供 VS 断点调试)
-       - Release 配置：自动以 -Os + /OPT:REF,/OPT:ICF 输出极小体积二进制
+       - Release 配置：自动以 -Os + ThinLTO + /OPT:REF,/OPT:ICF 输出极小体积二进制
+    4. 支持通过 MSBuild 属性配置 LTO 与增量缓存：IllvmLto (none|thin)、IllvmNoCache (true|false)、IllvmCacheDir (<path>)
 -->
 <Project>
   <PropertyGroup>
@@ -36,11 +37,14 @@
       <_IllvmNativeOutput Condition="'$(_IllvmNativeOutput)' == ''">$(TargetDir)$(AssemblyName).exe</_IllvmNativeOutput>
       <_IllvmDebugFlag Condition="'$(IllvmDebugArc)' == 'true'">--debug-arc</_IllvmDebugFlag>
       <_IllvmDebugInfoFlag Condition="'$(Configuration)' == 'Debug'">--debug</_IllvmDebugInfoFlag>
+      <_IllvmLtoFlag Condition="'$(IllvmLto)' != ''">--lto=$(IllvmLto)</_IllvmLtoFlag>
+      <_IllvmNoCacheFlag Condition="'$(IllvmNoCache)' == 'true'">--no-cache</_IllvmNoCacheFlag>
+      <_IllvmCacheDirFlag Condition="'$(IllvmCacheDir)' != ''">--cache-dir &quot;$(IllvmCacheDir)&quot;</_IllvmCacheDirFlag>
     </PropertyGroup>
 
     <Error Condition="!Exists('$(IllvmCompilerExe)')"
            Text="ILLVM compiler not found at '$(IllvmCompilerExe)'. Please build ILLVM.Compiler first." />
 
-    <Exec Command="&quot;$(IllvmCompilerExe)&quot; &quot;$(TargetPath)&quot; -o &quot;$(_IllvmNativeOutput)&quot; --runtime &quot;$(IllvmRuntimeDir)&quot; $(_IllvmDebugFlag) $(_IllvmDebugInfoFlag)" />
+    <Exec Command="&quot;$(IllvmCompilerExe)&quot; &quot;$(TargetPath)&quot; -o &quot;$(_IllvmNativeOutput)&quot; --runtime &quot;$(IllvmRuntimeDir)&quot; $(_IllvmDebugFlag) $(_IllvmDebugInfoFlag) $(_IllvmLtoFlag) $(_IllvmNoCacheFlag) $(_IllvmCacheDirFlag)" />
   </Target>
 </Project>

@@ -51,6 +51,8 @@ internal static class Program
         TestSwarmWave5();
         TestSwarmWave6();
         TestSwarmWave7();
+        TestYieldIterators();
+        TestUnsafePointers();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -4073,6 +4075,526 @@ internal static class Program
         Assert("SwarmWave7 ZipArchiveMode.Update + Comments", rOut.Contains("ZIP=True"), rOut);
         Assert("SwarmWave7 Matrix3x2 + Plane + TensorPrimitives + AES CTR/CFB", rOut.Contains("MATH_AES=True,True,True,True,True"), rOut);
         Assert("SwarmWave7 SslStream Schannel init + ClientHello + clean Dispose", rOut.Contains("SSL=True,True"), rOut);
+    }
+
+    private static void TestYieldIterators()
+    {
+        Console.WriteLine("[Test] Wave 8: C# yield return / yield break Iterator State Machines (Fault/Finally, Generic, ARC 0-Leak)");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Text;
+
+            public sealed class YieldItem
+            {
+                public string Name;
+                public YieldItem(string name) { Name = name; }
+            }
+
+            public struct YieldLabeledValue
+            {
+                public int Id;
+                public string Label;
+                public YieldLabeledValue(int id, string label) { Id = id; Label = label; }
+            }
+
+            public sealed class YieldGenericBox<T>
+            {
+                private readonly string _tag;
+                private readonly T _seed;
+
+                public YieldGenericBox(string tag, T seed)
+                {
+                    _tag = tag;
+                    _seed = seed;
+                }
+
+                public IEnumerable<U> Transform<U>(int count, Func<string, T, int, U> map)
+                {
+                    for (int i = 0; i < count; i++)
+                        yield return map(_tag, _seed, i);
+                }
+            }
+
+            public static class YieldTestProgram
+            {
+                private static StringBuilder _log;
+
+                public static IEnumerable<int> Range(int start, int count)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (i == 100) yield break;
+                        yield return start + i;
+                    }
+                }
+
+                public static IEnumerable<YieldItem> NestedFinallyIterator(string prefix, bool throwAtTwo, bool yieldBreakAtTwo)
+                {
+                    try
+                    {
+                        yield return new YieldItem(prefix + "-1");
+                        try
+                        {
+                            yield return new YieldItem(prefix + "-2");
+                            if (throwAtTwo)
+                                throw new InvalidOperationException("boom-" + prefix);
+                            if (yieldBreakAtTwo)
+                                yield break;
+                            yield return new YieldItem(prefix + "-3");
+                            yield return new YieldItem(prefix + "-4");
+                        }
+                        finally
+                        {
+                            _log.Append("[in:" + prefix + "]");
+                        }
+                        yield return new YieldItem(prefix + "-5");
+                    }
+                    finally
+                    {
+                        _log.Append("[out:" + prefix + "]");
+                    }
+                }
+
+                public static IEnumerable<YieldLabeledValue> StructWithArcField(string prefix)
+                {
+                    yield return new YieldLabeledValue(1, prefix + "-a");
+                    yield return new YieldLabeledValue(2, prefix + "-b");
+                    yield return new YieldLabeledValue(3, prefix + "-c");
+                }
+
+                public static IEnumerator<string> DirectEnumeratorWithFinally(string tag)
+                {
+                    try
+                    {
+                        yield return tag + ":0";
+                        yield return tag + ":1";
+                        yield return tag + ":2";
+                    }
+                    finally
+                    {
+                        _log.Append("[dir:" + tag + "]");
+                    }
+                }
+
+                public static IEnumerable<int> Fibonacci()
+                {
+                    int a = 0, b = 1;
+                    while (true)
+                    {
+                        yield return a;
+                        int next = a + b;
+                        a = b;
+                        b = next;
+                    }
+                }
+
+                public static IEnumerable<T> Take<T>(IEnumerable<T> source, int count)
+                {
+                    int i = 0;
+                    foreach (var item in source)
+                    {
+                        if (i >= count) yield break;
+                        yield return item;
+                        i++;
+                    }
+                }
+
+                public static IEnumerable<TResult> MySelect<TSource, TResult>(IEnumerable<TSource> source, Func<TSource, TResult> selector)
+                {
+                    foreach (var item in source)
+                        yield return selector(item);
+                }
+
+                private static void DropWithoutDispose()
+                {
+                    var e = DirectEnumeratorWithFinally("raii");
+                    e.MoveNext();
+                    _log.Append(e.Current);
+                }
+
+                public static int Main()
+                {
+                    _log = new StringBuilder();
+
+                    // 1. Sequential + nested re-iteration of IEnumerable<int>
+                    var seq = Range(1, 3);
+                    int seqSum = 0;
+                    foreach (var x in seq) seqSum += x;
+                    foreach (var x in seq) seqSum += x;
+                    int nestedSum = 0;
+                    foreach (var a in seq)
+                        foreach (var b in seq)
+                            nestedSum += a * 10 + b;
+                    Console.WriteLine("REITER=" + seqSum.ToString() + "," + nestedSum.ToString());
+
+                    // 2. Early break triggers nested finally in LIFO order
+                    _log.Clear();
+                    foreach (var it in NestedFinallyIterator("brk", false, false))
+                    {
+                        _log.Append(it.Name);
+                        if (it.Name == "brk-2") break;
+                    }
+                    Console.WriteLine("BRK=" + _log.ToString());
+
+                    // 3. yield break inside nested try/finally
+                    _log.Clear();
+                    foreach (var it in NestedFinallyIterator("yb", false, true))
+                        _log.Append(it.Name + ",");
+                    Console.WriteLine("YB=" + _log.ToString());
+
+                    // 4. Exception thrown inside MoveNext (Fault handler + Dispose + nested finally + propagation)
+                    _log.Clear();
+                    try
+                    {
+                        foreach (var it in Take(NestedFinallyIterator("ex", true, false), 5))
+                            _log.Append(it.Name + ",");
+                    }
+                    catch (InvalidOperationException e)
+                    {
+                        _log.Append("CAUGHT:" + e.Message);
+                    }
+                    Console.WriteLine("EX=" + _log.ToString());
+
+                    // 5. Exception thrown by caller inside foreach body
+                    _log.Clear();
+                    try
+                    {
+                        foreach (var it in NestedFinallyIterator("body", false, false))
+                        {
+                            _log.Append(it.Name + ",");
+                            if (it.Name == "body-2")
+                                throw new ArgumentException("caller-err");
+                        }
+                    }
+                    catch (ArgumentException e)
+                    {
+                        _log.Append("CAUGHT:" + e.Message);
+                    }
+                    Console.WriteLine("BODYEX=" + _log.ToString());
+
+                    // 6. Struct with ARC field yielded
+                    var sbStruct = new StringBuilder();
+                    foreach (var lv in StructWithArcField("S"))
+                        sbStruct.Append(lv.Id.ToString() + ":" + lv.Label + ";");
+                    Console.WriteLine("STRUCT=" + sbStruct.ToString());
+
+                    // 7. Generic class + generic method iterator capturing <>4__this (re-iterated twice)
+                    var box = new YieldGenericBox<int>("BX", 100);
+                    var genSeq = box.Transform<string>(3, (tag, seed, idx) => tag + ":" + (seed + idx).ToString());
+                    var sbGen = new StringBuilder();
+                    foreach (var s in genSeq) sbGen.Append(s + ",");
+                    foreach (var s in genSeq) sbGen.Append(s + ",");
+                    Console.WriteLine("GEN=" + sbGen.ToString());
+
+                    // 8. Generic iterator composition: MySelect over Take over infinite Fibonacci
+                    int fsum = 0;
+                    foreach (var v in MySelect(Take(Fibonacci(), 7), x => x * 2))
+                        fsum += v;
+                    Console.WriteLine("FIB=" + fsum.ToString());
+
+                    // 9. Direct IEnumerator<T> (using + ARC RAII drop without explicit Dispose)
+                    _log.Clear();
+                    using (var e = DirectEnumeratorWithFinally("use"))
+                    {
+                        while (e.MoveNext()) _log.Append(e.Current + ",");
+                    }
+                    DropWithoutDispose();
+                    Console.WriteLine("DIRECT=" + _log.ToString());
+
+                    _log = null;
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_YieldIteratorsTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "YieldIteratorsTest", code);
+        var exe = Path.Combine(dir, "YieldIteratorsTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("YieldIterators compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        Assert("YieldIterators zero compiler warnings", !cErr.Contains("warning "), $"STDERR:\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] YieldIteratorsTest.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("YieldIterators native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("YieldIterators zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("YieldIterators sequential & nested re-iteration", rOut.Contains("REITER=12,198"), rOut);
+        Assert("YieldIterators early break runs nested finally", rOut.Contains("BRK=brk-1brk-2[in:brk][out:brk]"), rOut);
+        Assert("YieldIterators yield break runs nested finally", rOut.Contains("YB=yb-1,yb-2,[in:yb][out:yb]"), rOut);
+        Assert("YieldIterators MoveNext exception fault/dispose/finally", rOut.Contains("EX=ex-1,ex-2,[in:ex][out:ex]CAUGHT:boom-ex"), rOut);
+        Assert("YieldIterators caller exception triggers finally", rOut.Contains("BODYEX=body-1,body-2,[in:body][out:body]CAUGHT:caller-err"), rOut);
+        Assert("YieldIterators struct with ARC field", rOut.Contains("STRUCT=1:S-a;2:S-b;3:S-c;"), rOut);
+        Assert("YieldIterators generic class+method <>4__this re-iteration", rOut.Contains("GEN=BX:100,BX:101,BX:102,BX:100,BX:101,BX:102,"), rOut);
+        Assert("YieldIterators MySelect(Take(Fibonacci,7)) composition", rOut.Contains("FIB=40"), rOut);
+        Assert("YieldIterators direct IEnumerator + ARC RAII Dispose", rOut.Contains("DIRECT=use:0,use:1,use:2,[dir:use]raii:0[dir:raii]"), rOut);
+
+        // Verify non-generic IEnumerator.Current boxing on value-type iterator is still caught by ILValidator (ILLVM002)
+        const string boxCode = """
+            using System.Collections;
+            using System.Collections.Generic;
+            public static class BoxYieldTest
+            {
+                private static IEnumerable<int> Nums() { yield return 1; }
+                public static int Main()
+                {
+                    IEnumerator e = ((IEnumerable)Nums()).GetEnumerator();
+                    e.MoveNext();
+                    return e.Current != null ? 0 : 1;
+                }
+            }
+            """;
+        var boxDir = Path.Combine(Path.GetTempPath(), "ILLVM_YieldBoxRejectTest");
+        if (Directory.Exists(boxDir)) Directory.Delete(boxDir, true);
+        var boxDll = BuildCSharpToIL(boxDir, "YieldBoxRejectTest", boxCode);
+        var boxExe = Path.Combine(boxDir, "YieldBoxRejectTest.exe");
+        var (bCode, bOut, bErr) = RunProcess(CompilerExe, $"\"{boxDll}\" -o \"{boxExe}\" --runtime \"{RuntimeDir}\"");
+        Assert("YieldIterators non-generic IEnumerator.Current boxing still rejected (ILLVM002)", bCode != 0 && bErr.Contains("ILLVM002"), $"exit={bCode}\nOUT:\n{bOut}\nERR:\n{bErr}");
+    }
+
+    private static void TestUnsafePointers()
+    {
+        Console.WriteLine();
+        Console.WriteLine("[Test] Unsafe Pointers (T*, void*, T**, fixed, fixed buffers, stackalloc, sizeof, volatile, delegate*)");
+
+        const string code = """
+            using System;
+            using System.Runtime;
+            using System.Runtime.InteropServices;
+
+            public struct Vec2
+            {
+                public int X;
+                public int Y;
+                public Vec2(int x, int y) { X = x; Y = y; }
+                public int DotSelf() => X * X + Y * Y;
+                public void Scale(int factor) { X *= factor; Y *= factor; }
+            }
+
+            public unsafe struct UnmanagedNode<T> where T : unmanaged
+            {
+                public T Value;
+                public UnmanagedNode<T>* Next;
+            }
+
+            public unsafe struct Packet
+            {
+                public int Header;
+                public fixed byte Data[16];
+                public fixed int Ints[4];
+                public int Footer;
+            }
+
+            public class ArcHolder
+            {
+                public string Tag;
+                public int Counter;
+                public ArcHolder(string tag, int counter) { Tag = tag; Counter = counter; }
+            }
+
+            public static unsafe class UnsafeProgram
+            {
+                private static volatile int s_volCounter;
+
+                private static int SizeOfGeneric<T>() where T : unmanaged => sizeof(T);
+
+                private static int Add(int a, int b) => a + b;
+                private static int Mul(int a, int b) => a * b;
+                private static string Decorate(string s) => "[" + s + "]";
+
+                private static int ApplyFn(delegate*<int, int, int> fn, int x, int y) => fn(x, y);
+
+                private static int TestPointerArithmeticAndMultiLevel()
+                {
+                    int* buf = stackalloc int[6];
+                    // Verify stackalloc zero-initialization
+                    int initSum = 0;
+                    for (int i = 0; i < 6; i++) initSum += buf[i];
+                    if (initSum != 0) return -1;
+
+                    for (int i = 0; i < 6; i++) buf[i] = (i + 1) * 10;
+
+                    int* p1 = buf + 1;
+                    int* p2 = buf + 5;
+                    long diff = p2 - p1; // 4
+                    bool cmpOk = (p1 < p2) && (p1 <= p2) && (p2 > p1) && (p2 >= p1) && (p1 != p2) && (p1 == buf + 1);
+
+                    int* cur = buf;
+                    int walkSum = 0;
+                    walkSum += *cur++; // 10
+                    walkSum += *cur;   // 20
+                    cur += 2;
+                    walkSum += *cur--; // 40
+                    walkSum += *cur;   // 30
+
+                    // void* cast and byte* inspection
+                    void* vp = (void*)buf;
+                    int* back = (int*)vp;
+                    int backVal = back[4]; // 50
+
+                    // Multi-level pointer T**
+                    int* ptrA = &buf[2]; // 30
+                    int* ptrB = &buf[5]; // 60
+                    int** pp = &ptrA;
+                    int v1 = **pp; // 30
+                    *pp = ptrB;
+                    int v2 = *ptrA; // 60
+
+                    return cmpOk ? (int)diff * 1000 + walkSum + backVal + v1 + v2 : -2;
+                    // 4000 + (10+20+40+30=100) + 50 + 30 + 60 = 4240
+                }
+
+                private static int TestStructAndGenericPointers()
+                {
+                    Vec2 v = new Vec2(3, 4);
+                    Vec2* pv = &v;
+                    pv->Scale(2); // (6, 8)
+                    int dot = pv->DotSelf(); // 100
+                    int sumFields = pv->X + (*pv).Y; // 14
+
+                    // Generic unmanaged struct pointer linked list
+                    UnmanagedNode<int> n3 = new UnmanagedNode<int> { Value = 30, Next = null };
+                    UnmanagedNode<int> n2 = new UnmanagedNode<int> { Value = 20, Next = &n3 };
+                    UnmanagedNode<int> n1 = new UnmanagedNode<int> { Value = 10, Next = &n2 };
+
+                    int listSum = 0;
+                    UnmanagedNode<int>* cur = &n1;
+                    while (cur != null)
+                    {
+                        listSum += cur->Value;
+                        cur = cur->Next;
+                    }
+
+                    return dot + sumFields + listSum; // 100 + 14 + 60 = 174
+                }
+
+                private static string TestFixedArrayAndClassField()
+                {
+                    // 1. fixed on normal array
+                    int[] arr = new int[] { 5, 10, 15, 20 };
+                    int arrSum = 0;
+                    fixed (int* p = arr)
+                    {
+                        for (int i = 0; i < arr.Length; i++)
+                        {
+                            p[i] *= 2;
+                            arrSum += p[i];
+                        }
+                    }
+
+                    // 2. fixed on null array and empty array -> null pointer
+                    int[] nullArr = null;
+                    int[] emptyArr = new int[0];
+                    bool nullOk = false;
+                    bool emptyOk = false;
+                    fixed (int* pn = nullArr) { nullOk = (pn == null); }
+                    fixed (int* pe = emptyArr) { emptyOk = (pe == null); }
+
+                    // 3. fixed on field of heap ARC class object
+                    ArcHolder holder = new ArcHolder("arc-" + arrSum.ToString(), 7);
+                    fixed (int* pc = &holder.Counter)
+                    {
+                        *pc += 35;
+                    }
+                    return arrSum.ToString() + "," + (nullOk ? "1" : "0") + "," + (emptyOk ? "1" : "0") + "," + holder.Tag + ":" + holder.Counter.ToString();
+                }
+
+                private static string TestFixedBuffersAndMemoryCopy(int runtimeLen)
+                {
+                    Packet pkt = default;
+                    pkt.Header = 0x11223344;
+                    pkt.Footer = 0x55667788;
+                    for (int i = 0; i < 16; i++) pkt.Data[i] = (byte)(i + 1);
+                    for (int i = 0; i < 4; i++) pkt.Ints[i] = (i + 1) * 100;
+
+                    int dataSum = 0;
+                    for (int i = 0; i < 16; i++) dataSum += pkt.Data[i]; // 136
+                    int intSum = 0;
+                    for (int i = 0; i < 4; i++) intSum += pkt.Ints[i]; // 1000
+
+                    // Runtime-length stackalloc + Buffer.MemoryCopy
+                    int* dynA = stackalloc int[runtimeLen];
+                    int* dynB = stackalloc int[runtimeLen];
+                    for (int i = 0; i < runtimeLen; i++) dynA[i] = i * 3 + 1;
+                    Buffer.MemoryCopy(dynA, dynB, (long)(runtimeLen * sizeof(int)), (long)(runtimeLen * sizeof(int)));
+                    int copySum = 0;
+                    for (int i = 0; i < runtimeLen; i++) copySum += dynB[i];
+
+                    // Struct copy & initobj via pointer
+                    Packet pkt2;
+                    Packet* pDst = &pkt2;
+                    *pDst = pkt;
+                    int copiedFooter = pDst->Footer;
+                    *pDst = default;
+                    bool cleared = (pDst->Header == 0 && pDst->Footer == 0 && pDst->Data[15] == 0);
+
+                    // Volatile static field
+                    s_volCounter = 42;
+                    int vRead = s_volCounter;
+
+                    int szPkt = sizeof(Packet);
+                    int szVec = SizeOfGeneric<Vec2>();
+                    int szLong = SizeOfGeneric<long>();
+                    int szByte = SizeOfGeneric<byte>();
+
+                    bool intact = (pkt.Header == 0x11223344 && pkt.Footer == 0x55667788 && copiedFooter == 0x55667788 && cleared);
+                    return szPkt.ToString() + "," + szVec.ToString() + "," + szLong.ToString() + "," + szByte.ToString() + "," +
+                           dataSum.ToString() + "," + intSum.ToString() + "," + copySum.ToString() + "," + vRead.ToString() + "," + (intact ? "1" : "0");
+                }
+
+                private static string TestFunctionPointers()
+                {
+                    delegate*<int, int, int> fnAdd = &Add;
+                    delegate*<int, int, int> fnMul = &Mul;
+                    int r1 = fnAdd(17, 25);           // 42
+                    int r2 = ApplyFn(fnMul, 6, 7);    // 42
+
+                    delegate*<string, string> fnDec = &Decorate;
+                    string s = fnDec("ok-" + r1.ToString());
+
+                    // Unmanaged calling convention modopt(CallConvCdecl)
+                    delegate* unmanaged[Cdecl]<int, int, int> fnUnm = (delegate* unmanaged[Cdecl]<int, int, int>)fnAdd;
+                    int r3 = fnUnm(100, 23);          // 123
+
+                    return r1.ToString() + "," + r2.ToString() + "," + r3.ToString() + "," + s;
+                }
+
+                public static int Main()
+                {
+                    long liveBefore = Arc.LiveObjectCount();
+                    Console.WriteLine("PTR=" + TestPointerArithmeticAndMultiLevel().ToString());
+                    Console.WriteLine("STRUCT=" + TestStructAndGenericPointers().ToString());
+                    Console.WriteLine("FIXED=" + TestFixedArrayAndClassField());
+                    Console.WriteLine("BUF=" + TestFixedBuffersAndMemoryCopy(5));
+                    Console.WriteLine("FNPTR=" + TestFunctionPointers());
+                    long liveAfter = Arc.LiveObjectCount();
+                    Console.WriteLine("ARC_DELTA=" + (liveAfter - liveBefore).ToString());
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_UnsafePointersTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "UnsafePointersTest", code, allowUnsafe: true);
+        var exe = Path.Combine(dir, "UnsafePointersTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("UnsafePointers compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        Assert("UnsafePointers zero compiler warnings", !cErr.Contains("warning "), $"STDERR:\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] UnsafePointersTest.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("UnsafePointers native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("UnsafePointers zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("UnsafePointers zero ARC live delta", rOut.Contains("ARC_DELTA=0"), rOut);
+        Assert("UnsafePointers arithmetic, comparisons, void*, T**", rOut.Contains("PTR=4240"), rOut);
+        Assert("UnsafePointers struct* p->Field/Method & generic Node<T>*", rOut.Contains("STRUCT=174"), rOut);
+        Assert("UnsafePointers fixed array (normal/null/empty) & ARC class field", rOut.Contains("FIXED=100,1,1,arc-100:42"), rOut);
+        Assert("UnsafePointers fixed buffers, sizeof<T>, stackalloc(n), MemoryCopy, volatile", rOut.Contains("BUF=40,8,8,1,136,1000,35,42,1"), rOut);
+        Assert("UnsafePointers delegate* & unmanaged[Cdecl] calli + ARC string", rOut.Contains("FNPTR=42,42,123,[ok-42]"), rOut);
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)

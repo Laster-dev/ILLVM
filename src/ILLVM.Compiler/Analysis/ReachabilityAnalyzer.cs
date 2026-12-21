@@ -38,12 +38,27 @@ public static class ReachabilityAnalyzer
         var visitedStaticFields = new HashSet<string>();
         var visitedCctors = new HashSet<string>();
         var visitedIfaceCalls = new HashSet<string>();
+        var concreteClasses = new List<SpecializedType>();
         var queue = new Queue<SpecializedMethod>();
 
         void EnqueueMethod(SpecializedMethod m)
         {
             if (visitedMethods.Add(m.Key))
                 queue.Enqueue(m);
+        }
+
+        void EnqueueInterfaceImpl(SpecializedType concreteType, SpecializedMethod ifaceCall)
+        {
+            var ifaceDef = ifaceCall.Definition;
+            var ifaceFullName = ifaceDef.DeclaringType.FullName;
+            if (!InterfaceDispatchResolver.ImplementsInterface(concreteType, ifaceFullName, ifaceCall.TypeArgs))
+                return;
+            var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(ifaceDef, ifaceCall.Context);
+            var impl = InterfaceDispatchResolver.FindInterfaceImpl(
+                concreteType, ifaceFullName, ifaceCall.TypeArgs, ifaceCall.MethodArgs,
+                sigKey, ifaceDef.Name, ifaceDef.Parameters.Count);
+            if (impl != null && impl.Definition.HasBody)
+                EnqueueMethod(impl);
         }
 
         void EnsureStaticCtor(TypeDefinition def, TypeReference[] typeArgs)
@@ -63,9 +78,19 @@ public static class ReachabilityAnalyzer
         void RegisterType(TypeReference? typeRef)
         {
             if (typeRef == null) return;
+            if (typeRef is PinnedType pinned) { RegisterType(pinned.ElementType); return; }
+            if (typeRef is RequiredModifierType reqMod) { RegisterType(reqMod.ElementType); return; }
+            if (typeRef is OptionalModifierType optMod) { RegisterType(optMod.ElementType); return; }
             if (typeRef is ByReferenceType byRef) { RegisterType(byRef.ElementType); return; }
             if (typeRef is PointerType ptr) { RegisterType(ptr.ElementType); return; }
             if (typeRef is ArrayType arr) { RegisterType(arr.ElementType); return; }
+            if (typeRef is FunctionPointerType fnPtr)
+            {
+                RegisterType(fnPtr.ReturnType);
+                foreach (var p in fnPtr.Parameters)
+                    RegisterType(p.ParameterType);
+                return;
+            }
 
             if (typeRef.IsPrimitive || typeRef.FullName is "System.Void" or "System.Object" or "System.String" or "System.ValueType" or "System.Array")
                 return;
@@ -94,16 +119,20 @@ public static class ReachabilityAnalyzer
             // Enqueue static constructor (.cctor) if present
             EnsureStaticCtor(def, typeArgs);
 
-            // 仅对可实例化的具体 class 入队虚方法（含基类链继承的虚实现与 IDisposable.Dispose），
-            // 避免未实例化的 abstract 基类（如 TextWriter/Stream）将全部虚重载拖入最终二进制。
+            // 仅对可实例化的具体 class 入队类虚方法（跳过未调用的 private final 显式接口实现，
+            // 显式接口实现按实际可达的 InterfaceCalls 精确入队，避免未调用的非泛型装箱方法触发误报），
+            // 同时对 IDisposable 类型入队 Dispose()（含显式实现，供 ARC 析构函数调用）。
             if (!def.IsValueType && !def.IsInterface && !def.IsAbstract)
             {
+                concreteClasses.Add(spec);
+
                 var cur = spec;
                 while (cur != null)
                 {
                     foreach (var m in cur.Definition.Methods)
                     {
-                        if (m.IsVirtual && !m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody)
+                        if (m.IsVirtual && !m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody
+                            && !InterfaceDispatchResolver.IsPrivateExplicitInterfaceImpl(m))
                             EnqueueMethod(new SpecializedMethod(m, cur.TypeArgs, []));
                     }
                     if (cur.Definition.BaseType == null || cur.Definition.BaseType.FullName == "System.Object")
@@ -112,6 +141,16 @@ public static class ReachabilityAnalyzer
                     var nextDef = nextRef.Resolve();
                     cur = nextDef != null ? new SpecializedType(nextDef, GenericContext.ExtractTypeArgs(nextRef)) : null;
                 }
+
+                if (InterfaceDispatchResolver.ImplementsInterface(spec, "System.IDisposable", []))
+                {
+                    var disposeSpec = InterfaceDispatchResolver.FindDisposeMethod(spec);
+                    if (disposeSpec != null)
+                        EnqueueMethod(disposeSpec);
+                }
+
+                for (int i = 0; i < result.InterfaceCalls.Count; i++)
+                    EnqueueInterfaceImpl(spec, result.InterfaceCalls[i]);
             }
         }
 
@@ -193,7 +232,7 @@ public static class ReachabilityAnalyzer
                             var vtDef = activeConstrained.Resolve();
                             if (vtDef != null)
                             {
-                                var impl = ILLVM.Compiler.CodeGen.IrModuleContext.FindConstrainedImpl(vtDef, resolved);
+                                var impl = InterfaceDispatchResolver.FindConstrainedImpl(vtDef, resolved);
                                 if (impl != null)
                                 {
                                     EnqueueMethod(new SpecializedMethod(impl, GenericContext.ExtractTypeArgs(activeConstrained), methodArgs));
@@ -209,7 +248,11 @@ public static class ReachabilityAnalyzer
                         {
                             var ifaceCall = new SpecializedMethod(resolved, typeArgs, methodArgs);
                             if (visitedIfaceCalls.Add(ifaceCall.Key))
+                            {
                                 result.InterfaceCalls.Add(ifaceCall);
+                                for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
+                                    EnqueueInterfaceImpl(concreteClasses[cIdx], ifaceCall);
+                            }
                         }
                         else if (!resolved.IsAbstract)
                         {
@@ -246,6 +289,12 @@ public static class ReachabilityAnalyzer
                 else if (instr.Operand is TypeReference typeRef)
                 {
                     RegisterType(ctx.Substitute(typeRef));
+                }
+                else if (instr.Operand is CallSite callSite)
+                {
+                    RegisterType(ctx.Substitute(callSite.ReturnType));
+                    foreach (var p in callSite.Parameters)
+                        RegisterType(ctx.Substitute(p.ParameterType));
                 }
             }
         }

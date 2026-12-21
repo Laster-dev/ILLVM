@@ -9,6 +9,9 @@ public static class LlvmTypeMapper
 {
     public static bool IsUnsigned(TypeReference type)
     {
+        type = TypeLayoutEngine.UnwrapModifiers(type);
+        if (type.IsPointer || type is FunctionPointerType)
+            return true;
         return type.MetadataType is MetadataType.Boolean or MetadataType.Byte or MetadataType.UInt16
             or MetadataType.Char or MetadataType.UInt32 or MetadataType.UInt64 or MetadataType.UIntPtr;
     }

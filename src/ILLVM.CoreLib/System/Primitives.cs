@@ -64,6 +64,7 @@ namespace System
     public struct RuntimeTypeHandle { }
     public struct RuntimeFieldHandle { }
     public struct RuntimeMethodHandle { }
+    public abstract class Type : Object { }
     public class ParamArrayAttribute : Attribute { }
 }
 

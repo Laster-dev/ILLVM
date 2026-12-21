@@ -15,12 +15,15 @@
 ```text
 ILLVM/
 ├── src/
-│   ├── ILLVM.Compiler/      # IL -> LLVM IR 静态编译器（逃逸分析、ARC 织入、异常处理、单态化、原生链接）
+│   ├── ILLVM.Analyzers/     # Roslyn 编译期静态分析器（含 ILLVM010 ARC 循环引用检测）
+│   ├── ILLVM.Compiler/      # IL -> LLVM IR 静态编译器（逃逸分析、ARC 织入、异常处理、单态化、ThinLTO 与增量缓存）
 │   └── ILLVM.CoreLib/       # 零 GC、零 CRT 的 .NET 11 标准库（BCL）实现
 ├── runtime/                 # 极简原生运行时（ARC、异常槽、字符串/数组桥接、Win32 PAL，绝对零 CRT）
 ├── sdk/                     # MSBuild / Visual Studio 集成目标文件（ILLVM.targets）
 ├── samples/                 # 示例项目（如 HelloArc）
-├── tests/ILLVM.Tests/       # 自动化端到端原生 AOT 测试套件（含 --debug-arc 零泄漏校验）
+├── tests/
+│   ├── ILLVM.Analyzers.Tests/ # Roslyn 与编译器静态分析器自动化测试套件
+│   └── ILLVM.Tests/         # 自动化端到端原生 AOT 测试套件（含 --debug-arc 零泄漏校验）
 ├── tools/ILLVM.ApiDiff/     # 对比官方 .NET 11 参考程序集的 API 对齐审计工具（--strict）
 └── docs/
     └── api_exclusions.json  # 架构红线排除清单（供 ILLVM.ApiDiff 校验）
@@ -37,11 +40,16 @@ ILLVM/
 
 ### 构建与运行全量端到端测试
 ```powershell
-# 编译 CoreLib（0 警告 0 错误）
+# 编译 Analyzers / CoreLib / Compiler（0 警告 0 错误）
+dotnet build src\ILLVM.Analyzers\ILLVM.Analyzers.csproj -c Release
 dotnet build src\ILLVM.CoreLib\ILLVM.CoreLib.csproj -c Release
+dotnet build src\ILLVM.Compiler\ILLVM.Compiler.csproj -c Release
 
-# 运行全量原生 AOT 端到端测试（当前 223 passed, 0 failed，全部 0 ARC 内存泄漏）
-dotnet run --project tests\ILLVM.Tests\ILLVM.Tests.csproj
+# 运行静态分析器测试套件（当前 33 passed, 0 failed）
+dotnet run --project tests\ILLVM.Analyzers.Tests\ILLVM.Analyzers.Tests.csproj -c Release
+
+# 运行全量原生 AOT 端到端测试（当前 247 passed, 0 failed，全部 0 ARC 内存泄漏）
+dotnet run --project tests\ILLVM.Tests\ILLVM.Tests.csproj -c Release
 ```
 
 ### 运行 API 严格签名比对
@@ -54,7 +62,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ---
 
-## 当前已完成能力（223/223 E2E 通过，0 警告、0 泄漏）
+## 当前已完成能力（247/247 E2E + 33/33 静态分析测试通过，0 警告、0 泄漏）
 
 ### 1. 已通过 `ILLVM.ApiDiff --strict` 100.0% 对齐的核心类型（约 60 个）
 - **基元与核心值类型**：`Boolean`、`Byte`、`SByte`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`、`Single`、`Double`、`Decimal`、`Guid`（含 RFC 9562 v7）、`Random`、`DateTime`、`TimeSpan`、`Span<T>`、`ReadOnlySpan<T>`、`Array`、`String`、`Char`、`Math`、`MathF`、`Convert`、`Console`
@@ -79,6 +87,12 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - **HTTP / HTTPS、TLS 流、网络信息、嵌入式服务端与 WebSocket**：`System.Uri`（IPv6 `[::1]:8080` 字面量、`MakeRelativeUri`、`UserInfo`/`Authority`/`Segments`）、`UriBuilder`、`System.Net.Security.SslStream` / `SslProtocols`（按需动态加载 Win32 Schannel `secur32.dll` 原生 TLS 1.2/1.3 客户端加密流）、`NetworkInterface` / `PhysicalAddress` / `IPInterfaceProperties` / `UnicastIPAddressInformation`（按需动态加载 Win32 `iphlpapi.dll`）、`HttpClient`（含 `HttpClientHandler`、`FormUrlEncodedContent`、`MultipartFormDataContent`、`Patch`/`GetStream` 等完整重载）、`HttpRequestMessage`、`HttpResponseMessage`、`HttpMethod`、`HttpHeaders`、`HttpContent`、`HttpListener`（基于 `TcpListener` 的嵌入式 HTTP/1.1 服务端）、`System.Net.WebSockets.ClientWebSocket`（按需动态加载 Win32 `winhttp.dll`，原生支持 HTTP/HTTPS 与 `ws://`/`wss://` TLS 1.2/1.3）
 - **XML DOM 与流式读写**：`XDocument`、`XElement`、`XAttribute`、`XName`、`XNamespace`（完整 `xmlns`/`xmlns:prefix` 命名空间解析与序列化）、`XText`、`XComment`、`System.Xml.XmlWriter` / `XmlWriterSettings`、`System.Xml.XmlReader` / `XmlReaderSettings`（流式拉取解析，支持 XML 声明、命名空间作用域、实体与 CDATA）
 - **LINQ**：`System.Linq.Enumerable` 常用查询、集合运算与 .NET 11 高阶算子（`GroupBy`、`Join`、`GroupJoin`、`DistinctBy`/`UnionBy`/`IntersectBy`/`ExceptBy`、`MinBy`/`MaxBy`、`CountBy`、`AggregateBy`、`Index`、`Order`/`OrderDescending`、`ToLookup`、`IGrouping`/`ILookup`）
+
+### 3. 编译器核心与工具链能力
+- **`yield return` / `yield break` 迭代器状态机**：完整支持 `IEnumerable<T>` / `IEnumerator<T>`、泛型迭代器与 `<>4__this` 捕获、`ExceptionHandlerType.Fault` 与嵌套 `try`/`finally` 异常展开保护、确定性 ARC RAII `Dispose()`，以及闭世界接口分发与显式接口实现树摇（`InterfaceDispatchResolver`）。
+- **完整 `unsafe` 指针支持**：支持 `T*` / `void*` / `T**` 指针运算、比较与索引、`struct*` `p->Field` / `p->Method()`、`fixed` 数组/ARC 类字段/固定大小缓冲区（`fixed byte Data[N]`）、`stackalloc`、`sizeof(T)`（含泛型 `unmanaged`）、`cpblk` / `initblk` / `cpobj`、`volatile` / `unaligned` 前缀，以及 `delegate*` / `delegate* unmanaged[Cdecl]` 函数指针与 `calli` 间接调用。
+- **编译期 ARC 强引用循环静态分析（`ILLVM010`）**：基于 Tarjan 强连通分量（SCC）算法在 Roslyn 分析器（`ILLVM.Analyzers`）与 `illvm.exe` `ILValidator` 双端同步检测直接/互指/传递/集合/结构体/继承强引用环并输出 `Warning` 级修复提示，自动识别 `WeakReference<T>` / `WeakRef<T>` 破环。
+- **ThinLTO 与内容寻址增量编译缓存**：Release 默认启用 `--lto=thin` + `lld-link` `/lldltocache` 且严格保持 Zero-CRT；基于 SHA-256 的 `BuildCache` 支持冷缓存运行时 C 文件并行编译与 IR `.obj` 复用（热缓存编译提速约 4.3x），并通过 CLI（`--lto`/`--cache-dir`/`--no-cache`）及 MSBuild 属性（`IllvmLto`/`IllvmNoCache`/`IllvmCacheDir`）全面可控。
 
 ---
 
@@ -106,11 +120,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [ ] **跨平台 PAL**：目前仅实现了 Windows x64 PAL（`runtime/src/pal/win32/`），尚未实现 Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 的原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）
 - [ ] **编译器语言特性补齐**：
   - [ ] 捕获变量的闭包（Lambda Capture，需转为确定性 ARC 闭包类并做逃逸优化）
-  - [ ] `yield return` 迭代器状态机完整支持
   - [ ] 泛型虚方法（Generic Virtual Methods）与协变/逆变接口分派增强
-  - [ ] `unsafe` 指针高级特性与 `Span<T>` `ref struct` 栈分配集成（原生 `stackalloc`/`Code.Localloc`、类内结构体字段递归 ARC 释放与传递继承接口分派已完成）
-  - [ ] 编译期循环引用静态告警分析（辅助开发者发现潜在 ARC 环）
-- [ ] **增量编译与 LTO 优化**：支持多模块增量缓存与 ThinLTO 进一步压缩原生体积和提升运行性能
 
 ### 四、永久架构红线（按设计明确放弃，不计划支持）
 以下原版 .NET 特性与 ILLVM“零 GC、零 CRT、零反射、零装箱”的核心设计冲突，已记录在 [docs/api_exclusions.json](docs/api_exclusions.json) 中：

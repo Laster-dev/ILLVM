@@ -1,6 +1,7 @@
-# Build outputs
+# Build outputs & caches
 bin/
 obj/
+.illvm-cache/
 *.exe
 *.dll
 *.pdb

@@ -4,21 +4,30 @@ using Mono.Cecil.Cil;
 
 namespace ILLVM.Compiler.Validation;
 
+/// <summary>编译诊断级别。</summary>
+public enum DiagnosticSeverity
+{
+    Error,
+    Warning
+}
+
 /// <summary>
-/// 编译诊断信息，格式化为 Visual Studio 错误列表可识别的 "file(line,col): error CODE: message"。
+/// 编译诊断信息，格式化为 Visual Studio 错误列表可识别的 "file(line,col): error|warning CODE: message"。
 /// </summary>
 public sealed record Diagnostic(
     string Code,
     string Message,
     string? FilePath = null,
     int Line = 0,
-    int Column = 0)
+    int Column = 0,
+    DiagnosticSeverity Severity = DiagnosticSeverity.Error)
 {
     public override string ToString()
     {
+        var level = Severity == DiagnosticSeverity.Warning ? "warning" : "error";
         if (!string.IsNullOrEmpty(FilePath))
-            return $"{FilePath}({Line},{Column}): error {Code}: {Message}";
-        return $"error {Code}: {Message}";
+            return $"{FilePath}({Line},{Column}): {level} {Code}: {Message}";
+        return $"{level} {Code}: {Message}";
     }
 }
 
@@ -76,8 +85,16 @@ public static class ILValidator
             }
         }
 
+        // ARC 强引用循环静态检测：仅发出 ILLVM010 警告，不中断原生 AOT 编译
+        foreach (var warning in ValidateArcCycles(methods))
+            Console.Error.WriteLine(warning.ToString());
+
         return diagnostics;
     }
+
+    /// <summary>扫描可达类型图，返回所有潜在 ARC 强引用循环的 ILLVM010 警告诊断列表。</summary>
+    public static List<Diagnostic> ValidateArcCycles(IEnumerable<SpecializedMethod> methods) =>
+        ArcCycleDetector.DetectCycles(methods);
 
     private static Diagnostic CreateDiag(MethodDefinition method, Instruction? instr, string code, string message)
     {
