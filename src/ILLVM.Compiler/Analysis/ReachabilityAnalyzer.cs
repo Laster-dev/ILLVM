@@ -290,12 +290,48 @@ public static class ReachabilityAnalyzer
             a.AttributeType.FullName == "System.Runtime.InteropServices.DllImportAttribute");
         if (attr != null)
         {
-            var ep = attr.Properties.FirstOrDefault(p => p.Name == "EntryPoint");
-            if (ep.Argument.Value is string s && !string.IsNullOrEmpty(s))
-                return s;
+            foreach (var f in attr.Fields)
+                if (f.Name == "EntryPoint" && f.Argument.Value is string ep && !string.IsNullOrEmpty(ep))
+                    return ep;
+            foreach (var p in attr.Properties)
+                if (p.Name == "EntryPoint" && p.Argument.Value is string ep && !string.IsNullOrEmpty(ep))
+                    return ep;
         }
-
         return method.Name;
+    }
+
+    public static bool IsExternalPInvoke(MethodDefinition method)
+    {
+        var dll = GetPInvokeDllName(method);
+        return !string.IsNullOrEmpty(dll) && !dll.Equals("illvm_runtime", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsPInvokeUnicode(MethodDefinition method)
+    {
+        if (method.HasPInvokeInfo)
+        {
+            if (method.PInvokeInfo.IsCharSetUnicode || method.PInvokeInfo.IsCharSetAuto)
+                return true;
+            if (method.PInvokeInfo.IsCharSetAnsi)
+                return false;
+        }
+        var attr = method.CustomAttributes.FirstOrDefault(a =>
+            a.AttributeType.FullName == "System.Runtime.InteropServices.DllImportAttribute");
+        if (attr != null)
+        {
+            foreach (var f in attr.Fields)
+            {
+                if (f.Name == "CharSet" && f.Argument.Value is int cs)
+                    return cs == 3 || cs == 4; // Unicode=3, Auto=4
+            }
+            foreach (var p in attr.Properties)
+            {
+                if (p.Name == "CharSet" && p.Argument.Value is int cs)
+                    return cs == 3 || cs == 4;
+            }
+        }
+        var ep = GetPInvokeEntryPoint(method);
+        return ep.Length > 1 && ep.EndsWith("W", StringComparison.Ordinal);
     }
 
     private static MethodDefinition? FindMainMethod(AssemblyDefinition assembly)

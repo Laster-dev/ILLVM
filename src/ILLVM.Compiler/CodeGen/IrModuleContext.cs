@@ -40,6 +40,9 @@ public sealed class IrModuleContext
     {
         DeclareRaw("illvm_arc_alloc", "declare ptr @illvm_arc_alloc(i64, ptr)");
         DeclareRaw("illvm_arc_retain", "declare void @illvm_arc_retain(ptr)");
+        DeclareRaw("illvm_marshal_string_to_utf16", "declare ptr @illvm_marshal_string_to_utf16(ptr)");
+        DeclareRaw("illvm_marshal_string_to_ansi", "declare ptr @illvm_marshal_string_to_ansi(ptr)");
+        DeclareRaw("illvm_marshal_free", "declare void @illvm_marshal_free(ptr)");
         DeclareRaw("illvm_arc_release", "declare void @illvm_arc_release(ptr)");
         DeclareRaw("illvm_arc_live_count", "declare i64 @illvm_arc_live_count()");
         DeclareRaw("illvm_array_alloc", "declare ptr @illvm_array_alloc(i32, i32, i32)");

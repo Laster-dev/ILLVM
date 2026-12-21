@@ -1585,11 +1585,23 @@ public sealed class MethodCompiler
             popped[0] = (deref, new StackSlot("ptr", true));
         }
 
+        bool isExternalPInvoke = isPInvoke && ReachabilityAnalyzer.IsExternalPInvoke(resolved);
+        bool isUnicodePInvoke = isExternalPInvoke && ReachabilityAnalyzer.IsPInvokeUnicode(resolved);
+        var marshaledTemps = isExternalPInvoke ? new List<string>() : null;
+
         var formattedArgs = new List<string>(totalArgs);
         for (int i = 0; i < totalArgs; i++)
         {
             var (expectedLlvm, _, cecilType) = _mod.GetArgInfo(specCallee, i);
             var coerced = CoerceValue(popped[i].Val, popped[i].Slot.LlvmType, expectedLlvm, LlvmTypeMapper.IsUnsigned(cecilType));
+            if (isExternalPInvoke && cecilType.MetadataType == MetadataType.String)
+            {
+                var mTmp = NextTemp();
+                var helper = isUnicodePInvoke ? "@illvm_marshal_string_to_utf16" : "@illvm_marshal_string_to_ansi";
+                _funcs.AppendLine($"  {mTmp} = call ptr {helper}(ptr {coerced})");
+                marshaledTemps!.Add(mTmp);
+                coerced = mTmp;
+            }
             var paramAttr = (isPInvoke && expectedLlvm == "i1") ? "i1 zeroext" : expectedLlvm;
             formattedArgs.Add($"{paramAttr} {coerced}");
         }
@@ -1640,6 +1652,12 @@ public sealed class MethodCompiler
         {
             resVal = NextTemp();
             _funcs.AppendLine($"  {resVal} = call {retLlvm} {calleeExpr}({string.Join(", ", formattedArgs)})");
+        }
+
+        if (marshaledTemps != null)
+        {
+            for (int i = 0; i < marshaledTemps.Count; i++)
+                _funcs.AppendLine($"  call void @illvm_marshal_free(ptr {marshaledTemps[i]})");
         }
 
         for (int i = 0; i < totalArgs; i++)
