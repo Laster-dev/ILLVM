@@ -29,6 +29,8 @@ void  illvm_pal_free(void* ptr);
 int32_t illvm_pal_stream_write(IllvmStdStream stream, const void* data, uint32_t length);
 int32_t illvm_pal_stream_read_byte(IllvmStdStream stream, char* out_ch);
 int32_t illvm_pal_stream_read(int32_t stream, void* buf, uint32_t len);
+int32_t illvm_pal_console_write_utf16(IllvmStdStream stream, const uint16_t* data, uint32_t char_len);
+int32_t illvm_pal_console_read_line_utf16(uint16_t* buf, uint32_t cap, uint32_t* out_len);
 
 /* 控制台完整能力（颜色/清屏/标题/光标/窗口/缓冲区/按键/代码页/Ctrl+C） */
 typedef int32_t (*IllvmCtrlHandler)(int32_t ctrl_type);

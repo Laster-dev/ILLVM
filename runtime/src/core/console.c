@@ -12,6 +12,9 @@ static void write_i64_stdout(int64_t value) {
 
 static void write_string_stream(IllvmStdStream stream, IllvmString* str) {
     if (!str || str->length <= 0) return;
+    /* 真实控制台句柄直接走 WriteConsoleW（零拷贝 UTF-16，不受 GBK/UTF-8 代码页影响） */
+    if (illvm_pal_console_write_utf16(stream, str->data, (uint32_t)str->length)) return;
+    /* 重定向到管道/文件时回退为 UTF-8 字节流 */
     int32_t utf8_len = illvm_string_to_utf8_len(str);
     if (utf8_len <= 0) return;
     if (utf8_len < 512) {
@@ -83,6 +86,19 @@ void illvm_print_newline(void) {
 }
 
 IllvmString* illvm_read_line(void) {
+    /* 真实控制台句柄直接走 ReadConsoleW（原生读取中文/Unicode 输入） */
+    uint16_t* wtmp = (uint16_t*)illvm_pal_alloc(4096 * sizeof(uint16_t));
+    if (wtmp) {
+        uint32_t wlen = 0;
+        int32_t ok = illvm_pal_console_read_line_utf16(wtmp, 4096, &wlen);
+        if (ok) {
+            IllvmString* wres = illvm_string_from_utf16(wtmp, (int32_t)wlen);
+            illvm_pal_free(wtmp);
+            return wres;
+        }
+        illvm_pal_free(wtmp);
+    }
+
     char* tmp = (char*)illvm_pal_alloc(4096);
     if (!tmp) return illvm_string_alloc(0);
 

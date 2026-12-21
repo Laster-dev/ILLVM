@@ -95,6 +95,8 @@ __declspec(dllimport) BOOL   __stdcall PeekConsoleInputW(HANDLE hConsoleInput, I
 __declspec(dllimport) BOOL   __stdcall ReadConsoleInputW(HANDLE hConsoleInput, INPUT_RECORD* lpBuffer, DWORD nLength, DWORD* lpNumberOfEventsRead);
 __declspec(dllimport) BOOL   __stdcall WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 __declspec(dllimport) BOOL   __stdcall ReadFile(HANDLE hFile, void* lpBuffer, DWORD nNumberOfBytesToRead, DWORD* lpNumberOfBytesRead, void* lpOverlapped);
+__declspec(dllimport) BOOL   __stdcall WriteConsoleW(HANDLE hConsoleOutput, const void* lpBuffer, DWORD nNumberOfCharsToWrite, DWORD* lpNumberOfCharsWritten, void* lpReserved);
+__declspec(dllimport) BOOL   __stdcall ReadConsoleW(HANDLE hConsoleInput, void* lpBuffer, DWORD nNumberOfCharsToRead, DWORD* lpNumberOfCharsRead, void* pInputControl);
 __declspec(dllimport) BOOL   __stdcall Beep(DWORD dwFreq, DWORD dwDuration);
 __declspec(dllimport) uint32_t __stdcall GetConsoleCP(void);
 __declspec(dllimport) BOOL   __stdcall SetConsoleCP(uint32_t wCodePageID);
@@ -148,6 +150,38 @@ int32_t illvm_pal_stream_read(int32_t stream, void* buf, uint32_t len) {
     DWORD nread = 0;
     if (!ReadFile(h, buf, len, &nread, (void*)0)) return 0;
     return (int32_t)nread;
+}
+
+int32_t illvm_pal_console_write_utf16(IllvmStdStream stream, const uint16_t* data, uint32_t char_len) {
+    if (illvm_pal_console_is_redirected((int32_t)stream)) return 0;
+    HANDLE h = get_std_handle((int32_t)stream);
+    if (!h || !data || char_len == 0) return 1;
+    uint32_t offset = 0;
+    while (offset < char_len) {
+        DWORD chunk = char_len - offset;
+        if (chunk > 16384u) chunk = 16384u;
+        DWORD written = 0;
+        if (!WriteConsoleW(h, data + offset, chunk, &written, (void*)0)) {
+            return offset > 0 ? 1 : 0;
+        }
+        if (written == 0) break;
+        offset += (uint32_t)written;
+    }
+    return 1;
+}
+
+int32_t illvm_pal_console_read_line_utf16(uint16_t* buf, uint32_t cap, uint32_t* out_len) {
+    if (out_len) *out_len = 0;
+    if (illvm_pal_console_is_redirected(ILLVM_STD_IN)) return 0;
+    HANDLE h = get_std_handle(ILLVM_STD_IN);
+    if (!h || !buf || cap == 0) return 1;
+    DWORD nread = 0;
+    if (!ReadConsoleW(h, buf, cap, &nread, (void*)0)) return 0;
+    while (nread > 0 && (buf[nread - 1] == (uint16_t)'\n' || buf[nread - 1] == (uint16_t)'\r')) {
+        nread--;
+    }
+    if (out_len) *out_len = (uint32_t)nread;
+    return 1;
 }
 
 int32_t illvm_pal_console_get_fg_color(void) {
