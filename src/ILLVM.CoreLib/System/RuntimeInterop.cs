@@ -183,6 +183,18 @@ namespace System.Runtime.CompilerServices
         [DllImport("illvm_runtime", EntryPoint = "illvm_string_from_bytes")]
         internal static extern string StringFromBytes(byte[] bytes, int length);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_nls_change_case")]
+        internal static extern unsafe int NlsChangeCase(char* locale, int toUpper, int linguistic, char* src, int srcLen, char* dst, int dstCap);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_nls_change_case_char")]
+        internal static extern unsafe char NlsChangeCaseChar(char ch, int toUpper, char* locale);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_nls_compare_string")]
+        internal static extern unsafe int NlsCompareString(char* locale, uint cmpFlags, char* s1, int len1, char* s2, int len2);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_nls_compare_ordinal")]
+        internal static extern unsafe int NlsCompareOrdinal(char* s1, int len1, char* s2, int len2, int ignoreCase);
+
         [DllImport("illvm_runtime", EntryPoint = "illvm_i32_to_string")]
         internal static extern string Int32ToString(int value);
 

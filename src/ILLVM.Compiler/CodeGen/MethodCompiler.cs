@@ -1396,7 +1396,7 @@ public sealed class MethodCompiler
             else if (pCount == 1 && ctorDef.Parameters[0].ParameterType is PointerType ptrSByte1 && ptrSByte1.ElementType.MetadataType == MetadataType.SByte)
             {
                 var p = CoerceValue(args[0].Val, args[0].Slot.LlvmType, "ptr", unsigned: true);
-                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_utf8(ptr {p}, i32 -1)");
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_marshal_ansi_to_str(ptr {p})");
             }
             else if (pCount == 3 && ctorDef.Parameters[0].ParameterType is PointerType ptrSByte3 && ptrSByte3.ElementType.MetadataType == MetadataType.SByte)
             {
@@ -1405,7 +1405,28 @@ public sealed class MethodCompiler
                 var ln = CoerceValue(args[2].Val, args[2].Slot.LlvmType, "i32", unsigned: false);
                 var pOff = NextTemp();
                 _funcs.AppendLine($"  {pOff} = getelementptr i8, ptr {p}, i64 {st64}");
-                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_utf8(ptr {pOff}, i32 {ln})");
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_marshal_ansi_to_str_len(ptr {pOff}, i32 {ln})");
+            }
+            else if (pCount == 4 && ctorDef.Parameters[0].ParameterType is PointerType ptrSByte4 && ptrSByte4.ElementType.MetadataType == MetadataType.SByte)
+            {
+                var helperDef = ctorDef.DeclaringType.Methods.FirstOrDefault(m => m.Name == "CreateFromSByte");
+                var p = CoerceValue(args[0].Val, args[0].Slot.LlvmType, "ptr", unsigned: true);
+                var st = CoerceValue(args[1].Val, args[1].Slot.LlvmType, "i32", unsigned: false);
+                var ln = CoerceValue(args[2].Val, args[2].Slot.LlvmType, "i32", unsigned: false);
+                var enc = CoerceValue(args[3].Val, args[3].Slot.LlvmType, "ptr", unsigned: true);
+                if (helperDef != null)
+                {
+                    var sym = LlvmTypeMapper.MangleMethodName(new SpecializedMethod(helperDef, [], []));
+                    _funcs.AppendLine($"  {strObj} = call ptr @{sym}(ptr {p}, i32 {st}, i32 {ln}, ptr {enc})");
+                }
+                else
+                {
+                    var st64 = CoerceValue(st, "i32", "i64", unsigned: false);
+                    var pOff = NextTemp();
+                    _funcs.AppendLine($"  {pOff} = getelementptr i8, ptr {p}, i64 {st64}");
+                    _funcs.AppendLine($"  {strObj} = call ptr @illvm_marshal_ansi_to_str_len(ptr {pOff}, i32 {ln})");
+                }
+                if (args[3].Slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {args[3].Val})");
             }
             else
             {
@@ -1902,20 +1923,72 @@ public sealed class MethodCompiler
         bool isExternalPInvoke = isPInvoke && ReachabilityAnalyzer.IsExternalPInvoke(resolved);
         bool isUnicodePInvoke = isExternalPInvoke && ReachabilityAnalyzer.IsPInvokeUnicode(resolved);
         var marshaledTemps = isExternalPInvoke ? new List<string>() : null;
+        var sbMarshalEntries = isExternalPInvoke ? new List<(string SbPtr, string NativeBuf, ReachabilityAnalyzer.PInvokeStringMarshalKind Kind, TypeDefinition SbDef)>() : null;
 
         var formattedArgs = new List<string>(totalArgs);
         for (int i = 0; i < totalArgs; i++)
         {
             var (expectedLlvm, _, cecilType) = _mod.GetArgInfo(specCallee, i);
             var coerced = CoerceValue(popped[i].Val, popped[i].Slot.LlvmType, expectedLlvm, LlvmTypeMapper.IsUnsigned(cecilType));
-            if (isExternalPInvoke && cecilType.MetadataType == MetadataType.String)
+            if (isExternalPInvoke && i < resolved.Parameters.Count && cecilType.MetadataType == MetadataType.String)
             {
+                var paramDef = resolved.Parameters[i];
+                var kind = ReachabilityAnalyzer.GetStringMarshalKind(paramDef, paramDef, isUnicodePInvoke);
                 var mTmp = NextTemp();
-                var helper = isUnicodePInvoke ? "@illvm_marshal_string_to_utf16" : "@illvm_marshal_string_to_ansi";
+                var helper = kind switch
+                {
+                    ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf16 => "@illvm_marshal_string_to_utf16",
+                    ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf8 => "@illvm_marshal_string_to_utf8",
+                    _ => "@illvm_marshal_string_to_ansi"
+                };
                 _funcs.AppendLine($"  {mTmp} = call ptr {helper}(ptr {coerced})");
-                if (!isUnicodePInvoke)
+                if (kind != ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf16)
                     marshaledTemps!.Add(mTmp);
                 coerced = mTmp;
+            }
+            else if (isExternalPInvoke && i < resolved.Parameters.Count && cecilType.FullName == "System.Text.StringBuilder")
+            {
+                var sbDef = cecilType.Resolve();
+                if (sbDef != null)
+                {
+                    var paramDef = resolved.Parameters[i];
+                    var kind = ReachabilityAnalyzer.GetStringMarshalKind(paramDef, paramDef, isUnicodePInvoke);
+                    var capDef = sbDef.Methods.First(m => m.Name == "get_Capacity" && m.Parameters.Count == 0);
+                    var toStrDef = sbDef.Methods.First(m => m.Name == "ToString" && m.Parameters.Count == 0);
+                    var capSym = LlvmTypeMapper.MangleMethodName(new SpecializedMethod(capDef, [], []));
+                    var toStrSym = LlvmTypeMapper.MangleMethodName(new SpecializedMethod(toStrDef, [], []));
+                    var allocHelper = kind switch
+                    {
+                        ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf16 => "@illvm_marshal_sb_alloc_utf16",
+                        ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf8 => "@illvm_marshal_sb_alloc_utf8",
+                        _ => "@illvm_marshal_sb_alloc_ansi"
+                    };
+
+                    var isNull = NextTemp();
+                    var lblNonNull = $"sb_nn_{_nextLabelId++}";
+                    var lblDone = $"sb_done_{_nextLabelId++}";
+                    var bufSlot = NextTemp();
+                    _funcs.AppendLine($"  {bufSlot} = alloca ptr");
+                    _funcs.AppendLine($"  store ptr null, ptr {bufSlot}");
+                    _funcs.AppendLine($"  {isNull} = icmp eq ptr {coerced}, null");
+                    _funcs.AppendLine($"  br i1 {isNull}, label %{lblDone}, label %{lblNonNull}");
+                    _funcs.AppendLine($"{lblNonNull}:");
+                    var capVal = NextTemp();
+                    var initStr = NextTemp();
+                    var nativeBuf = NextTemp();
+                    _funcs.AppendLine($"  {capVal} = call i32 @{capSym}(ptr {coerced})");
+                    _funcs.AppendLine($"  {initStr} = call ptr @{toStrSym}(ptr {coerced})");
+                    _funcs.AppendLine($"  {nativeBuf} = call ptr {allocHelper}(ptr {initStr}, i32 {capVal})");
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {initStr})");
+                    _funcs.AppendLine($"  store ptr {nativeBuf}, ptr {bufSlot}");
+                    _funcs.AppendLine($"  br label %{lblDone}");
+                    _funcs.AppendLine($"{lblDone}:");
+                    var loadedBuf = NextTemp();
+                    _funcs.AppendLine($"  {loadedBuf} = load ptr, ptr {bufSlot}");
+                    sbMarshalEntries!.Add((coerced, loadedBuf, kind, sbDef));
+                    marshaledTemps!.Add(loadedBuf);
+                    coerced = loadedBuf;
+                }
             }
             var paramAttr = (isPInvoke && expectedLlvm == "i1") ? "i1 zeroext" : expectedLlvm;
             formattedArgs.Add($"{paramAttr} {coerced}");
@@ -1969,10 +2042,59 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {resVal} = call {retLlvm} {calleeExpr}({string.Join(", ", formattedArgs)})");
         }
 
+        if (sbMarshalEntries != null)
+        {
+            foreach (var (sbPtr, nativeBuf, kind, sbDef) in sbMarshalEntries)
+            {
+                var clearDef = sbDef.Methods.First(m => m.Name == "Clear" && m.Parameters.Count == 0);
+                var appendDef = sbDef.Methods.First(m => m.Name == "Append" && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.MetadataType == MetadataType.String);
+                var clearSym = LlvmTypeMapper.MangleMethodName(new SpecializedMethod(clearDef, [], []));
+                var appendSym = LlvmTypeMapper.MangleMethodName(new SpecializedMethod(appendDef, [], []));
+                var toStrHelper = kind switch
+                {
+                    ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf16 => "@illvm_marshal_utf16_to_str",
+                    ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf8 => "@illvm_marshal_utf8_to_str",
+                    _ => "@illvm_marshal_ansi_to_str"
+                };
+
+                var isNull = NextTemp();
+                var lblWb = $"sb_wb_{_nextLabelId++}";
+                var lblDone = $"sb_wb_done_{_nextLabelId++}";
+                _funcs.AppendLine($"  {isNull} = icmp eq ptr {nativeBuf}, null");
+                _funcs.AppendLine($"  br i1 {isNull}, label %{lblDone}, label %{lblWb}");
+                _funcs.AppendLine($"{lblWb}:");
+                var newStr = NextTemp();
+                var clearRet = NextTemp();
+                var appRet = NextTemp();
+                _funcs.AppendLine($"  {newStr} = call ptr {toStrHelper}(ptr {nativeBuf})");
+                _funcs.AppendLine($"  {clearRet} = call ptr @{clearSym}(ptr {sbPtr})");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {clearRet})");
+                _funcs.AppendLine($"  {appRet} = call ptr @{appendSym}(ptr {sbPtr}, ptr {newStr})");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {appRet})");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {newStr})");
+                _funcs.AppendLine($"  br label %{lblDone}");
+                _funcs.AppendLine($"{lblDone}:");
+            }
+        }
+
         if (marshaledTemps != null)
         {
             for (int i = 0; i < marshaledTemps.Count; i++)
                 _funcs.AppendLine($"  call void @illvm_marshal_free(ptr {marshaledTemps[i]})");
+        }
+
+        if (isExternalPInvoke && resVal != null && concreteRet.MetadataType == MetadataType.String)
+        {
+            var retKind = ReachabilityAnalyzer.GetStringMarshalKind(resolved.MethodReturnType, resolved.MethodReturnType, isUnicodePInvoke);
+            var retHelper = retKind switch
+            {
+                ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf16 => "@illvm_marshal_utf16_to_str",
+                ReachabilityAnalyzer.PInvokeStringMarshalKind.Utf8 => "@illvm_marshal_utf8_to_str",
+                _ => "@illvm_marshal_ansi_to_str"
+            };
+            var converted = NextTemp();
+            _funcs.AppendLine($"  {converted} = call ptr {retHelper}(ptr {resVal})");
+            resVal = converted;
         }
 
         for (int i = 0; i < totalArgs; i++)

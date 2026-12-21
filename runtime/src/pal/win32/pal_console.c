@@ -89,8 +89,8 @@ __declspec(dllimport) BOOL   __stdcall SetConsoleWindowInfo(HANDLE hConsoleOutpu
 __declspec(dllimport) BOOL   __stdcall SetConsoleScreenBufferSize(HANDLE hConsoleOutput, COORD dwSize);
 __declspec(dllimport) COORD  __stdcall GetLargestConsoleWindowSize(HANDLE hConsoleOutput);
 __declspec(dllimport) BOOL   __stdcall ScrollConsoleScreenBufferW(HANDLE hConsoleOutput, const SMALL_RECT* lpScrollRectangle, const SMALL_RECT* lpClipRectangle, COORD dwDestinationOrigin, const CHAR_INFO* lpFill);
-__declspec(dllimport) DWORD  __stdcall GetConsoleTitleA(char* lpConsoleTitle, DWORD nSize);
-__declspec(dllimport) BOOL   __stdcall SetConsoleTitleA(const char* lpConsoleTitle);
+__declspec(dllimport) DWORD  __stdcall GetConsoleTitleW(uint16_t* lpConsoleTitle, DWORD nSize);
+__declspec(dllimport) BOOL   __stdcall SetConsoleTitleW(const uint16_t* lpConsoleTitle);
 __declspec(dllimport) BOOL   __stdcall PeekConsoleInputW(HANDLE hConsoleInput, INPUT_RECORD* lpBuffer, DWORD nLength, DWORD* lpNumberOfEventsRead);
 __declspec(dllimport) BOOL   __stdcall ReadConsoleInputW(HANDLE hConsoleInput, INPUT_RECORD* lpBuffer, DWORD nLength, DWORD* lpNumberOfEventsRead);
 __declspec(dllimport) BOOL   __stdcall WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
@@ -245,13 +245,13 @@ void illvm_pal_console_clear(void) {
     SetConsoleCursorPosition(h, home);
 }
 
-uint32_t illvm_pal_console_get_title(char* buf, uint32_t cap) {
+uint32_t illvm_pal_console_get_title(uint16_t* buf, uint32_t cap) {
     if (!buf || cap == 0) return 0;
-    return GetConsoleTitleA(buf, cap);
+    return GetConsoleTitleW(buf, cap);
 }
 
-void illvm_pal_console_set_title(const char* title) {
-    if (title) SetConsoleTitleA(title);
+void illvm_pal_console_set_title(const uint16_t* title) {
+    if (title) SetConsoleTitleW(title);
 }
 
 int32_t illvm_pal_console_get_cursor_left(void) {

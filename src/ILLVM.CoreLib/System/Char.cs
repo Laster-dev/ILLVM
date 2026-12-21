@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace System
 {
@@ -136,13 +137,39 @@ namespace System
         public static double GetNumericValue(string s, int index) => GetNumericValue(CharAt(s, index));
 
         /* === 大小写转换 === */
-        public static char ToUpper(char c) => IsAsciiLetterLower(c) ? (char)(c - 32) : c;
-        public static char ToUpper(char c, CultureInfo culture) => ToUpper(c);
+        public static unsafe char ToUpper(char c)
+        {
+            if (c <= 0x7F) return IsAsciiLetterLower(c) ? (char)(c - 32) : c;
+            return RuntimeHelpers.NlsChangeCaseChar(c, 1, null);
+        }
+
+        public static unsafe char ToUpper(char c, CultureInfo culture)
+        {
+            if (culture == null) throw new ArgumentNullException("culture");
+            string name = culture.Name;
+            if (string.IsNullOrEmpty(name)) return ToUpper(c);
+            fixed (char* pLoc = name)
+                return RuntimeHelpers.NlsChangeCaseChar(c, 1, pLoc);
+        }
+
         public static char ToUpperInvariant(char c) => ToUpper(c);
         public static char ToUpperOrdinal(char c) => ToUpper(c);
 
-        public static char ToLower(char c) => IsAsciiLetterUpper(c) ? (char)(c + 32) : c;
-        public static char ToLower(char c, CultureInfo culture) => ToLower(c);
+        public static unsafe char ToLower(char c)
+        {
+            if (c <= 0x7F) return IsAsciiLetterUpper(c) ? (char)(c + 32) : c;
+            return RuntimeHelpers.NlsChangeCaseChar(c, 0, null);
+        }
+
+        public static unsafe char ToLower(char c, CultureInfo culture)
+        {
+            if (culture == null) throw new ArgumentNullException("culture");
+            string name = culture.Name;
+            if (string.IsNullOrEmpty(name)) return ToLower(c);
+            fixed (char* pLoc = name)
+                return RuntimeHelpers.NlsChangeCaseChar(c, 0, pLoc);
+        }
+
         public static char ToLowerInvariant(char c) => ToLower(c);
         public static char ToLowerOrdinal(char c) => ToLower(c);
 

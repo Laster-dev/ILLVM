@@ -1,5 +1,5 @@
 /*
- * Win32 平台抽象层 - 进程、环境变量、当前目录与子进程启动（kernel32.dll）
+ * Win32 平台抽象层 - 进程、环境变量、当前目录与子进程启动（kernel32.dll，全量 UTF-16 W-API）
  */
 #include "illvm/pal.h"
 
@@ -22,17 +22,17 @@ typedef struct Win32SystemInfo {
     uint16_t processorRevision;
 } Win32SystemInfo;
 
-typedef struct Win32StartupInfoA {
-    DWORD  cb;
-    char*  lpReserved;
-    char*  lpDesktop;
-    char*  lpTitle;
-    DWORD  dwX, dwY, dwXSize, dwYSize;
-    DWORD  dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
-    uint16_t wShowWindow, cbReserved2;
-    uint8_t* lpReserved2;
-    HANDLE hStdInput, hStdOutput, hStdError;
-} Win32StartupInfoA;
+typedef struct Win32StartupInfoW {
+    DWORD     cb;
+    uint16_t* lpReserved;
+    uint16_t* lpDesktop;
+    uint16_t* lpTitle;
+    DWORD     dwX, dwY, dwXSize, dwYSize;
+    DWORD     dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+    uint16_t  wShowWindow, cbReserved2;
+    uint8_t*  lpReserved2;
+    HANDLE    hStdInput, hStdOutput, hStdError;
+} Win32StartupInfoW;
 
 typedef struct Win32ProcessInfo {
     HANDLE hProcess;
@@ -44,22 +44,22 @@ typedef struct Win32ProcessInfo {
 extern void* memset(void* dst, int val, size_t count);
 extern void* memcpy(void* dst, const void* src, size_t count);
 
-__declspec(dllimport) const char* __stdcall GetCommandLineA(void);
+__declspec(dllimport) const uint16_t* __stdcall GetCommandLineW(void);
 __declspec(dllimport) __declspec(noreturn) void __stdcall ExitProcess(uint32_t uExitCode);
-__declspec(dllimport) DWORD __stdcall GetEnvironmentVariableA(const char* lpName, char* lpBuffer, DWORD nSize);
-__declspec(dllimport) BOOL  __stdcall SetEnvironmentVariableA(const char* lpName, const char* lpValue);
-__declspec(dllimport) DWORD __stdcall ExpandEnvironmentStringsA(const char* lpSrc, char* lpDst, DWORD nSize);
-__declspec(dllimport) DWORD __stdcall GetCurrentDirectoryA(DWORD nBufferLength, char* lpBuffer);
-__declspec(dllimport) DWORD __stdcall GetModuleFileNameA(void* hModule, char* lpFilename, DWORD nSize);
-__declspec(dllimport) BOOL  __stdcall GetComputerNameA(char* lpBuffer, DWORD* nSize);
-__declspec(dllimport) DWORD __stdcall GetSystemDirectoryA(char* lpBuffer, DWORD uSize);
+__declspec(dllimport) DWORD __stdcall GetEnvironmentVariableW(const uint16_t* lpName, uint16_t* lpBuffer, DWORD nSize);
+__declspec(dllimport) BOOL  __stdcall SetEnvironmentVariableW(const uint16_t* lpName, const uint16_t* lpValue);
+__declspec(dllimport) DWORD __stdcall ExpandEnvironmentStringsW(const uint16_t* lpSrc, uint16_t* lpDst, DWORD nSize);
+__declspec(dllimport) DWORD __stdcall GetCurrentDirectoryW(DWORD nBufferLength, uint16_t* lpBuffer);
+__declspec(dllimport) DWORD __stdcall GetModuleFileNameW(void* hModule, uint16_t* lpFilename, DWORD nSize);
+__declspec(dllimport) BOOL  __stdcall GetComputerNameW(uint16_t* lpBuffer, DWORD* nSize);
+__declspec(dllimport) DWORD __stdcall GetSystemDirectoryW(uint16_t* lpBuffer, DWORD uSize);
 __declspec(dllimport) DWORD __stdcall GetCurrentProcessId(void);
 __declspec(dllimport) void  __stdcall GetSystemInfo(Win32SystemInfo* lpSystemInfo);
-__declspec(dllimport) BOOL  __stdcall CreateProcessA(
-    const char* lpApplicationName, char* lpCommandLine,
+__declspec(dllimport) BOOL  __stdcall CreateProcessW(
+    const uint16_t* lpApplicationName, uint16_t* lpCommandLine,
     void* lpProcessAttributes, void* lpThreadAttributes,
     BOOL bInheritHandles, DWORD dwCreationFlags, void* lpEnvironment,
-    const char* lpCurrentDirectory, Win32StartupInfoA* lpStartupInfo,
+    const uint16_t* lpCurrentDirectory, Win32StartupInfoW* lpStartupInfo,
     Win32ProcessInfo* lpProcessInformation);
 __declspec(dllimport) DWORD __stdcall WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds);
 __declspec(dllimport) BOOL  __stdcall GetExitCodeProcess(HANDLE hProcess, DWORD* lpExitCode);
@@ -70,18 +70,18 @@ void illvm_pal_exit(uint32_t exit_code) {
     ExitProcess(exit_code);
 }
 
-const char* illvm_pal_get_command_line(void) {
-    return GetCommandLineA();
+const uint16_t* illvm_pal_get_command_line(void) {
+    return GetCommandLineW();
 }
 
-uint32_t illvm_pal_get_env(const char* name, char* buf, uint32_t cap) {
+uint32_t illvm_pal_get_env(const uint16_t* name, uint16_t* buf, uint32_t cap) {
     if (!name || !buf || cap == 0) return 0;
-    return (uint32_t)GetEnvironmentVariableA(name, buf, (DWORD)cap);
+    return (uint32_t)GetEnvironmentVariableW(name, buf, (DWORD)cap);
 }
 
-uint32_t illvm_pal_get_current_dir(char* buf, uint32_t cap) {
+uint32_t illvm_pal_get_current_dir(uint16_t* buf, uint32_t cap) {
     if (!buf || cap == 0) return 0;
-    return (uint32_t)GetCurrentDirectoryA((DWORD)cap, buf);
+    return (uint32_t)GetCurrentDirectoryW((DWORD)cap, buf);
 }
 
 int32_t illvm_pal_processor_count(void) {
@@ -91,23 +91,23 @@ int32_t illvm_pal_processor_count(void) {
     return info.numberOfProcessors > 0 ? (int32_t)info.numberOfProcessors : 1;
 }
 
-int32_t illvm_pal_run_process(const char* cmd_line, int32_t* out_exit_code) {
+int32_t illvm_pal_run_process(const uint16_t* cmd_line, int32_t* out_exit_code) {
     if (out_exit_code) *out_exit_code = -1;
     if (!cmd_line) return 0;
 
     size_t len = 0;
-    while (cmd_line[len] != '\0') len++;
-    char* mutable_cmd = (char*)illvm_pal_alloc(len + 1);
+    while (cmd_line[len] != 0) len++;
+    uint16_t* mutable_cmd = (uint16_t*)illvm_pal_alloc((len + 1) * sizeof(uint16_t));
     if (!mutable_cmd) return 0;
-    memcpy(mutable_cmd, cmd_line, len + 1);
+    memcpy(mutable_cmd, cmd_line, (len + 1) * sizeof(uint16_t));
 
-    Win32StartupInfoA si;
+    Win32StartupInfoW si;
     Win32ProcessInfo pi;
     memset(&si, 0, sizeof(si));
     memset(&pi, 0, sizeof(pi));
     si.cb = (DWORD)sizeof(si);
 
-    BOOL ok = CreateProcessA((void*)0, mutable_cmd, (void*)0, (void*)0, 0, 0, (void*)0, (void*)0, &si, &pi);
+    BOOL ok = CreateProcessW((void*)0, mutable_cmd, (void*)0, (void*)0, 0, 0, (void*)0, (void*)0, &si, &pi);
     illvm_pal_free(mutable_cmd);
     if (!ok) return 0;
 
@@ -120,54 +120,54 @@ int32_t illvm_pal_run_process(const char* cmd_line, int32_t* out_exit_code) {
     return 1;
 }
 
-int32_t illvm_pal_set_env(const char* name, const char* value) {
+int32_t illvm_pal_set_env(const uint16_t* name, const uint16_t* value) {
     if (!name) return 0;
-    return SetEnvironmentVariableA(name, value) ? 1 : 0;
+    return SetEnvironmentVariableW(name, value) ? 1 : 0;
 }
 
-uint32_t illvm_pal_expand_env(const char* src, char* dst, uint32_t cap) {
+uint32_t illvm_pal_expand_env(const uint16_t* src, uint16_t* dst, uint32_t cap) {
     if (!src || !dst || cap == 0) return 0;
-    DWORD n = ExpandEnvironmentStringsA(src, dst, (DWORD)cap);
+    DWORD n = ExpandEnvironmentStringsW(src, dst, (DWORD)cap);
     return (n > 0 && n <= cap) ? (uint32_t)(n - 1) : 0;
 }
 
-uint32_t illvm_pal_get_module_path(char* buf, uint32_t cap) {
+uint32_t illvm_pal_get_module_path(uint16_t* buf, uint32_t cap) {
     if (!buf || cap == 0) return 0;
-    return (uint32_t)GetModuleFileNameA((void*)0, buf, (DWORD)cap);
+    return (uint32_t)GetModuleFileNameW((void*)0, buf, (DWORD)cap);
 }
 
-uint32_t illvm_pal_get_computer_name(char* buf, uint32_t cap) {
+uint32_t illvm_pal_get_computer_name(uint16_t* buf, uint32_t cap) {
     if (!buf || cap == 0) return 0;
     DWORD n = (DWORD)cap;
-    return GetComputerNameA(buf, &n) ? (uint32_t)n : 0;
+    return GetComputerNameW(buf, &n) ? (uint32_t)n : 0;
 }
 
-uint32_t illvm_pal_get_system_dir(char* buf, uint32_t cap) {
+uint32_t illvm_pal_get_system_dir(uint16_t* buf, uint32_t cap) {
     if (!buf || cap == 0) return 0;
-    return (uint32_t)GetSystemDirectoryA(buf, (DWORD)cap);
+    return (uint32_t)GetSystemDirectoryW(buf, (DWORD)cap);
 }
 
 int32_t illvm_pal_get_process_id(void) {
     return (int32_t)GetCurrentProcessId();
 }
 
-void* illvm_pal_process_start(const char* cmd_line, const char* working_dir, int32_t* out_pid) {
+void* illvm_pal_process_start(const uint16_t* cmd_line, const uint16_t* working_dir, int32_t* out_pid) {
     if (out_pid) *out_pid = 0;
     if (!cmd_line) return (void*)0;
     size_t len = 0;
-    while (cmd_line[len] != '\0') len++;
-    char* mutable_cmd = (char*)illvm_pal_alloc(len + 1);
+    while (cmd_line[len] != 0) len++;
+    uint16_t* mutable_cmd = (uint16_t*)illvm_pal_alloc((len + 1) * sizeof(uint16_t));
     if (!mutable_cmd) return (void*)0;
-    memcpy(mutable_cmd, cmd_line, len + 1);
+    memcpy(mutable_cmd, cmd_line, (len + 1) * sizeof(uint16_t));
 
-    Win32StartupInfoA si;
+    Win32StartupInfoW si;
     Win32ProcessInfo pi;
     memset(&si, 0, sizeof(si));
     memset(&pi, 0, sizeof(pi));
     si.cb = (DWORD)sizeof(si);
 
-    const char* wd = (working_dir && working_dir[0]) ? working_dir : (const char*)0;
-    BOOL ok = CreateProcessA((void*)0, mutable_cmd, (void*)0, (void*)0, 0, 0, (void*)0, wd, &si, &pi);
+    const uint16_t* wd = (working_dir && working_dir[0]) ? working_dir : (const uint16_t*)0;
+    BOOL ok = CreateProcessW((void*)0, mutable_cmd, (void*)0, (void*)0, 0, 0, (void*)0, wd, &si, &pi);
     illvm_pal_free(mutable_cmd);
     if (!ok) return (void*)0;
     CloseHandle(pi.hThread);

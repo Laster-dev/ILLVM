@@ -169,7 +169,30 @@ public static class ReachabilityAnalyzer
                     result.PInvokeMethods.Add(def);
                     var dll = GetPInvokeDllName(def);
                     if (!string.IsNullOrEmpty(dll) && !dll.Equals("illvm_runtime", StringComparison.OrdinalIgnoreCase))
+                    {
                         result.NativeLibraries.Add(dll);
+                        foreach (var p in def.Parameters)
+                        {
+                            if (p.ParameterType.FullName == "System.Text.StringBuilder")
+                            {
+                                var sbDef = p.ParameterType.Resolve();
+                                if (sbDef != null)
+                                {
+                                    RegisterType(sbDef);
+                                    foreach (var m in sbDef.Methods)
+                                    {
+                                        if ((m.Name == "get_Capacity" && m.Parameters.Count == 0) ||
+                                            (m.Name == "ToString" && m.Parameters.Count == 0) ||
+                                            (m.Name == "Clear" && m.Parameters.Count == 0) ||
+                                            (m.Name == "Append" && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.MetadataType == MetadataType.String))
+                                        {
+                                            EnqueueMethod(new SpecializedMethod(m, [], []));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     var ep = GetPInvokeEntryPoint(def);
                     if (ep.StartsWith("illvm_tcp_", StringComparison.Ordinal) ||
                         ep.StartsWith("illvm_pal_tcp_", StringComparison.Ordinal) ||
@@ -239,6 +262,15 @@ public static class ReachabilityAnalyzer
                                     continue;
                                 }
                             }
+                        }
+
+                        if (instr.OpCode.Code == Code.Newobj &&
+                            resolved.DeclaringType.FullName == "System.String" &&
+                            resolved.Parameters.Count == 4)
+                        {
+                            var helper = resolved.DeclaringType.Methods.FirstOrDefault(m => m.Name == "CreateFromSByte");
+                            if (helper != null)
+                                EnqueueMethod(new SpecializedMethod(helper, [], []));
                         }
 
                         if (instr.OpCode.Code == Code.Newobj || resolved.HasThis)
@@ -381,6 +413,48 @@ public static class ReachabilityAnalyzer
         }
         var ep = GetPInvokeEntryPoint(method);
         return ep.Length > 1 && ep.EndsWith("W", StringComparison.Ordinal);
+    }
+
+    public enum PInvokeStringMarshalKind
+    {
+        Ansi,
+        Utf16,
+        Utf8
+    }
+
+    public static PInvokeStringMarshalKind GetStringMarshalKind(
+        IMarshalInfoProvider? marshalProvider,
+        ICustomAttributeProvider? attrProvider,
+        bool defaultUnicode)
+    {
+        if (marshalProvider != null && marshalProvider.HasMarshalInfo && marshalProvider.MarshalInfo != null)
+        {
+            switch (marshalProvider.MarshalInfo.NativeType)
+            {
+                case NativeType.LPStr: return PInvokeStringMarshalKind.Ansi;
+                case NativeType.LPWStr:
+                case NativeType.LPTStr: return PInvokeStringMarshalKind.Utf16;
+                case (NativeType)48: return PInvokeStringMarshalKind.Utf8;
+            }
+        }
+        if (attrProvider != null && attrProvider.HasCustomAttributes)
+        {
+            var ma = attrProvider.CustomAttributes.FirstOrDefault(a =>
+                a.AttributeType.FullName == "System.Runtime.InteropServices.MarshalAsAttribute");
+            if (ma != null && ma.ConstructorArguments.Count > 0)
+            {
+                int val = ma.ConstructorArguments[0].Value switch
+                {
+                    int i => i,
+                    short s => s,
+                    _ => -1
+                };
+                if (val == 20) return PInvokeStringMarshalKind.Ansi;
+                if (val == 21 || val == 22) return PInvokeStringMarshalKind.Utf16;
+                if (val == 48) return PInvokeStringMarshalKind.Utf8;
+            }
+        }
+        return defaultUnicode ? PInvokeStringMarshalKind.Utf16 : PInvokeStringMarshalKind.Ansi;
     }
 
     private static MethodDefinition? FindMainMethod(AssemblyDefinition assembly)

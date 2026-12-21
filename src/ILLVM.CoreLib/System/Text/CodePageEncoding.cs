@@ -45,6 +45,36 @@ namespace System.Text
             return byteCount + 1;
         }
 
+        public override unsafe int GetByteCount(char* chars, int count)
+        {
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (count == 0 || chars == null) return 0;
+            return NativeCpGetBytes(CodePage, chars, count, null, 0);
+        }
+
+        public override unsafe int GetBytes(char* chars, int charCount, byte* bytes, int byteCount)
+        {
+            if (charCount < 0) throw new ArgumentOutOfRangeException("charCount");
+            if (byteCount < 0) throw new ArgumentOutOfRangeException("byteCount");
+            if (charCount == 0 || chars == null) return 0;
+            return NativeCpGetBytes(CodePage, chars, charCount, bytes, byteCount);
+        }
+
+        public override unsafe int GetCharCount(byte* bytes, int count)
+        {
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (count == 0 || bytes == null) return 0;
+            return NativeCpGetChars(CodePage, bytes, count, null, 0);
+        }
+
+        public override unsafe int GetChars(byte* bytes, int byteCount, char* chars, int charCount)
+        {
+            if (byteCount < 0) throw new ArgumentOutOfRangeException("byteCount");
+            if (charCount < 0) throw new ArgumentOutOfRangeException("charCount");
+            if (byteCount == 0 || bytes == null) return 0;
+            return NativeCpGetChars(CodePage, bytes, byteCount, chars, charCount);
+        }
+
         public override unsafe int GetByteCount(char[] chars, int index, int count)
         {
             if (chars == null) throw new ArgumentNullException("chars");

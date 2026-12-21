@@ -27,6 +27,16 @@ namespace System
         public unsafe extern String(sbyte* value, int startIndex, int length, Encoding enc);
 #pragma warning restore CS0824
 
+        internal static unsafe string CreateFromSByte(sbyte* value, int startIndex, int length, Encoding enc)
+        {
+            if (value == null) return Empty;
+            if (startIndex < 0) throw new ArgumentOutOfRangeException("startIndex");
+            if (length < 0) throw new ArgumentOutOfRangeException("length");
+            if (length == 0) return Empty;
+            if (enc == null) return new string(value, startIndex, length);
+            return enc.GetString((byte*)(value + startIndex), length);
+        }
+
         /// <summary>获取字符串中的字符数。</summary>
         public int Length => RuntimeHelpers.StringLength(this);
 
@@ -138,33 +148,73 @@ namespace System
         }
 
         /* === 大小写与规范化 === */
-        public string ToLower()
+        private static unsafe string ChangeCaseInvariant(string s, bool toUpper)
         {
-            int len = Length;
+            int len = s.Length;
             if (len == 0) return "";
-            char[] buf = new char[len];
+            bool ascii = true;
             for (int i = 0; i < len; i++)
-                buf[i] = char.ToLower(this[i]);
-            return new string(buf);
+            {
+                if (s[i] > 0x7F) { ascii = false; break; }
+            }
+            if (ascii)
+            {
+                char[] buf = new char[len];
+                if (toUpper)
+                {
+                    for (int i = 0; i < len; i++)
+                    {
+                        char c = s[i];
+                        buf[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < len; i++)
+                    {
+                        char c = s[i];
+                        buf[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+                    }
+                }
+                return new string(buf, 0, len);
+            }
+            fixed (char* pSrc = s)
+            {
+                int flag = toUpper ? 1 : 0;
+                int needed = RuntimeHelpers.NlsChangeCase(null, flag, 0, pSrc, len, null, 0);
+                if (needed <= 0) return s;
+                char[] dst = new char[needed];
+                fixed (char* pDst = dst)
+                {
+                    int written = RuntimeHelpers.NlsChangeCase(null, flag, 0, pSrc, len, pDst, needed);
+                    return new string(pDst, 0, written > 0 ? written : needed);
+                }
+            }
         }
 
-        public string ToLower(CultureInfo culture) => ToLower();
-        public string ToLowerInvariant() => ToLower();
-        public string ToLowerOrdinal() => ToLower();
+        public string ToLower()
+        {
+            var cur = CultureInfo.CurrentCultureOrNull;
+            return cur != null ? cur.TextInfo.ToLower(this) : ChangeCaseInvariant(this, false);
+        }
+
+        public string ToLower(CultureInfo culture)
+            => culture != null ? culture.TextInfo.ToLower(this) : ToLower();
+
+        public string ToLowerInvariant() => ChangeCaseInvariant(this, false);
+        public string ToLowerOrdinal() => ChangeCaseInvariant(this, false);
 
         public string ToUpper()
         {
-            int len = Length;
-            if (len == 0) return "";
-            char[] buf = new char[len];
-            for (int i = 0; i < len; i++)
-                buf[i] = char.ToUpper(this[i]);
-            return new string(buf);
+            var cur = CultureInfo.CurrentCultureOrNull;
+            return cur != null ? cur.TextInfo.ToUpper(this) : ChangeCaseInvariant(this, true);
         }
 
-        public string ToUpper(CultureInfo culture) => ToUpper();
-        public string ToUpperInvariant() => ToUpper();
-        public string ToUpperOrdinal() => ToUpper();
+        public string ToUpper(CultureInfo culture)
+            => culture != null ? culture.TextInfo.ToUpper(this) : ToUpper();
+
+        public string ToUpperInvariant() => ChangeCaseInvariant(this, true);
+        public string ToUpperOrdinal() => ChangeCaseInvariant(this, true);
 
         public bool IsNormalized() => true;
         public bool IsNormalized(NormalizationForm normalizationForm) => true;
@@ -275,16 +325,20 @@ namespace System
 
         public static bool Equals(string a, string b) => RuntimeHelpers.StringEquals(a, b);
 
-        public static bool Equals(string a, string b, StringComparison comparisonType)
+        public static unsafe bool Equals(string a, string b, StringComparison comparisonType)
         {
-            if (a == null && b == null) return true;
+            if ((object)a == (object)b) return true;
             if (a == null || b == null) return false;
-            if (a.Length != b.Length) return false;
-            bool ic = IsIgnoreCase(comparisonType);
-            if (!ic) return RuntimeHelpers.StringEquals(a, b);
-            for (int i = 0; i < a.Length; i++)
-                if (!CharEquals(a[i], b[i], true)) return false;
-            return true;
+            if (comparisonType == StringComparison.Ordinal)
+                return RuntimeHelpers.StringEquals(a, b);
+            if (comparisonType == StringComparison.OrdinalIgnoreCase)
+            {
+                if (a.Length != b.Length) return false;
+                fixed (char* pa = a)
+                fixed (char* pb = b)
+                    return RuntimeHelpers.NlsCompareOrdinal(pa, a.Length, pb, b.Length, 1) == 0;
+            }
+            return Compare(a, b, comparisonType) == 0;
         }
 
         public int CompareTo(string strB) => Compare(this, strB, StringComparison.Ordinal);
@@ -293,25 +347,40 @@ namespace System
         public static int Compare(string strA, string strB, bool ignoreCase)
             => Compare(strA, strB, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         public static int Compare(string strA, string strB, bool ignoreCase, CultureInfo culture)
-            => Compare(strA, strB, ignoreCase);
+            => (culture ?? CultureInfo.CurrentCulture).CompareInfo.Compare(strA, strB, ignoreCase ? CompareOptions.IgnoreCase : CompareOptions.None);
         public static int Compare(string strA, string strB, CultureInfo culture, CompareOptions options)
-            => Compare(strA, strB, (options & (CompareOptions.IgnoreCase | CompareOptions.OrdinalIgnoreCase)) != 0);
+            => (culture ?? CultureInfo.CurrentCulture).CompareInfo.Compare(strA, strB, options);
 
-        public static int Compare(string strA, string strB, StringComparison comparisonType)
+        public static unsafe int Compare(string strA, string strB, StringComparison comparisonType)
         {
-            if (strA == null && strB == null) return 0;
+            if ((object)strA == (object)strB) return 0;
             if (strA == null) return -1;
             if (strB == null) return 1;
-            bool ic = IsIgnoreCase(comparisonType);
-            int min = strA.Length < strB.Length ? strA.Length : strB.Length;
-            for (int i = 0; i < min; i++)
+            if (comparisonType == StringComparison.Ordinal)
             {
-                char ca = ic ? char.ToUpper(strA[i]) : strA[i];
-                char cb = ic ? char.ToUpper(strB[i]) : strB[i];
-                if (ca != cb) return ca < cb ? -1 : 1;
+                int min = strA.Length < strB.Length ? strA.Length : strB.Length;
+                for (int i = 0; i < min; i++)
+                {
+                    char ca = strA[i];
+                    char cb = strB[i];
+                    if (ca != cb) return ca < cb ? -1 : 1;
+                }
+                if (strA.Length == strB.Length) return 0;
+                return strA.Length < strB.Length ? -1 : 1;
             }
-            if (strA.Length == strB.Length) return 0;
-            return strA.Length < strB.Length ? -1 : 1;
+            if (comparisonType == StringComparison.OrdinalIgnoreCase)
+            {
+                fixed (char* pa = strA)
+                fixed (char* pb = strB)
+                    return RuntimeHelpers.NlsCompareOrdinal(pa, strA.Length, pb, strB.Length, 1);
+            }
+            if (comparisonType == StringComparison.InvariantCulture)
+                return CultureInfo.InvariantCulture.CompareInfo.Compare(strA, strB, CompareOptions.None);
+            if (comparisonType == StringComparison.InvariantCultureIgnoreCase)
+                return CultureInfo.InvariantCulture.CompareInfo.Compare(strA, strB, CompareOptions.IgnoreCase);
+            if (comparisonType == StringComparison.CurrentCulture)
+                return CultureInfo.CurrentCulture.CompareInfo.Compare(strA, strB, CompareOptions.None);
+            return CultureInfo.CurrentCulture.CompareInfo.Compare(strA, strB, CompareOptions.IgnoreCase);
         }
 
         public static int Compare(string strA, int indexA, string strB, int indexB, int length)

@@ -1,6 +1,6 @@
 namespace System.Text
 {
-    /// <summary>表示 Unicode 字符的 UTF-8 编码（完整 RFC 3629 编解码，支持可选 BOM）。</summary>
+    /// <summary>表示 Unicode 字符的 UTF-8 编码（完整 RFC 3629 零拷贝指针编解码，支持可选 BOM）。</summary>
     public class UTF8Encoding : Encoding
     {
         private readonly bool _emitBom;
@@ -19,16 +19,17 @@ namespace System.Text
         public override int GetMaxByteCount(int charCount) => (charCount + 1) * 3;
         public override int GetMaxCharCount(int byteCount) => byteCount + 1;
 
-        public override int GetByteCount(char[] chars, int index, int count)
+        public override unsafe int GetByteCount(char* chars, int count)
         {
-            if (chars == null) throw new ArgumentNullException("chars");
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (count == 0 || chars == null) return 0;
             int total = 0;
             for (int i = 0; i < count; i++)
             {
-                char c = chars[index + i];
+                char c = chars[i];
                 if (c < 0x80) total += 1;
                 else if (c < 0x800) total += 2;
-                else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < count && chars[index + i + 1] >= 0xDC00 && chars[index + i + 1] <= 0xDFFF)
+                else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < count && chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF)
                 {
                     total += 4;
                     i++;
@@ -38,19 +39,20 @@ namespace System.Text
             return total;
         }
 
-        public override int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        public override unsafe int GetBytes(char* chars, int charCount, byte* bytes, int byteCount)
         {
-            if (chars == null) throw new ArgumentNullException("chars");
-            if (bytes == null) throw new ArgumentNullException("bytes");
-            int pos = byteIndex;
+            if (charCount < 0) throw new ArgumentOutOfRangeException("charCount");
+            if (byteCount < 0) throw new ArgumentOutOfRangeException("byteCount");
+            if (charCount == 0 || chars == null) return 0;
+            int pos = 0;
             for (int i = 0; i < charCount; i++)
             {
-                uint cp = chars[charIndex + i];
+                uint cp = chars[i];
                 if (cp >= 0xD800 && cp <= 0xDBFF)
                 {
-                    if (i + 1 < charCount && chars[charIndex + i + 1] >= 0xDC00 && chars[charIndex + i + 1] <= 0xDFFF)
+                    if (i + 1 < charCount && chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF)
                     {
-                        cp = 0x10000U + (((cp - 0xD800U) << 10) | (uint)(chars[charIndex + i + 1] - 0xDC00));
+                        cp = 0x10000U + (((cp - 0xD800U) << 10) | (uint)(chars[i + 1] - 0xDC00));
                         i++;
                     }
                     else
@@ -65,95 +67,152 @@ namespace System.Text
 
                 if (cp < 0x80)
                 {
+                    if (pos + 1 > byteCount) throw new ArgumentException("Destination buffer too small.");
                     bytes[pos++] = (byte)cp;
                 }
                 else if (cp < 0x800)
                 {
+                    if (pos + 2 > byteCount) throw new ArgumentException("Destination buffer too small.");
                     bytes[pos++] = (byte)(0xC0 | (cp >> 6));
                     bytes[pos++] = (byte)(0x80 | (cp & 0x3F));
                 }
                 else if (cp <= 0xFFFF)
                 {
+                    if (pos + 3 > byteCount) throw new ArgumentException("Destination buffer too small.");
                     bytes[pos++] = (byte)(0xE0 | (cp >> 12));
                     bytes[pos++] = (byte)(0x80 | ((cp >> 6) & 0x3F));
                     bytes[pos++] = (byte)(0x80 | (cp & 0x3F));
                 }
                 else
                 {
+                    if (pos + 4 > byteCount) throw new ArgumentException("Destination buffer too small.");
                     bytes[pos++] = (byte)(0xF0 | (cp >> 18));
                     bytes[pos++] = (byte)(0x80 | ((cp >> 12) & 0x3F));
                     bytes[pos++] = (byte)(0x80 | ((cp >> 6) & 0x3F));
                     bytes[pos++] = (byte)(0x80 | (cp & 0x3F));
                 }
             }
-            return pos - byteIndex;
+            return pos;
         }
 
-        public override int GetCharCount(byte[] bytes, int index, int count)
+        public override unsafe int GetCharCount(byte* bytes, int count)
         {
-            if (bytes == null) throw new ArgumentNullException("bytes");
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (count == 0 || bytes == null) return 0;
             int chars = 0;
-            int i = index;
-            int end = index + count;
-            while (i < end)
+            int i = 0;
+            while (i < count)
             {
                 byte b = bytes[i];
                 if (b < 0x80) { i += 1; chars++; }
-                else if ((b & 0xE0) == 0xC0 && i + 1 < end) { i += 2; chars++; }
-                else if ((b & 0xF0) == 0xE0 && i + 2 < end) { i += 3; chars++; }
-                else if ((b & 0xF8) == 0xF0 && i + 3 < end) { i += 4; chars += 2; }
+                else if ((b & 0xE0) == 0xC0 && i + 1 < count) { i += 2; chars++; }
+                else if ((b & 0xF0) == 0xE0 && i + 2 < count) { i += 3; chars++; }
+                else if ((b & 0xF8) == 0xF0 && i + 3 < count) { i += 4; chars += 2; }
                 else { i += 1; chars++; }
             }
             return chars;
         }
 
-        public override int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+        public override unsafe int GetChars(byte* bytes, int byteCount, char* chars, int charCount)
         {
-            if (bytes == null) throw new ArgumentNullException("bytes");
-            if (chars == null) throw new ArgumentNullException("chars");
-            int i = byteIndex;
-            int end = byteIndex + byteCount;
-            int pos = charIndex;
-            while (i < end)
+            if (byteCount < 0) throw new ArgumentOutOfRangeException("byteCount");
+            if (charCount < 0) throw new ArgumentOutOfRangeException("charCount");
+            if (byteCount == 0 || bytes == null) return 0;
+            int i = 0;
+            int pos = 0;
+            while (i < byteCount)
             {
                 byte b = bytes[i];
                 if (b < 0x80)
                 {
+                    if (pos >= charCount) throw new ArgumentException("Destination buffer too small.");
                     chars[pos++] = (char)b;
                     i += 1;
                 }
-                else if ((b & 0xE0) == 0xC0 && i + 1 < end)
+                else if ((b & 0xE0) == 0xC0 && i + 1 < byteCount)
                 {
-                    int cp = ((b & 0x1F) << 6) | (bytes[i + 1] & 0x3F);
+                    if (pos >= charCount) throw new ArgumentException("Destination buffer too small.");
+                    uint cp = ((uint)(b & 0x1F) << 6) | (uint)(bytes[i + 1] & 0x3F);
                     chars[pos++] = (char)cp;
                     i += 2;
                 }
-                else if ((b & 0xF0) == 0xE0 && i + 2 < end)
+                else if ((b & 0xF0) == 0xE0 && i + 2 < byteCount)
                 {
-                    int cp = ((b & 0x0F) << 12) | ((bytes[i + 1] & 0x3F) << 6) | (bytes[i + 2] & 0x3F);
+                    if (pos >= charCount) throw new ArgumentException("Destination buffer too small.");
+                    uint cp = ((uint)(b & 0x0F) << 12) | ((uint)(bytes[i + 1] & 0x3F) << 6) | (uint)(bytes[i + 2] & 0x3F);
                     chars[pos++] = (char)cp;
                     i += 3;
                 }
-                else if ((b & 0xF8) == 0xF0 && i + 3 < end)
+                else if ((b & 0xF8) == 0xF0 && i + 3 < byteCount)
                 {
-                    int cp = ((b & 0x07) << 18) | ((bytes[i + 1] & 0x3F) << 12) | ((bytes[i + 2] & 0x3F) << 6) | (bytes[i + 3] & 0x3F);
-                    int adj = cp - 0x10000;
-                    chars[pos++] = (char)(0xD800 + (adj >> 10));
-                    chars[pos++] = (char)(0xDC00 + (adj & 0x3FF));
+                    if (pos + 1 >= charCount) throw new ArgumentException("Destination buffer too small.");
+                    uint cp = ((uint)(b & 0x07) << 18) | ((uint)(bytes[i + 1] & 0x3F) << 12)
+                            | ((uint)(bytes[i + 2] & 0x3F) << 6) | (uint)(bytes[i + 3] & 0x3F);
+                    if (cp >= 0x10000U && cp <= 0x10FFFFU)
+                    {
+                        uint v = cp - 0x10000U;
+                        chars[pos++] = (char)(0xD800U + (v >> 10));
+                        chars[pos++] = (char)(0xDC00U + (v & 0x3FFU));
+                    }
+                    else
+                    {
+                        chars[pos++] = '\uFFFD';
+                    }
                     i += 4;
                 }
                 else
                 {
-                    if (_throwOnInvalid) throw new ArgumentException("Invalid UTF-8 byte sequence.");
-                    chars[pos++] = '?';
+                    if (_throwOnInvalid) throw new FormatException("Invalid UTF-8 byte sequence.");
+                    if (pos >= charCount) throw new ArgumentException("Destination buffer too small.");
+                    chars[pos++] = '\uFFFD';
                     i += 1;
                 }
             }
-            return pos - charIndex;
+            return pos;
+        }
+
+        public override unsafe int GetByteCount(char[] chars, int index, int count)
+        {
+            if (chars == null) throw new ArgumentNullException("chars");
+            if (index < 0 || count < 0 || index > chars.Length - count) throw new ArgumentOutOfRangeException("count");
+            if (count == 0) return 0;
+            fixed (char* p = chars) return GetByteCount(p + index, count);
+        }
+
+        public override unsafe int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        {
+            if (chars == null) throw new ArgumentNullException("chars");
+            if (bytes == null) throw new ArgumentNullException("bytes");
+            if (charIndex < 0 || charCount < 0 || charIndex > chars.Length - charCount) throw new ArgumentOutOfRangeException("charCount");
+            if (byteIndex < 0 || byteIndex > bytes.Length) throw new ArgumentOutOfRangeException("byteIndex");
+            if (charCount == 0) return 0;
+            fixed (char* pc = chars)
+            fixed (byte* pb = bytes)
+                return GetBytes(pc + charIndex, charCount, pb + byteIndex, bytes.Length - byteIndex);
+        }
+
+        public override unsafe int GetCharCount(byte[] bytes, int index, int count)
+        {
+            if (bytes == null) throw new ArgumentNullException("bytes");
+            if (index < 0 || count < 0 || index > bytes.Length - count) throw new ArgumentOutOfRangeException("count");
+            if (count == 0) return 0;
+            fixed (byte* p = bytes) return GetCharCount(p + index, count);
+        }
+
+        public override unsafe int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+        {
+            if (bytes == null) throw new ArgumentNullException("bytes");
+            if (chars == null) throw new ArgumentNullException("chars");
+            if (byteIndex < 0 || byteCount < 0 || byteIndex > bytes.Length - byteCount) throw new ArgumentOutOfRangeException("byteCount");
+            if (charIndex < 0 || charIndex > chars.Length) throw new ArgumentOutOfRangeException("charIndex");
+            if (byteCount == 0) return 0;
+            fixed (byte* pb = bytes)
+            fixed (char* pc = chars)
+                return GetChars(pb + byteIndex, byteCount, pc + charIndex, chars.Length - charIndex);
         }
     }
 
-    /// <summary>表示 Unicode 字符的 7 位 ASCII 编码。</summary>
+    /// <summary>表示 Unicode 字符的 ASCII（7 位）编码。</summary>
     public class ASCIIEncoding : Encoding
     {
         public ASCIIEncoding() : base(20127) { }
@@ -161,27 +220,49 @@ namespace System.Text
         public override bool IsSingleByte => true;
         public override int GetMaxByteCount(int charCount) => charCount + 1;
         public override int GetMaxCharCount(int byteCount) => byteCount;
-        public override int GetByteCount(char[] chars, int index, int count) => count;
-        public override int GetCharCount(byte[] bytes, int index, int count) => count;
 
-        public override int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        public override unsafe int GetByteCount(char* chars, int count) => count;
+        public override unsafe int GetCharCount(byte* bytes, int count) => count;
+
+        public override unsafe int GetBytes(char* chars, int charCount, byte* bytes, int byteCount)
         {
+            if (charCount > byteCount) throw new ArgumentException("Destination buffer too small.");
             for (int i = 0; i < charCount; i++)
             {
-                char c = chars[charIndex + i];
-                bytes[byteIndex + i] = c <= 0x7F ? (byte)c : (byte)'?';
+                char c = chars[i];
+                bytes[i] = c <= 0x7F ? (byte)c : (byte)'?';
             }
             return charCount;
         }
 
-        public override int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+        public override unsafe int GetChars(byte* bytes, int byteCount, char* chars, int charCount)
         {
+            if (byteCount > charCount) throw new ArgumentException("Destination buffer too small.");
             for (int i = 0; i < byteCount; i++)
             {
-                byte b = bytes[byteIndex + i];
-                chars[charIndex + i] = b <= 0x7F ? (char)b : '?';
+                byte b = bytes[i];
+                chars[i] = b <= 0x7F ? (char)b : '?';
             }
             return byteCount;
+        }
+
+        public override int GetByteCount(char[] chars, int index, int count) => count;
+        public override int GetCharCount(byte[] bytes, int index, int count) => count;
+
+        public override unsafe int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        {
+            if (charCount == 0) return 0;
+            fixed (char* pc = chars)
+            fixed (byte* pb = bytes)
+                return GetBytes(pc + charIndex, charCount, pb + byteIndex, bytes.Length - byteIndex);
+        }
+
+        public override unsafe int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+        {
+            if (byteCount == 0) return 0;
+            fixed (byte* pb = bytes)
+            fixed (char* pc = chars)
+                return GetChars(pb + byteIndex, byteCount, pc + charIndex, chars.Length - charIndex);
         }
     }
 
@@ -203,38 +284,61 @@ namespace System.Text
         public override byte[] GetPreamble() => !_bom ? new byte[0] : (_bigEndian ? new byte[] { 0xFE, 0xFF } : new byte[] { 0xFF, 0xFE });
         public override int GetMaxByteCount(int charCount) => (charCount + 1) * 2;
         public override int GetMaxCharCount(int byteCount) => (byteCount / 2) + 1;
-        public override int GetByteCount(char[] chars, int index, int count) => count * 2;
-        public override int GetCharCount(byte[] bytes, int index, int count) => count / 2;
 
-        public override int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        public override unsafe int GetByteCount(char* chars, int count) => count * 2;
+        public override unsafe int GetCharCount(byte* bytes, int count) => count / 2;
+
+        public override unsafe int GetBytes(char* chars, int charCount, byte* bytes, int byteCount)
         {
+            int needed = charCount * 2;
+            if (needed > byteCount) throw new ArgumentException("Destination buffer too small.");
             for (int i = 0; i < charCount; i++)
             {
-                ushort u = chars[charIndex + i];
+                ushort u = chars[i];
                 if (_bigEndian)
                 {
-                    bytes[byteIndex + i * 2] = (byte)(u >> 8);
-                    bytes[byteIndex + i * 2 + 1] = (byte)(u & 0xFF);
+                    bytes[i * 2] = (byte)(u >> 8);
+                    bytes[i * 2 + 1] = (byte)(u & 0xFF);
                 }
                 else
                 {
-                    bytes[byteIndex + i * 2] = (byte)(u & 0xFF);
-                    bytes[byteIndex + i * 2 + 1] = (byte)(u >> 8);
+                    bytes[i * 2] = (byte)(u & 0xFF);
+                    bytes[i * 2 + 1] = (byte)(u >> 8);
                 }
             }
-            return charCount * 2;
+            return needed;
         }
 
-        public override int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+        public override unsafe int GetChars(byte* bytes, int byteCount, char* chars, int charCount)
         {
             int n = byteCount / 2;
+            if (n > charCount) throw new ArgumentException("Destination buffer too small.");
             for (int i = 0; i < n; i++)
             {
-                byte b0 = bytes[byteIndex + i * 2];
-                byte b1 = bytes[byteIndex + i * 2 + 1];
-                chars[charIndex + i] = _bigEndian ? (char)((b0 << 8) | b1) : (char)(b0 | (b1 << 8));
+                byte b0 = bytes[i * 2];
+                byte b1 = bytes[i * 2 + 1];
+                chars[i] = _bigEndian ? (char)((b0 << 8) | b1) : (char)(b0 | (b1 << 8));
             }
             return n;
+        }
+
+        public override int GetByteCount(char[] chars, int index, int count) => count * 2;
+        public override int GetCharCount(byte[] bytes, int index, int count) => count / 2;
+
+        public override unsafe int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        {
+            if (charCount == 0) return 0;
+            fixed (char* pc = chars)
+            fixed (byte* pb = bytes)
+                return GetBytes(pc + charIndex, charCount, pb + byteIndex, bytes.Length - byteIndex);
+        }
+
+        public override unsafe int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+        {
+            if (byteCount == 0) return 0;
+            fixed (byte* pb = bytes)
+            fixed (char* pc = chars)
+                return GetChars(pb + byteIndex, byteCount, pc + charIndex, chars.Length - charIndex);
         }
     }
 
@@ -245,17 +349,41 @@ namespace System.Text
         public override bool IsSingleByte => true;
         public override int GetMaxByteCount(int charCount) => charCount;
         public override int GetMaxCharCount(int byteCount) => byteCount;
-        public override int GetByteCount(char[] chars, int index, int count) => count;
-        public override int GetCharCount(byte[] bytes, int index, int count) => count;
-        public override int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+
+        public override unsafe int GetByteCount(char* chars, int count) => count;
+        public override unsafe int GetCharCount(byte* bytes, int count) => count;
+
+        public override unsafe int GetBytes(char* chars, int charCount, byte* bytes, int byteCount)
         {
-            for (int i = 0; i < charCount; i++) bytes[byteIndex + i] = chars[charIndex + i] <= 0xFF ? (byte)chars[charIndex + i] : (byte)'?';
+            if (charCount > byteCount) throw new ArgumentException("Destination buffer too small.");
+            for (int i = 0; i < charCount; i++) bytes[i] = chars[i] <= 0xFF ? (byte)chars[i] : (byte)'?';
             return charCount;
         }
-        public override int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+
+        public override unsafe int GetChars(byte* bytes, int byteCount, char* chars, int charCount)
         {
-            for (int i = 0; i < byteCount; i++) chars[charIndex + i] = (char)bytes[byteIndex + i];
+            if (byteCount > charCount) throw new ArgumentException("Destination buffer too small.");
+            for (int i = 0; i < byteCount; i++) chars[i] = (char)bytes[i];
             return byteCount;
+        }
+
+        public override int GetByteCount(char[] chars, int index, int count) => count;
+        public override int GetCharCount(byte[] bytes, int index, int count) => count;
+
+        public override unsafe int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        {
+            if (charCount == 0) return 0;
+            fixed (char* pc = chars)
+            fixed (byte* pb = bytes)
+                return GetBytes(pc + charIndex, charCount, pb + byteIndex, bytes.Length - byteIndex);
+        }
+
+        public override unsafe int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+        {
+            if (byteCount == 0) return 0;
+            fixed (byte* pb = bytes)
+            fixed (char* pc = chars)
+                return GetChars(pb + byteIndex, byteCount, pc + charIndex, chars.Length - charIndex);
         }
     }
 
@@ -266,26 +394,51 @@ namespace System.Text
         public override string WebName => "utf-32";
         public override int GetMaxByteCount(int charCount) => (charCount + 1) * 4;
         public override int GetMaxCharCount(int byteCount) => (byteCount / 4) + 1;
-        public override int GetByteCount(char[] chars, int index, int count) => count * 4;
-        public override int GetCharCount(byte[] bytes, int index, int count) => count / 4;
-        public override int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+
+        public override unsafe int GetByteCount(char* chars, int count) => count * 4;
+        public override unsafe int GetCharCount(byte* bytes, int count) => count / 4;
+
+        public override unsafe int GetBytes(char* chars, int charCount, byte* bytes, int byteCount)
         {
+            int needed = charCount * 4;
+            if (needed > byteCount) throw new ArgumentException("Destination buffer too small.");
             for (int i = 0; i < charCount; i++)
             {
-                int v = chars[charIndex + i];
-                bytes[byteIndex + i * 4] = (byte)(v & 0xFF);
-                bytes[byteIndex + i * 4 + 1] = (byte)((v >> 8) & 0xFF);
-                bytes[byteIndex + i * 4 + 2] = 0;
-                bytes[byteIndex + i * 4 + 3] = 0;
+                int v = chars[i];
+                bytes[i * 4] = (byte)(v & 0xFF);
+                bytes[i * 4 + 1] = (byte)((v >> 8) & 0xFF);
+                bytes[i * 4 + 2] = 0;
+                bytes[i * 4 + 3] = 0;
             }
-            return charCount * 4;
+            return needed;
         }
-        public override int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+
+        public override unsafe int GetChars(byte* bytes, int byteCount, char* chars, int charCount)
         {
             int n = byteCount / 4;
+            if (n > charCount) throw new ArgumentException("Destination buffer too small.");
             for (int i = 0; i < n; i++)
-                chars[charIndex + i] = (char)(bytes[byteIndex + i * 4] | (bytes[byteIndex + i * 4 + 1] << 8));
+                chars[i] = (char)(bytes[i * 4] | (bytes[i * 4 + 1] << 8));
             return n;
+        }
+
+        public override int GetByteCount(char[] chars, int index, int count) => count * 4;
+        public override int GetCharCount(byte[] bytes, int index, int count) => count / 4;
+
+        public override unsafe int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        {
+            if (charCount == 0) return 0;
+            fixed (char* pc = chars)
+            fixed (byte* pb = bytes)
+                return GetBytes(pc + charIndex, charCount, pb + byteIndex, bytes.Length - byteIndex);
+        }
+
+        public override unsafe int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
+        {
+            if (byteCount == 0) return 0;
+            fixed (byte* pb = bytes)
+            fixed (char* pc = chars)
+                return GetChars(pb + byteIndex, byteCount, pc + charIndex, chars.Length - charIndex);
         }
     }
 }

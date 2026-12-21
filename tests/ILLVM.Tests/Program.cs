@@ -56,6 +56,7 @@ internal static class Program
         TestUtf16StringAndFixedCharPtr();
         TestZeroCopySpanAndStringAsSpan();
         TestConsoleEncodingParity();
+        TestFullUnicodeAndStringParity();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -5087,6 +5088,193 @@ internal static class Program
         Assert("ConsoleEncodingParity InputEncoding UTF-8 ReadLine + EOF", iuCode == 0 && iuOut.Contains("IN_UTF8=1"),
             $"exit={iuCode}\nOUT={iuOut}\nERR={iuErr}");
         Assert("ConsoleEncodingParity InputEncoding UTF-8 zero ARC leaks", !iuErr.Contains("MEMORY LEAK"), $"STDERR:\n{iuErr}");
+    }
+
+    private static void TestFullUnicodeAndStringParity()
+    {
+        Console.WriteLine("\n--- Test: FullUnicodeAndStringParity (Win32 W-API File/Env/Args + sbyte* ctors + P/Invoke MarshalAs/Return/StringBuilder + Zero-Copy Encoding + Win32 NLS) ---");
+        const string code = """
+            using System;
+            using System.Globalization;
+            using System.IO;
+            using System.Runtime;
+            using System.Runtime.InteropServices;
+            using System.Text;
+
+            public static class TestProgram
+            {
+                [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+                private static extern string GetCommandLineW();
+
+                [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+                private static extern uint GetCurrentDirectoryW(uint nBufferLength, StringBuilder lpBuffer);
+
+                [DllImport("kernel32.dll", EntryPoint = "lstrlenA")]
+                private static extern int StrLenUtf8([MarshalAs(UnmanagedType.LPUTF8Str)] string s);
+
+                [DllImport("kernel32.dll", EntryPoint = "lstrlenW")]
+                private static extern int StrLenW([MarshalAs(UnmanagedType.LPWStr)] string s);
+
+                private static unsafe bool TestSByteConstructors()
+                {
+                    byte[] ascii = new byte[] { (byte)'H', (byte)'i', (byte)'!', 0 };
+                    string s1;
+                    fixed (byte* p = ascii) s1 = new string((sbyte*)p);
+
+                    byte[] u8 = Encoding.UTF8.GetBytes("你好UTF8");
+                    string s2;
+                    fixed (byte* p = u8) s2 = new string((sbyte*)p, 0, u8.Length, Encoding.UTF8);
+
+                    byte[] gbk = Encoding.GetEncoding(936).GetBytes("中文GBK");
+                    string s3;
+                    fixed (byte* p = gbk) s3 = new string((sbyte*)p, 0, gbk.Length, Encoding.GetEncoding(936));
+
+                    return s1 == "Hi!" && s2 == "你好UTF8" && s3 == "中文GBK";
+                }
+
+                private static unsafe bool TestZeroCopyEncoding()
+                {
+                    string text = "你好世界123";
+                    long before = Arc.LiveObjectCount();
+                    int byteCount = Encoding.UTF8.GetByteCount(text);
+                    byte* u8Buf = stackalloc byte[32];
+                    Span<byte> u8Span = new Span<byte>(u8Buf, 32);
+                    int written = Encoding.UTF8.GetBytes(text.AsSpan(), u8Span);
+                    char* cBuf = stackalloc char[32];
+                    Span<char> cSpan = new Span<char>(cBuf, 32);
+                    int charsWritten = Encoding.UTF8.GetChars(new ReadOnlySpan<byte>(u8Buf, written), cSpan);
+                    long after = Arc.LiveObjectCount();
+                    bool match = byteCount == 15 && written == 15 && charsWritten == text.Length && cBuf[0] == '你' && cBuf[3] == '界';
+                    return match && (after - before == 0);
+                }
+
+                private static bool TestUnicodeFileAndDir(string rootDir)
+                {
+                    string zhDir = Path.Combine(rootDir, "测试目录_中文");
+                    if (!Directory.Exists(zhDir)) Directory.CreateDirectory(zhDir);
+                    string f1 = Path.Combine(zhDir, "你好世界.txt");
+                    string f2 = Path.Combine(zhDir, "副本_文档.txt");
+                    File.WriteAllText(f1, "中文内容_ILLVM");
+                    bool exists1 = File.Exists(f1);
+                    string content = File.ReadAllText(f1);
+                    File.Copy(f1, f2, true);
+                    bool exists2 = File.Exists(f2);
+
+                    string[] files = Directory.GetFiles(zhDir);
+                    bool foundZh = false;
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        if (files[i].Contains("你好世界.txt")) foundZh = true;
+                    }
+
+                    // FileStream with Chinese path
+                    string f3 = Path.Combine(zhDir, "流文件_测试.bin");
+                    using (var fs = new FileStream(f3, FileMode.Create, FileAccess.Write))
+                    {
+                        byte[] payload = Encoding.UTF8.GetBytes("FS_中文");
+                        fs.Write(payload, 0, payload.Length);
+                    }
+                    string fsBack = File.ReadAllText(f3);
+
+                    File.Delete(f1);
+                    File.Delete(f2);
+                    File.Delete(f3);
+                    Directory.Delete(zhDir);
+                    return exists1 && exists2 && content == "中文内容_ILLVM" && foundZh && fsBack == "FS_中文";
+                }
+
+                private static bool TestUnicodeEnvAndPInvoke(string[] args)
+                {
+                    // Unicode Env
+                    Environment.SetEnvironmentVariable("ILLVM_中文键", "中文值_你好");
+                    string envVal = Environment.GetEnvironmentVariable("ILLVM_中文键");
+                    string expanded = Environment.ExpandEnvironmentVariables("前_%ILLVM_中文键%_后");
+                    Environment.SetEnvironmentVariable("ILLVM_中文键", null);
+
+                    // Console.Title W-API (must not crash)
+                    Console.Title = "ILLVM_中文标题";
+
+                    // Args with Chinese
+                    bool argsOk = args.Length >= 3 && args[1] == "中文参数" && args[2] == "你好 世界";
+
+                    // P/Invoke return string (GetCommandLineW)
+                    string cmdLine = GetCommandLineW();
+                    bool retStrOk = cmdLine != null && cmdLine.Contains("中文参数");
+
+                    // P/Invoke StringBuilder out buffer (GetCurrentDirectoryW)
+                    var sb = new StringBuilder(512);
+                    uint n = GetCurrentDirectoryW((uint)sb.Capacity, sb);
+                    string curDir = Environment.CurrentDirectory;
+                    bool sbOk = n > 0 && sb.ToString() == curDir;
+
+                    // P/Invoke [MarshalAs(UnmanagedType.LPUTF8Str)] & LPWStr
+                    int u8Len = StrLenUtf8("你好");
+                    int wLen = StrLenW("你好");
+                    bool marshalAsOk = u8Len == 6 && wLen == 2;
+
+                    return envVal == "中文值_你好"
+                        && expanded == "前_中文值_你好_后"
+                        && argsOk && retStrOk && sbOk && marshalAsOk;
+                }
+
+                private static bool TestWin32Nls()
+                {
+                    bool charCase = char.ToUpper('ä') == 'Ä'
+                                 && char.ToLower('Π') == 'π'
+                                 && char.ToUpper('д') == 'Д';
+                    bool strCase = "äöü".ToUpperInvariant() == "ÄÖÜ"
+                                && "ΠΡΟΣ".ToLowerInvariant() == "προσ";
+                    bool ordIc = string.Equals("ÄÖÜ", "äöü", StringComparison.OrdinalIgnoreCase)
+                              && string.Equals("ΠΡΟΣ", "προσ", StringComparison.OrdinalIgnoreCase);
+                    bool turkic = new CultureInfo("tr-TR").TextInfo.ToUpper("i") == "\u0130";
+                    return charCase && strCase && ordIc && turkic;
+                }
+
+                private static void RunAll(string[] args)
+                {
+                    Console.OutputEncoding = Encoding.UTF8;
+                    if (args.Length > 0 && args[0] == "throw-zh")
+                    {
+                        throw new InvalidOperationException("中文未捕获异常测试");
+                    }
+
+                    bool ok1 = TestUnicodeFileAndDir(args[0]);
+                    bool ok2 = TestUnicodeEnvAndPInvoke(args);
+                    bool ok3 = TestSByteConstructors();
+                    bool ok4 = TestZeroCopyEncoding();
+                    bool ok5 = TestWin32Nls();
+                    Console.WriteLine($"UNICODE_PARITY={ok1},{ok2},{ok3},{ok4},{ok5}");
+                }
+
+                public static int Main(string[] args)
+                {
+                    RunAll(args);
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_FullUnicodeParityTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "FullUnicodeParityTest", code, allowUnsafe: true);
+        var exe = Path.Combine(dir, "FullUnicodeParityTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("FullUnicodeParity compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] FullUnicodeParityTest.exe size = {new FileInfo(exe).Length} bytes");
+
+        var (rCode, rBytes, rErr) = RunProcessRaw(exe, $"\"{dir}\" 中文参数 \"你好 世界\"", stdinBytes: null);
+        string rOut = System.Text.Encoding.UTF8.GetString(rBytes);
+        Assert("FullUnicodeParity native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("FullUnicodeParity zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}");
+        Assert("FullUnicodeParity W-API File/Env/Args + sbyte* + P/Invoke + ZeroCopyEncoding + NLS",
+            rOut.Contains("UNICODE_PARITY=True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+
+        // Unhandled Chinese exception on stderr (must exit 1 and not leak ARC)
+        var (uCode, _, uErr) = RunProcess(exe, "throw-zh");
+        Assert("FullUnicodeParity unhandled Chinese exception exits 1", uCode == 1, $"exit={uCode}\nERR:\n{uErr}");
+        Assert("FullUnicodeParity unhandled exception has message", uErr.Contains("Unhandled exception:"), $"ERR:\n{uErr}");
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)

@@ -238,18 +238,17 @@ int32_t illvm_console_read_bytes(int32_t stream, IllvmArray* bytes, int32_t offs
 }
 
 IllvmString* illvm_console_get_title(void) {
-    char buf[1024];
-    uint32_t len = illvm_pal_console_get_title(buf, (uint32_t)sizeof(buf));
-    if (len >= sizeof(buf)) len = (uint32_t)(sizeof(buf) - 1);
-    return illvm_string_from_utf8(buf, (int32_t)len);
+    uint16_t buf[1024];
+    uint32_t len = illvm_pal_console_get_title(buf, 1024);
+    if (len >= 1024) len = 1023;
+    return illvm_string_from_utf16(buf, (int32_t)len);
 }
 
 void illvm_console_set_title(IllvmString* title) {
     if (!title || title->length <= 0) {
-        illvm_pal_console_set_title("");
+        static const uint16_t empty_w[1] = { 0 };
+        illvm_pal_console_set_title(empty_w);
         return;
     }
-    char buf[1024];
-    illvm_string_to_utf8(title, buf, (int32_t)sizeof(buf));
-    illvm_pal_console_set_title(buf);
+    illvm_pal_console_set_title(title->data);
 }

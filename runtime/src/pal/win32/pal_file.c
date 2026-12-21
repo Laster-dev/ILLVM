@@ -1,5 +1,5 @@
 /*
- * Win32 平台抽象层 - 文件系统操作实现（kernel32.dll）
+ * Win32 平台抽象层 - 文件系统操作实现（kernel32.dll，全量 UTF-16 W-API）
  */
 #include "illvm/pal.h"
 
@@ -23,23 +23,23 @@ typedef int32_t BOOL;
 #define FILE_ATTRIBUTE_NORMAL   0x00000080u
 
 typedef struct {
-    DWORD dwFileAttributes;
-    DWORD ftCreationTimeLo;
-    DWORD ftCreationTimeHi;
-    DWORD ftLastAccessTimeLo;
-    DWORD ftLastAccessTimeHi;
-    DWORD ftLastWriteTimeLo;
-    DWORD ftLastWriteTimeHi;
-    DWORD nFileSizeHigh;
-    DWORD nFileSizeLow;
-    DWORD dwReserved0;
-    DWORD dwReserved1;
-    char  cFileName[260];
-    char  cAlternateFileName[14];
-} WIN32_FIND_DATAA;
+    DWORD    dwFileAttributes;
+    DWORD    ftCreationTimeLo;
+    DWORD    ftCreationTimeHi;
+    DWORD    ftLastAccessTimeLo;
+    DWORD    ftLastAccessTimeHi;
+    DWORD    ftLastWriteTimeLo;
+    DWORD    ftLastWriteTimeHi;
+    DWORD    nFileSizeHigh;
+    DWORD    nFileSizeLow;
+    DWORD    dwReserved0;
+    DWORD    dwReserved1;
+    uint16_t cFileName[260];
+    uint16_t cAlternateFileName[14];
+} WIN32_FIND_DATAW;
 
-__declspec(dllimport) HANDLE __stdcall CreateFileA(
-    const char* lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+__declspec(dllimport) HANDLE __stdcall CreateFileW(
+    const uint16_t* lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
     void* lpSecurityAttributes, DWORD dwCreationDisposition,
     DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);
 __declspec(dllimport) DWORD  __stdcall GetFileSize(HANDLE hFile, DWORD* lpFileSizeHigh);
@@ -48,17 +48,17 @@ __declspec(dllimport) BOOL   __stdcall SetFilePointerEx(HANDLE hFile, int64_t li
 __declspec(dllimport) BOOL   __stdcall SetEndOfFile(HANDLE hFile);
 __declspec(dllimport) BOOL   __stdcall FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) BOOL   __stdcall CloseHandle(HANDLE hObject);
-__declspec(dllimport) DWORD  __stdcall GetFileAttributesA(const char* lpFileName);
-__declspec(dllimport) BOOL   __stdcall SetFileAttributesA(const char* lpFileName, DWORD dwFileAttributes);
-__declspec(dllimport) BOOL   __stdcall SetCurrentDirectoryA(const char* lpPathName);
-__declspec(dllimport) HANDLE __stdcall FindFirstFileA(const char* lpFileName, WIN32_FIND_DATAA* lpFindFileData);
-__declspec(dllimport) BOOL   __stdcall FindNextFileA(HANDLE hFindFile, WIN32_FIND_DATAA* lpFindFileData);
+__declspec(dllimport) DWORD  __stdcall GetFileAttributesW(const uint16_t* lpFileName);
+__declspec(dllimport) BOOL   __stdcall SetFileAttributesW(const uint16_t* lpFileName, DWORD dwFileAttributes);
+__declspec(dllimport) BOOL   __stdcall SetCurrentDirectoryW(const uint16_t* lpPathName);
+__declspec(dllimport) HANDLE __stdcall FindFirstFileW(const uint16_t* lpFileName, WIN32_FIND_DATAW* lpFindFileData);
+__declspec(dllimport) BOOL   __stdcall FindNextFileW(HANDLE hFindFile, WIN32_FIND_DATAW* lpFindFileData);
 __declspec(dllimport) BOOL   __stdcall FindClose(HANDLE hFindFile);
-__declspec(dllimport) BOOL   __stdcall DeleteFileA(const char* lpFileName);
-__declspec(dllimport) BOOL   __stdcall CopyFileA(const char* lpExistingFileName, const char* lpNewFileName, BOOL bFailIfExists);
-__declspec(dllimport) BOOL   __stdcall MoveFileA(const char* lpExistingFileName, const char* lpNewFileName);
-__declspec(dllimport) BOOL   __stdcall CreateDirectoryA(const char* lpPathName, void* lpSecurityAttributes);
-__declspec(dllimport) BOOL   __stdcall RemoveDirectoryA(const char* lpPathName);
+__declspec(dllimport) BOOL   __stdcall DeleteFileW(const uint16_t* lpFileName);
+__declspec(dllimport) BOOL   __stdcall CopyFileW(const uint16_t* lpExistingFileName, const uint16_t* lpNewFileName, BOOL bFailIfExists);
+__declspec(dllimport) BOOL   __stdcall MoveFileW(const uint16_t* lpExistingFileName, const uint16_t* lpNewFileName);
+__declspec(dllimport) BOOL   __stdcall CreateDirectoryW(const uint16_t* lpPathName, void* lpSecurityAttributes);
+__declspec(dllimport) BOOL   __stdcall RemoveDirectoryW(const uint16_t* lpPathName);
 __declspec(dllimport) BOOL   __stdcall ReadFile(
     HANDLE hFile, void* lpBuffer, DWORD nNumberOfBytesToRead,
     DWORD* lpNumberOfBytesRead, void* lpOverlapped);
@@ -66,9 +66,9 @@ __declspec(dllimport) BOOL   __stdcall WriteFile(
     HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite,
     DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 
-int32_t illvm_pal_file_write_all(const char* path, const void* data, uint32_t length) {
+int32_t illvm_pal_file_write_all(const uint16_t* path, const void* data, uint32_t length) {
     if (!path) return 0;
-    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, (void*)0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, (void*)0);
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, (void*)0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, (void*)0);
     if (h == INVALID_HANDLE_VALUE) return 0;
     BOOL ok = 1;
     if (data && length > 0) {
@@ -79,10 +79,10 @@ int32_t illvm_pal_file_write_all(const char* path, const void* data, uint32_t le
     return ok ? 1 : 0;
 }
 
-void* illvm_pal_file_read_all(const char* path, uint32_t* out_length) {
+void* illvm_pal_file_read_all(const uint16_t* path, uint32_t* out_length) {
     if (out_length) *out_length = 0;
     if (!path) return (void*)0;
-    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, (void*)0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (void*)0);
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, (void*)0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, (void*)0);
     if (h == INVALID_HANDLE_VALUE) return (void*)0;
     DWORD size = GetFileSize(h, (void*)0);
     if (size == 0 || size == INVALID_FILE_ATTRIBUTES) {
@@ -101,59 +101,59 @@ void* illvm_pal_file_read_all(const char* path, uint32_t* out_length) {
     return buf;
 }
 
-int32_t illvm_pal_file_exists(const char* path) {
+int32_t illvm_pal_file_exists(const uint16_t* path) {
     if (!path) return 0;
-    return (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
+    return (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
 }
 
-int32_t illvm_pal_file_delete(const char* path) {
+int32_t illvm_pal_file_delete(const uint16_t* path) {
     if (!path) return 0;
-    return DeleteFileA(path) ? 1 : 0;
+    return DeleteFileW(path) ? 1 : 0;
 }
 
-int32_t illvm_pal_file_copy(const char* src, const char* dst, int32_t overwrite) {
+int32_t illvm_pal_file_copy(const uint16_t* src, const uint16_t* dst, int32_t overwrite) {
     if (!src || !dst) return 0;
-    return CopyFileA(src, dst, overwrite ? 0 : 1) ? 1 : 0;
+    return CopyFileW(src, dst, overwrite ? 0 : 1) ? 1 : 0;
 }
 
-int32_t illvm_pal_file_move(const char* src, const char* dst) {
+int32_t illvm_pal_file_move(const uint16_t* src, const uint16_t* dst) {
     if (!src || !dst) return 0;
-    return MoveFileA(src, dst) ? 1 : 0;
+    return MoveFileW(src, dst) ? 1 : 0;
 }
 
-int32_t illvm_pal_dir_exists(const char* path) {
+int32_t illvm_pal_dir_exists(const uint16_t* path) {
     if (!path) return 0;
-    DWORD attr = GetFileAttributesA(path);
+    DWORD attr = GetFileAttributesW(path);
     return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) ? 1 : 0;
 }
 
-int32_t illvm_pal_dir_create(const char* path) {
+int32_t illvm_pal_dir_create(const uint16_t* path) {
     if (!path) return 0;
-    return CreateDirectoryA(path, (void*)0) ? 1 : 0;
+    return CreateDirectoryW(path, (void*)0) ? 1 : 0;
 }
 
-int32_t illvm_pal_dir_delete(const char* path) {
+int32_t illvm_pal_dir_delete(const uint16_t* path) {
     if (!path) return 0;
-    return RemoveDirectoryA(path) ? 1 : 0;
+    return RemoveDirectoryW(path) ? 1 : 0;
 }
 
-int32_t illvm_pal_set_current_dir(const char* path) {
+int32_t illvm_pal_set_current_dir(const uint16_t* path) {
     if (!path) return 0;
-    return SetCurrentDirectoryA(path) ? 1 : 0;
+    return SetCurrentDirectoryW(path) ? 1 : 0;
 }
 
-int32_t illvm_pal_file_get_attributes(const char* path) {
+int32_t illvm_pal_file_get_attributes(const uint16_t* path) {
     if (!path) return -1;
-    DWORD attr = GetFileAttributesA(path);
+    DWORD attr = GetFileAttributesW(path);
     return (attr == INVALID_FILE_ATTRIBUTES) ? -1 : (int32_t)attr;
 }
 
-int32_t illvm_pal_file_set_attributes(const char* path, int32_t attrs) {
+int32_t illvm_pal_file_set_attributes(const uint16_t* path, int32_t attrs) {
     if (!path) return 0;
-    return SetFileAttributesA(path, (DWORD)attrs) ? 1 : 0;
+    return SetFileAttributesW(path, (DWORD)attrs) ? 1 : 0;
 }
 
-void* illvm_pal_fs_open(const char* path, int32_t mode, int32_t access, int32_t share) {
+void* illvm_pal_fs_open(const uint16_t* path, int32_t mode, int32_t access, int32_t share) {
     if (!path) return (void*)0;
     DWORD dwAccess = 0;
     if (access & 1) dwAccess |= GENERIC_READ;
@@ -173,7 +173,7 @@ void* illvm_pal_fs_open(const char* path, int32_t mode, int32_t access, int32_t 
     else if (mode == 5) dwDisp = TRUNCATE_EXISTING;
     else if (mode == 6) dwDisp = OPEN_ALWAYS;
 
-    HANDLE h = CreateFileA(path, dwAccess, dwShare, (void*)0, dwDisp, FILE_ATTRIBUTE_NORMAL, (void*)0);
+    HANDLE h = CreateFileW(path, dwAccess, dwShare, (void*)0, dwDisp, FILE_ATTRIBUTE_NORMAL, (void*)0);
     if (h == INVALID_HANDLE_VALUE) return (void*)0;
     if (mode == 6) {
         int64_t newPos = 0;
@@ -229,28 +229,28 @@ void illvm_pal_fs_close(void* handle) {
     if (handle) CloseHandle((HANDLE)handle);
 }
 
-static void copy_cstr(const char* src, char* dst, uint32_t cap) {
+static void copy_wstr(const uint16_t* src, uint16_t* dst, uint32_t cap) {
     if (!dst || cap == 0) return;
     uint32_t i = 0;
     while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
-    dst[i] = '\0';
+    dst[i] = 0;
 }
 
-void* illvm_pal_dir_find_first(const char* pattern, char* name_buf, uint32_t cap, int32_t* is_dir) {
+void* illvm_pal_dir_find_first(const uint16_t* pattern, uint16_t* name_buf, uint32_t cap, int32_t* is_dir) {
     if (!pattern) return (void*)0;
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
     if (h == INVALID_HANDLE_VALUE) return (void*)0;
-    copy_cstr(fd.cFileName, name_buf, cap);
+    copy_wstr(fd.cFileName, name_buf, cap);
     if (is_dir) *is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
     return h;
 }
 
-int32_t illvm_pal_dir_find_next(void* find_handle, char* name_buf, uint32_t cap, int32_t* is_dir) {
+int32_t illvm_pal_dir_find_next(void* find_handle, uint16_t* name_buf, uint32_t cap, int32_t* is_dir) {
     if (!find_handle) return 0;
-    WIN32_FIND_DATAA fd;
-    if (!FindNextFileA((HANDLE)find_handle, &fd)) return 0;
-    copy_cstr(fd.cFileName, name_buf, cap);
+    WIN32_FIND_DATAW fd;
+    if (!FindNextFileW((HANDLE)find_handle, &fd)) return 0;
+    copy_wstr(fd.cFileName, name_buf, cap);
     if (is_dir) *is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
     return 1;
 }

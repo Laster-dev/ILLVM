@@ -42,6 +42,14 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_arc_retain", "declare void @illvm_arc_retain(ptr)");
         DeclareRaw("illvm_marshal_string_to_utf16", "declare ptr @illvm_marshal_string_to_utf16(ptr)");
         DeclareRaw("illvm_marshal_string_to_ansi", "declare ptr @illvm_marshal_string_to_ansi(ptr)");
+        DeclareRaw("illvm_marshal_string_to_utf8", "declare ptr @illvm_marshal_string_to_utf8(ptr)");
+        DeclareRaw("illvm_marshal_utf16_to_str", "declare ptr @illvm_marshal_utf16_to_str(ptr)");
+        DeclareRaw("illvm_marshal_ansi_to_str", "declare ptr @illvm_marshal_ansi_to_str(ptr)");
+        DeclareRaw("illvm_marshal_ansi_to_str_len", "declare ptr @illvm_marshal_ansi_to_str_len(ptr, i32)");
+        DeclareRaw("illvm_marshal_utf8_to_str", "declare ptr @illvm_marshal_utf8_to_str(ptr)");
+        DeclareRaw("illvm_marshal_sb_alloc_utf16", "declare ptr @illvm_marshal_sb_alloc_utf16(ptr, i32)");
+        DeclareRaw("illvm_marshal_sb_alloc_ansi", "declare ptr @illvm_marshal_sb_alloc_ansi(ptr, i32)");
+        DeclareRaw("illvm_marshal_sb_alloc_utf8", "declare ptr @illvm_marshal_sb_alloc_utf8(ptr, i32)");
         DeclareRaw("illvm_marshal_free", "declare void @illvm_marshal_free(ptr)");
         DeclareRaw("illvm_arc_release", "declare void @illvm_arc_release(ptr)");
         DeclareRaw("illvm_arc_live_count", "declare i64 @illvm_arc_live_count()");

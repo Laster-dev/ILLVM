@@ -87,28 +87,34 @@ namespace System.Text
             return GetByteCount(chars, 0, chars.Length);
         }
 
-        public virtual int GetByteCount(string s)
+        public virtual unsafe int GetByteCount(string s)
         {
             if (s == null) throw new ArgumentNullException("s");
-            return GetByteCount(s.ToCharArray(), 0, s.Length);
+            if (s.Length == 0) return 0;
+            fixed (char* p = s)
+                return GetByteCount(p, s.Length);
         }
 
-        public int GetByteCount(string s, int index, int count)
+        public unsafe int GetByteCount(string s, int index, int count)
         {
             if (s == null) throw new ArgumentNullException("s");
-            return GetByteCount(s.ToCharArray(index, count), 0, count);
+            if (index < 0 || count < 0 || index > s.Length - count)
+                throw new ArgumentOutOfRangeException("count");
+            if (count == 0) return 0;
+            fixed (char* p = s)
+                return GetByteCount(p + index, count);
         }
 
-        public virtual int GetByteCount(ReadOnlySpan<char> chars)
+        public virtual unsafe int GetByteCount(ReadOnlySpan<char> chars)
         {
-            char[] arr = new char[chars.Length];
-            for (int i = 0; i < chars.Length; i++) arr[i] = chars[i];
-            return GetByteCount(arr, 0, arr.Length);
+            if (chars.Length == 0) return 0;
+            return GetByteCount((char*)chars._ptr, chars.Length);
         }
 
         public virtual unsafe int GetByteCount(char* chars, int count)
         {
             if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (count == 0) return 0;
             char[] arr = new char[count];
             for (int i = 0; i < count; i++) arr[i] = chars[i];
             return GetByteCount(arr, 0, count);
@@ -128,49 +134,71 @@ namespace System.Text
             return res;
         }
 
-        public virtual byte[] GetBytes(string s)
+        public virtual unsafe byte[] GetBytes(string s)
         {
             if (s == null) throw new ArgumentNullException("s");
-            char[] chars = s.ToCharArray();
-            return GetBytes(chars, 0, chars.Length);
+            if (s.Length == 0) return new byte[0];
+            fixed (char* p = s)
+            {
+                int byteCount = GetByteCount(p, s.Length);
+                if (byteCount == 0) return new byte[0];
+                byte[] res = new byte[byteCount];
+                fixed (byte* pb = res)
+                    GetBytes(p, s.Length, pb, byteCount);
+                return res;
+            }
         }
 
-        public byte[] GetBytes(string s, int index, int count)
+        public unsafe byte[] GetBytes(string s, int index, int count)
         {
             if (s == null) throw new ArgumentNullException("s");
-            char[] chars = s.ToCharArray(index, count);
-            return GetBytes(chars, 0, chars.Length);
+            if (index < 0 || count < 0 || index > s.Length - count)
+                throw new ArgumentOutOfRangeException("count");
+            if (count == 0) return new byte[0];
+            fixed (char* p = s)
+            {
+                int byteCount = GetByteCount(p + index, count);
+                if (byteCount == 0) return new byte[0];
+                byte[] res = new byte[byteCount];
+                fixed (byte* pb = res)
+                    GetBytes(p + index, count, pb, byteCount);
+                return res;
+            }
         }
 
-        public virtual int GetBytes(string s, int charIndex, int charCount, byte[] bytes, int byteIndex)
+        public virtual unsafe int GetBytes(string s, int charIndex, int charCount, byte[] bytes, int byteIndex)
         {
             if (s == null) throw new ArgumentNullException("s");
-            return GetBytes(s.ToCharArray(charIndex, charCount), 0, charCount, bytes, byteIndex);
+            if (bytes == null) throw new ArgumentNullException("bytes");
+            if (charIndex < 0 || charCount < 0 || charIndex > s.Length - charCount)
+                throw new ArgumentOutOfRangeException("charCount");
+            if (byteIndex < 0 || byteIndex > bytes.Length)
+                throw new ArgumentOutOfRangeException("byteIndex");
+            if (charCount == 0) return 0;
+            fixed (char* p = s)
+            fixed (byte* pb = bytes)
+                return GetBytes(p + charIndex, charCount, pb + byteIndex, bytes.Length - byteIndex);
         }
 
-        public virtual int GetBytes(ReadOnlySpan<char> chars, Span<byte> bytes)
+        public virtual unsafe int GetBytes(ReadOnlySpan<char> chars, Span<byte> bytes)
         {
-            char[] cArr = new char[chars.Length];
-            for (int i = 0; i < chars.Length; i++) cArr[i] = chars[i];
-            byte[] tmp = GetBytes(cArr, 0, cArr.Length);
-            if (tmp.Length > bytes.Length) throw new ArgumentException("Destination buffer too small.");
-            for (int i = 0; i < tmp.Length; i++) bytes[i] = tmp[i];
-            return tmp.Length;
+            if (chars.Length == 0) return 0;
+            return GetBytes((char*)chars._ptr, chars.Length, bytes._ptr, bytes.Length);
         }
 
-        public bool TryGetBytes(ReadOnlySpan<char> chars, Span<byte> bytes, out int bytesWritten)
+        public unsafe bool TryGetBytes(ReadOnlySpan<char> chars, Span<byte> bytes, out int bytesWritten)
         {
-            char[] cArr = new char[chars.Length];
-            for (int i = 0; i < chars.Length; i++) cArr[i] = chars[i];
-            byte[] tmp = GetBytes(cArr, 0, cArr.Length);
-            if (tmp.Length > bytes.Length) { bytesWritten = 0; return false; }
-            for (int i = 0; i < tmp.Length; i++) bytes[i] = tmp[i];
-            bytesWritten = tmp.Length;
+            if (chars.Length == 0) { bytesWritten = 0; return true; }
+            char* pc = (char*)chars._ptr;
+            int needed = GetByteCount(pc, chars.Length);
+            if (needed > bytes.Length) { bytesWritten = 0; return false; }
+            bytesWritten = GetBytes(pc, chars.Length, bytes._ptr, bytes.Length);
             return true;
         }
 
         public virtual unsafe int GetBytes(char* chars, int charCount, byte* bytes, int byteCount)
         {
+            if (charCount == 0) return 0;
             char[] cArr = new char[charCount];
             for (int i = 0; i < charCount; i++) cArr[i] = chars[i];
             byte[] tmp = GetBytes(cArr, 0, charCount);
@@ -186,15 +214,15 @@ namespace System.Text
             return GetCharCount(bytes, 0, bytes.Length);
         }
 
-        public virtual int GetCharCount(ReadOnlySpan<byte> bytes)
+        public virtual unsafe int GetCharCount(ReadOnlySpan<byte> bytes)
         {
-            byte[] arr = new byte[bytes.Length];
-            for (int i = 0; i < bytes.Length; i++) arr[i] = bytes[i];
-            return GetCharCount(arr, 0, arr.Length);
+            if (bytes.Length == 0) return 0;
+            return GetCharCount(bytes._ptr, bytes.Length);
         }
 
         public virtual unsafe int GetCharCount(byte* bytes, int count)
         {
+            if (count == 0) return 0;
             byte[] arr = new byte[count];
             for (int i = 0; i < count; i++) arr[i] = bytes[i];
             return GetCharCount(arr, 0, count);
@@ -213,29 +241,24 @@ namespace System.Text
             return res;
         }
 
-        public virtual int GetChars(ReadOnlySpan<byte> bytes, Span<char> chars)
+        public virtual unsafe int GetChars(ReadOnlySpan<byte> bytes, Span<char> chars)
         {
-            byte[] bArr = new byte[bytes.Length];
-            for (int i = 0; i < bytes.Length; i++) bArr[i] = bytes[i];
-            char[] tmp = GetChars(bArr, 0, bArr.Length);
-            if (tmp.Length > chars.Length) throw new ArgumentException("Destination buffer too small.");
-            for (int i = 0; i < tmp.Length; i++) chars[i] = tmp[i];
-            return tmp.Length;
+            if (bytes.Length == 0) return 0;
+            return GetChars(bytes._ptr, bytes.Length, (char*)chars._ptr, chars.Length);
         }
 
-        public bool TryGetChars(ReadOnlySpan<byte> bytes, Span<char> chars, out int charsWritten)
+        public unsafe bool TryGetChars(ReadOnlySpan<byte> bytes, Span<char> chars, out int charsWritten)
         {
-            byte[] bArr = new byte[bytes.Length];
-            for (int i = 0; i < bytes.Length; i++) bArr[i] = bytes[i];
-            char[] tmp = GetChars(bArr, 0, bArr.Length);
-            if (tmp.Length > chars.Length) { charsWritten = 0; return false; }
-            for (int i = 0; i < tmp.Length; i++) chars[i] = tmp[i];
-            charsWritten = tmp.Length;
+            if (bytes.Length == 0) { charsWritten = 0; return true; }
+            int needed = GetCharCount(bytes._ptr, bytes.Length);
+            if (needed > chars.Length) { charsWritten = 0; return false; }
+            charsWritten = GetChars(bytes._ptr, bytes.Length, (char*)chars._ptr, chars.Length);
             return true;
         }
 
         public virtual unsafe int GetChars(byte* bytes, int byteCount, char* chars, int charCount)
         {
+            if (byteCount == 0) return 0;
             byte[] bArr = new byte[byteCount];
             for (int i = 0; i < byteCount; i++) bArr[i] = bytes[i];
             char[] tmp = GetChars(bArr, 0, byteCount);
@@ -250,21 +273,40 @@ namespace System.Text
             return GetString(bytes, 0, bytes.Length);
         }
 
-        public virtual string GetString(byte[] bytes, int index, int count)
-            => new string(GetChars(bytes, index, count));
-
-        public string GetString(ReadOnlySpan<byte> bytes)
+        public virtual unsafe string GetString(byte[] bytes, int index, int count)
         {
-            byte[] arr = new byte[bytes.Length];
-            for (int i = 0; i < bytes.Length; i++) arr[i] = bytes[i];
-            return GetString(arr, 0, arr.Length);
+            if (bytes == null) throw new ArgumentNullException("bytes");
+            if (index < 0 || count < 0 || index > bytes.Length - count)
+                throw new ArgumentOutOfRangeException("count");
+            if (count == 0) return string.Empty;
+            fixed (byte* pb = bytes)
+                return GetString(pb + index, count);
+        }
+
+        public unsafe string GetString(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.Length == 0) return string.Empty;
+            return GetString(bytes._ptr, bytes.Length);
         }
 
         public unsafe string GetString(byte* bytes, int byteCount)
         {
-            byte[] arr = new byte[byteCount];
-            for (int i = 0; i < byteCount; i++) arr[i] = bytes[i];
-            return GetString(arr, 0, byteCount);
+            if (byteCount < 0) throw new ArgumentOutOfRangeException("byteCount");
+            if (byteCount == 0 || bytes == null) return string.Empty;
+            int charCount = GetCharCount(bytes, byteCount);
+            if (charCount == 0) return string.Empty;
+            if (charCount <= 256)
+            {
+                char* stackBuf = stackalloc char[charCount];
+                int written = GetChars(bytes, byteCount, stackBuf, charCount);
+                return new string(stackBuf, 0, written);
+            }
+            char[] arr = new char[charCount];
+            fixed (char* pc = arr)
+            {
+                int written = GetChars(bytes, byteCount, pc, charCount);
+                return new string(pc, 0, written);
+            }
         }
 
         public virtual Decoder GetDecoder() => new DefaultDecoder(this);

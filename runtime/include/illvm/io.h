@@ -14,6 +14,7 @@ void         illvm_print_i64(int64_t value);
 void         illvm_print_f64(double value);
 void         illvm_print_bool(int32_t value);
 void         illvm_print_string(IllvmString* str);
+void         illvm_console_write_stream(int32_t stream, IllvmString* str);
 void         illvm_print_newline(void);
 IllvmString* illvm_read_line(void);
 

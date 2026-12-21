@@ -1,5 +1,7 @@
 using System;
 
+using System.Runtime.CompilerServices;
+
 namespace System.Globalization
 {
     /// <summary>定义与区域性相关的文本属性与大小写转换规则（与 .NET 11 System.Globalization.TextInfo 对齐）。</summary>
@@ -47,42 +49,89 @@ namespace System.Globalization
             }
         }
 
-        public char ToLower(char c)
+        private bool IsTurkic => _cultureName.Length >= 2 &&
+            ((ToLowerAscii(_cultureName[0]) == 't' && ToLowerAscii(_cultureName[1]) == 'r') ||
+             (ToLowerAscii(_cultureName[0]) == 'a' && ToLowerAscii(_cultureName[1]) == 'z'));
+
+        public unsafe char ToLower(char c)
         {
-            if (c >= 'A' && c <= 'Z') return (char)(c + 32);
-            if ((c >= '\u00C0' && c <= '\u00D6') || (c >= '\u00D8' && c <= '\u00DE'))
-                return (char)(c + 32);
-            return c;
+            if (c <= 0x7F && !IsTurkic)
+                return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+            fixed (char* pLoc = _cultureName)
+                return RuntimeHelpers.NlsChangeCaseChar(c, 0, pLoc);
         }
 
-        public string ToLower(string str)
+        public unsafe string ToLower(string str)
         {
             if (str == null) throw new ArgumentNullException("str");
             int len = str.Length;
             if (len == 0) return "";
-            char[] chars = new char[len];
-            for (int i = 0; i < len; i++)
-                chars[i] = ToLower(str[i]);
-            return new string(chars, 0, len);
+            if (!IsTurkic && IsAllAscii(str))
+            {
+                char[] chars = new char[len];
+                for (int i = 0; i < len; i++)
+                {
+                    char c = str[i];
+                    chars[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+                }
+                return new string(chars, 0, len);
+            }
+            fixed (char* pLoc = _cultureName)
+            fixed (char* pSrc = str)
+            {
+                int needed = RuntimeHelpers.NlsChangeCase(pLoc, 0, 1, pSrc, len, null, 0);
+                if (needed <= 0) return str;
+                char[] dst = new char[needed];
+                fixed (char* pDst = dst)
+                {
+                    int written = RuntimeHelpers.NlsChangeCase(pLoc, 0, 1, pSrc, len, pDst, needed);
+                    return new string(pDst, 0, written > 0 ? written : needed);
+                }
+            }
         }
 
-        public char ToUpper(char c)
+        public unsafe char ToUpper(char c)
         {
-            if (c >= 'a' && c <= 'z') return (char)(c - 32);
-            if ((c >= '\u00E0' && c <= '\u00F6') || (c >= '\u00F8' && c <= '\u00FE'))
-                return (char)(c - 32);
-            return c;
+            if (c <= 0x7F && !IsTurkic)
+                return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+            fixed (char* pLoc = _cultureName)
+                return RuntimeHelpers.NlsChangeCaseChar(c, 1, pLoc);
         }
 
-        public string ToUpper(string str)
+        public unsafe string ToUpper(string str)
         {
             if (str == null) throw new ArgumentNullException("str");
             int len = str.Length;
             if (len == 0) return "";
-            char[] chars = new char[len];
-            for (int i = 0; i < len; i++)
-                chars[i] = ToUpper(str[i]);
-            return new string(chars, 0, len);
+            if (!IsTurkic && IsAllAscii(str))
+            {
+                char[] chars = new char[len];
+                for (int i = 0; i < len; i++)
+                {
+                    char c = str[i];
+                    chars[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+                }
+                return new string(chars, 0, len);
+            }
+            fixed (char* pLoc = _cultureName)
+            fixed (char* pSrc = str)
+            {
+                int needed = RuntimeHelpers.NlsChangeCase(pLoc, 1, 1, pSrc, len, null, 0);
+                if (needed <= 0) return str;
+                char[] dst = new char[needed];
+                fixed (char* pDst = dst)
+                {
+                    int written = RuntimeHelpers.NlsChangeCase(pLoc, 1, 1, pSrc, len, pDst, needed);
+                    return new string(pDst, 0, written > 0 ? written : needed);
+                }
+            }
+        }
+
+        private static bool IsAllAscii(string s)
+        {
+            for (int i = 0; i < s.Length; i++)
+                if (s[i] > 0x7F) return false;
+            return true;
         }
 
         /// <summary>将指定字符串转换为词首字母大写形式（保留全大写缩略词，与 .NET TextInfo.ToTitleCase 一致）。</summary>
@@ -205,40 +254,16 @@ namespace System.Globalization
             return CompareCore(string1, offset1, length1, string2, offset2, length2, options);
         }
 
-        public int Compare(ReadOnlySpan<char> string1, ReadOnlySpan<char> string2, CompareOptions options = CompareOptions.None)
+        public unsafe int Compare(ReadOnlySpan<char> string1, ReadOnlySpan<char> string2, CompareOptions options = CompareOptions.None)
         {
             if (options == CompareOptions.Ordinal)
                 return CompareOrdinalSpan(string1, string2);
-
-            bool ignoreCase = (options & (CompareOptions.IgnoreCase | CompareOptions.OrdinalIgnoreCase)) != 0;
-            bool ignoreSymbols = (options & CompareOptions.IgnoreSymbols) != 0;
-
-            int i = 0, j = 0;
-            int secondaryDiff = 0;
-            while (true)
-            {
-                if (ignoreSymbols)
-                {
-                    while (i < string1.Length && IsIgnorableSymbol(string1[i])) i++;
-                    while (j < string2.Length && IsIgnorableSymbol(string2[j])) j++;
-                }
-                if (i >= string1.Length || j >= string2.Length) break;
-
-                char c1 = string1[i++];
-                char c2 = string2[j++];
-                if (c1 == c2) continue;
-
-                char f1 = FoldUpper(c1);
-                char f2 = FoldUpper(c2);
-                if (f1 != f2) return f1 - f2;
-
-                if (!ignoreCase && secondaryDiff == 0)
-                    secondaryDiff = CaseWeight(c1) - CaseWeight(c2);
-            }
-
-            if (i < string1.Length) return 1;
-            if (j < string2.Length) return -1;
-            return secondaryDiff;
+            char* p1 = (char*)string1._ptr;
+            char* p2 = (char*)string2._ptr;
+            if (options == CompareOptions.OrdinalIgnoreCase)
+                return RuntimeHelpers.NlsCompareOrdinal(p1, string1.Length, p2, string2.Length, 1);
+            fixed (char* pLoc = _name)
+                return RuntimeHelpers.NlsCompareString(pLoc, ToWin32CompareFlags(options), p1, string1.Length, p2, string2.Length);
         }
 
         /* === IndexOf / LastIndexOf === */
@@ -410,7 +435,19 @@ namespace System.Globalization
 
         /* === 内部比较辅助 === */
 
-        private static int CompareCore(string s1, int o1, int l1, string s2, int o2, int l2, CompareOptions options)
+        private static uint ToWin32CompareFlags(CompareOptions options)
+        {
+            uint flags = 0;
+            if ((options & CompareOptions.IgnoreCase) != 0) flags |= 0x00000001u; // NORM_IGNORECASE
+            if ((options & CompareOptions.IgnoreNonSpace) != 0) flags |= 0x00000002u; // NORM_IGNORENONSPACE
+            if ((options & CompareOptions.IgnoreSymbols) != 0) flags |= 0x00000004u; // NORM_IGNORESYMBOLS
+            if ((options & CompareOptions.IgnoreKanaType) != 0) flags |= 0x00010000u; // NORM_IGNOREKANATYPE
+            if ((options & CompareOptions.IgnoreWidth) != 0) flags |= 0x00020000u; // NORM_IGNOREWIDTH
+            if ((options & CompareOptions.StringSort) != 0) flags |= 0x00001000u; // SORT_STRINGSORT
+            return flags;
+        }
+
+        private unsafe int CompareCore(string s1, int o1, int l1, string s2, int o2, int l2, CompareOptions options)
         {
             if (options == CompareOptions.Ordinal)
             {
@@ -422,38 +459,16 @@ namespace System.Globalization
                 }
                 return l1 - l2;
             }
-
-            bool ignoreCase = (options & (CompareOptions.IgnoreCase | CompareOptions.OrdinalIgnoreCase)) != 0;
-            bool ignoreSymbols = (options & CompareOptions.IgnoreSymbols) != 0;
-
-            int i = o1, end1 = o1 + l1;
-            int j = o2, end2 = o2 + l2;
-            int secondaryDiff = 0;
-
-            while (true)
+            if (options == CompareOptions.OrdinalIgnoreCase)
             {
-                if (ignoreSymbols)
-                {
-                    while (i < end1 && IsIgnorableSymbol(s1[i])) i++;
-                    while (j < end2 && IsIgnorableSymbol(s2[j])) j++;
-                }
-                if (i >= end1 || j >= end2) break;
-
-                char c1 = s1[i++];
-                char c2 = s2[j++];
-                if (c1 == c2) continue;
-
-                char f1 = FoldUpper(c1);
-                char f2 = FoldUpper(c2);
-                if (f1 != f2) return f1 - f2;
-
-                if (!ignoreCase && secondaryDiff == 0)
-                    secondaryDiff = CaseWeight(c1) - CaseWeight(c2);
+                fixed (char* p1 = s1)
+                fixed (char* p2 = s2)
+                    return RuntimeHelpers.NlsCompareOrdinal(p1 + o1, l1, p2 + o2, l2, 1);
             }
-
-            if (i < end1) return 1;
-            if (j < end2) return -1;
-            return secondaryDiff;
+            fixed (char* pLoc = _name)
+            fixed (char* p1 = s1)
+            fixed (char* p2 = s2)
+                return RuntimeHelpers.NlsCompareString(pLoc, ToWin32CompareFlags(options), p1 + o1, l1, p2 + o2, l2);
         }
 
         private static int CompareOrdinalSpan(ReadOnlySpan<char> s1, ReadOnlySpan<char> s2)
@@ -558,6 +573,8 @@ namespace System.Globalization
                 return s_invariant;
             }
         }
+
+        internal static CultureInfo CurrentCultureOrNull => s_currentCulture;
 
         public static CultureInfo CurrentCulture
         {

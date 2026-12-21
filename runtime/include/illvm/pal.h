@@ -42,8 +42,8 @@ void     illvm_pal_console_set_fg_color(int32_t color);
 void     illvm_pal_console_set_bg_color(int32_t color);
 void     illvm_pal_console_reset_color(void);
 void     illvm_pal_console_clear(void);
-uint32_t illvm_pal_console_get_title(char* buf, uint32_t cap);
-void     illvm_pal_console_set_title(const char* title);
+uint32_t illvm_pal_console_get_title(uint16_t* buf, uint32_t cap);
+void     illvm_pal_console_set_title(const uint16_t* title);
 int32_t  illvm_pal_console_get_cursor_left(void);
 int32_t  illvm_pal_console_get_cursor_top(void);
 void     illvm_pal_console_set_cursor_pos(int32_t left, int32_t top);
@@ -77,22 +77,22 @@ void     illvm_pal_console_set_ctrl_handler(IllvmCtrlHandler handler);
 int32_t  illvm_pal_cp_get_bytes(int32_t code_page, const uint16_t* chars, int32_t char_count, uint8_t* bytes, int32_t byte_cap);
 int32_t  illvm_pal_cp_get_chars(int32_t code_page, const uint8_t* bytes, int32_t byte_count, uint16_t* chars, int32_t char_cap);
 
-/* 文件系统 */
-int32_t illvm_pal_file_write_all(const char* path, const void* data, uint32_t length);
-void*   illvm_pal_file_read_all(const char* path, uint32_t* out_length);
-int32_t illvm_pal_file_exists(const char* path);
-int32_t illvm_pal_file_delete(const char* path);
-int32_t illvm_pal_file_copy(const char* src, const char* dst, int32_t overwrite);
-int32_t illvm_pal_file_move(const char* src, const char* dst);
-int32_t illvm_pal_dir_exists(const char* path);
-int32_t illvm_pal_dir_create(const char* path);
-int32_t illvm_pal_dir_delete(const char* path);
-int32_t illvm_pal_set_current_dir(const char* path);
-int32_t illvm_pal_file_get_attributes(const char* path);
-int32_t illvm_pal_file_set_attributes(const char* path, int32_t attrs);
+/* 文件系统（原生 UTF-16 路径，对齐 Windows W-API） */
+int32_t illvm_pal_file_write_all(const uint16_t* path, const void* data, uint32_t length);
+void*   illvm_pal_file_read_all(const uint16_t* path, uint32_t* out_length);
+int32_t illvm_pal_file_exists(const uint16_t* path);
+int32_t illvm_pal_file_delete(const uint16_t* path);
+int32_t illvm_pal_file_copy(const uint16_t* src, const uint16_t* dst, int32_t overwrite);
+int32_t illvm_pal_file_move(const uint16_t* src, const uint16_t* dst);
+int32_t illvm_pal_dir_exists(const uint16_t* path);
+int32_t illvm_pal_dir_create(const uint16_t* path);
+int32_t illvm_pal_dir_delete(const uint16_t* path);
+int32_t illvm_pal_set_current_dir(const uint16_t* path);
+int32_t illvm_pal_file_get_attributes(const uint16_t* path);
+int32_t illvm_pal_file_set_attributes(const uint16_t* path, int32_t attrs);
 
 /* 流式文件句柄（FileStream）与目录枚举 */
-void*   illvm_pal_fs_open(const char* path, int32_t mode, int32_t access, int32_t share);
+void*   illvm_pal_fs_open(const uint16_t* path, int32_t mode, int32_t access, int32_t share);
 int32_t illvm_pal_fs_read(void* handle, void* buf, int32_t count);
 int32_t illvm_pal_fs_write(void* handle, const void* buf, int32_t count);
 int64_t illvm_pal_fs_seek(void* handle, int64_t offset, int32_t origin);
@@ -100,24 +100,24 @@ int64_t illvm_pal_fs_length(void* handle);
 int32_t illvm_pal_fs_set_length(void* handle, int64_t value);
 void    illvm_pal_fs_flush(void* handle);
 void    illvm_pal_fs_close(void* handle);
-void*   illvm_pal_dir_find_first(const char* pattern, char* name_buf, uint32_t cap, int32_t* is_dir);
-int32_t illvm_pal_dir_find_next(void* find_handle, char* name_buf, uint32_t cap, int32_t* is_dir);
+void*   illvm_pal_dir_find_first(const uint16_t* pattern, uint16_t* name_buf, uint32_t cap, int32_t* is_dir);
+int32_t illvm_pal_dir_find_next(void* find_handle, uint16_t* name_buf, uint32_t cap, int32_t* is_dir);
 void    illvm_pal_dir_find_close(void* find_handle);
 
-/* 进程、环境与命令行 */
-void        illvm_pal_exit(uint32_t exit_code);
-const char* illvm_pal_get_command_line(void);
-uint32_t    illvm_pal_get_env(const char* name, char* buf, uint32_t cap);
-int32_t     illvm_pal_set_env(const char* name, const char* value);
-uint32_t    illvm_pal_expand_env(const char* src, char* dst, uint32_t cap);
-uint32_t    illvm_pal_get_current_dir(char* buf, uint32_t cap);
-uint32_t    illvm_pal_get_module_path(char* buf, uint32_t cap);
-uint32_t    illvm_pal_get_computer_name(char* buf, uint32_t cap);
-uint32_t    illvm_pal_get_system_dir(char* buf, uint32_t cap);
-int32_t     illvm_pal_get_process_id(void);
-int32_t     illvm_pal_processor_count(void);
-int32_t     illvm_pal_run_process(const char* cmd_line, int32_t* out_exit_code);
-void*       illvm_pal_process_start(const char* cmd_line, const char* working_dir, int32_t* out_pid);
+/* 进程、环境与命令行（原生 UTF-16，对齐 Windows W-API） */
+void            illvm_pal_exit(uint32_t exit_code);
+const uint16_t* illvm_pal_get_command_line(void);
+uint32_t        illvm_pal_get_env(const uint16_t* name, uint16_t* buf, uint32_t cap);
+int32_t         illvm_pal_set_env(const uint16_t* name, const uint16_t* value);
+uint32_t        illvm_pal_expand_env(const uint16_t* src, uint16_t* dst, uint32_t cap);
+uint32_t        illvm_pal_get_current_dir(uint16_t* buf, uint32_t cap);
+uint32_t        illvm_pal_get_module_path(uint16_t* buf, uint32_t cap);
+uint32_t        illvm_pal_get_computer_name(uint16_t* buf, uint32_t cap);
+uint32_t        illvm_pal_get_system_dir(uint16_t* buf, uint32_t cap);
+int32_t         illvm_pal_get_process_id(void);
+int32_t         illvm_pal_processor_count(void);
+int32_t         illvm_pal_run_process(const uint16_t* cmd_line, int32_t* out_exit_code);
+void*           illvm_pal_process_start(const uint16_t* cmd_line, const uint16_t* working_dir, int32_t* out_pid);
 int32_t     illvm_pal_process_wait(void* handle, int32_t timeout_ms, int32_t* out_exit_code);
 int32_t     illvm_pal_process_kill(void* handle);
 void        illvm_pal_process_close(void* handle);

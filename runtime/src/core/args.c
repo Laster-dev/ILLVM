@@ -1,34 +1,34 @@
 /*
- * 平台无关的命令行参数解析（底层通过 PAL 获取原始命令行，输出 ARC UTF-16 string[]）。
+ * 平台无关的命令行参数解析（底层通过 PAL 获取 UTF-16 原始命令行，输出 ARC UTF-16 string[]）。
  */
 #include "illvm/io.h"
 #include "illvm/pal.h"
 #include "illvm/arc.h"
 
 static IllvmArray* illvm_parse_args_impl(int32_t skip_first) {
-    const char* cmd = illvm_pal_get_command_line();
+    const uint16_t* cmd = illvm_pal_get_command_line();
     if (!cmd) return illvm_array_alloc(0, (int32_t)sizeof(void*), 1);
 
     IllvmString* parsed[128];
     int32_t total = 0;
-    const char* p = cmd;
+    const uint16_t* p = cmd;
     while (*p && total < 128) {
-        while (*p == ' ' || *p == '\t') p++;
+        while (*p == (uint16_t)' ' || *p == (uint16_t)'\t') p++;
         if (!*p) break;
 
-        const char* start;
+        const uint16_t* start;
         int32_t len = 0;
-        if (*p == '"') {
+        if (*p == (uint16_t)'"') {
             p++;
             start = p;
-            while (*p && *p != '"') { p++; len++; }
-            if (*p == '"') p++;
+            while (*p && *p != (uint16_t)'"') { p++; len++; }
+            if (*p == (uint16_t)'"') p++;
         } else {
             start = p;
-            while (*p && *p != ' ' && *p != '\t') { p++; len++; }
+            while (*p && *p != (uint16_t)' ' && *p != (uint16_t)'\t') { p++; len++; }
         }
 
-        parsed[total++] = illvm_string_from_utf8(start, len);
+        parsed[total++] = illvm_string_from_utf16(start, len);
     }
 
     int32_t offset = (skip_first && total > 0) ? 1 : 0;
