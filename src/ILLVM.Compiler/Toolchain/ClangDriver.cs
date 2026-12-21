@@ -484,6 +484,10 @@ public static class ClangDriver
 
         args.Add("-lkernel32");
 
+        var outDirForLib = Path.GetDirectoryName(outputExePath);
+        if (!string.IsNullOrWhiteSpace(outDirForLib))
+            args.Add($"\"-L{outDirForLib}\"");
+
         if (nativeLibraries != null)
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "kernel32" };

@@ -5562,6 +5562,15 @@ internal static class Program
 
             public static class EcoTest
             {
+                [StructLayout(LayoutKind.Sequential)]
+                private struct WinPoint { public int X; public int Y; }
+
+                [StructLayout(LayoutKind.Sequential)]
+                private struct WinRect { public int Left; public int Top; public int Right; public int Bottom; }
+
+                [DllImport("user32.dll")]
+                private static extern int PtInRect(ref WinRect lprc, WinPoint pt);
+
                 private static int SumEnumerable(IEnumerable<int> seq)
                 {
                     int s = 0;
@@ -5627,10 +5636,18 @@ internal static class Program
                     long le = BinaryPrimitives.ReadInt64LittleEndian(buf);
                     int ovf = checked((int)12345L);
                     var tup = (1, "two", 3L, true);
+                    IntPtr u8 = Marshal.StringToCoTaskMemUTF8("HelloRaylib");
+                    string u8Back = Marshal.PtrToStringUTF8(u8);
+                    Marshal.ZeroFreeCoTaskMemUTF8(u8);
+                    bool okWin = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && !RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+                    var rc = new WinRect { Left = 10, Top = 10, Right = 100, Bottom = 100 };
+                    bool okAbi = PtInRect(ref rc, new WinPoint { X = 50, Y = 50 }) != 0
+                        && PtInRect(ref rc, new WinPoint { X = 200, Y = 50 }) == 0;
                     bool okMisc = !lazy.IsValueCreated && lazy.Value == 99 && lazy.IsValueCreated
                         && TimeZoneInfo.Utc.Id == "UTC"
                         && be == 0x12345678u && le == 0x0102030405060708L
-                        && ovf == 12345 && tup.Item4 && tup.Item2 == "two";
+                        && ovf == 12345 && tup.Item4 && tup.Item2 == "two"
+                        && u8Back == "HelloRaylib" && okWin && okAbi;
 
                     Console.WriteLine("ECO=" + okCctor + "," + okObj + "," + okArrIface + "," + okCol + "," + okMisc);
                     return 0;

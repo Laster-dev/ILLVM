@@ -110,6 +110,7 @@ namespace System
         public static Span<T> Empty => default;
         public int Length => _length;
         public bool IsEmpty => _length == 0;
+        public unsafe ref T GetPinnableReference() => ref CompilerIntrinsics.SpanAsRef<T>(_length != 0 ? _ptr : null);
 
         public unsafe T this[int index]
         {
@@ -280,6 +281,7 @@ namespace System
         public static ReadOnlySpan<T> Empty => default;
         public int Length => _length;
         public bool IsEmpty => _length == 0;
+        public unsafe ref readonly T GetPinnableReference() => ref CompilerIntrinsics.SpanAsRef<T>(_length != 0 ? _ptr : null);
 
         public unsafe T this[int index]
         {

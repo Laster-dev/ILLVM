@@ -148,6 +148,7 @@ namespace System.Runtime.CompilerServices
         public static T SpanRead<T>(byte* ptr, int index) => default;
         public static void SpanWrite<T>(byte* ptr, int index, T value) { }
         public static string SpanTryToString<T>(byte* ptr, int length) => null;
+        public static ref T SpanAsRef<T>(byte* ptr) => throw null;
     }
 
     /// <summary>供编译器（如 fixed (char* p = str)）与 ILLVM.CoreLib 内部调用的运行时辅助类。</summary>

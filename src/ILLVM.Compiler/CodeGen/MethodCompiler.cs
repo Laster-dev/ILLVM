@@ -1960,6 +1960,13 @@ public sealed class MethodCompiler
                 EmitIntrinsicSpanTryToString(methodArgs[0], stack);
                 return false;
             }
+            if (resolved.Name == "SpanAsRef" && methodArgs.Length == 1)
+            {
+                var (ptrVal, ptrSlot) = Pop(stack);
+                var p = CoerceValue(ptrVal, ptrSlot.LlvmType, "ptr", unsigned: true);
+                Push(stack, new StackSlot("ptr", false), p);
+                return false;
+            }
         }
 
         // 委托调用：Delegate.Invoke(args...) -> 从 %IllvmDelegate 取出 target 和 fnPtr 间接调用
@@ -2052,6 +2059,24 @@ public sealed class MethodCompiler
                     coerced = loadedBuf;
                 }
             }
+            if (isExternalPInvoke && LlvmTypeMapper.IsAggregate(expectedLlvm))
+            {
+                var pInfo = _mod.ClassifyWin64PInvokeType(cecilType);
+                var tmpSlot = NextTemp();
+                _funcs.AppendLine($"  {tmpSlot} = alloca {expectedLlvm}");
+                _funcs.AppendLine($"  store {expectedLlvm} {coerced}, ptr {tmpSlot}");
+                if (pInfo.IsIndirect)
+                {
+                    formattedArgs.Add($"ptr {tmpSlot}");
+                }
+                else
+                {
+                    var packed = NextTemp();
+                    _funcs.AppendLine($"  {packed} = load {pInfo.AbiType}, ptr {tmpSlot}");
+                    formattedArgs.Add($"{pInfo.AbiType} {packed}");
+                }
+                continue;
+            }
             var paramAttr = (isPInvoke && expectedLlvm == "i1") ? "i1 zeroext" : expectedLlvm;
             formattedArgs.Add($"{paramAttr} {coerced}");
         }
@@ -2096,7 +2121,26 @@ public sealed class MethodCompiler
         }
 
         string? resVal = null;
-        if (retLlvm == "void")
+        if (isExternalPInvoke && LlvmTypeMapper.IsAggregate(retLlvm))
+        {
+            var retInfo = _mod.ClassifyWin64PInvokeType(concreteRet);
+            var retSlot = NextTemp();
+            _funcs.AppendLine($"  {retSlot} = alloca {retLlvm}");
+            if (retInfo.IsIndirect)
+            {
+                formattedArgs.Insert(0, $"ptr sret({retLlvm}) {retSlot}");
+                _funcs.AppendLine($"  call void {calleeExpr}({string.Join(", ", formattedArgs)})");
+            }
+            else
+            {
+                var rawRet = NextTemp();
+                _funcs.AppendLine($"  {rawRet} = call {retInfo.AbiType} {calleeExpr}({string.Join(", ", formattedArgs)})");
+                _funcs.AppendLine($"  store {retInfo.AbiType} {rawRet}, ptr {retSlot}");
+            }
+            resVal = NextTemp();
+            _funcs.AppendLine($"  {resVal} = load {retLlvm}, ptr {retSlot}");
+        }
+        else if (retLlvm == "void")
         {
             _funcs.AppendLine($"  call void {calleeExpr}({string.Join(", ", formattedArgs)})");
         }

@@ -83,15 +83,66 @@ public sealed class IrModuleContext
         Funcs.AppendLine();
     }
 
+    /// <summary>按 Microsoft Windows x64 C ABI 规则对外部 P/Invoke 值类型结构体参数/返回值进行分类。</summary>
+    public (bool IsAggregate, int ByteSize, string LlvmType, string AbiType, bool IsIndirect) ClassifyWin64PInvokeType(TypeReference typeRef)
+    {
+        var llvmType = Types.MapType(typeRef);
+        if (!LlvmTypeMapper.IsAggregate(llvmType))
+            return (false, 0, llvmType, llvmType, false);
+        var layout = Types.GetOrCreateLayout(typeRef);
+        int sz = layout.ByteSize;
+        return sz switch
+        {
+            1 => (true, 1, llvmType, "i8", false),
+            2 => (true, 2, llvmType, "i16", false),
+            4 => (true, 4, llvmType, "i32", false),
+            8 => (true, 8, llvmType, "i64", false),
+            _ => (true, sz, llvmType, "ptr", true)
+        };
+    }
+
     public void EmitPInvokeDeclaration(MethodDefinition method)
     {
         var symbol = ReachabilityAnalyzer.GetPInvokeEntryPoint(method);
-        var retType = Types.MapType(method.ReturnType);
-        var paramTypes = method.Parameters.Select(p =>
+        bool isExternal = ReachabilityAnalyzer.IsExternalPInvoke(method);
+
+        var paramTypes = new List<string>();
+        string retType;
+        if (isExternal)
         {
-            var t = Types.MapType(p.ParameterType);
-            return t == "i1" ? "i1 zeroext" : t;
-        });
+            var retInfo = ClassifyWin64PInvokeType(method.ReturnType);
+            if (retInfo.IsAggregate && retInfo.IsIndirect)
+            {
+                retType = "void";
+                paramTypes.Add($"ptr sret({retInfo.LlvmType})");
+            }
+            else
+            {
+                retType = retInfo.AbiType;
+            }
+        }
+        else
+        {
+            retType = Types.MapType(method.ReturnType);
+        }
+
+        foreach (var p in method.Parameters)
+        {
+            if (isExternal)
+            {
+                var pInfo = ClassifyWin64PInvokeType(p.ParameterType);
+                if (pInfo.IsAggregate)
+                    paramTypes.Add(pInfo.AbiType);
+                else
+                    paramTypes.Add(pInfo.LlvmType == "i1" ? "i1 zeroext" : pInfo.LlvmType);
+            }
+            else
+            {
+                var t = Types.MapType(p.ParameterType);
+                paramTypes.Add(t == "i1" ? "i1 zeroext" : t);
+            }
+        }
+
         DeclareRaw(symbol, $"declare {retType} @{symbol}({string.Join(", ", paramTypes)})");
     }
 

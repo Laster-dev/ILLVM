@@ -33,6 +33,10 @@ namespace System
         public static readonly IntPtr Zero;
         public static int Size => 8;
 
+        public unsafe IntPtr(void* value) { fixed (IntPtr* p = &this) *(void**)p = value; }
+        public unsafe IntPtr(int value) { fixed (IntPtr* p = &this) *(void**)p = (void*)(long)value; }
+        public unsafe IntPtr(long value) { fixed (IntPtr* p = &this) *(void**)p = (void*)value; }
+
         public unsafe void* ToPointer()
         {
             fixed (IntPtr* p = &this) return *(void**)p;
@@ -58,6 +62,10 @@ namespace System
     {
         public static readonly UIntPtr Zero;
         public static int Size => 8;
+
+        public unsafe UIntPtr(void* value) { fixed (UIntPtr* p = &this) *(void**)p = value; }
+        public unsafe UIntPtr(uint value) { fixed (UIntPtr* p = &this) *(void**)p = (void*)(ulong)value; }
+        public unsafe UIntPtr(ulong value) { fixed (UIntPtr* p = &this) *(void**)p = (void*)value; }
 
         public unsafe void* ToPointer()
         {

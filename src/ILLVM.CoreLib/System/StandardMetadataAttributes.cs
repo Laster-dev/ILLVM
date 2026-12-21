@@ -111,6 +111,19 @@ namespace System.Runtime.InteropServices
         public string Value { get; }
         public GuidAttribute(string guid) { Value = guid; }
     }
+
+    [AttributeUsage(AttributeTargets.Method, Inherited = false)]
+    public sealed class UnmanagedCallersOnlyAttribute : Attribute
+    {
+        public Type[] CallConvs;
+        public string EntryPoint;
+    }
+}
+
+namespace System.Security
+{
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class | AttributeTargets.Interface | AttributeTargets.Delegate, AllowMultiple = true, Inherited = false)]
+    public sealed class SuppressUnmanagedCodeSecurityAttribute : Attribute { }
 }
 
 namespace System.Runtime.Serialization
