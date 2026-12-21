@@ -46,6 +46,7 @@ internal static class Program
         TestHighLevelStdLib();
         TestFullBclExpansion();
         TestSystemIoChannelsAndVectors();
+        TestSwarmWave3();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -2793,6 +2794,229 @@ internal static class Program
         Assert("SysIoChannelsVec Vector3/Matrix4x4/Quaternion", rOut.Contains("VEC=11,20,30,1,1"), rOut);
         Assert("SysIoChannelsVec AesGcm encrypt/decrypt/tamper", rOut.Contains("GCM=True,True"), rOut);
         Assert("SysIoChannelsVec Win32 UTF-16 P/Invoke marshaling", rOut.Contains("PINVOKE=2,15"), rOut);
+    }
+
+    private static void TestSwarmWave3()
+    {
+        Console.WriteLine("\n[Test] Swarm Wave 3: FileSystemWatcher + LINQ Parity + BigInteger/CryptoStream + Process Pipe Redirection (--debug-arc)");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Diagnostics;
+            using System.IO;
+            using System.Linq;
+            using System.Numerics;
+            using System.Security.Cryptography;
+            using System.Text;
+            using System.Threading;
+
+            public sealed class Item
+            {
+                public int Id;
+                public string Group;
+                public int Value;
+                public Item(int id, string group, int value) { Id = id; Group = group; Value = value; }
+            }
+
+            public static class TestProgram
+            {
+                private static ManualResetEvent s_fswCreatedEvt;
+                private static ManualResetEvent s_fswChangedEvt;
+                private static string s_fswCreatedName;
+                private static string s_fswChangedName;
+
+                private static void OnFswCreated(object sender, FileSystemEventArgs e)
+                {
+                    if (e.Name == "wave3.txt")
+                    {
+                        s_fswCreatedName = e.Name;
+                        if (s_fswCreatedEvt != null) s_fswCreatedEvt.Set();
+                    }
+                }
+
+                private static void OnFswChanged(object sender, FileSystemEventArgs e)
+                {
+                    if (e.Name == "wave3.txt")
+                    {
+                        s_fswChangedName = e.Name;
+                        if (s_fswChangedEvt != null) s_fswChangedEvt.Set();
+                    }
+                }
+
+                private static void RunAll()
+                {
+                    // 1. FileSystemWatcher: detect file creation & modification in temp dir
+                    string watchDir = Path.Combine(Path.GetTempPath(), "ILLVM_FSW_Wave3_" + Environment.ProcessId.ToString());
+                    if (Directory.Exists(watchDir)) Directory.Delete(watchDir, true);
+                    Directory.CreateDirectory(watchDir);
+
+                    s_fswCreatedEvt = new ManualResetEvent(false);
+                    s_fswChangedEvt = new ManualResetEvent(false);
+                    s_fswCreatedName = null;
+                    s_fswChangedName = null;
+
+                    bool createdOk = false;
+                    bool changedOk = false;
+                    using (var fsw = new FileSystemWatcher(watchDir, "*.txt"))
+                    {
+                        fsw.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size;
+                        fsw.Created += OnFswCreated;
+                        fsw.Changed += OnFswChanged;
+                        fsw.EnableRaisingEvents = true;
+
+                        // Give worker thread a brief moment to post initial ReadDirectoryChangesW
+                        Thread.Sleep(50);
+
+                        string testFile = Path.Combine(watchDir, "wave3.txt");
+                        File.WriteAllText(testFile, "initial");
+                        createdOk = s_fswCreatedEvt.WaitOne(3000) && s_fswCreatedName == "wave3.txt";
+
+                        Thread.Sleep(30);
+                        File.AppendAllText(testFile, "-modified");
+                        changedOk = s_fswChangedEvt.WaitOne(3000) && s_fswChangedName == "wave3.txt";
+
+                        fsw.EnableRaisingEvents = false;
+                    }
+
+                    s_fswCreatedEvt.Dispose(); s_fswCreatedEvt = null;
+                    s_fswChangedEvt.Dispose(); s_fswChangedEvt = null;
+                    s_fswCreatedName = null;
+                    s_fswChangedName = null;
+                    if (Directory.Exists(watchDir)) Directory.Delete(watchDir, true);
+                    Console.WriteLine($"FSW={createdOk},{changedOk}");
+
+                    // 2. LINQ Parity: GroupBy, Join, DistinctBy, MinBy, MaxBy, CountBy, Order, ToLookup
+                    var items = new List<Item>();
+                    items.Add(new Item(1, "A", 30));
+                    items.Add(new Item(2, "B", 10));
+                    items.Add(new Item(3, "A", 50));
+                    items.Add(new Item(4, "B", 20));
+                    items.Add(new Item(5, "C", 40));
+
+                    var grouped = items.GroupBy(x => x.Group);
+                    int groupACount = 0;
+                    for (int i = 0; i < grouped.Count; i++)
+                    {
+                        if (grouped[i].Key == "A") groupACount = grouped[i].Count;
+                    }
+
+                    var labels = new List<KeyValuePair<string, string>>();
+                    labels.Add(new KeyValuePair<string, string>("A", "Alpha"));
+                    labels.Add(new KeyValuePair<string, string>("C", "Gamma"));
+                    var joined = items.Join(labels, i => i.Group, l => l.Key, (i, l) => l.Value + ":" + i.Id.ToString());
+
+                    var distinct = items.DistinctBy(x => x.Group);
+                    var minItem = items.MinBy(x => x.Value);
+                    var maxItem = items.MaxBy(x => x.Value);
+                    var counts = items.CountBy(x => x.Group);
+                    int countB = 0;
+                    for (int i = 0; i < counts.Count; i++)
+                    {
+                        if (counts[i].Key == "B") countB = counts[i].Value;
+                    }
+
+                    var ordered = new int[] { 5, 1, 4, 2, 3 }.Order();
+                    var orderedDesc = new int[] { 5, 1, 4, 2, 3 }.OrderDescending();
+                    var lookup = items.ToLookup(x => x.Group, x => x.Value);
+                    int lookupASum = 0;
+                    foreach (int lv in lookup["A"]) lookupASum += lv;
+
+                    Console.WriteLine($"LINQ={grouped.Count},{groupACount},{joined.Count},{distinct.Count},{minItem.Id},{maxItem.Id},{countB},{ordered[0]},{orderedDesc[0]},{lookup.Contains("B")},{lookupASum}");
+
+                    // 3. BigInteger bitwise + byte round-trip + hex ToString("X") + CryptoStream
+                    BigInteger a = BigInteger.Parse("123456789012345678901234567890");
+                    BigInteger b = BigInteger.Parse("98765432109876543210987654321");
+                    BigInteger andVal = a & b;
+                    BigInteger orVal = a | b;
+                    BigInteger xorVal = a ^ b;
+                    bool bitIdentity = (andVal + orVal) == (a + b) && ((a ^ b) ^ b) == a;
+
+                    BigInteger neg = new BigInteger(-42);
+                    bool negBitwise = (~neg == new BigInteger(41)) && ((neg >> 1) == new BigInteger(-21)) && ((new BigInteger(1) << 100) >> 100 == BigInteger.One);
+
+                    byte[] leBytes = a.ToByteArray();
+                    BigInteger roundTripLe = new BigInteger(leBytes);
+                    byte[] beUnsigned = a.ToByteArray(isUnsigned: true, isBigEndian: true);
+                    BigInteger roundTripBe = new BigInteger(new ReadOnlySpan<byte>(beUnsigned), isUnsigned: true, isBigEndian: true);
+                    bool byteRtOk = (roundTripLe == a) && (roundTripBe == a);
+
+                    BigInteger hexNum = new BigInteger(0x1A2B3C);
+                    string hexStr = hexNum.ToString("X");
+                    bool propOk = (new BigInteger(1) << 64).IsPowerOfTwo && new BigInteger(255).GetBitLength() == 8;
+                    Console.WriteLine($"BIGINT={bitIdentity},{negBitwise},{byteRtOk},{hexStr},{propOk}");
+
+                    // CryptoStream with ICryptoTransform (AES-256-CBC multi-block round-trip)
+                    byte[] key = new byte[32];
+                    byte[] iv = new byte[16];
+                    for (int i = 0; i < 32; i++) key[i] = (byte)(i * 7 + 3);
+                    for (int i = 0; i < 16; i++) iv[i] = (byte)(i * 11 + 5);
+                    string plainText = "ILLVM Wave3 CryptoStream zero-CRT multi-block AES-CBC test payload 1234567890!";
+                    byte[] plainBytes = Encoding.UTF8.GetBytes(plainText);
+
+                    byte[] cipherBytes;
+                    using (var encMs = new MemoryStream())
+                    {
+                        using (ICryptoTransform enc = CryptoStream.CreateAesEncryptor(key, iv, CipherMode.CBC, PaddingMode.PKCS7))
+                        using (var cs = new CryptoStream(encMs, enc, CryptoStreamMode.Write, leaveOpen: true))
+                        {
+                            cs.Write(plainBytes, 0, plainBytes.Length);
+                            cs.FlushFinalBlock();
+                        }
+                        cipherBytes = encMs.ToArray();
+                    }
+
+                    string decryptedText;
+                    using (var decMs = new MemoryStream(cipherBytes))
+                    using (ICryptoTransform dec = CryptoStream.CreateAesDecryptor(key, iv, CipherMode.CBC, PaddingMode.PKCS7))
+                    using (var cs = new CryptoStream(decMs, dec, CryptoStreamMode.Read))
+                    using (var sr = new StreamReader(cs, Encoding.UTF8))
+                    {
+                        decryptedText = sr.ReadToEnd();
+                    }
+                    Console.WriteLine($"CRYPTO={cipherBytes.Length > plainBytes.Length},{decryptedText == plainText}");
+
+                    // 4. Process with RedirectStandardOutput = true
+                    var psi = new ProcessStartInfo("cmd.exe", "/c echo ILLVM_PIPE_OK");
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    string procOut;
+                    int procExit;
+                    using (var proc = Process.Start(psi))
+                    {
+                        procOut = proc.StandardOutput.ReadToEnd().Trim();
+                        proc.WaitForExit();
+                        procExit = proc.ExitCode;
+                    }
+                    Console.WriteLine($"PROC={procExit},{procOut}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SwarmWave3Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SwarmWave3Test", code);
+        var exe = Path.Combine(dir, "SwarmWave3Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("SwarmWave3 compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] SwarmWave3Test.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("SwarmWave3 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("SwarmWave3 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("SwarmWave3 FileSystemWatcher created & changed", rOut.Contains("FSW=True,True"), rOut);
+        Assert("SwarmWave3 LINQ GroupBy/Join/DistinctBy/MinBy/MaxBy/CountBy/Order/ToLookup", rOut.Contains("LINQ=3,2,3,3,2,3,2,1,5,True,80"), rOut);
+        Assert("SwarmWave3 BigInteger bitwise/bytes/hex/props", rOut.Contains("BIGINT=True,True,True,1A2B3C,True"), rOut);
+        Assert("SwarmWave3 CryptoStream AES-CBC round-trip", rOut.Contains("CRYPTO=True,True"), rOut);
+        Assert("SwarmWave3 Process RedirectStandardOutput", rOut.Contains("PROC=0,ILLVM_PIPE_OK"), rOut);
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode)

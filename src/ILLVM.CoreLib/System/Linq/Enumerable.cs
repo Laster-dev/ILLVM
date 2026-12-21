@@ -4,6 +4,156 @@ using System.Runtime.CompilerServices;
 namespace System.Linq
 {
     /// <summary>
+    /// 表示具有公共键的对象集合（协变接口，零装箱）。
+    /// </summary>
+    public interface IGrouping<out TKey, out TElement> : IEnumerable<TElement>
+    {
+        TKey Key { get; }
+    }
+
+    /// <summary>
+    /// 表示按键分组的元素集合（单向持有元素列表，零 ARC 循环引用，支持零分配值类型 foreach）。
+    /// </summary>
+    public sealed class Grouping<TKey, TElement> : IGrouping<TKey, TElement>
+    {
+        private readonly TKey _key;
+        private readonly List<TElement> _elements;
+
+        public Grouping(TKey key)
+        {
+            _key = key;
+            _elements = new List<TElement>();
+        }
+
+        internal Grouping(TKey key, int initialCapacity)
+        {
+            _key = key;
+            _elements = new List<TElement>(initialCapacity);
+        }
+
+        public TKey Key => _key;
+        public int Count => _elements.Count;
+        public TElement this[int index] => _elements[index];
+
+        internal List<TElement> Elements => _elements;
+
+        internal void Add(TElement element) => _elements.Add(element);
+
+        public List<TElement> ToList()
+        {
+            var copy = new List<TElement>(_elements.Count);
+            copy.AddRange(_elements);
+            return copy;
+        }
+
+        public TElement[] ToArray() => _elements.ToArray();
+
+        public List<TElement>.Enumerator GetEnumerator() => _elements.GetEnumerator();
+
+        IEnumerator<TElement> IEnumerable<TElement>.GetEnumerator() => ((IEnumerable<TElement>)_elements).GetEnumerator();
+    }
+
+    /// <summary>
+    /// 定义将数据结构的键映射到值序列的索引器、大小属性和布尔搜索方法。
+    /// </summary>
+    public interface ILookup<TKey, TElement> : IEnumerable<IGrouping<TKey, TElement>>
+    {
+        int Count { get; }
+        IEnumerable<TElement> this[TKey key] { get; }
+        bool Contains(TKey key);
+    }
+
+    /// <summary>
+    /// 表示键映射到值集合的只读集合（保持首次出现键顺序，单向引用树，零 ARC 循环引用）。
+    /// </summary>
+    public sealed class Lookup<TKey, TElement> : ILookup<TKey, TElement>
+    {
+        private readonly List<Grouping<TKey, TElement>> _groups;
+        private readonly Dictionary<TKey, int> _keyToIndex;
+
+        internal Lookup(IEqualityComparer<TKey> comparer)
+        {
+            _groups = new List<Grouping<TKey, TElement>>();
+            _keyToIndex = new Dictionary<TKey, int>(comparer);
+        }
+
+        internal Lookup(int capacity, IEqualityComparer<TKey> comparer)
+        {
+            _groups = new List<Grouping<TKey, TElement>>(capacity);
+            _keyToIndex = new Dictionary<TKey, int>(capacity, comparer);
+        }
+
+        internal void Add(TKey key, TElement element)
+        {
+            if (_keyToIndex.TryGetValue(key, out int idx))
+            {
+                _groups[idx].Add(element);
+            }
+            else
+            {
+                var group = new Grouping<TKey, TElement>(key);
+                group.Add(element);
+                _keyToIndex.Add(key, _groups.Count);
+                _groups.Add(group);
+            }
+        }
+
+        public int Count => _groups.Count;
+
+        public IEnumerable<TElement> this[TKey key]
+        {
+            get
+            {
+                if (_keyToIndex.TryGetValue(key, out int idx))
+                    return _groups[idx];
+                return new List<TElement>(0);
+            }
+        }
+
+        public bool Contains(TKey key) => _keyToIndex.ContainsKey(key);
+
+        public List<TResult> ApplyResultSelector<TResult>(Func<TKey, IEnumerable<TElement>, TResult> resultSelector)
+        {
+            if (resultSelector == null) throw new ArgumentNullException("resultSelector");
+            var res = new List<TResult>(_groups.Count);
+            for (int i = 0; i < _groups.Count; i++)
+            {
+                var g = _groups[i];
+                res.Add(resultSelector(g.Key, g));
+            }
+            return res;
+        }
+
+        public List<Grouping<TKey, TElement>>.Enumerator GetEnumerator() => _groups.GetEnumerator();
+
+        IEnumerator<IGrouping<TKey, TElement>> IEnumerable<IGrouping<TKey, TElement>>.GetEnumerator()
+            => new RefEnumerator(_groups);
+
+        private sealed class RefEnumerator : IEnumerator<IGrouping<TKey, TElement>>
+        {
+            private readonly List<Grouping<TKey, TElement>> _groups;
+            private int _index;
+
+            public RefEnumerator(List<Grouping<TKey, TElement>> groups)
+            {
+                _groups = groups;
+                _index = -1;
+            }
+
+            public IGrouping<TKey, TElement> Current => _groups[_index];
+
+            public bool MoveNext()
+            {
+                _index++;
+                return _index < _groups.Count;
+            }
+
+            public void Reset() => _index = -1;
+            public void Dispose() { }
+        }
+    }
+
+    /// <summary>
     /// 零装箱、编译期单态化的标准 System.Linq.Enumerable 查询算子集合（支持数组与 List&lt;T&gt; 的流式链式调用）。
     /// </summary>
     public static class Enumerable
@@ -491,5 +641,735 @@ namespace System.Linq
         public static double Sum<T>(this List<T> source, Func<T, double> selector) { double s = 0; for (int i = 0; i < source.Count; i++) s += selector(source[i]); return s; }
         public static double Average(this List<double> source) => (source == null || source.Count == 0) ? throw new InvalidOperationException("Sequence contains no elements.") : source.Sum() / source.Count;
         public static double Average(this List<long> source) => (source == null || source.Count == 0) ? throw new InvalidOperationException("Sequence contains no elements.") : (double)source.Sum() / source.Count;
+
+        /* === .NET 11 分组、查找、连接、集合 By、极值 By、排序与聚合算子 === */
+
+        public static List<Grouping<TKey, TSource>> GroupBy<TSource, TKey>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var groups = new List<Grouping<TKey, TSource>>();
+            var keyToIdx = new Dictionary<TKey, int>(comparer);
+            for (int i = 0; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                TKey key = keySelector(item);
+                if (keyToIdx.TryGetValue(key, out int idx))
+                {
+                    groups[idx].Add(item);
+                }
+                else
+                {
+                    var group = new Grouping<TKey, TSource>(key);
+                    group.Add(item);
+                    keyToIdx.Add(key, groups.Count);
+                    groups.Add(group);
+                }
+            }
+            return groups;
+        }
+
+        public static List<Grouping<TKey, TElement>> GroupBy<TSource, TKey, TElement>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            Func<TSource, TElement> elementSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (elementSelector == null) throw new ArgumentNullException("elementSelector");
+            var groups = new List<Grouping<TKey, TElement>>();
+            var keyToIdx = new Dictionary<TKey, int>(comparer);
+            for (int i = 0; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                TKey key = keySelector(item);
+                TElement element = elementSelector(item);
+                if (keyToIdx.TryGetValue(key, out int idx))
+                {
+                    groups[idx].Add(element);
+                }
+                else
+                {
+                    var group = new Grouping<TKey, TElement>(key);
+                    group.Add(element);
+                    keyToIdx.Add(key, groups.Count);
+                    groups.Add(group);
+                }
+            }
+            return groups;
+        }
+
+        public static List<TResult> GroupBy<TSource, TKey, TResult>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            Func<TKey, List<TSource>, TResult> resultSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (resultSelector == null) throw new ArgumentNullException("resultSelector");
+            var groups = GroupBy(source, keySelector, comparer);
+            var res = new List<TResult>(groups.Count);
+            for (int i = 0; i < groups.Count; i++)
+            {
+                var g = groups[i];
+                res.Add(resultSelector(g.Key, g.Elements));
+            }
+            return res;
+        }
+
+        public static List<TResult> GroupBy<TSource, TKey, TElement, TResult>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            Func<TSource, TElement> elementSelector,
+            Func<TKey, List<TElement>, TResult> resultSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (resultSelector == null) throw new ArgumentNullException("resultSelector");
+            var groups = GroupBy(source, keySelector, elementSelector, comparer);
+            var res = new List<TResult>(groups.Count);
+            for (int i = 0; i < groups.Count; i++)
+            {
+                var g = groups[i];
+                res.Add(resultSelector(g.Key, g.Elements));
+            }
+            return res;
+        }
+
+        public static List<Grouping<TKey, TSource>> GroupBy<TSource, TKey>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+            => source == null ? throw new ArgumentNullException("source") : source.ToList().GroupBy(keySelector, comparer);
+
+        public static List<Grouping<TKey, TElement>> GroupBy<TSource, TKey, TElement>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            Func<TSource, TElement> elementSelector,
+            IEqualityComparer<TKey> comparer = null)
+            => source == null ? throw new ArgumentNullException("source") : source.ToList().GroupBy(keySelector, elementSelector, comparer);
+
+        public static Lookup<TKey, TSource> ToLookup<TSource, TKey>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var lookup = new Lookup<TKey, TSource>(comparer);
+            for (int i = 0; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                lookup.Add(keySelector(item), item);
+            }
+            return lookup;
+        }
+
+        public static Lookup<TKey, TElement> ToLookup<TSource, TKey, TElement>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            Func<TSource, TElement> elementSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (elementSelector == null) throw new ArgumentNullException("elementSelector");
+            var lookup = new Lookup<TKey, TElement>(comparer);
+            for (int i = 0; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                lookup.Add(keySelector(item), elementSelector(item));
+            }
+            return lookup;
+        }
+
+        public static Lookup<TKey, TSource> ToLookup<TSource, TKey>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var lookup = new Lookup<TKey, TSource>(comparer);
+            for (int i = 0; i < source.Length; i++)
+            {
+                TSource item = source[i];
+                lookup.Add(keySelector(item), item);
+            }
+            return lookup;
+        }
+
+        public static Lookup<TKey, TElement> ToLookup<TSource, TKey, TElement>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            Func<TSource, TElement> elementSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (elementSelector == null) throw new ArgumentNullException("elementSelector");
+            var lookup = new Lookup<TKey, TElement>(comparer);
+            for (int i = 0; i < source.Length; i++)
+            {
+                TSource item = source[i];
+                lookup.Add(keySelector(item), elementSelector(item));
+            }
+            return lookup;
+        }
+
+        public static List<TResult> Join<TOuter, TInner, TKey, TResult>(
+            this List<TOuter> outer,
+            List<TInner> inner,
+            Func<TOuter, TKey> outerKeySelector,
+            Func<TInner, TKey> innerKeySelector,
+            Func<TOuter, TInner, TResult> resultSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (outer == null) throw new ArgumentNullException("outer");
+            if (inner == null) throw new ArgumentNullException("inner");
+            if (outerKeySelector == null) throw new ArgumentNullException("outerKeySelector");
+            if (innerKeySelector == null) throw new ArgumentNullException("innerKeySelector");
+            if (resultSelector == null) throw new ArgumentNullException("resultSelector");
+
+            var innerLookup = new Dictionary<TKey, List<TInner>>(inner.Count, comparer);
+            for (int i = 0; i < inner.Count; i++)
+            {
+                TInner innerItem = inner[i];
+                TKey key = innerKeySelector(innerItem);
+                if (!innerLookup.TryGetValue(key, out List<TInner> bucket))
+                {
+                    bucket = new List<TInner>();
+                    innerLookup.Add(key, bucket);
+                }
+                bucket.Add(innerItem);
+            }
+
+            var res = new List<TResult>();
+            for (int i = 0; i < outer.Count; i++)
+            {
+                TOuter outerItem = outer[i];
+                TKey key = outerKeySelector(outerItem);
+                if (innerLookup.TryGetValue(key, out List<TInner> matches))
+                {
+                    for (int j = 0; j < matches.Count; j++)
+                        res.Add(resultSelector(outerItem, matches[j]));
+                }
+            }
+            return res;
+        }
+
+        public static List<TResult> Join<TOuter, TInner, TKey, TResult>(
+            this TOuter[] outer,
+            TInner[] inner,
+            Func<TOuter, TKey> outerKeySelector,
+            Func<TInner, TKey> innerKeySelector,
+            Func<TOuter, TInner, TResult> resultSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (outer == null) throw new ArgumentNullException("outer");
+            if (inner == null) throw new ArgumentNullException("inner");
+            return outer.ToList().Join(inner.ToList(), outerKeySelector, innerKeySelector, resultSelector, comparer);
+        }
+
+        public static List<TResult> GroupJoin<TOuter, TInner, TKey, TResult>(
+            this List<TOuter> outer,
+            List<TInner> inner,
+            Func<TOuter, TKey> outerKeySelector,
+            Func<TInner, TKey> innerKeySelector,
+            Func<TOuter, List<TInner>, TResult> resultSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (outer == null) throw new ArgumentNullException("outer");
+            if (inner == null) throw new ArgumentNullException("inner");
+            if (outerKeySelector == null) throw new ArgumentNullException("outerKeySelector");
+            if (innerKeySelector == null) throw new ArgumentNullException("innerKeySelector");
+            if (resultSelector == null) throw new ArgumentNullException("resultSelector");
+
+            var innerLookup = new Dictionary<TKey, List<TInner>>(inner.Count, comparer);
+            for (int i = 0; i < inner.Count; i++)
+            {
+                TInner innerItem = inner[i];
+                TKey key = innerKeySelector(innerItem);
+                if (!innerLookup.TryGetValue(key, out List<TInner> bucket))
+                {
+                    bucket = new List<TInner>();
+                    innerLookup.Add(key, bucket);
+                }
+                bucket.Add(innerItem);
+            }
+
+            var res = new List<TResult>(outer.Count);
+            for (int i = 0; i < outer.Count; i++)
+            {
+                TOuter outerItem = outer[i];
+                TKey key = outerKeySelector(outerItem);
+                if (innerLookup.TryGetValue(key, out List<TInner> matches))
+                    res.Add(resultSelector(outerItem, matches));
+                else
+                    res.Add(resultSelector(outerItem, new List<TInner>(0)));
+            }
+            return res;
+        }
+
+        public static List<TResult> GroupJoin<TOuter, TInner, TKey, TResult>(
+            this TOuter[] outer,
+            TInner[] inner,
+            Func<TOuter, TKey> outerKeySelector,
+            Func<TInner, TKey> innerKeySelector,
+            Func<TOuter, List<TInner>, TResult> resultSelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (outer == null) throw new ArgumentNullException("outer");
+            if (inner == null) throw new ArgumentNullException("inner");
+            return outer.ToList().GroupJoin(inner.ToList(), outerKeySelector, innerKeySelector, resultSelector, comparer);
+        }
+
+        public static List<TSource> DistinctBy<TSource, TKey>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var seen = new HashSet<TKey>(comparer);
+            var res = new List<TSource>();
+            for (int i = 0; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                if (seen.Add(keySelector(item))) res.Add(item);
+            }
+            return res;
+        }
+
+        public static List<TSource> DistinctBy<TSource, TKey>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var seen = new HashSet<TKey>(comparer);
+            var res = new List<TSource>();
+            for (int i = 0; i < source.Length; i++)
+            {
+                TSource item = source[i];
+                if (seen.Add(keySelector(item))) res.Add(item);
+            }
+            return res;
+        }
+
+        public static List<TSource> UnionBy<TSource, TKey>(
+            this List<TSource> first,
+            List<TSource> second,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var seen = new HashSet<TKey>(comparer);
+            var res = new List<TSource>();
+            for (int i = 0; i < first.Count; i++)
+            {
+                TSource item = first[i];
+                if (seen.Add(keySelector(item))) res.Add(item);
+            }
+            for (int i = 0; i < second.Count; i++)
+            {
+                TSource item = second[i];
+                if (seen.Add(keySelector(item))) res.Add(item);
+            }
+            return res;
+        }
+
+        public static List<TSource> UnionBy<TSource, TKey>(
+            this TSource[] first,
+            TSource[] second,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            return first.ToList().UnionBy(second.ToList(), keySelector, comparer);
+        }
+
+        public static List<TSource> IntersectBy<TSource, TKey>(
+            this List<TSource> first,
+            List<TKey> second,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var set = new HashSet<TKey>(second, comparer);
+            var res = new List<TSource>();
+            for (int i = 0; i < first.Count; i++)
+            {
+                TSource item = first[i];
+                if (set.Remove(keySelector(item))) res.Add(item);
+            }
+            return res;
+        }
+
+        public static List<TSource> IntersectBy<TSource, TKey>(
+            this TSource[] first,
+            TKey[] second,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            return first.ToList().IntersectBy(second.ToList(), keySelector, comparer);
+        }
+
+        public static List<TSource> ExceptBy<TSource, TKey>(
+            this List<TSource> first,
+            List<TKey> second,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var set = new HashSet<TKey>(second, comparer);
+            var res = new List<TSource>();
+            for (int i = 0; i < first.Count; i++)
+            {
+                TSource item = first[i];
+                if (set.Add(keySelector(item))) res.Add(item);
+            }
+            return res;
+        }
+
+        public static List<TSource> ExceptBy<TSource, TKey>(
+            this TSource[] first,
+            TKey[] second,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            return first.ToList().ExceptBy(second.ToList(), keySelector, comparer);
+        }
+
+        public static TSource MinBy<TSource, TKey>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            IComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (source.Count == 0) throw new InvalidOperationException("Sequence contains no elements.");
+
+            TSource best = source[0];
+            TKey bestKey = keySelector(best);
+            for (int i = 1; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                TKey key = keySelector(item);
+                int cmp = comparer != null ? comparer.Compare(key, bestKey) : CompilerIntrinsics.GenericCompare(key, bestKey);
+                if (cmp < 0)
+                {
+                    best = item;
+                    bestKey = key;
+                }
+            }
+            return best;
+        }
+
+        public static TSource MinBy<TSource, TKey>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            IComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (source.Length == 0) throw new InvalidOperationException("Sequence contains no elements.");
+
+            TSource best = source[0];
+            TKey bestKey = keySelector(best);
+            for (int i = 1; i < source.Length; i++)
+            {
+                TSource item = source[i];
+                TKey key = keySelector(item);
+                int cmp = comparer != null ? comparer.Compare(key, bestKey) : CompilerIntrinsics.GenericCompare(key, bestKey);
+                if (cmp < 0)
+                {
+                    best = item;
+                    bestKey = key;
+                }
+            }
+            return best;
+        }
+
+        public static TSource MaxBy<TSource, TKey>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            IComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (source.Count == 0) throw new InvalidOperationException("Sequence contains no elements.");
+
+            TSource best = source[0];
+            TKey bestKey = keySelector(best);
+            for (int i = 1; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                TKey key = keySelector(item);
+                int cmp = comparer != null ? comparer.Compare(key, bestKey) : CompilerIntrinsics.GenericCompare(key, bestKey);
+                if (cmp > 0)
+                {
+                    best = item;
+                    bestKey = key;
+                }
+            }
+            return best;
+        }
+
+        public static TSource MaxBy<TSource, TKey>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            IComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (source.Length == 0) throw new InvalidOperationException("Sequence contains no elements.");
+
+            TSource best = source[0];
+            TKey bestKey = keySelector(best);
+            for (int i = 1; i < source.Length; i++)
+            {
+                TSource item = source[i];
+                TKey key = keySelector(item);
+                int cmp = comparer != null ? comparer.Compare(key, bestKey) : CompilerIntrinsics.GenericCompare(key, bestKey);
+                if (cmp > 0)
+                {
+                    best = item;
+                    bestKey = key;
+                }
+            }
+            return best;
+        }
+
+        private static T[] StableMergeSort<T>(T[] arr, IComparer<T> comparer, bool descending)
+        {
+            int n = arr.Length;
+            if (n <= 1) return arr;
+            T[] src = arr;
+            T[] dst = new T[n];
+
+            for (int width = 1; width < n; width <<= 1)
+            {
+                for (int left = 0; left < n; left += (width << 1))
+                {
+                    int mid = left + width;
+                    if (mid > n) mid = n;
+                    int right = left + (width << 1);
+                    if (right > n) right = n;
+
+                    int i = left;
+                    int j = mid;
+                    int k = left;
+                    while (i < mid && j < right)
+                    {
+                        int cmp = comparer != null ? comparer.Compare(src[i], src[j]) : CompilerIntrinsics.GenericCompare(src[i], src[j]);
+                        bool takeLeft = descending ? (cmp >= 0) : (cmp <= 0);
+                        if (takeLeft)
+                            dst[k++] = src[i++];
+                        else
+                            dst[k++] = src[j++];
+                    }
+                    while (i < mid) dst[k++] = src[i++];
+                    while (j < right) dst[k++] = src[j++];
+                }
+                T[] tmp = src;
+                src = dst;
+                dst = tmp;
+            }
+            return src;
+        }
+
+        public static List<T> Order<T>(this List<T> source, IComparer<T> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            T[] sorted = StableMergeSort(source.ToArray(), comparer, descending: false);
+            var res = new List<T>(sorted.Length);
+            res.AddRange(sorted);
+            return res;
+        }
+
+        public static List<T> Order<T>(this T[] source, IComparer<T> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            T[] copy = new T[source.Length];
+            for (int i = 0; i < source.Length; i++) copy[i] = source[i];
+            T[] sorted = StableMergeSort(copy, comparer, descending: false);
+            var res = new List<T>(sorted.Length);
+            res.AddRange(sorted);
+            return res;
+        }
+
+        public static List<T> OrderDescending<T>(this List<T> source, IComparer<T> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            T[] sorted = StableMergeSort(source.ToArray(), comparer, descending: true);
+            var res = new List<T>(sorted.Length);
+            res.AddRange(sorted);
+            return res;
+        }
+
+        public static List<T> OrderDescending<T>(this T[] source, IComparer<T> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            T[] copy = new T[source.Length];
+            for (int i = 0; i < source.Length; i++) copy[i] = source[i];
+            T[] sorted = StableMergeSort(copy, comparer, descending: true);
+            var res = new List<T>(sorted.Length);
+            res.AddRange(sorted);
+            return res;
+        }
+
+        public static List<KeyValuePair<TKey, int>> CountBy<TSource, TKey>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var keys = new List<TKey>();
+            var counts = new List<int>();
+            var keyToIdx = new Dictionary<TKey, int>(comparer);
+            for (int i = 0; i < source.Count; i++)
+            {
+                TKey key = keySelector(source[i]);
+                if (keyToIdx.TryGetValue(key, out int idx))
+                {
+                    counts[idx] = counts[idx] + 1;
+                }
+                else
+                {
+                    keyToIdx.Add(key, keys.Count);
+                    keys.Add(key);
+                    counts.Add(1);
+                }
+            }
+            var res = new List<KeyValuePair<TKey, int>>(keys.Count);
+            for (int i = 0; i < keys.Count; i++)
+                res.Add(new KeyValuePair<TKey, int>(keys[i], counts[i]));
+            return res;
+        }
+
+        public static List<KeyValuePair<TKey, int>> CountBy<TSource, TKey>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            IEqualityComparer<TKey> comparer = null)
+            => source == null ? throw new ArgumentNullException("source") : source.ToList().CountBy(keySelector, comparer);
+
+        public static List<KeyValuePair<TKey, TAccumulate>> AggregateBy<TSource, TKey, TAccumulate>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            TAccumulate seed,
+            Func<TAccumulate, TSource, TAccumulate> func,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (func == null) throw new ArgumentNullException("func");
+            var keys = new List<TKey>();
+            var accs = new List<TAccumulate>();
+            var keyToIdx = new Dictionary<TKey, int>(comparer);
+            for (int i = 0; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                TKey key = keySelector(item);
+                if (keyToIdx.TryGetValue(key, out int idx))
+                {
+                    accs[idx] = func(accs[idx], item);
+                }
+                else
+                {
+                    keyToIdx.Add(key, keys.Count);
+                    keys.Add(key);
+                    accs.Add(func(seed, item));
+                }
+            }
+            var res = new List<KeyValuePair<TKey, TAccumulate>>(keys.Count);
+            for (int i = 0; i < keys.Count; i++)
+                res.Add(new KeyValuePair<TKey, TAccumulate>(keys[i], accs[i]));
+            return res;
+        }
+
+        public static List<KeyValuePair<TKey, TAccumulate>> AggregateBy<TSource, TKey, TAccumulate>(
+            this List<TSource> source,
+            Func<TSource, TKey> keySelector,
+            Func<TKey, TAccumulate> seedSelector,
+            Func<TAccumulate, TSource, TAccumulate> func,
+            IEqualityComparer<TKey> comparer = null)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (seedSelector == null) throw new ArgumentNullException("seedSelector");
+            if (func == null) throw new ArgumentNullException("func");
+            var keys = new List<TKey>();
+            var accs = new List<TAccumulate>();
+            var keyToIdx = new Dictionary<TKey, int>(comparer);
+            for (int i = 0; i < source.Count; i++)
+            {
+                TSource item = source[i];
+                TKey key = keySelector(item);
+                if (keyToIdx.TryGetValue(key, out int idx))
+                {
+                    accs[idx] = func(accs[idx], item);
+                }
+                else
+                {
+                    keyToIdx.Add(key, keys.Count);
+                    keys.Add(key);
+                    accs.Add(func(seedSelector(key), item));
+                }
+            }
+            var res = new List<KeyValuePair<TKey, TAccumulate>>(keys.Count);
+            for (int i = 0; i < keys.Count; i++)
+                res.Add(new KeyValuePair<TKey, TAccumulate>(keys[i], accs[i]));
+            return res;
+        }
+
+        public static List<KeyValuePair<TKey, TAccumulate>> AggregateBy<TSource, TKey, TAccumulate>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            TAccumulate seed,
+            Func<TAccumulate, TSource, TAccumulate> func,
+            IEqualityComparer<TKey> comparer = null)
+            => source == null ? throw new ArgumentNullException("source") : source.ToList().AggregateBy(keySelector, seed, func, comparer);
+
+        public static List<KeyValuePair<TKey, TAccumulate>> AggregateBy<TSource, TKey, TAccumulate>(
+            this TSource[] source,
+            Func<TSource, TKey> keySelector,
+            Func<TKey, TAccumulate> seedSelector,
+            Func<TAccumulate, TSource, TAccumulate> func,
+            IEqualityComparer<TKey> comparer = null)
+            => source == null ? throw new ArgumentNullException("source") : source.ToList().AggregateBy(keySelector, seedSelector, func, comparer);
+
+        public static List<(int Index, TSource Item)> Index<TSource>(this List<TSource> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            var res = new List<(int Index, TSource Item)>(source.Count);
+            for (int i = 0; i < source.Count; i++)
+                res.Add((i, source[i]));
+            return res;
+        }
+
+        public static List<(int Index, TSource Item)> Index<TSource>(this TSource[] source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            var res = new List<(int Index, TSource Item)>(source.Length);
+            for (int i = 0; i < source.Length; i++)
+                res.Add((i, source[i]));
+            return res;
+        }
     }
 }

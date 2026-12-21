@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace System.Diagnostics
 {
@@ -98,6 +99,9 @@ namespace System.Diagnostics
         public string WorkingDirectory { get; set; }
         public bool UseShellExecute { get; set; }
         public bool CreateNoWindow { get; set; }
+        public bool RedirectStandardInput { get; set; }
+        public bool RedirectStandardOutput { get; set; }
+        public bool RedirectStandardError { get; set; }
 
         public ProcessStartInfo()
         {
@@ -117,7 +121,88 @@ namespace System.Diagnostics
         }
     }
 
-    /// <summary>提供对本地进程的访问并能够启动和停止本地系统进程（纯 Win32 CreateProcessA，ARC 自动 RAII 关闭句柄）。</summary>
+    /// <summary>包装子进程匿名管道句柄的流（纯 Win32 匿名管道，零 CRT）。</summary>
+    internal sealed class AnonymousPipeStream : Stream
+    {
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_pipe_read")]  private static extern int NativeRead(IntPtr handle, byte[] buffer, int offset, int count);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_pipe_write")] private static extern int NativeWrite(IntPtr handle, byte[] buffer, int offset, int count);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_pipe_close")] private static extern void NativeClose(IntPtr handle);
+
+        private IntPtr _handle;
+        private readonly bool _canRead;
+        private readonly bool _canWrite;
+        private bool _disposed;
+
+        internal AnonymousPipeStream(IntPtr handle, bool canRead, bool canWrite)
+        {
+            _handle = handle;
+            _canRead = canRead;
+            _canWrite = canWrite;
+        }
+
+        public override bool CanRead => !_disposed && _canRead;
+        public override bool CanWrite => !_disposed && _canWrite;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException("AnonymousPipeStream does not support seeking.");
+        public override long Position
+        {
+            get => throw new NotSupportedException("AnonymousPipeStream does not support seeking.");
+            set => throw new NotSupportedException("AnonymousPipeStream does not support seeking.");
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException("AnonymousPipeStream does not support seeking.");
+        public override void SetLength(long value) => throw new NotSupportedException("AnonymousPipeStream does not support seeking.");
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("AnonymousPipeStream");
+            if (!_canRead) throw new NotSupportedException("Stream does not support reading.");
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            if (offset < 0) throw new ArgumentOutOfRangeException("offset");
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (offset > buffer.Length - count) throw new ArgumentException("Offset and length were out of bounds for the array.");
+            if (count == 0) return 0;
+
+            int n = NativeRead(_handle, buffer, offset, count);
+            if (n < 0) throw new IOException("Failed to read from process pipe.");
+            return n;
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("AnonymousPipeStream");
+            if (!_canWrite) throw new NotSupportedException("Stream does not support writing.");
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            if (offset < 0) throw new ArgumentOutOfRangeException("offset");
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (offset > buffer.Length - count) throw new ArgumentException("Offset and length were out of bounds for the array.");
+            if (count == 0) return;
+
+            int n = NativeWrite(_handle, buffer, offset, count);
+            if (n < 0) throw new IOException("Failed to write to process pipe.");
+        }
+
+        public override void Flush()
+        {
+            // 匿名管道每次 Write 直接进入内核管道缓冲区；不调用 FlushFileBuffers 以避免对端未读取时死锁。
+        }
+
+        public override void Dispose()
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                if ((nint)_handle != (nint)0)
+                {
+                    NativeClose(_handle);
+                    _handle = default;
+                }
+            }
+            base.Dispose();
+        }
+    }
+
+    /// <summary>提供对本地进程的访问并能够启动和停止本地系统进程（纯 Win32 CreateProcess，ARC 自动 RAII 关闭句柄）。</summary>
     public sealed class Process : IDisposable
     {
         private IntPtr _handle;
@@ -125,8 +210,17 @@ namespace System.Diagnostics
         private int _exitCode;
         private bool _hasExited;
         private ProcessStartInfo _startInfo;
+        private StreamWriter _standardInput;
+        private StreamReader _standardOutput;
+        private StreamReader _standardError;
 
-        [DllImport("illvm_runtime", EntryPoint = "illvm_process_start")]     private static extern IntPtr NativeStart(string cmdLine, string workingDir, out int pid);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_process_start")]
+        private static extern IntPtr NativeStart(string cmdLine, string workingDir, out int pid);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_process_start_redirected")]
+        private static extern IntPtr NativeStartRedirected(
+            string cmdLine, string workingDir,
+            int redirectIn, int redirectOut, int redirectErr,
+            out int pid, out IntPtr stdinWrite, out IntPtr stdoutRead, out IntPtr stderrRead);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_wait")]  private static extern bool NativeWait(IntPtr handle, int timeoutMs, out int exitCode);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_kill")]  private static extern bool NativeKill(IntPtr handle);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_close")] private static extern void NativeClose(IntPtr handle);
@@ -147,6 +241,9 @@ namespace System.Diagnostics
         public int ExitCode => _exitCode;
         public string MachineName => ".";
         public string ProcessName => Path.GetFileNameWithoutExtension(_startInfo != null && !string.IsNullOrEmpty(_startInfo.FileName) ? _startInfo.FileName : (Environment.ProcessPath ?? string.Empty));
+        public StreamWriter StandardInput => _standardInput ?? throw new InvalidOperationException("StandardInput has not been redirected.");
+        public StreamReader StandardOutput => _standardOutput ?? throw new InvalidOperationException("StandardOutput has not been redirected.");
+        public StreamReader StandardError => _standardError ?? throw new InvalidOperationException("StandardError has not been redirected.");
         public string ToString() => "System.Diagnostics.Process (" + ProcessName + ")";
 
         public static Process GetCurrentProcess()
@@ -177,10 +274,44 @@ namespace System.Diagnostics
         {
             if (string.IsNullOrEmpty(_startInfo.FileName))
                 throw new InvalidOperationException("ProcessStartInfo.FileName must be set.");
+            DisposeStreams();
+            if ((nint)_handle != (nint)0)
+            {
+                NativeClose(_handle);
+                _handle = default;
+            }
             string cmd = string.IsNullOrEmpty(_startInfo.Arguments)
                 ? _startInfo.FileName
                 : (_startInfo.FileName + " " + _startInfo.Arguments);
-            _handle = NativeStart(cmd, _startInfo.WorkingDirectory, out _pid);
+
+            if (_startInfo.RedirectStandardInput || _startInfo.RedirectStandardOutput || _startInfo.RedirectStandardError)
+            {
+                _handle = NativeStartRedirected(
+                    cmd,
+                    _startInfo.WorkingDirectory,
+                    _startInfo.RedirectStandardInput ? 1 : 0,
+                    _startInfo.RedirectStandardOutput ? 1 : 0,
+                    _startInfo.RedirectStandardError ? 1 : 0,
+                    out _pid,
+                    out IntPtr stdinWrite,
+                    out IntPtr stdoutRead,
+                    out IntPtr stderrRead);
+
+                if ((nint)_handle != (nint)0)
+                {
+                    if ((nint)stdinWrite != (nint)0)
+                        _standardInput = new StreamWriter(new AnonymousPipeStream(stdinWrite, false, true), Encoding.UTF8, 4096, false);
+                    if ((nint)stdoutRead != (nint)0)
+                        _standardOutput = new StreamReader(new AnonymousPipeStream(stdoutRead, true, false), Encoding.UTF8, true, 4096, false);
+                    if ((nint)stderrRead != (nint)0)
+                        _standardError = new StreamReader(new AnonymousPipeStream(stderrRead, true, false), Encoding.UTF8, true, 4096, false);
+                }
+            }
+            else
+            {
+                _handle = NativeStart(cmd, _startInfo.WorkingDirectory, out _pid);
+            }
+
             _hasExited = false;
             return (nint)_handle != (nint)0;
         }
@@ -235,8 +366,28 @@ namespace System.Diagnostics
 
         public void Close() => Dispose();
 
+        private void DisposeStreams()
+        {
+            if (_standardInput != null)
+            {
+                _standardInput.Dispose();
+                _standardInput = null;
+            }
+            if (_standardOutput != null)
+            {
+                _standardOutput.Dispose();
+                _standardOutput = null;
+            }
+            if (_standardError != null)
+            {
+                _standardError.Dispose();
+                _standardError = null;
+            }
+        }
+
         public void Dispose()
         {
+            DisposeStreams();
             if ((nint)_handle != (nint)0)
             {
                 NativeClose(_handle);
