@@ -334,6 +334,18 @@ namespace System.Linq
             return res;
         }
 
+        public static List<T> Concat<T>(this IEnumerable<T> first, IEnumerable<T> second)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            var res = new List<T>();
+            using (var e1 = first.GetEnumerator())
+                while (e1.MoveNext()) res.Add(e1.Current);
+            using (var e2 = second.GetEnumerator())
+                while (e2.MoveNext()) res.Add(e2.Current);
+            return res;
+        }
+
         public static TAccumulate Aggregate<TSource, TAccumulate>(this List<TSource> source, TAccumulate seed, Func<TAccumulate, TSource, TAccumulate> func)
         {
             if (source == null) throw new ArgumentNullException("source");

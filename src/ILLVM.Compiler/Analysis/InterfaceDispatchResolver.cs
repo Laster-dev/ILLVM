@@ -251,6 +251,18 @@ public static class InterfaceDispatchResolver
             var explicitImpl = FindExplicitInterfaceMethod(
                 valueTypeDef, targetMethod.DeclaringType.FullName, targetMethod.Name, targetMethod.Parameters.Count);
             if (explicitImpl != null) return explicitImpl;
+
+            // 泛型接口（如 IEquatable<T>.Equals(T) / IComparable<T>.CompareTo(T)）：
+            // 优先匹配参数类型不是 System.Object 的强类型重载，避免误命中 Object.Equals(object)
+            if (targetMethod.Parameters.Count == 1 && targetMethod.Parameters[0].ParameterType.FullName != "System.Object")
+            {
+                foreach (var m in valueTypeDef.Methods)
+                {
+                    if (!m.IsStatic && m.HasBody && m.Name == targetMethod.Name && m.Parameters.Count == 1
+                        && m.Parameters[0].ParameterType.FullName != "System.Object")
+                        return m;
+                }
+            }
         }
         return FindInstanceMethod(valueTypeDef, targetMethod.Name, targetMethod.Parameters.Count);
     }

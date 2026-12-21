@@ -40,6 +40,8 @@ namespace System.Collections.Generic
     public interface IDictionary<TKey, TValue> : ICollection<KeyValuePair<TKey, TValue>>
     {
         TValue this[TKey key] { get; set; }
+        ICollection<TKey> Keys { get; }
+        ICollection<TValue> Values { get; }
         bool ContainsKey(TKey key);
         void Add(TKey key, TValue value);
         bool Remove(TKey key);
@@ -51,6 +53,8 @@ namespace System.Collections.Generic
         bool ContainsKey(TKey key);
         bool TryGetValue(TKey key, out TValue value);
         TValue this[TKey key] { get; }
+        IEnumerable<TKey> Keys { get; }
+        IEnumerable<TValue> Values { get; }
     }
 
     public interface ISet<T> : ICollection<T>

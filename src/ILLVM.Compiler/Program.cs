@@ -111,7 +111,7 @@ internal static class Program
 
         try
         {
-            var resolver = new DefaultAssemblyResolver();
+            var resolver = new IllvmAssemblyResolver();
             resolver.AddSearchDirectory(Path.GetDirectoryName(inputDll)!);
 
             var readerParams = new ReaderParameters
@@ -211,5 +211,38 @@ internal static class Program
         Console.WriteLine("ILLVM - IL to LLVM IR Static AOT Compiler (No-GC / ARC / Zero-CRT)");
         Console.WriteLine("Usage: illvm <input.dll> [-o <output.exe>] [--emit-ir <file.ll>] [--runtime <runtime_dir>] [--clang <clang.exe>]");
         Console.WriteLine("             [-O0|-O1|-O2|-O3|-Os|-Oz] [--lto=none|thin] [--thinlto] [--cache-dir <dir>] [--no-cache] [--debug|-g] [--debug-arc]");
+    }
+
+    /// <summary>
+    /// 自定义程序集解析器：将 Mono.Cecil 对 mscorlib / System.Private.CoreLib / System.Runtime 等
+    /// 隐式基元类型核心库引用统一重定向到 ILLVM.CoreLib，防止宿主 .NET 运行时程序集泄漏进编译管线。
+    /// </summary>
+    private sealed class IllvmAssemblyResolver : DefaultAssemblyResolver
+    {
+        private AssemblyDefinition? _coreLib;
+
+        public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
+        {
+            if (name.Name is "ILLVM.CoreLib" or "mscorlib" or "System.Runtime" or "System.Private.CoreLib" or "netstandard")
+            {
+                if (_coreLib != null)
+                    return _coreLib;
+
+                var coreRef = new AssemblyNameReference("ILLVM.CoreLib", new Version(0, 0, 0, 0));
+                _coreLib = base.Resolve(coreRef, parameters);
+                return _coreLib;
+            }
+            return base.Resolve(name, parameters);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _coreLib?.Dispose();
+                _coreLib = null;
+            }
+            base.Dispose(disposing);
+        }
     }
 }

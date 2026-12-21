@@ -497,6 +497,18 @@ namespace System
             return -1;
         }
 
+        public static int IndexOf(this ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
+        {
+            if (value.Length == 0) return 0;
+            if (value.Length > span.Length) return -1;
+            int limit = span.Length - value.Length;
+            for (int i = 0; i <= limit; i++)
+            {
+                if (Equals(span.Slice(i, value.Length), value, comparisonType)) return i;
+            }
+            return -1;
+        }
+
         public static int LastIndexOf<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
         {
             for (int i = span.Length - 1; i >= 0; i--)

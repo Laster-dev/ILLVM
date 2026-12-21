@@ -67,6 +67,13 @@ namespace System.Diagnostics
     [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Constructor | AttributeTargets.Method | AttributeTargets.Property, Inherited = false)]
     public sealed class DebuggerNonUserCodeAttribute : Attribute { }
 
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class, AllowMultiple = true)]
+    public sealed class ConditionalAttribute : Attribute
+    {
+        public string ConditionString { get; }
+        public ConditionalAttribute(string conditionString) { ConditionString = conditionString; }
+    }
+
     [AttributeUsage(AttributeTargets.Assembly | AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true)]
     public sealed class DebuggerTypeProxyAttribute : Attribute
     {
@@ -228,5 +235,25 @@ namespace System.Security.Permissions
         public SecurityAction Action { get; }
         public bool SerializationFormatter { get; set; }
         public SecurityPermissionAttribute(SecurityAction action) { Action = action; }
+    }
+}
+
+namespace System.Data
+{
+    public class DataException : Exception
+    {
+        public DataException() : base("Data exception.") { }
+        public DataException(string message) : base(message) { }
+        public DataException(string message, Exception innerException) : base(message, innerException) { }
+    }
+}
+
+namespace System.Data.SqlTypes
+{
+    public class SqlTypeException : Exception
+    {
+        public SqlTypeException() : base("SQL type exception.") { }
+        public SqlTypeException(string message) : base(message) { }
+        public SqlTypeException(string message, Exception innerException) : base(message, innerException) { }
     }
 }

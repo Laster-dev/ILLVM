@@ -58,6 +58,11 @@ namespace System.IO
         public virtual void Write(float value) => Write(value.ToString());
         public virtual void Write(double value) => Write(value.ToString());
         public virtual void Write(decimal value) => Write(value.ToString());
+        public virtual void Write(object value) { if (value != null) Write(value.ToString()); }
+        public virtual void Write(string format, object arg0) => Write(string.Format(format, arg0));
+        public virtual void Write(string format, object arg0, object arg1) => Write(string.Format(format, arg0, arg1));
+        public virtual void Write(string format, object arg0, object arg1, object arg2) => Write(string.Format(format, arg0, arg1, arg2));
+        public virtual void Write(string format, params object[] arg) => Write(string.Format(format, arg));
 
         public virtual void WriteLine() => Write(CoreNewLine);
         public virtual void WriteLine(char value) { Write(value); WriteLine(); }
@@ -73,6 +78,11 @@ namespace System.IO
         public virtual void WriteLine(float value) { Write(value); WriteLine(); }
         public virtual void WriteLine(double value) { Write(value); WriteLine(); }
         public virtual void WriteLine(decimal value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(object value) { Write(value); WriteLine(); }
+        public virtual void WriteLine(string format, object arg0) { Write(format, arg0); WriteLine(); }
+        public virtual void WriteLine(string format, object arg0, object arg1) { Write(format, arg0, arg1); WriteLine(); }
+        public virtual void WriteLine(string format, object arg0, object arg1, object arg2) { Write(format, arg0, arg1, arg2); WriteLine(); }
+        public virtual void WriteLine(string format, params object[] arg) { Write(format, arg); WriteLine(); }
 
         public virtual void Write(StringBuilder value)
         {

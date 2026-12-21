@@ -64,6 +64,10 @@ namespace System.Collections.Generic
         public IEqualityComparer<TKey> Comparer => _comparer;
         public KeyCollection Keys => new KeyCollection(this);
         public ValueCollection Values => new ValueCollection(this);
+        ICollection<TKey> IDictionary<TKey, TValue>.Keys => Keys;
+        ICollection<TValue> IDictionary<TKey, TValue>.Values => Values;
+        IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => Keys;
+        IEnumerable<TValue> IReadOnlyDictionary<TKey, TValue>.Values => Values;
 
         public int EnsureCapacity(int capacity)
         {
@@ -265,11 +269,16 @@ namespace System.Collections.Generic
             public void Dispose() { }
         }
 
-        public sealed class KeyCollection : IEnumerable<TKey>
+        public sealed class KeyCollection : ICollection<TKey>, IReadOnlyCollection<TKey>
         {
             private readonly Dictionary<TKey, TValue> _dict;
             public KeyCollection(Dictionary<TKey, TValue> dictionary) { _dict = dictionary; }
             public int Count => _dict._count;
+            bool ICollection<TKey>.IsReadOnly => true;
+            void ICollection<TKey>.Add(TKey item) => throw new NotSupportedException("Mutating a key collection derived from a dictionary is not allowed.");
+            void ICollection<TKey>.Clear() => throw new NotSupportedException("Mutating a key collection derived from a dictionary is not allowed.");
+            bool ICollection<TKey>.Contains(TKey item) => _dict.ContainsKey(item);
+            bool ICollection<TKey>.Remove(TKey item) => throw new NotSupportedException("Mutating a key collection derived from a dictionary is not allowed.");
             public void CopyTo(TKey[] array, int index)
             {
                 int pos = index;
@@ -300,11 +309,16 @@ namespace System.Collections.Generic
             }
         }
 
-        public sealed class ValueCollection : IEnumerable<TValue>
+        public sealed class ValueCollection : ICollection<TValue>, IReadOnlyCollection<TValue>
         {
             private readonly Dictionary<TKey, TValue> _dict;
             public ValueCollection(Dictionary<TKey, TValue> dictionary) { _dict = dictionary; }
             public int Count => _dict._count;
+            bool ICollection<TValue>.IsReadOnly => true;
+            void ICollection<TValue>.Add(TValue item) => throw new NotSupportedException("Mutating a value collection derived from a dictionary is not allowed.");
+            void ICollection<TValue>.Clear() => throw new NotSupportedException("Mutating a value collection derived from a dictionary is not allowed.");
+            bool ICollection<TValue>.Contains(TValue item) => _dict.ContainsValue(item);
+            bool ICollection<TValue>.Remove(TValue item) => throw new NotSupportedException("Mutating a value collection derived from a dictionary is not allowed.");
             public void CopyTo(TValue[] array, int index)
             {
                 int pos = index;

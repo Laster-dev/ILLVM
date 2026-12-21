@@ -158,6 +158,8 @@ namespace System.Collections.Immutable
         public int Count => _dict.Count;
         public bool IsEmpty => _dict.Count == 0;
         public TValue this[TKey key] => _dict[key];
+        public IEnumerable<TKey> Keys => _dict.Keys;
+        public IEnumerable<TValue> Values => _dict.Values;
         public bool ContainsKey(TKey key) => _dict.ContainsKey(key);
         public bool TryGetValue(TKey key, out TValue value) => _dict.TryGetValue(key, out value);
 
@@ -252,6 +254,8 @@ namespace System.Collections.Frozen
         public int Count => _dict.Count;
         public Immutable.ImmutableArray<TKey> Keys => new Immutable.ImmutableArray<TKey>(_keys);
         public Immutable.ImmutableArray<TValue> Values => new Immutable.ImmutableArray<TValue>(_values);
+        IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => _keys;
+        IEnumerable<TValue> IReadOnlyDictionary<TKey, TValue>.Values => _values;
         public TValue this[TKey key] => _dict[key];
         public bool ContainsKey(TKey key) => _dict.ContainsKey(key);
         public bool TryGetValue(TKey key, out TValue value) => _dict.TryGetValue(key, out value);

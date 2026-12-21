@@ -98,6 +98,9 @@ namespace System.Collections.Concurrent
             }
         }
 
+        IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => Keys;
+        IEnumerable<TValue> IReadOnlyDictionary<TKey, TValue>.Values => Values;
+
         public ICollection<TKey> Keys
         {
             get

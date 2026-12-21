@@ -8,6 +8,7 @@ namespace System
         public virtual string ToString() => "";
         public virtual bool Equals(object obj) => this == obj;
         public virtual int GetHashCode() => 0;
+        protected object MemberwiseClone() => throw new NotSupportedException("Object.MemberwiseClone requires runtime type metadata and is not supported in ILLVM.");
         public static bool ReferenceEquals(object objA, object objB) => objA == objB;
         public static bool Equals(object objA, object objB)
         {
