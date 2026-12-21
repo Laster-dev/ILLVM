@@ -102,7 +102,7 @@ namespace System
             return Major == obj.Major && Minor == obj.Minor && Build == obj.Build && Revision == obj.Revision;
         }
 
-        public string ToString()
+        public override string ToString()
         {
             if (Build == -1) return Major.ToString() + "." + Minor.ToString();
             if (Revision == -1) return Major.ToString() + "." + Minor.ToString() + "." + Build.ToString();

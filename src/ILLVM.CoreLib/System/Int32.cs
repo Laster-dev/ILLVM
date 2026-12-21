@@ -13,11 +13,11 @@ namespace System
         public TypeCode GetTypeCode() => TypeCode.Int32;
         public int CompareTo(int value) => this < value ? -1 : (this > value ? 1 : 0);
         public bool Equals(int obj) => this == obj;
-        public int GetHashCode() => this;
+        public override int GetHashCode() => this;
 
         // ── Formatting ───────────────────────────────────────────────────────────
 
-        public string ToString() => RuntimeHelpers.Int32ToString(this);
+        public override string ToString() => RuntimeHelpers.Int32ToString(this);
         public string ToString(IFormatProvider provider) => RuntimeHelpers.Int32ToString(this);
         public string ToString(string format) => ToString(format, null);
         public string ToString(string format, IFormatProvider provider)

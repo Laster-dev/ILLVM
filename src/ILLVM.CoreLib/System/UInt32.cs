@@ -12,9 +12,9 @@ namespace System
         public TypeCode GetTypeCode() => TypeCode.UInt32;
         public int CompareTo(uint value) => this < value ? -1 : (this > value ? 1 : 0);
         public bool Equals(uint obj) => this == obj;
-        public int GetHashCode() => unchecked((int)this);
+        public override int GetHashCode() => unchecked((int)this);
 
-        public string ToString() => RuntimeHelpers.Int64ToString((long)this);
+        public override string ToString() => RuntimeHelpers.Int64ToString((long)this);
         public string ToString(IFormatProvider provider) => RuntimeHelpers.Int64ToString((long)this);
         public string ToString(string format) => ToString(format, null);
         public string ToString(string format, IFormatProvider provider)

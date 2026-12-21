@@ -6,10 +6,14 @@ namespace System.Collections.Generic
     /// <summary>
     /// 泛型动态数组（编译期单态化，支持值类型与 ARC 引用类型，含零分配 struct Enumerator 与 Sort/Find/BinarySearch 等完整常用 API）。
     /// </summary>
-    public class List<T> : IEnumerable<T>
+    public class List<T> : IList<T>, IReadOnlyList<T>
     {
         private T[] _items;
         private int _count;
+
+        public bool IsReadOnly => false;
+
+        internal Span<T> AsSpanInternal() => new Span<T>(_items, 0, _count);
 
         public List()
         {

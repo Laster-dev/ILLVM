@@ -44,8 +44,11 @@ namespace System
         [IndexerName("Chars")]
         public char this[int index] => (char)RuntimeHelpers.StringCharAt(this, index);
 
+        public unsafe ref readonly char GetPinnableReference()
+            => ref Unsafe.AsRef<char>(CompilerIntrinsics.GetStringDataPointer(this));
+
         public TypeCode GetTypeCode() => TypeCode.String;
-        public string ToString() => this;
+        public override string ToString() => this;
         public string ToString(IFormatProvider provider) => this;
         public object Clone() => this;
 
@@ -412,7 +415,7 @@ namespace System
         public static int CompareOrdinal(string strA, int indexA, string strB, int indexB, int length)
             => Compare(strA, indexA, strB, indexB, length, StringComparison.Ordinal);
 
-        public int GetHashCode() => RuntimeHelpers.StringHash(this);
+        public override int GetHashCode() => RuntimeHelpers.StringHash(this);
 
         public int GetHashCode(StringComparison comparisonType)
             => IsIgnoreCase(comparisonType) ? ToUpper().GetHashCode() : GetHashCode();
@@ -928,6 +931,58 @@ namespace System
 
         public static string Create(IFormatProvider provider, Span<char> initialBuffer, ref DefaultInterpolatedStringHandler handler)
             => handler.ToStringAndClear();
+
+        public static string Format(string format, object arg0) => Format(null, format, new object[] { arg0 });
+        public static string Format(string format, object arg0, object arg1) => Format(null, format, new object[] { arg0, arg1 });
+        public static string Format(string format, object arg0, object arg1, object arg2) => Format(null, format, new object[] { arg0, arg1, arg2 });
+        public static string Format(string format, params object[] args) => Format(null, format, args);
+        public static string Format(IFormatProvider provider, string format, object arg0) => Format(provider, format, new object[] { arg0 });
+        public static string Format(IFormatProvider provider, string format, object arg0, object arg1) => Format(provider, format, new object[] { arg0, arg1 });
+        public static string Format(IFormatProvider provider, string format, object arg0, object arg1, object arg2) => Format(provider, format, new object[] { arg0, arg1, arg2 });
+
+        public static string Format(IFormatProvider provider, string format, params object[] args)
+        {
+            if (format == null) throw new ArgumentNullException("format");
+            if (args == null) throw new ArgumentNullException("args");
+            var sb = new StringBuilder(format.Length + args.Length * 8);
+            int i = 0;
+            while (i < format.Length)
+            {
+                char c = format[i];
+                if (c == '{')
+                {
+                    if (i + 1 < format.Length && format[i + 1] == '{') { sb.Append('{'); i += 2; continue; }
+                    int close = format.IndexOf('}', i + 1);
+                    if (close < 0) throw new FormatException("Invalid format string.");
+                    int colon = format.IndexOf(':', i + 1);
+                    int idxEnd = (colon > i && colon < close) ? colon : close;
+                    int comma = format.IndexOf(',', i + 1);
+                    if (comma > i && comma < idxEnd) idxEnd = comma;
+                    int idx = int.Parse(format.Substring(i + 1, idxEnd - i - 1));
+                    if (idx < 0 || idx >= args.Length) throw new FormatException("Format index out of range.");
+                    object v = args[idx];
+                    if (v != null)
+                    {
+                        if (colon > i && colon < close && v is IFormattable fmt)
+                            sb.Append(fmt.ToString(format.Substring(colon + 1, close - colon - 1), provider));
+                        else
+                            sb.Append(v.ToString());
+                    }
+                    i = close + 1;
+                }
+                else if (c == '}' && i + 1 < format.Length && format[i + 1] == '}')
+                {
+                    sb.Append('}');
+                    i += 2;
+                }
+                else
+                {
+                    sb.Append(c);
+                    i++;
+                }
+            }
+            return sb.ToString();
+        }
 
         public static string Create<TState>(int length, TState state, System.Buffers.SpanAction<char, TState> action)
         {

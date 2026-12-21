@@ -170,7 +170,7 @@ namespace System.Diagnostics
             return new string(chars);
         }
 
-        public string ToString() => ToHexString();
+        public override string ToString() => ToHexString();
 
         public void CopyTo(Span<byte> destination)
         {
@@ -183,7 +183,7 @@ namespace System.Diagnostics
         public bool Equals(ActivityTraceId traceId)
             => _hi == traceId._hi && _lo == traceId._lo;
 
-        public int GetHashCode()
+        public override int GetHashCode()
             => unchecked((int)(_hi ^ (_hi >> 32) ^ _lo ^ (_lo >> 32)));
 
         public static bool operator ==(ActivityTraceId traceId1, ActivityTraceId traceId2) => traceId1.Equals(traceId2);
@@ -245,7 +245,7 @@ namespace System.Diagnostics
             return new string(chars);
         }
 
-        public string ToString() => ToHexString();
+        public override string ToString() => ToHexString();
 
         public void CopyTo(Span<byte> destination)
         {
@@ -256,7 +256,7 @@ namespace System.Diagnostics
 
         public bool Equals(ActivitySpanId spanId) => _value == spanId._value;
 
-        public int GetHashCode() => unchecked((int)(_value ^ (_value >> 32)));
+        public override int GetHashCode() => unchecked((int)(_value ^ (_value >> 32)));
 
         public static bool operator ==(ActivitySpanId spanId1, ActivitySpanId spanId2) => spanId1.Equals(spanId2);
         public static bool operator !=(ActivitySpanId spanId1, ActivitySpanId spanId2) => !spanId1.Equals(spanId2);

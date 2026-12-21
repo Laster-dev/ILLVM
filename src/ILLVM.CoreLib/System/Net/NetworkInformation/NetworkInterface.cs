@@ -216,7 +216,7 @@ namespace System.Net.NetworkInformation
             return true;
         }
 
-        public int GetHashCode()
+        public override int GetHashCode()
         {
             int hash = 17;
             for (int i = 0; i < _address.Length; i++)
@@ -226,7 +226,7 @@ namespace System.Net.NetworkInformation
             return hash;
         }
 
-        public string ToString()
+        public override string ToString()
         {
             if (_address.Length == 0) return string.Empty;
             char[] chars = new char[_address.Length * 2];

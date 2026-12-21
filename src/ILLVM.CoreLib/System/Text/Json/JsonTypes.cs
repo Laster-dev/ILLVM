@@ -100,7 +100,7 @@ namespace System.Text.Json
             => Encode(Encoding.UTF8.GetString(utf8Value));
 
         public bool Equals(JsonEncodedText other) => Value == other.Value;
-        public string ToString() => Value;
+        public override string ToString() => Value;
     }
 
     internal static class JsonEscapeHelper
@@ -163,7 +163,7 @@ namespace System.Text.Json
             _value.WriteTo(writer);
         }
 
-        public string ToString() => "\"" + JsonEscapeHelper.EscapeStringContent(Name) + "\":" + _value.GetRawText();
+        public override string ToString() => "\"" + JsonEscapeHelper.EscapeStringContent(Name) + "\":" + _value.GetRawText();
     }
 
     /// <summary>

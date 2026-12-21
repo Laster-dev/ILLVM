@@ -46,8 +46,8 @@ namespace System.Xml.Linq
 
         public static bool operator !=(XNamespace left, XNamespace right) => !(left == right);
 
-        public int GetHashCode() => NamespaceName.GetHashCode();
-        public string ToString() => NamespaceName;
+        public override int GetHashCode() => NamespaceName.GetHashCode();
+        public override string ToString() => NamespaceName;
     }
 
     public sealed class XName : IEquatable<XName>
@@ -90,8 +90,8 @@ namespace System.Xml.Linq
             => ((object)left == (object)right) || ((object)left != null && left.Equals(right));
 
         public static bool operator !=(XName left, XName right) => !(left == right);
-        public int GetHashCode() => LocalName.GetHashCode() ^ NamespaceName.GetHashCode();
-        public string ToString() => string.IsNullOrEmpty(NamespaceName) ? LocalName : ("{" + NamespaceName + "}" + LocalName);
+        public override int GetHashCode() => LocalName.GetHashCode() ^ NamespaceName.GetHashCode();
+        public override string ToString() => string.IsNullOrEmpty(NamespaceName) ? LocalName : ("{" + NamespaceName + "}" + LocalName);
     }
 
     public sealed class XAttribute
@@ -108,7 +108,7 @@ namespace System.Xml.Linq
             Value = value ?? string.Empty;
         }
 
-        public string ToString()
+        public override string ToString()
         {
             string attrName = Name.Namespace == XNamespace.Xmlns ? ("xmlns:" + Name.LocalName) : Name.LocalName;
             return attrName + "=\"" + XmlCodec.EscapeAttr(Value) + "\"";
@@ -131,7 +131,7 @@ namespace System.Xml.Linq
     {
         internal abstract void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope);
 
-        public string ToString()
+        public override string ToString()
         {
             var sb = new StringBuilder();
             WriteTo(sb, 0, true, new List<XmlNsBinding>());
@@ -470,7 +470,7 @@ namespace System.Xml.Linq
         public static XDocument Parse(string text) => new XDocument(XmlCodec.ParseElement(text));
         public static XDocument Load(string uri) => Parse(File.ReadAllText(uri));
         public void Save(string fileName) => File.WriteAllText(fileName, ToString());
-        public string ToString() => Root != null ? Root.ToString() : string.Empty;
+        public override string ToString() => Root != null ? Root.ToString() : string.Empty;
     }
 
     internal static class XmlCodec

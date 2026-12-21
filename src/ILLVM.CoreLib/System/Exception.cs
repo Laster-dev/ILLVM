@@ -1,3 +1,5 @@
+using System.Runtime.Serialization;
+
 namespace System
 {
     /// <summary>
@@ -6,6 +8,7 @@ namespace System
     public class Exception : Object
     {
         private string _message;
+        private Exception _innerException;
 
         public Exception()
         {
@@ -17,14 +20,29 @@ namespace System
             _message = message;
         }
 
+        public Exception(string message, Exception innerException)
+        {
+            _message = message;
+            _innerException = innerException;
+        }
+
+        protected Exception(SerializationInfo info, StreamingContext context)
+        {
+            _message = "Exception of type 'System.Exception' was thrown.";
+        }
+
         /// <summary>获取描述当前异常的消息。</summary>
         public virtual string Message => _message;
+        public Exception InnerException => _innerException;
+        public override string ToString() => _message ?? "System.Exception";
     }
 
     public class SystemException : Exception
     {
         public SystemException() : base("System error.") { }
         public SystemException(string message) : base(message) { }
+        public SystemException(string message, Exception innerException) : base(message, innerException) { }
+        protected SystemException(SerializationInfo info, StreamingContext context) : base(info, context) { }
     }
 
     public class ArgumentException : SystemException
@@ -33,7 +51,22 @@ namespace System
         public ArgumentException() : base("Value does not fall within the expected range.") { }
         public ArgumentException(string message) : base(message) { }
         public ArgumentException(string message, string paramName) : base(message) { _paramName = paramName; }
+        public ArgumentException(string message, Exception innerException) : base(message, innerException) { }
+        public ArgumentException(string message, string paramName, Exception innerException) : base(message, innerException) { _paramName = paramName; }
+        protected ArgumentException(SerializationInfo info, StreamingContext context) : base(info, context) { }
         public virtual string ParamName => _paramName;
+
+        public static void ThrowIfNullOrEmpty(string argument, [System.Runtime.CompilerServices.CallerArgumentExpression("argument")] string paramName = null)
+        {
+            if (argument == null) throw new ArgumentNullException(paramName);
+            if (argument.Length == 0) throw new ArgumentException("The value cannot be an empty string.", paramName);
+        }
+
+        public static void ThrowIfNullOrWhiteSpace(string argument, [System.Runtime.CompilerServices.CallerArgumentExpression("argument")] string paramName = null)
+        {
+            if (argument == null) throw new ArgumentNullException(paramName);
+            if (string.IsNullOrWhiteSpace(argument)) throw new ArgumentException("The value cannot be whitespace.", paramName);
+        }
     }
 
     public class ArgumentNullException : ArgumentException
@@ -41,6 +74,18 @@ namespace System
         public ArgumentNullException() : base("Value cannot be null.") { }
         public ArgumentNullException(string paramName) : base("Value cannot be null: " + paramName, paramName) { }
         public ArgumentNullException(string paramName, string message) : base(message, paramName) { }
+        public ArgumentNullException(string message, Exception innerException) : base(message, innerException) { }
+        protected ArgumentNullException(SerializationInfo info, StreamingContext context) : base(info, context) { }
+
+        public static void ThrowIfNull(object argument, [System.Runtime.CompilerServices.CallerArgumentExpression("argument")] string paramName = null)
+        {
+            if (argument == null) throw new ArgumentNullException(paramName);
+        }
+
+        public static unsafe void ThrowIfNull(void* argument, [System.Runtime.CompilerServices.CallerArgumentExpression("argument")] string paramName = null)
+        {
+            if (argument == null) throw new ArgumentNullException(paramName);
+        }
     }
 
     public class ArgumentOutOfRangeException : ArgumentException
@@ -54,6 +99,8 @@ namespace System
     {
         public InvalidOperationException() : base("Operation is not valid due to the current state of the object.") { }
         public InvalidOperationException(string message) : base(message) { }
+        public InvalidOperationException(string message, Exception innerException) : base(message, innerException) { }
+        protected InvalidOperationException(SerializationInfo info, StreamingContext context) : base(info, context) { }
     }
 
     public class ObjectDisposedException : InvalidOperationException
@@ -91,6 +138,8 @@ namespace System
     {
         public FormatException() : base("Input string was not in a correct format.") { }
         public FormatException(string message) : base(message) { }
+        public FormatException(string message, Exception innerException) : base(message, innerException) { }
+        protected FormatException(SerializationInfo info, StreamingContext context) : base(info, context) { }
     }
 
     public class OverflowException : SystemException

@@ -184,19 +184,19 @@ namespace System.IO
             Write(NewLine);
         }
 
-        public virtual Task WriteAsync(string value)
+        public override Task WriteAsync(string value)
         {
             Write(value);
             return Task.CompletedTask;
         }
 
-        public virtual Task WriteLineAsync(string value)
+        public override Task WriteLineAsync(string value)
         {
             WriteLine(value);
             return Task.CompletedTask;
         }
 
-        public virtual Task FlushAsync()
+        public override Task FlushAsync()
         {
             Flush();
             return Task.CompletedTask;

@@ -21,6 +21,7 @@ public sealed class IrModuleContext
     private readonly Dictionary<string, string> _stringLiterals = new();
     private readonly HashSet<string> _declaredSymbols = new();
     private readonly Dictionary<string, string> _isInstanceHelpers = new();
+    private readonly Dictionary<string, string> _cctorEnsureHelpers = new();
     private readonly StringBuilder _helperFuncs = new();
 
     public StringBuilder HelperFuncs => _helperFuncs;
@@ -224,19 +225,31 @@ public sealed class IrModuleContext
         var ifaceFullName = def.DeclaringType.FullName;
         var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(def, ctx);
         var cases = new List<(int TypeId, SpecializedMethod Impl)>();
+        var arrayHelper = ReachabilityAnalyzer.ResolveArrayInterfaceHelper(ifaceCall);
 
+        bool isObjectVirtual = ifaceFullName == "System.Object";
         foreach (var layout in Types.OrderedLayouts)
         {
             if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract)
                 continue;
+            if (isObjectVirtual)
+            {
+                if (layout.VTableSlotLookup.TryGetValue(sigKey, out int slotIdx))
+                {
+                    var impl = layout.VTableSlots[slotIdx].Implementation;
+                    if (impl.Definition.HasBody)
+                        cases.Add((layout.TypeId, impl));
+                }
+                continue;
+            }
             if (!InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, ifaceFullName, ifaceCall.TypeArgs))
                 continue;
 
-            var impl = InterfaceDispatchResolver.FindInterfaceImpl(
+            var ifaceImpl = InterfaceDispatchResolver.FindInterfaceImpl(
                 layout.SpecType, ifaceFullName, ifaceCall.TypeArgs, ifaceCall.MethodArgs,
                 sigKey, def.Name, def.Parameters.Count, layout);
-            if (impl != null && impl.Definition.HasBody)
-                cases.Add((layout.TypeId, impl));
+            if (ifaceImpl != null && ifaceImpl.Definition.HasBody)
+                cases.Add((layout.TypeId, ifaceImpl));
         }
 
         Funcs.AppendLine($"define internal {retLlvm} @{thunkName}({string.Join(", ", paramDefs)}) {{");
@@ -246,9 +259,57 @@ public sealed class IrModuleContext
         Funcs.AppendLine("  %tid.addr = getelementptr inbounds %IllvmVTable, ptr %vt.ptr, i32 0, i32 1");
         Funcs.AppendLine("  %tid = load i32, ptr %tid.addr");
         Funcs.AppendLine("  switch i32 %tid, label %bb_default [");
+        if (isObjectVirtual)
+            Funcs.AppendLine("    i32 -10, label %bb_string");
+        if (arrayHelper != null)
+        {
+            Funcs.AppendLine("    i32 -11, label %bb_array");
+            Funcs.AppendLine("    i32 -12, label %bb_array");
+        }
         for (int i = 0; i < cases.Count; i++)
             Funcs.AppendLine($"    i32 {cases[i].TypeId}, label %bb_case_{i}");
         Funcs.AppendLine("  ]");
+
+        if (arrayHelper != null)
+        {
+            Funcs.AppendLine("bb_array:");
+            var arrCallee = LlvmTypeMapper.MangleMethodName(arrayHelper);
+            if (retLlvm == "void")
+            {
+                Funcs.AppendLine($"  call void @{arrCallee}({string.Join(", ", passArgs)})");
+                Funcs.AppendLine("  ret void");
+            }
+            else
+            {
+                Funcs.AppendLine($"  %r.arr = call {retLlvm} @{arrCallee}({string.Join(", ", passArgs)})");
+                Funcs.AppendLine($"  ret {retLlvm} %r.arr");
+            }
+        }
+
+        if (isObjectVirtual)
+        {
+            Funcs.AppendLine("bb_string:");
+            if (def.Name == "ToString" && totalArgs == 1)
+            {
+                Funcs.AppendLine("  call void @illvm_arc_retain(ptr %arg.0)");
+                Funcs.AppendLine("  ret ptr %arg.0");
+            }
+            else if (def.Name == "Equals" && totalArgs == 2)
+            {
+                Funcs.AppendLine("  %seq = call i32 @illvm_string_equals(ptr %arg.0, ptr %arg.1)");
+                Funcs.AppendLine("  %seq1 = icmp ne i32 %seq, 0");
+                Funcs.AppendLine("  ret i1 %seq1");
+            }
+            else if (def.Name == "GetHashCode" && totalArgs == 1)
+            {
+                Funcs.AppendLine("  %sh = call i32 @illvm_string_hash(ptr %arg.0)");
+                Funcs.AppendLine("  ret i32 %sh");
+            }
+            else
+            {
+                Funcs.AppendLine(retLlvm == "void" ? "  ret void" : $"  ret {retLlvm} {ZeroLiteral(retLlvm)}");
+            }
+        }
 
         for (int i = 0; i < cases.Count; i++)
         {
@@ -267,9 +328,61 @@ public sealed class IrModuleContext
         }
 
         Funcs.AppendLine("bb_default:");
-        Funcs.AppendLine(retLlvm == "void" ? "  ret void" : $"  ret {retLlvm} {ZeroLiteral(retLlvm)}");
+        if (isObjectVirtual && def.HasBody)
+        {
+            var baseSym = LlvmTypeMapper.MangleMethodName(ifaceCall);
+            if (retLlvm == "void")
+            {
+                Funcs.AppendLine($"  call void @{baseSym}({string.Join(", ", passArgs)})");
+                Funcs.AppendLine("  ret void");
+            }
+            else
+            {
+                Funcs.AppendLine($"  %r.def = call {retLlvm} @{baseSym}({string.Join(", ", passArgs)})");
+                Funcs.AppendLine($"  ret {retLlvm} %r.def");
+            }
+        }
+        else
+        {
+            Funcs.AppendLine(retLlvm == "void" ? "  ret void" : $"  ret {retLlvm} {ZeroLiteral(retLlvm)}");
+        }
         Funcs.AppendLine("}");
         Funcs.AppendLine();
+    }
+
+    public void RegisterStaticConstructors(List<SpecializedMethod> staticConstructors)
+    {
+        foreach (var cctor in staticConstructors)
+        {
+            var typeKey = new SpecializedType(cctor.Definition.DeclaringType, cctor.TypeArgs).Key;
+            if (_cctorEnsureHelpers.ContainsKey(typeKey)) continue;
+            var cctorSym = LlvmTypeMapper.MangleMethodName(cctor);
+            var doneGlobal = $"@__cctor_done_{cctorSym}";
+            var ensureFn = $"__ensure_cctor_{cctorSym}";
+            _cctorEnsureHelpers[typeKey] = ensureFn;
+
+            Globals.AppendLine($"{doneGlobal} = internal global i1 false");
+            _helperFuncs.AppendLine($"define internal void @{ensureFn}() {{");
+            _helperFuncs.AppendLine("entry:");
+            _helperFuncs.AppendLine($"  %done = load i1, ptr {doneGlobal}");
+            _helperFuncs.AppendLine("  br i1 %done, label %ret, label %init");
+            _helperFuncs.AppendLine("init:");
+            _helperFuncs.AppendLine($"  store i1 true, ptr {doneGlobal}");
+            _helperFuncs.AppendLine($"  call void @{cctorSym}()");
+            _helperFuncs.AppendLine("  ret void");
+            _helperFuncs.AppendLine("ret:");
+            _helperFuncs.AppendLine("  ret void");
+            _helperFuncs.AppendLine("}");
+            _helperFuncs.AppendLine();
+        }
+    }
+
+    public string? GetCctorEnsureHelper(TypeReference concreteDecl)
+    {
+        var def = concreteDecl.Resolve();
+        if (def == null) return null;
+        var key = new SpecializedType(def, GenericContext.ExtractTypeArgs(concreteDecl)).Key;
+        return _cctorEnsureHelpers.TryGetValue(key, out var fn) ? fn : null;
     }
 
     public void EmitNativeMain(
@@ -288,7 +401,11 @@ public sealed class IrModuleContext
 
         foreach (var cctor in staticConstructors)
         {
-            Funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(cctor)}()");
+            var typeKey = new SpecializedType(cctor.Definition.DeclaringType, cctor.TypeArgs).Key;
+            var target = _cctorEnsureHelpers.TryGetValue(typeKey, out var ensureFn)
+                ? ensureFn
+                : LlvmTypeMapper.MangleMethodName(cctor);
+            Funcs.AppendLine($"  call void @{target}()");
         }
 
         string callArgs = "";

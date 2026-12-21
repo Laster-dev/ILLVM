@@ -143,7 +143,7 @@ namespace System
         public int CompareTo(TimeSpan value) => Compare(this, value);
         public bool Equals(TimeSpan obj) => _ticks == obj._ticks;
         public static bool Equals(TimeSpan t1, TimeSpan t2) => t1._ticks == t2._ticks;
-        public int GetHashCode() => (int)_ticks ^ (int)(_ticks >> 32);
+        public override int GetHashCode() => (int)_ticks ^ (int)(_ticks >> 32);
 
         public static TimeSpan operator +(TimeSpan t) => t;
         public static TimeSpan operator -(TimeSpan t) => new TimeSpan(-t._ticks);
@@ -162,7 +162,7 @@ namespace System
 
         // ── Formatting ───────────────────────────────────────────────────────────
 
-        public string ToString() => ToString(null, null);
+        public override string ToString() => ToString(null, null);
         public string ToString(string format) => ToString(format, null);
         public string ToString(string format, IFormatProvider formatProvider)
         {

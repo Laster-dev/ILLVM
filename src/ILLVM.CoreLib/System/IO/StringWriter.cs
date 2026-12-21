@@ -21,10 +21,10 @@ namespace System.IO
         public override void Write(char[] buffer, int index, int count) => _sb.Append(buffer, index, count);
         public override void Write(string value) { if (value != null) _sb.Append(value); }
         public override void Write(ReadOnlySpan<char> buffer) => _sb.Append(buffer);
-        public void Write(StringBuilder value) { if (value != null) _sb.Append(value); }
+        public override void Write(StringBuilder value) { if (value != null) _sb.Append(value); }
         public override void WriteLine(ReadOnlySpan<char> buffer) { _sb.Append(buffer); _sb.Append(CoreNewLine); }
-        public void WriteLine(StringBuilder value) { if (value != null) _sb.Append(value); _sb.Append(CoreNewLine); }
+        public override void WriteLine(StringBuilder value) { if (value != null) _sb.Append(value); _sb.Append(CoreNewLine); }
 
-        public string ToString() => _sb.ToString();
+        public override string ToString() => _sb.ToString();
     }
 }

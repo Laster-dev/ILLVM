@@ -43,6 +43,8 @@ public sealed class LlvmIrEmitter
         foreach (var ifaceCall in reachability.InterfaceCalls)
             mod.EmitInterfaceDispatchThunk(ifaceCall);
 
+        mod.RegisterStaticConstructors(reachability.StaticConstructors);
+
         // 4.5 闭世界过程间逃逸分析：识别可安全降级为栈分配（alloca）的局部 class newobj
         var escapeAnalysis = EscapeAnalyzer.Analyze(reachability, mod.Types);
 

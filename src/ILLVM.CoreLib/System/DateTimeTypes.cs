@@ -41,8 +41,8 @@ namespace System
 
         public int CompareTo(DateOnly value) => _dayNumber < value._dayNumber ? -1 : (_dayNumber > value._dayNumber ? 1 : 0);
         public bool Equals(DateOnly value) => _dayNumber == value._dayNumber;
-        public int GetHashCode() => _dayNumber;
-        public string ToString() => new DateTime((long)_dayNumber * TimeSpan.TicksPerDay).ToString("yyyy-MM-dd");
+        public override int GetHashCode() => _dayNumber;
+        public override string ToString() => new DateTime((long)_dayNumber * TimeSpan.TicksPerDay).ToString("yyyy-MM-dd");
     }
 
     /// <summary>表示不含日期部分的一天中的时间（00:00:00 ~ 23:59:59.9999999）。</summary>
@@ -81,8 +81,8 @@ namespace System
 
         public int CompareTo(TimeOnly value) => _ticks < value._ticks ? -1 : (_ticks > value._ticks ? 1 : 0);
         public bool Equals(TimeOnly value) => _ticks == value._ticks;
-        public int GetHashCode() => (int)_ticks ^ (int)(_ticks >> 32);
-        public string ToString() => new TimeSpan(_ticks).ToString();
+        public override int GetHashCode() => (int)_ticks ^ (int)(_ticks >> 32);
+        public override string ToString() => new TimeSpan(_ticks).ToString();
     }
 
     /// <summary>表示带 UTC 偏移量的时间点（对齐 .NET 11 System.DateTimeOffset）。</summary>
@@ -111,6 +111,24 @@ namespace System
         public TimeSpan Offset => _offset;
         public long UtcTicks => _utcDateTime.Ticks;
         public long Ticks => _utcDateTime.Ticks + _offset.Ticks;
+        public static readonly DateTimeOffset MinValue = new DateTimeOffset(0, TimeSpan.Zero);
+        public static readonly DateTimeOffset MaxValue = new DateTimeOffset(DateTime.MaxValue.Ticks, TimeSpan.Zero);
+
+        public DateTimeOffset ToOffset(TimeSpan offset)
+            => new DateTimeOffset(_utcDateTime.Ticks + offset.Ticks, offset);
+
+        public DateTimeOffset AddTicks(long ticks) => new DateTimeOffset(Ticks + ticks, _offset);
+        public DateTimeOffset Add(TimeSpan timeSpan) => new DateTimeOffset(Ticks + timeSpan.Ticks, _offset);
+        public TimeSpan Subtract(DateTimeOffset value) => new TimeSpan(_utcDateTime.Ticks - value._utcDateTime.Ticks);
+        public static TimeSpan operator -(DateTimeOffset left, DateTimeOffset right) => left.Subtract(right);
+        public static DateTimeOffset operator +(DateTimeOffset dateTimeOffset, TimeSpan timeSpan) => dateTimeOffset.Add(timeSpan);
+        public static DateTimeOffset operator -(DateTimeOffset dateTimeOffset, TimeSpan timeSpan) => dateTimeOffset.AddTicks(-timeSpan.Ticks);
+        public static bool operator ==(DateTimeOffset left, DateTimeOffset right) => left._utcDateTime.Ticks == right._utcDateTime.Ticks;
+        public static bool operator !=(DateTimeOffset left, DateTimeOffset right) => left._utcDateTime.Ticks != right._utcDateTime.Ticks;
+        public static bool operator <(DateTimeOffset left, DateTimeOffset right) => left._utcDateTime.Ticks < right._utcDateTime.Ticks;
+        public static bool operator <=(DateTimeOffset left, DateTimeOffset right) => left._utcDateTime.Ticks <= right._utcDateTime.Ticks;
+        public static bool operator >(DateTimeOffset left, DateTimeOffset right) => left._utcDateTime.Ticks > right._utcDateTime.Ticks;
+        public static bool operator >=(DateTimeOffset left, DateTimeOffset right) => left._utcDateTime.Ticks >= right._utcDateTime.Ticks;
 
         public long ToUnixTimeMilliseconds() => (_utcDateTime.Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond;
         public long ToUnixTimeSeconds() => (_utcDateTime.Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerSecond;
@@ -122,8 +140,8 @@ namespace System
 
         public int CompareTo(DateTimeOffset other) => _utcDateTime.CompareTo(other._utcDateTime);
         public bool Equals(DateTimeOffset other) => _utcDateTime.Ticks == other._utcDateTime.Ticks;
-        public int GetHashCode() => _utcDateTime.GetHashCode();
-        public string ToString() => _utcDateTime.ToString("O");
+        public override int GetHashCode() => _utcDateTime.GetHashCode();
+        public override string ToString() => _utcDateTime.ToString("O");
     }
 }
 

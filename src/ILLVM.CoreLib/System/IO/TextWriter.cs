@@ -1,9 +1,11 @@
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.IO
 {
     /// <summary>表示可以编写一个有序字符系列的编写器（与原版 .NET System.IO.TextWriter 对齐）。</summary>
-    public abstract class TextWriter : IDisposable
+    public abstract class TextWriter : IDisposable, IAsyncDisposable
     {
         protected string CoreNewLine = "\r\n";
 
@@ -71,5 +73,32 @@ namespace System.IO
         public virtual void WriteLine(float value) { Write(value); WriteLine(); }
         public virtual void WriteLine(double value) { Write(value); WriteLine(); }
         public virtual void WriteLine(decimal value) { Write(value); WriteLine(); }
+
+        public virtual void Write(StringBuilder value)
+        {
+            if (value != null) Write(value.ToString());
+        }
+
+        public virtual void WriteLine(StringBuilder value)
+        {
+            if (value != null) Write(value.ToString());
+            WriteLine();
+        }
+
+        public virtual Task WriteAsync(char value) { Write(value); return Task.CompletedTask; }
+        public virtual Task WriteAsync(string value) { Write(value); return Task.CompletedTask; }
+        public virtual Task WriteAsync(char[] buffer, int index, int count) { Write(buffer, index, count); return Task.CompletedTask; }
+        public virtual Task WriteAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default) { Write(buffer.Span); return Task.CompletedTask; }
+        public virtual Task WriteAsync(StringBuilder value, CancellationToken cancellationToken = default) { Write(value); return Task.CompletedTask; }
+
+        public virtual Task WriteLineAsync() { WriteLine(); return Task.CompletedTask; }
+        public virtual Task WriteLineAsync(char value) { WriteLine(value); return Task.CompletedTask; }
+        public virtual Task WriteLineAsync(string value) { WriteLine(value); return Task.CompletedTask; }
+        public virtual Task WriteLineAsync(char[] buffer, int index, int count) { WriteLine(buffer, index, count); return Task.CompletedTask; }
+        public virtual Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default) { WriteLine(buffer.Span); return Task.CompletedTask; }
+        public virtual Task WriteLineAsync(StringBuilder value, CancellationToken cancellationToken = default) { WriteLine(value); return Task.CompletedTask; }
+
+        public virtual Task FlushAsync() { Flush(); return Task.CompletedTask; }
+        public virtual ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
     }
 }

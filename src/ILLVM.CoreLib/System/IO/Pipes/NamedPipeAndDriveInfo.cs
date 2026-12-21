@@ -180,6 +180,6 @@ namespace System.IO
             return list.ToArray();
         }
 
-        public string ToString() => Name;
+        public override string ToString() => Name;
     }
 }

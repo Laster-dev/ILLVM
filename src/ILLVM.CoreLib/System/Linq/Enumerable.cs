@@ -1371,5 +1371,88 @@ namespace System.Linq
                 res.Add((i, source[i]));
             return res;
         }
+
+        public static List<T> Intersect<T>(this T[] first, T[] second)
+            => Intersect(first.ToList(), second.ToList());
+
+        public static List<T> Except<T>(this T[] first, T[] second)
+            => Except(first.ToList(), second.ToList());
+
+        public static List<T> Union<T>(this T[] first, T[] second)
+            => Union(first.ToList(), second.ToList());
+
+        /* === 通用 IEnumerable<T> 扩展重载（与官方 System.Linq.Enumerable 签名对齐） === */
+        public static List<T> ToList<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            var res = new List<T>();
+            foreach (T item in source) res.Add(item);
+            return res;
+        }
+
+        public static T[] ToArray<T>(this IEnumerable<T> source)
+            => ToList(source).ToArray();
+
+        public static List<T> Intersect<T>(this IEnumerable<T> first, IEnumerable<T> second)
+            => Intersect(ToList(first), ToList(second));
+
+        public static List<T> Except<T>(this IEnumerable<T> first, IEnumerable<T> second)
+            => Except(ToList(first), ToList(second));
+
+        public static List<T> Union<T>(this IEnumerable<T> first, IEnumerable<T> second)
+            => Union(ToList(first), ToList(second));
+
+        public static List<T> Distinct<T>(this IEnumerable<T> source)
+            => Distinct(ToList(source));
+
+        public static List<T> Skip<T>(this IEnumerable<T> source, int count)
+            => Skip(ToList(source), count);
+
+        public static List<T> Take<T>(this IEnumerable<T> source, int count)
+            => Take(ToList(source), count);
+
+        public static List<T> Where<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+            => Where(ToList(source), predicate);
+
+        public static List<TResult> Select<TSource, TResult>(this IEnumerable<TSource> source, Func<TSource, TResult> selector)
+            => Select(ToList(source), selector);
+
+        public static T FirstOrDefault<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            foreach (T item in source) return item;
+            return default;
+        }
+
+        public static T FirstOrDefault<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            foreach (T item in source) if (predicate(item)) return item;
+            return default;
+        }
+
+        public static bool Any<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            foreach (T _ in source) return true;
+            return false;
+        }
+
+        public static bool Any<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            foreach (T item in source) if (predicate(item)) return true;
+            return false;
+        }
+
+        public static int Count<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            int n = 0;
+            foreach (T _ in source) n++;
+            return n;
+        }
     }
 }

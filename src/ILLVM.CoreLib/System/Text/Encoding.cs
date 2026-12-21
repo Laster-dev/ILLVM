@@ -68,7 +68,7 @@ namespace System.Text
         public virtual ReadOnlySpan<byte> Preamble => new ReadOnlySpan<byte>(GetPreamble());
 
         public virtual object Clone() => this;
-        public int GetHashCode() => _codePage;
+        public override int GetHashCode() => _codePage;
         public bool IsAlwaysNormalized() => IsAlwaysNormalized(NormalizationForm.FormC);
         public virtual bool IsAlwaysNormalized(NormalizationForm form) => false;
 

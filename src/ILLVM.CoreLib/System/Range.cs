@@ -26,7 +26,7 @@ namespace System
         }
 
         public bool Equals(Range other) => Start.Equals(other.Start) && End.Equals(other.End);
-        public int GetHashCode() => Start.GetHashCode() * 31 + End.GetHashCode();
-        public string ToString() => Start.ToString() + ".." + End.ToString();
+        public override int GetHashCode() => Start.GetHashCode() * 31 + End.GetHashCode();
+        public override string ToString() => Start.ToString() + ".." + End.ToString();
     }
 }

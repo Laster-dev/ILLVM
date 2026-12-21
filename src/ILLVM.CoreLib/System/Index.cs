@@ -39,10 +39,10 @@ namespace System
         }
 
         public bool Equals(Index other) => _value == other._value;
-        public int GetHashCode() => _value;
+        public override int GetHashCode() => _value;
 
         public static implicit operator Index(int value) => FromStart(value);
 
-        public string ToString() => IsFromEnd ? ("^" + Value.ToString()) : Value.ToString();
+        public override string ToString() => IsFromEnd ? ("^" + Value.ToString()) : Value.ToString();
     }
 }

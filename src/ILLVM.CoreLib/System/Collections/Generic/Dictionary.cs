@@ -6,7 +6,7 @@ namespace System.Collections.Generic
     /// <summary>
     /// 标准 .NET 11 泛型哈希字典（100% 对齐 System.Collections.Generic.Dictionary&lt;TKey, TValue&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class Dictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
+    public class Dictionary<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>
     {
         private TKey[] _keys;
         private TValue[] _values;
@@ -59,6 +59,7 @@ namespace System.Collections.Generic
             => _comparer != null ? _comparer.Equals(a, b) : CompilerIntrinsics.GenericEquals(a, b);
 
         public int Count => _count;
+        public bool IsReadOnly => false;
         public int Capacity => _keys.Length;
         public IEqualityComparer<TKey> Comparer => _comparer;
         public KeyCollection Keys => new KeyCollection(this);
@@ -213,6 +214,23 @@ namespace System.Collections.Generic
 
         public Enumerator GetEnumerator() => new Enumerator(this);
         IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator() => new RefEnumerator(this);
+
+        void ICollection<KeyValuePair<TKey, TValue>>.Add(KeyValuePair<TKey, TValue> item) => Add(item.Key, item.Value);
+        bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> item)
+            => TryGetValue(item.Key, out TValue val) && CompilerIntrinsics.GenericEquals(val, item.Value);
+        void ICollection<KeyValuePair<TKey, TValue>>.CopyTo(KeyValuePair<TKey, TValue>[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            int pos = arrayIndex;
+            for (int i = 0; i < _states.Length; i++)
+                if (_states[i] == 1) array[pos++] = new KeyValuePair<TKey, TValue>(_keys[i], _values[i]);
+        }
+        bool ICollection<KeyValuePair<TKey, TValue>>.Remove(KeyValuePair<TKey, TValue> item)
+        {
+            if (TryGetValue(item.Key, out TValue val) && CompilerIntrinsics.GenericEquals(val, item.Value))
+                return Remove(item.Key);
+            return false;
+        }
 
         public struct Enumerator
         {

@@ -5,6 +5,16 @@ namespace System
     public class Object
     {
         public Object() { }
+        public virtual string ToString() => "";
+        public virtual bool Equals(object obj) => this == obj;
+        public virtual int GetHashCode() => 0;
+        public static bool ReferenceEquals(object objA, object objB) => objA == objB;
+        public static bool Equals(object objA, object objB)
+        {
+            if (objA == objB) return true;
+            if (objA == null || objB == null) return false;
+            return objA.Equals(objB);
+        }
     }
 
     /// <summary>所有值类型的基类。</summary>
@@ -16,13 +26,65 @@ namespace System
     /// <summary>表示方法无返回值。</summary>
     public struct Void { }
 
-    public struct IntPtr
+#pragma warning disable CS0660, CS0661
+    public struct IntPtr : IEquatable<IntPtr>
     {
         public static readonly IntPtr Zero;
-    }
-    public struct UIntPtr { }
+        public static int Size => 8;
 
-    public abstract class Delegate : Object { }
+        public unsafe void* ToPointer()
+        {
+            fixed (IntPtr* p = &this) return *(void**)p;
+        }
+
+        public unsafe long ToInt64() => (long)ToPointer();
+        public unsafe int ToInt32() => (int)(long)ToPointer();
+        public bool Equals(IntPtr other) => ToInt64() == other.ToInt64();
+        public override int GetHashCode() => ToInt32();
+        public override string ToString() => ToInt64().ToString();
+
+        public static bool operator ==(IntPtr a, IntPtr b) => a.ToInt64() == b.ToInt64();
+        public static bool operator !=(IntPtr a, IntPtr b) => a.ToInt64() != b.ToInt64();
+        public static explicit operator long(IntPtr value) => value.ToInt64();
+        public static explicit operator int(IntPtr value) => value.ToInt32();
+        public static unsafe explicit operator void*(IntPtr value) => value.ToPointer();
+        public static unsafe explicit operator IntPtr(long value) { void* p = (void*)value; return *(IntPtr*)&p; }
+        public static unsafe explicit operator IntPtr(int value) { void* p = (void*)(long)value; return *(IntPtr*)&p; }
+        public static unsafe explicit operator IntPtr(void* value) => *(IntPtr*)&value;
+    }
+
+    public struct UIntPtr : IEquatable<UIntPtr>
+    {
+        public static readonly UIntPtr Zero;
+        public static int Size => 8;
+
+        public unsafe void* ToPointer()
+        {
+            fixed (UIntPtr* p = &this) return *(void**)p;
+        }
+
+        public unsafe ulong ToUInt64() => (ulong)ToPointer();
+        public unsafe uint ToUInt32() => (uint)(ulong)ToPointer();
+        public bool Equals(UIntPtr other) => ToUInt64() == other.ToUInt64();
+        public override int GetHashCode() => (int)ToUInt32();
+        public override string ToString() => ToUInt64().ToString();
+
+        public static bool operator ==(UIntPtr a, UIntPtr b) => a.ToUInt64() == b.ToUInt64();
+        public static bool operator !=(UIntPtr a, UIntPtr b) => a.ToUInt64() != b.ToUInt64();
+        public static explicit operator ulong(UIntPtr value) => value.ToUInt64();
+        public static explicit operator uint(UIntPtr value) => value.ToUInt32();
+        public static unsafe explicit operator void*(UIntPtr value) => value.ToPointer();
+        public static unsafe explicit operator UIntPtr(ulong value) { void* p = (void*)value; return *(UIntPtr*)&p; }
+        public static unsafe explicit operator UIntPtr(uint value) { void* p = (void*)(ulong)value; return *(UIntPtr*)&p; }
+        public static unsafe explicit operator UIntPtr(void* value) => *(UIntPtr*)&value;
+    }
+#pragma warning restore CS0660, CS0661
+
+    public abstract class Delegate : Object
+    {
+        public static Delegate Combine(Delegate a, Delegate b) => b ?? a;
+        public static Delegate Remove(Delegate source, Delegate value) => ReferenceEquals(source, value) ? null : source;
+    }
     public abstract class MulticastDelegate : Delegate { }
     public abstract class Attribute : Object { }
 

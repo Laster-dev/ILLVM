@@ -117,7 +117,7 @@ namespace System.Numerics
         public static bool operator ==(Plane value1, Plane value2) => value1.Equals(value2);
         public static bool operator !=(Plane value1, Plane value2) => !value1.Equals(value2);
 
-        public string ToString()
+        public override string ToString()
             => "{Normal:" + Normal.ToString() + " D:" + D.ToString() + "}";
     }
 
@@ -296,7 +296,7 @@ namespace System.Numerics
         public static bool operator ==(Matrix3x2 value1, Matrix3x2 value2) => value1.Equals(value2);
         public static bool operator !=(Matrix3x2 value1, Matrix3x2 value2) => !value1.Equals(value2);
 
-        public string ToString()
+        public override string ToString()
             => "{{M11:" + M11.ToString() + " M12:" + M12.ToString() + "} "
              + "{M21:" + M21.ToString() + " M22:" + M22.ToString() + "} "
              + "{M31:" + M31.ToString() + " M32:" + M32.ToString() + "}}";

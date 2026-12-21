@@ -66,6 +66,7 @@ internal static class Program
         TestConsoleEncodingParity();
         TestFullUnicodeAndStringParity();
         TestAsyncPhase1AndPhase2();
+        TestEcosystemParityFoundations();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -5528,6 +5529,128 @@ internal static class Program
         Assert("AsyncPhase12 zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}");
         Assert("AsyncPhase12 ValueTask0Alloc + EH/Cancel + SymTransfer + WhenAll/Scope + IOCP File/TCP + IAsyncEnumerable/Channel",
             rOut.Contains("ASYNC_P1P2=True,True,True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+    }
+
+    private static void TestEcosystemParityFoundations()
+    {
+        Console.WriteLine("\n[Test] Ecosystem Parity Foundations (Object virtuals, Lazy .cctor, T[] interfaces, BinaryPrimitives, Modern C#)");
+        const string code = """
+            using System;
+            using System.Buffers.Binary;
+            using System.Collections.Generic;
+            using System.Runtime.InteropServices;
+
+            public static class StaticDepConsumer
+            {
+                public static readonly string Combined = StaticDepProvider.Prefix + "-OK";
+            }
+
+            public static class StaticDepProvider
+            {
+                public static readonly string Prefix = BuildPrefix();
+                private static string BuildPrefix() => "LAZY_CCTOR";
+            }
+
+            public sealed class Person
+            {
+                public required string Name { get; init; }
+                public int Age { get; init; }
+                public override string ToString() => Name + ":" + Age.ToString();
+                public override int GetHashCode() => Name.GetHashCode() ^ Age;
+                public override bool Equals(object obj) => obj is Person p && p.Name == Name && p.Age == Age;
+            }
+
+            public static class EcoTest
+            {
+                private static int SumEnumerable(IEnumerable<int> seq)
+                {
+                    int s = 0;
+                    foreach (int x in seq) s += x;
+                    return s;
+                }
+
+                private static string JoinReadOnlyList(IReadOnlyList<string> list)
+                {
+                    string res = "";
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        if (i > 0) res += ",";
+                        res += list[i];
+                    }
+                    return res;
+                }
+
+                public static int Main()
+                {
+                    // 1. Lazy cross-type .cctor ordering
+                    bool okCctor = StaticDepConsumer.Combined == "LAZY_CCTOR-OK";
+
+                    // 2. Object virtual dispatch (custom class + string) & required/init
+                    var p1 = new Person { Name = "Alice", Age = 30 };
+                    var p2 = new Person { Name = "Alice", Age = 30 };
+                    object o1 = p1;
+                    object o2 = p2;
+                    object os = "hello";
+                    bool okObj = o1.ToString() == "Alice:30"
+                        && os.ToString() == "hello"
+                        && o1.Equals(o2)
+                        && o1.GetHashCode() == o2.GetHashCode()
+                        && os.Equals("hello");
+
+                    // 3. T[] implicit interface dispatch (IEnumerable<T>, IReadOnlyList<T>, IList<T>)
+                    int[] nums = new int[] { 10, 20, 30 };
+                    string[] words = new string[] { "a", "b", "c" };
+                    IList<int> ilistArr = nums;
+                    ilistArr[1] = 25;
+                    bool okArrIface = SumEnumerable(nums) == 65
+                        && JoinReadOnlyList(words) == "a,b,c"
+                        && ilistArr.IndexOf(30) == 2
+                        && ilistArr.Contains(25);
+
+                    // 4. List<T> & Dictionary<K,V> interfaces + CollectionsMarshal.AsSpan
+                    var list = new List<string> { "x", "y" };
+                    IReadOnlyList<string> roList = list;
+                    Span<string> listSpan = CollectionsMarshal.AsSpan(list);
+                    listSpan[0] = "X";
+                    IDictionary<string, int> dict = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    dict.Add("Key", 42);
+                    bool okCol = JoinReadOnlyList(roList) == "X,y"
+                        && dict.TryGetValue("key", out int dv) && dv == 42
+                        && dict.Count == 1;
+
+                    // 5. Lazy<T>, TimeZoneInfo, BinaryPrimitives, checked Conv_Ovf, ValueTuple
+                    var lazy = new Lazy<int>(() => 99);
+                    byte[] buf = new byte[8];
+                    BinaryPrimitives.WriteUInt32BigEndian(buf, 0x12345678u);
+                    uint be = BinaryPrimitives.ReadUInt32BigEndian(buf);
+                    BinaryPrimitives.WriteInt64LittleEndian(buf, 0x0102030405060708L);
+                    long le = BinaryPrimitives.ReadInt64LittleEndian(buf);
+                    int ovf = checked((int)12345L);
+                    var tup = (1, "two", 3L, true);
+                    bool okMisc = !lazy.IsValueCreated && lazy.Value == 99 && lazy.IsValueCreated
+                        && TimeZoneInfo.Utc.Id == "UTC"
+                        && be == 0x12345678u && le == 0x0102030405060708L
+                        && ovf == 12345 && tup.Item4 && tup.Item2 == "two";
+
+                    Console.WriteLine("ECO=" + okCctor + "," + okObj + "," + okArrIface + "," + okCol + "," + okMisc);
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_EcoParityTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "EcoParityTest", code);
+        var exe = Path.Combine(dir, "EcoParityTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("EcoParity compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] EcoParityTest.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("EcoParity native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("EcoParity zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}");
+        Assert("EcoParity all checks pass", rOut.Contains("ECO=True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)

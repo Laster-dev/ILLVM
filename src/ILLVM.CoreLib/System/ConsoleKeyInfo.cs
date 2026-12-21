@@ -35,7 +35,7 @@ namespace System
             => _keyChar == obj._keyChar && _key == obj._key && _mods == obj._mods;
 
         /// <summary>返回当前 ConsoleKeyInfo 对象的哈希代码。</summary>
-        public int GetHashCode()
+        public override int GetHashCode()
             => (int)_keyChar | ((int)_key << 16) | ((int)_mods << 24);
 
         public static bool operator ==(ConsoleKeyInfo a, ConsoleKeyInfo b) => a.Equals(b);

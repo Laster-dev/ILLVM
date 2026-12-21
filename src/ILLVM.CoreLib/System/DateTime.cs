@@ -244,7 +244,7 @@ namespace System
         public int CompareTo(DateTime value) => Compare(this, value);
         public bool Equals(DateTime value) => _ticks == value._ticks;
         public static bool Equals(DateTime t1, DateTime t2) => t1._ticks == t2._ticks;
-        public int GetHashCode() => (int)_ticks ^ (int)(_ticks >> 32);
+        public override int GetHashCode() => (int)_ticks ^ (int)(_ticks >> 32);
 
         public static TimeSpan operator -(DateTime d1, DateTime d2) => new TimeSpan(d1._ticks - d2._ticks);
         public static DateTime operator +(DateTime d, TimeSpan t) => new DateTime(d._ticks + t.Ticks, d._kind);
@@ -263,7 +263,7 @@ namespace System
         public string ToShortTimeString() => ToString("HH:mm", null);
         public string ToLongTimeString() => ToString("HH:mm:ss", null);
 
-        public string ToString() => ToString("yyyy-MM-dd HH:mm:ss", null);
+        public override string ToString() => ToString("yyyy-MM-dd HH:mm:ss", null);
         public string ToString(IFormatProvider provider) => ToString("yyyy-MM-dd HH:mm:ss", provider);
         public string ToString(string format) => ToString(format, null);
         public string ToString(string format, IFormatProvider provider)

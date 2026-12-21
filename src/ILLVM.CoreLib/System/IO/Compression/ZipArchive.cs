@@ -246,7 +246,7 @@ namespace System.IO.Compression
             src.CopyTo(dst);
         }
 
-        public string ToString() => FullName;
+        public override string ToString() => FullName;
     }
 
     /// <summary>

@@ -37,7 +37,6 @@ namespace System.Xml
 
     public class XmlException : SystemException
     {
-        public Exception InnerException { get; }
         public int LineNumber { get; }
         public int LinePosition { get; }
 
@@ -45,15 +44,13 @@ namespace System.Xml
 
         public XmlException(string message) : base(message) { }
 
-        public XmlException(string message, Exception innerException) : base(message)
+        public XmlException(string message, Exception innerException) : base(message, innerException)
         {
-            InnerException = innerException;
         }
 
         public XmlException(string message, Exception innerException, int lineNumber, int linePosition)
-            : base(FormatMessage(message, lineNumber, linePosition))
+            : base(FormatMessage(message, lineNumber, linePosition), innerException)
         {
-            InnerException = innerException;
             LineNumber = lineNumber;
             LinePosition = linePosition;
         }

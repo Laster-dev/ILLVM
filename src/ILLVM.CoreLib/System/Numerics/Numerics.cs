@@ -123,7 +123,7 @@ namespace System.Numerics
         public bool Equals(Complex other) => Real == other.Real && Imaginary == other.Imaginary;
         public static bool operator ==(Complex left, Complex right) => left.Equals(right);
         public static bool operator !=(Complex left, Complex right) => !left.Equals(right);
-        public string ToString() => "<" + Real.ToString() + "; " + Imaginary.ToString() + ">";
+        public override string ToString() => "<" + Real.ToString() + "; " + Imaginary.ToString() + ">";
     }
 
     /// <summary>
@@ -779,7 +779,7 @@ namespace System.Numerics
         public static bool operator <=(BigInteger left, BigInteger right) => left.CompareTo(right) <= 0;
         public static bool operator >=(BigInteger left, BigInteger right) => left.CompareTo(right) >= 0;
 
-        public string ToString()
+        public override string ToString()
         {
             if (_sign == 0) return "0";
             BigInteger cur = Abs(this);

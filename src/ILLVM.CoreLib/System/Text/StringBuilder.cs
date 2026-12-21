@@ -446,7 +446,7 @@ namespace System.Text
             return dst;
         }
 
-        public string ToString() => ToString(0, _length);
+        public override string ToString() => ToString(0, _length);
 
         public string ToString(int startIndex, int length)
         {

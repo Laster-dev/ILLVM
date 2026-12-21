@@ -235,7 +235,7 @@ namespace System.Threading
         public bool Unregister() => false;
         public void Dispose() { }
         public bool Equals(CancellationTokenRegistration other) => _source == other._source;
-        public int GetHashCode() => 0;
+        public override int GetHashCode() => 0;
         public static bool operator ==(CancellationTokenRegistration left, CancellationTokenRegistration right) => left.Equals(right);
         public static bool operator !=(CancellationTokenRegistration left, CancellationTokenRegistration right) => !left.Equals(right);
     }
@@ -280,7 +280,7 @@ namespace System.Threading
         }
 
         public bool Equals(CancellationToken other) => _source == other._source && _alwaysCanceled == other._alwaysCanceled;
-        public int GetHashCode() => _alwaysCanceled ? 1 : 0;
+        public override int GetHashCode() => _alwaysCanceled ? 1 : 0;
         public static bool operator ==(CancellationToken left, CancellationToken right) => left.Equals(right);
         public static bool operator !=(CancellationToken left, CancellationToken right) => !left.Equals(right);
     }

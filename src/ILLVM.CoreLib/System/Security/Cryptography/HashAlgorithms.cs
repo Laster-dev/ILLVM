@@ -24,7 +24,7 @@ namespace System.Security.Cryptography
         public bool Equals(HashAlgorithmName other) => _name == other._name;
         public static bool operator ==(HashAlgorithmName left, HashAlgorithmName right) => left.Equals(right);
         public static bool operator !=(HashAlgorithmName left, HashAlgorithmName right) => !left.Equals(right);
-        public string ToString() => _name ?? string.Empty;
+        public override string ToString() => _name ?? string.Empty;
     }
 
     public abstract class HashAlgorithm : IDisposable

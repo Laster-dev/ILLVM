@@ -733,7 +733,7 @@ public sealed class MethodCompiler
                 var specTarget = new SpecializedMethod(resolved, tArgs, mArgs);
 
                 string fnResult;
-                if (resolved.DeclaringType.IsInterface)
+                if (resolved.DeclaringType.IsInterface || (resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual))
                 {
                     fnResult = "@" + IrModuleContext.MangleInterfaceDispatchName(specTarget);
                 }
@@ -1218,16 +1218,16 @@ public sealed class MethodCompiler
             }
 
             // Conversions
-            case Code.Conv_I1: EmitIntConv(stack, "i8", signed: true, widenToI32: true); return false;
-            case Code.Conv_U1: EmitIntConv(stack, "i8", signed: false, widenToI32: true); return false;
-            case Code.Conv_I2: EmitIntConv(stack, "i16", signed: true, widenToI32: true); return false;
-            case Code.Conv_U2: EmitIntConv(stack, "i16", signed: false, widenToI32: true); return false;
-            case Code.Conv_I4: EmitIntConv(stack, "i32", signed: true, widenToI32: false); return false;
-            case Code.Conv_U4: EmitIntConv(stack, "i32", signed: false, widenToI32: false); return false;
-            case Code.Conv_I8: EmitIntConv(stack, "i64", signed: true, widenToI32: false); return false;
-            case Code.Conv_U8: EmitIntConv(stack, "i64", signed: false, widenToI32: false); return false;
-            case Code.Conv_I: EmitNativePtrConv(stack, signed: true); return false;
-            case Code.Conv_U: EmitNativePtrConv(stack, signed: false); return false;
+            case Code.Conv_I1: case Code.Conv_Ovf_I1: case Code.Conv_Ovf_I1_Un: EmitIntConv(stack, "i8", signed: true, widenToI32: true); return false;
+            case Code.Conv_U1: case Code.Conv_Ovf_U1: case Code.Conv_Ovf_U1_Un: EmitIntConv(stack, "i8", signed: false, widenToI32: true); return false;
+            case Code.Conv_I2: case Code.Conv_Ovf_I2: case Code.Conv_Ovf_I2_Un: EmitIntConv(stack, "i16", signed: true, widenToI32: true); return false;
+            case Code.Conv_U2: case Code.Conv_Ovf_U2: case Code.Conv_Ovf_U2_Un: EmitIntConv(stack, "i16", signed: false, widenToI32: true); return false;
+            case Code.Conv_I4: case Code.Conv_Ovf_I4: case Code.Conv_Ovf_I4_Un: EmitIntConv(stack, "i32", signed: true, widenToI32: false); return false;
+            case Code.Conv_U4: case Code.Conv_Ovf_U4: case Code.Conv_Ovf_U4_Un: EmitIntConv(stack, "i32", signed: false, widenToI32: false); return false;
+            case Code.Conv_I8: case Code.Conv_Ovf_I8: case Code.Conv_Ovf_I8_Un: EmitIntConv(stack, "i64", signed: true, widenToI32: false); return false;
+            case Code.Conv_U8: case Code.Conv_Ovf_U8: case Code.Conv_Ovf_U8_Un: EmitIntConv(stack, "i64", signed: false, widenToI32: false); return false;
+            case Code.Conv_I: case Code.Conv_Ovf_I: case Code.Conv_Ovf_I_Un: EmitNativePtrConv(stack, signed: true); return false;
+            case Code.Conv_U: case Code.Conv_Ovf_U: case Code.Conv_Ovf_U_Un: EmitNativePtrConv(stack, signed: false); return false;
             case Code.Conv_R4: EmitFloatConv(stack, "float", unsigned: false); return false;
             case Code.Conv_R8: EmitFloatConv(stack, "double", unsigned: false); return false;
             case Code.Conv_R_Un: EmitFloatConv(stack, "double", unsigned: true); return false;
@@ -1727,6 +1727,10 @@ public sealed class MethodCompiler
         var lt = _types.MapType(concreteFieldType);
         bool isArc = TypeLayoutEngine.IsArcManaged(concreteFieldType);
 
+        var ensureCctor = _mod.GetCctorEnsureHelper(concreteDecl);
+        if (ensureCctor != null)
+            _funcs.AppendLine($"  call void @{ensureCctor}()");
+
         var tmp = NextTemp();
         _funcs.AppendLine($"  {tmp} = load {(isVol ? "volatile " : "")}{lt}, ptr {sym}");
         if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
@@ -1748,6 +1752,10 @@ public sealed class MethodCompiler
         var sym = LlvmTypeMapper.MangleStaticFieldName(concreteDecl, fieldDef);
         var lt = _types.MapType(concreteFieldType);
         bool isArc = TypeLayoutEngine.IsArcManaged(concreteFieldType);
+
+        var ensureCctor = _mod.GetCctorEnsureHelper(concreteDecl);
+        if (ensureCctor != null)
+            _funcs.AppendLine($"  call void @{ensureCctor}()");
 
         var (newVal, newSlot) = Pop(stack);
         if (isArc)
@@ -2052,7 +2060,9 @@ public sealed class MethodCompiler
         var retLlvm = _types.MapType(concreteRet);
         bool retIsArc = TypeLayoutEngine.IsArcManaged(concreteRet);
 
-        bool isInterfaceCall = !isPInvoke && resolved.DeclaringType.IsInterface;
+        bool isInterfaceCall = !isPInvoke &&
+            (resolved.DeclaringType.IsInterface ||
+             (isVirtualCall && resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual));
         bool useVTableDispatch = isVirtualCall && !isPInvoke && !isInterfaceCall && resolved.IsVirtual && !resolved.IsFinal
             && !resolved.DeclaringType.IsValueType && resolved.DeclaringType.FullName != "System.Object";
 
@@ -2368,33 +2378,64 @@ public sealed class MethodCompiler
         }
     }
 
+    private string EmitValueEqualsI1(TypeReference valType, string llvmType, string lhs, string rhs)
+    {
+        if (valType.MetadataType == MetadataType.String)
+        {
+            var r = NextTemp();
+            var b = NextTemp();
+            _funcs.AppendLine($"  {r} = call i32 @illvm_string_equals(ptr {lhs}, ptr {rhs})");
+            _funcs.AppendLine($"  {b} = icmp ne i32 {r}, 0");
+            return b;
+        }
+        if (LlvmTypeMapper.IsFloatingPoint(llvmType))
+        {
+            var cmp = NextTemp();
+            _funcs.AppendLine($"  {cmp} = fcmp oeq {llvmType} {lhs}, {rhs}");
+            return cmp;
+        }
+        if (LlvmTypeMapper.IsAggregate(llvmType))
+        {
+            var layout = _types.GetOrCreateLayout(valType);
+            if (layout == null || layout.InstanceFields.Count == 0)
+                return "true";
+            string? acc = null;
+            foreach (var f in layout.InstanceFields)
+            {
+                var fl = NextTemp();
+                var fr = NextTemp();
+                _funcs.AppendLine($"  {fl} = extractvalue {llvmType} {lhs}, {f.LlvmFieldIndex}");
+                _funcs.AppendLine($"  {fr} = extractvalue {llvmType} {rhs}, {f.LlvmFieldIndex}");
+                var feq = EmitValueEqualsI1(f.ConcreteFieldType, f.LlvmType, fl, fr);
+                if (acc == null) acc = feq;
+                else
+                {
+                    var next = NextTemp();
+                    _funcs.AppendLine($"  {next} = and i1 {acc}, {feq}");
+                    acc = next;
+                }
+            }
+            return acc ?? "true";
+        }
+        {
+            var cmp = NextTemp();
+            _funcs.AppendLine($"  {cmp} = icmp eq {llvmType} {lhs}, {rhs}");
+            return cmp;
+        }
+    }
+
     private void EmitIntrinsicEquals(TypeReference keyType, List<StackSlot> stack)
     {
         var (rhs, rhsSlot) = Pop(stack);
         var (lhs, lhsSlot) = Pop(stack);
-        string eqRes;
-        if (keyType.MetadataType == MetadataType.String)
-        {
-            eqRes = NextTemp();
-            _funcs.AppendLine($"  {eqRes} = call i32 @illvm_string_equals(ptr {lhs}, ptr {rhs})");
-        }
-        else if (LlvmTypeMapper.IsFloatingPoint(lhsSlot.LlvmType))
-        {
-            var cmp = NextTemp();
-            eqRes = NextTemp();
-            _funcs.AppendLine($"  {cmp} = fcmp oeq {lhsSlot.LlvmType} {lhs}, {rhs}");
-            _funcs.AppendLine($"  {eqRes} = zext i1 {cmp} to i32");
-        }
-        else
-        {
-            var cmp = NextTemp();
-            eqRes = NextTemp();
-            _funcs.AppendLine($"  {cmp} = icmp eq {lhsSlot.LlvmType} {lhs}, {rhs}");
-            _funcs.AppendLine($"  {eqRes} = zext i1 {cmp} to i32");
-        }
+        var cmpI1 = EmitValueEqualsI1(keyType, lhsSlot.LlvmType, lhs, rhs);
+        var eqRes = NextTemp();
+        _funcs.AppendLine($"  {eqRes} = zext i1 {cmpI1} to i32");
 
         if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, lhs);
         if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, rhs);
         Push(stack, new StackSlot("i32", false), eqRes);
     }
 
@@ -3183,9 +3224,16 @@ public sealed class MethodCompiler
 
             case Code.Conv_I1: case Code.Conv_U1: case Code.Conv_I2:
             case Code.Conv_U2: case Code.Conv_I4: case Code.Conv_U4:
+            case Code.Conv_Ovf_I1: case Code.Conv_Ovf_I1_Un: case Code.Conv_Ovf_U1: case Code.Conv_Ovf_U1_Un:
+            case Code.Conv_Ovf_I2: case Code.Conv_Ovf_I2_Un: case Code.Conv_Ovf_U2: case Code.Conv_Ovf_U2_Un:
+            case Code.Conv_Ovf_I4: case Code.Conv_Ovf_I4_Un: case Code.Conv_Ovf_U4: case Code.Conv_Ovf_U4_Un:
                 PopSim(); PushSim("i32"); break;
-            case Code.Conv_I8: case Code.Conv_U8: PopSim(); PushSim("i64"); break;
-            case Code.Conv_I: case Code.Conv_U: PopSim(); PushSim("ptr"); break;
+            case Code.Conv_I8: case Code.Conv_U8:
+            case Code.Conv_Ovf_I8: case Code.Conv_Ovf_I8_Un: case Code.Conv_Ovf_U8: case Code.Conv_Ovf_U8_Un:
+                PopSim(); PushSim("i64"); break;
+            case Code.Conv_I: case Code.Conv_U:
+            case Code.Conv_Ovf_I: case Code.Conv_Ovf_I_Un: case Code.Conv_Ovf_U: case Code.Conv_Ovf_U_Un:
+                PopSim(); PushSim("ptr"); break;
             case Code.Conv_R4: PopSim(); PushSim("float"); break;
             case Code.Conv_R8: case Code.Conv_R_Un: PopSim(); PushSim("double"); break;
 

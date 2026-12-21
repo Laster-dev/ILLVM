@@ -187,9 +187,9 @@ namespace System.Globalization
         public bool Equals(TextInfo other)
             => other != null && CultureInfo.EqualsOrdinalIgnoreCase(_cultureName, other._cultureName);
 
-        public int GetHashCode() => CultureInfo.HashOrdinalIgnoreCase(_cultureName);
+        public override int GetHashCode() => CultureInfo.HashOrdinalIgnoreCase(_cultureName);
 
-        public string ToString() => "TextInfo - " + _cultureName;
+        public override string ToString() => "TextInfo - " + _cultureName;
 
         private static char ToLowerAscii(char c) => (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 
@@ -429,9 +429,9 @@ namespace System.Globalization
         public bool Equals(CompareInfo other)
             => other != null && CultureInfo.EqualsOrdinalIgnoreCase(_name, other._name);
 
-        public int GetHashCode() => CultureInfo.HashOrdinalIgnoreCase(_name);
+        public override int GetHashCode() => CultureInfo.HashOrdinalIgnoreCase(_name);
 
-        public string ToString() => "CompareInfo - " + _name;
+        public override string ToString() => "CompareInfo - " + _name;
 
         /* === 内部比较辅助 === */
 
@@ -537,6 +537,8 @@ namespace System.Globalization
         private CompareInfo _compareInfo;
 
         public CultureInfo(string name) : this(name, false) { }
+
+        public virtual object GetFormat(Type formatType) => null;
 
         private CultureInfo(string name, bool isReadOnly)
         {
@@ -673,9 +675,9 @@ namespace System.Globalization
         public bool Equals(CultureInfo other)
             => other != null && EqualsOrdinalIgnoreCase(_name, other._name);
 
-        public int GetHashCode() => HashOrdinalIgnoreCase(_name);
+        public override int GetHashCode() => HashOrdinalIgnoreCase(_name);
 
-        public string ToString() => _name;
+        public override string ToString() => _name;
 
         /* === BCP-47 名称规范化与常见区域性元数据解析 === */
 

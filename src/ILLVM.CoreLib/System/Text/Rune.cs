@@ -586,9 +586,9 @@ namespace System.Text
 
         public bool Equals(Rune other) => _value == other._value;
 
-        public int GetHashCode() => (int)_value;
+        public override int GetHashCode() => (int)_value;
 
-        public string ToString()
+        public override string ToString()
         {
             char[] buf = new char[2];
             int len = EncodeToUtf16(new Span<char>(buf));

@@ -31,7 +31,7 @@ namespace System.Numerics
         public bool Equals(Vector2 other) => X == other.X && Y == other.Y;
         public static bool operator ==(Vector2 a, Vector2 b) => a.Equals(b);
         public static bool operator !=(Vector2 a, Vector2 b) => !a.Equals(b);
-        public string ToString() => "<" + X.ToString() + ", " + Y.ToString() + ">";
+        public override string ToString() => "<" + X.ToString() + ", " + Y.ToString() + ">";
     }
 
     public struct Vector3 : IEquatable<Vector3>
@@ -76,7 +76,7 @@ namespace System.Numerics
         public bool Equals(Vector3 other) => X == other.X && Y == other.Y && Z == other.Z;
         public static bool operator ==(Vector3 a, Vector3 b) => a.Equals(b);
         public static bool operator !=(Vector3 a, Vector3 b) => !a.Equals(b);
-        public string ToString() => "<" + X.ToString() + ", " + Y.ToString() + ", " + Z.ToString() + ">";
+        public override string ToString() => "<" + X.ToString() + ", " + Y.ToString() + ", " + Z.ToString() + ">";
     }
 
     public struct Vector4 : IEquatable<Vector4>

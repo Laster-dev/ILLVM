@@ -1,32 +1,33 @@
 namespace System
 {
-    /// <summary>无参数、无返回值的标准委托。</summary>
     public delegate void Action();
-
-    /// <summary>1 个参数、无返回值的标准委托。</summary>
     public delegate void Action<in T>(T obj);
-
-    /// <summary>2 个参数、无返回值的标准委托。</summary>
     public delegate void Action<in T1, in T2>(T1 arg1, T2 arg2);
-
-    /// <summary>3 个参数、无返回值的标准委托。</summary>
     public delegate void Action<in T1, in T2, in T3>(T1 arg1, T2 arg2, T3 arg3);
+    public delegate void Action<in T1, in T2, in T3, in T4>(T1 arg1, T2 arg2, T3 arg3, T4 arg4);
+    public delegate void Action<in T1, in T2, in T3, in T4, in T5>(T1 arg1, T2 arg2, T3 arg3, T4 arg4, T5 arg5);
+    public delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6>(T1 arg1, T2 arg2, T3 arg3, T4 arg4, T5 arg5, T6 arg6);
+    public delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6, in T7>(T1 arg1, T2 arg2, T3 arg3, T4 arg4, T5 arg5, T6 arg6, T7 arg7);
+    public delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6, in T7, in T8>(T1 arg1, T2 arg2, T3 arg3, T4 arg4, T5 arg5, T6 arg6, T7 arg7, T8 arg8);
 
-    /// <summary>无参数、返回 TResult 的标准委托。</summary>
     public delegate TResult Func<out TResult>();
-
-    /// <summary>1 个参数、返回 TResult 的标准委托。</summary>
     public delegate TResult Func<in T, out TResult>(T arg);
-
-    /// <summary>2 个参数、返回 TResult 的标准委托。</summary>
     public delegate TResult Func<in T1, in T2, out TResult>(T1 arg1, T2 arg2);
-
-    /// <summary>3 个参数、返回 TResult 的标准委托。</summary>
     public delegate TResult Func<in T1, in T2, in T3, out TResult>(T1 arg1, T2 arg2, T3 arg3);
+    public delegate TResult Func<in T1, in T2, in T3, in T4, out TResult>(T1 arg1, T2 arg2, T3 arg3, T4 arg4);
+    public delegate TResult Func<in T1, in T2, in T3, in T4, in T5, out TResult>(T1 arg1, T2 arg2, T3 arg3, T4 arg4, T5 arg5);
+    public delegate TResult Func<in T1, in T2, in T3, in T4, in T5, in T6, out TResult>(T1 arg1, T2 arg2, T3 arg3, T4 arg4, T5 arg5, T6 arg6);
+    public delegate TResult Func<in T1, in T2, in T3, in T4, in T5, in T6, in T7, out TResult>(T1 arg1, T2 arg2, T3 arg3, T4 arg4, T5 arg5, T6 arg6, T7 arg7);
+    public delegate TResult Func<in T1, in T2, in T3, in T4, in T5, in T6, in T7, in T8, out TResult>(T1 arg1, T2 arg2, T3 arg3, T4 arg4, T5 arg5, T6 arg6, T7 arg7, T8 arg8);
 
-    /// <summary>条件断言委托。</summary>
     public delegate bool Predicate<in T>(T obj);
-
-    /// <summary>两元素比较委托。</summary>
     public delegate int Comparison<in T>(T x, T y);
+    public delegate void EventHandler(object sender, EventArgs e);
+    public delegate void EventHandler<TEventArgs>(object sender, TEventArgs e);
+
+    public class EventArgs
+    {
+        public static readonly EventArgs Empty = new EventArgs();
+        public EventArgs() { }
+    }
 }

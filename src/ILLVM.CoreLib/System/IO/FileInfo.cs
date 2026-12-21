@@ -17,7 +17,7 @@ namespace System.IO
             set => File.SetAttributes(FullPath, value);
         }
         public abstract void Delete();
-        public string ToString() => FullPath;
+        public override string ToString() => FullPath;
     }
 
     /// <summary>提供用于创建、复制、删除、移动和打开文件的属性和实例方法（100% 对齐 System.IO.FileInfo）。</summary>

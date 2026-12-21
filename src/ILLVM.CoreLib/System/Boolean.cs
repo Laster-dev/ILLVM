@@ -9,9 +9,9 @@ namespace System
         public TypeCode GetTypeCode() => TypeCode.Boolean;
         public int CompareTo(bool value) => this == value ? 0 : (this ? 1 : -1);
         public bool Equals(bool obj) => this == obj;
-        public int GetHashCode() => this ? 1 : 0;
+        public override int GetHashCode() => this ? 1 : 0;
 
-        public string ToString() => this ? TrueString : FalseString;
+        public override string ToString() => this ? TrueString : FalseString;
         public string ToString(IFormatProvider provider) => ToString();
 
         public bool TryFormat(Span<char> destination, out int charsWritten)

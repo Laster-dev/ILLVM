@@ -75,13 +75,13 @@ namespace System.Net.Http
         public bool Equals(HttpMethod other)
             => other != null && string.Equals(Method, other.Method, StringComparison.OrdinalIgnoreCase);
 
-        public int GetHashCode() => Method.ToUpperInvariant().GetHashCode();
+        public override int GetHashCode() => Method.ToUpperInvariant().GetHashCode();
 
         public static bool operator ==(HttpMethod left, HttpMethod right)
             => ((object)left == (object)right) || ((object)left != null && left.Equals(right));
 
         public static bool operator !=(HttpMethod left, HttpMethod right) => !(left == right);
-        public string ToString() => Method;
+        public override string ToString() => Method;
     }
 
     public abstract class HttpHeaders : IEnumerable<KeyValuePair<string, IEnumerable<string>>>

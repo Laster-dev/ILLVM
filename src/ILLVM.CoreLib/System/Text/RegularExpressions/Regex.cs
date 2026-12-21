@@ -18,7 +18,7 @@ namespace System.Text.RegularExpressions
             Length = length;
         }
 
-        public string ToString() => Value;
+        public override string ToString() => Value;
     }
 
     public class CaptureCollection : IReadOnlyList<Capture>
@@ -247,7 +247,7 @@ namespace System.Text.RegularExpressions
         public RegexOptions Options => _compiled.Options;
         public TimeSpan MatchTimeout => _timeout;
         public bool RightToLeft => (_compiled.Options & RegexOptions.RightToLeft) != 0;
-        public string ToString() => _compiled.Pattern;
+        public override string ToString() => _compiled.Pattern;
 
         public string[] GetGroupNames() => _compiled.GroupNames;
         public int[] GetGroupNumbers() => _compiled.GroupNumbers;

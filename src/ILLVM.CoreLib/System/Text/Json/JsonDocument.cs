@@ -611,7 +611,7 @@ namespace System.Text.Json
             }
         }
 
-        public string ToString()
+        public override string ToString()
         {
             if (_node == null) return string.Empty;
             if (_node.Kind == JsonValueKind.String) return _node.StringValue;

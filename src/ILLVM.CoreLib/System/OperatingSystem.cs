@@ -51,7 +51,7 @@ namespace System
 
         public object Clone() => new OperatingSystem(_platform, new Version(_version.Major, _version.Minor, _version.Build < 0 ? 0 : _version.Build, _version.Revision < 0 ? 0 : _version.Revision));
 
-        public string ToString() => VersionString;
+        public override string ToString() => VersionString;
 
         public static bool IsWindows() => true;
         public static bool IsLinux() => false;

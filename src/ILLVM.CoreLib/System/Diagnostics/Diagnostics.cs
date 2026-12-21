@@ -31,7 +31,7 @@ namespace System.Diagnostics
             return new TimeSpan((long)((double)delta * (double)TimeSpan.TicksPerSecond / (double)freq));
         }
 
-        public string ToString() => Elapsed.ToString();
+        public override string ToString() => Elapsed.ToString();
 
         public static Stopwatch StartNew()
         {
@@ -263,7 +263,7 @@ namespace System.Diagnostics
         public StreamWriter StandardInput => _standardInput ?? throw new InvalidOperationException("StandardInput has not been redirected.");
         public StreamReader StandardOutput => _standardOutput ?? throw new InvalidOperationException("StandardOutput has not been redirected.");
         public StreamReader StandardError => _standardError ?? throw new InvalidOperationException("StandardError has not been redirected.");
-        public string ToString() => "System.Diagnostics.Process (" + ProcessName + ")";
+        public override string ToString() => "System.Diagnostics.Process (" + ProcessName + ")";
 
         private static Process CreateFromSnapshot(int pid, string name)
         {

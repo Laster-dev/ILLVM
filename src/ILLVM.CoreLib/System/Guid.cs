@@ -150,7 +150,7 @@ namespace System
         }
 
         public bool Equals(Guid g) => _lo == g._lo && _hi == g._hi;
-        public int GetHashCode() => unchecked((int)_lo) ^ (int)(_lo >> 32) ^ unchecked((int)_hi) ^ (int)(_hi >> 32);
+        public override int GetHashCode() => unchecked((int)_lo) ^ (int)(_lo >> 32) ^ unchecked((int)_hi) ^ (int)(_hi >> 32);
 
         public static bool operator ==(Guid a, Guid b) => a._lo == b._lo && a._hi == b._hi;
         public static bool operator !=(Guid a, Guid b) => !(a == b);
@@ -161,7 +161,7 @@ namespace System
 
         // ── Formatting ───────────────────────────────────────────────────────────
 
-        public string ToString() => ToString("D", null);
+        public override string ToString() => ToString("D", null);
         public string ToString(string format) => ToString(format, null);
         public string ToString(string format, IFormatProvider provider)
         {

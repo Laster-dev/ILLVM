@@ -73,7 +73,7 @@ namespace System.Security.Cryptography
 
         public static bool operator !=(RSAEncryptionPadding left, RSAEncryptionPadding right) => !(left == right);
 
-        public string ToString()
+        public override string ToString()
         {
             if (_mode == RSAEncryptionPaddingMode.Pkcs1) return "Pkcs1";
             return "Oaep" + _oaepHashAlgorithm.Name;
@@ -117,7 +117,7 @@ namespace System.Security.Cryptography
 
         public static bool operator !=(RSASignaturePadding left, RSASignaturePadding right) => !(left == right);
 
-        public string ToString() => _mode == RSASignaturePaddingMode.Pkcs1 ? "Pkcs1" : "Pss";
+        public override string ToString() => _mode == RSASignaturePaddingMode.Pkcs1 ? "Pkcs1" : "Pss";
     }
 
     /// <summary>

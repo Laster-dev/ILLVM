@@ -149,7 +149,7 @@ namespace System.Net
         public static long NetworkToHostOrder(long network) => HostToNetworkOrder(network);
 
         public bool Equals(IPAddress other) => other != null && _address == other._address;
-        public int GetHashCode() => unchecked((int)_address);
+        public override int GetHashCode() => unchecked((int)_address);
 
         public bool TryFormat(Span<char> destination, out int charsWritten)
         {
@@ -169,7 +169,7 @@ namespace System.Net
             return true;
         }
 
-        public string ToString()
+        public override string ToString()
         {
             byte b0 = (byte)(_address & 0xFF);
             byte b1 = (byte)((_address >> 8) & 0xFF);
@@ -279,8 +279,8 @@ namespace System.Net
             return true;
         }
 
-        public int GetHashCode() => Address.GetHashCode() ^ Port;
-        public string ToString() => $"{Address.ToString()}:{Port}";
+        public override int GetHashCode() => Address.GetHashCode() ^ Port;
+        public override string ToString() => $"{Address.ToString()}:{Port}";
     }
 
     /// <summary>为 Internet 主机地址信息提供容器类。</summary>

@@ -45,7 +45,7 @@ namespace System
         }
 
         public bool Equals(ArraySegment<T> obj) => Array == obj.Array && Offset == obj.Offset && Count == obj.Count;
-        public int GetHashCode() => Offset ^ Count;
+        public override int GetHashCode() => Offset ^ Count;
         public static bool operator ==(ArraySegment<T> a, ArraySegment<T> b) => a.Equals(b);
         public static bool operator !=(ArraySegment<T> a, ArraySegment<T> b) => !a.Equals(b);
         public static implicit operator ArraySegment<T>(T[] array) => array != null ? new ArraySegment<T>(array) : default;
@@ -192,9 +192,9 @@ namespace System
 
         public Enumerator GetEnumerator() => new Enumerator(this);
 
-        public int GetHashCode() => throw new NotSupportedException("Span<T>.GetHashCode is not supported.");
+        public override int GetHashCode() => throw new NotSupportedException("Span<T>.GetHashCode is not supported.");
 
-        public unsafe string ToString()
+        public override unsafe string ToString()
         {
             string s = CompilerIntrinsics.SpanTryToString<T>(_ptr, _length);
             if (s != null) return s;
@@ -345,9 +345,9 @@ namespace System
 
         public Enumerator GetEnumerator() => new Enumerator(this);
 
-        public int GetHashCode() => throw new NotSupportedException("ReadOnlySpan<T>.GetHashCode is not supported.");
+        public override int GetHashCode() => throw new NotSupportedException("ReadOnlySpan<T>.GetHashCode is not supported.");
 
-        public unsafe string ToString()
+        public override unsafe string ToString()
         {
             string s = CompilerIntrinsics.SpanTryToString<T>(_ptr, _length);
             if (s != null) return s;
@@ -378,6 +378,23 @@ namespace System
 
     public static class MemoryExtensions
     {
+        public static Span<T> AsSpan<T>(this T[] array) => array == null ? default : new Span<T>(array);
+        public static Span<T> AsSpan<T>(this T[] array, int start) => array == null ? (start == 0 ? default : throw new ArgumentOutOfRangeException("start")) : new Span<T>(array, start, array.Length - start);
+        public static Span<T> AsSpan<T>(this T[] array, int start, int length) => array == null ? (start == 0 && length == 0 ? default : throw new ArgumentOutOfRangeException("start")) : new Span<T>(array, start, length);
+
+        public static void CopyTo<T>(this T[] source, Span<T> destination)
+            => new ReadOnlySpan<T>(source).CopyTo(destination);
+
+        public static void CopyTo<T>(this T[] source, Memory<T> destination)
+            => new ReadOnlySpan<T>(source).CopyTo(destination.Span);
+
+        public static Memory<T> AsMemory<T>(this T[] array) => new Memory<T>(array);
+        public static Memory<T> AsMemory<T>(this T[] array, int start) => array == null ? default : new Memory<T>(array, start, array.Length - start);
+        public static Memory<T> AsMemory<T>(this T[] array, int start, int length) => new Memory<T>(array, start, length);
+        public static ReadOnlyMemory<char> AsMemory(this string text) => text == null ? default : new ReadOnlyMemory<char>(text.ToCharArray());
+        public static ReadOnlyMemory<char> AsMemory(this string text, int start) => text == null ? default : new ReadOnlyMemory<char>(text.ToCharArray(start, text.Length - start));
+        public static ReadOnlyMemory<char> AsMemory(this string text, int start, int length) => text == null ? default : new ReadOnlyMemory<char>(text.ToCharArray(start, length));
+
         public static unsafe ReadOnlySpan<char> AsSpan(this string text)
         {
             if (text == null) return default;
@@ -411,6 +428,168 @@ namespace System
                 text,
                 CompilerIntrinsics.SpanElementAddress<char>(CompilerIntrinsics.GetStringDataPointer(text), start),
                 length);
+        }
+
+        public static bool SequenceEqual<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> other) where T : IEquatable<T>
+        {
+            if (span.Length != other.Length) return false;
+            for (int i = 0; i < span.Length; i++)
+                if (!CompilerIntrinsics.GenericEquals(span[i], other[i])) return false;
+            return true;
+        }
+
+        public static bool SequenceEqual<T>(this Span<T> span, ReadOnlySpan<T> other) where T : IEquatable<T>
+            => SequenceEqual((ReadOnlySpan<T>)span, other);
+
+        public static bool StartsWith<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> value) where T : IEquatable<T>
+        {
+            if (value.Length > span.Length) return false;
+            for (int i = 0; i < value.Length; i++)
+                if (!CompilerIntrinsics.GenericEquals(span[i], value[i])) return false;
+            return true;
+        }
+
+        public static bool StartsWith(this ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
+        {
+            if (value.Length > span.Length) return false;
+            return Equals(span.Slice(0, value.Length), value, comparisonType);
+        }
+
+        public static bool EndsWith<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> value) where T : IEquatable<T>
+        {
+            if (value.Length > span.Length) return false;
+            int offset = span.Length - value.Length;
+            for (int i = 0; i < value.Length; i++)
+                if (!CompilerIntrinsics.GenericEquals(span[offset + i], value[i])) return false;
+            return true;
+        }
+
+        public static bool EndsWith(this ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
+        {
+            if (value.Length > span.Length) return false;
+            return Equals(span.Slice(span.Length - value.Length), value, comparisonType);
+        }
+
+        public static int IndexOf<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+                if (CompilerIntrinsics.GenericEquals(span[i], value)) return i;
+            return -1;
+        }
+
+        public static int IndexOf<T>(this Span<T> span, T value) where T : IEquatable<T>
+            => IndexOf((ReadOnlySpan<T>)span, value);
+
+        public static int IndexOf<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> value) where T : IEquatable<T>
+        {
+            if (value.Length == 0) return 0;
+            if (value.Length > span.Length) return -1;
+            int limit = span.Length - value.Length;
+            for (int i = 0; i <= limit; i++)
+            {
+                bool match = true;
+                for (int j = 0; j < value.Length; j++)
+                {
+                    if (!CompilerIntrinsics.GenericEquals(span[i + j], value[j])) { match = false; break; }
+                }
+                if (match) return i;
+            }
+            return -1;
+        }
+
+        public static int LastIndexOf<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
+        {
+            for (int i = span.Length - 1; i >= 0; i--)
+                if (CompilerIntrinsics.GenericEquals(span[i], value)) return i;
+            return -1;
+        }
+
+        public static int IndexOfAny<T>(this ReadOnlySpan<T> span, T value0, T value1) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+            {
+                T c = span[i];
+                if (CompilerIntrinsics.GenericEquals(c, value0) || CompilerIntrinsics.GenericEquals(c, value1)) return i;
+            }
+            return -1;
+        }
+
+        public static int IndexOfAny<T>(this ReadOnlySpan<T> span, T value0, T value1, T value2) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+            {
+                T c = span[i];
+                if (CompilerIntrinsics.GenericEquals(c, value0) || CompilerIntrinsics.GenericEquals(c, value1) || CompilerIntrinsics.GenericEquals(c, value2)) return i;
+            }
+            return -1;
+        }
+
+        public static int IndexOfAny<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> values) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+                if (IndexOf(values, span[i]) >= 0) return i;
+            return -1;
+        }
+
+        public static bool Contains<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
+            => IndexOf(span, value) >= 0;
+
+        public static bool Contains(this ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
+        {
+            if (value.Length == 0) return true;
+            if (value.Length > span.Length) return false;
+            int limit = span.Length - value.Length;
+            for (int i = 0; i <= limit; i++)
+                if (Equals(span.Slice(i, value.Length), value, comparisonType)) return true;
+            return false;
+        }
+
+        public static bool Equals(this ReadOnlySpan<char> span, ReadOnlySpan<char> other, StringComparison comparisonType)
+        {
+            if (span.Length != other.Length) return false;
+            if (comparisonType == StringComparison.Ordinal)
+            {
+                for (int i = 0; i < span.Length; i++)
+                    if (span[i] != other[i]) return false;
+                return true;
+            }
+            return string.Equals(new string(span), new string(other), comparisonType);
+        }
+
+        public static ReadOnlySpan<char> Trim(this ReadOnlySpan<char> span) => TrimEnd(TrimStart(span));
+
+        public static ReadOnlySpan<char> TrimStart(this ReadOnlySpan<char> span)
+        {
+            int s = 0;
+            while (s < span.Length && char.IsWhiteSpace(span[s])) s++;
+            return span.Slice(s);
+        }
+
+        public static ReadOnlySpan<char> TrimEnd(this ReadOnlySpan<char> span)
+        {
+            int e = span.Length - 1;
+            while (e >= 0 && char.IsWhiteSpace(span[e])) e--;
+            return span.Slice(0, e + 1);
+        }
+
+        public static ReadOnlySpan<char> Trim(this ReadOnlySpan<char> span, char trimChar)
+        {
+            int s = 0, e = span.Length - 1;
+            while (s <= e && span[s] == trimChar) s++;
+            while (e >= s && span[e] == trimChar) e--;
+            return span.Slice(s, e - s + 1);
+        }
+
+        public static void Reverse<T>(this Span<T> span)
+        {
+            int i = 0, j = span.Length - 1;
+            while (i < j)
+            {
+                T tmp = span[i];
+                span[i] = span[j];
+                span[j] = tmp;
+                i++; j--;
+            }
         }
     }
 }

@@ -458,7 +458,7 @@ namespace System
                 && string.Equals(Query, other.Query, StringComparison.Ordinal);
         }
 
-        public int GetHashCode()
+        public override int GetHashCode()
         {
             if (!IsAbsoluteUri) return OriginalString.GetHashCode();
             unchecked
@@ -544,7 +544,7 @@ namespace System
             return -1;
         }
 
-        public string ToString() => OriginalString;
+        public override string ToString() => OriginalString;
     }
 
     /// <summary>
@@ -722,7 +722,7 @@ namespace System
 
         public Uri Uri => new Uri(ToString(), UriKind.Absolute);
 
-        public string ToString()
+        public override string ToString()
         {
             var sb = new StringBuilder();
             if (!string.IsNullOrEmpty(_scheme))

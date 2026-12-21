@@ -406,12 +406,44 @@ namespace System
             if (i < right) QuickSortKeyValue(keys, items, i, right, cmp);
         }
     }
+
+    /// <summary>
+    /// 编译器内部辅助：为所有一维数组 T[] 提供 ECMA-335 隐式接口分发实现
+    /// （IEnumerable&lt;T&gt;、IReadOnlyCollection&lt;T&gt;、ICollection&lt;T&gt;、IReadOnlyList&lt;T&gt;、IList&lt;T&gt;）。
+    /// </summary>
+    internal static class ArrayInterfaceHelpers
+    {
+        public static IEnumerator<T> GetEnumerator<T>(T[] array) => new ArrayEnumerator<T>(array);
+        public static int GetCount<T>(T[] array) => array.Length;
+        public static bool GetIsReadOnly<T>(T[] array) => true;
+        public static T GetItem<T>(T[] array, int index) => array[index];
+        public static void SetItem<T>(T[] array, int index, T value) => array[index] = value;
+        public static bool Contains<T>(T[] array, T item) => Array.IndexOf(array, item) >= 0;
+        public static int IndexOf<T>(T[] array, T item) => Array.IndexOf(array, item);
+        public static void CopyTo<T>(T[] array, T[] destination, int arrayIndex) => Array.Copy(array, 0, destination, arrayIndex, array.Length);
+        public static void ThrowReadOnly0<T>(T[] array) => throw new NotSupportedException("Collection is of a fixed size.");
+        public static void ThrowReadOnly1<T>(T[] array, T item) => throw new NotSupportedException("Collection is of a fixed size.");
+        public static bool ThrowReadOnlyBool1<T>(T[] array, T item) => throw new NotSupportedException("Collection is of a fixed size.");
+        public static void ThrowReadOnlyInt1<T>(T[] array, int index) => throw new NotSupportedException("Collection is of a fixed size.");
+        public static void ThrowReadOnlyInsert<T>(T[] array, int index, T item) => throw new NotSupportedException("Collection is of a fixed size.");
+
+        private sealed class ArrayEnumerator<T> : IEnumerator<T>
+        {
+            private readonly T[] _array;
+            private int _index;
+            public ArrayEnumerator(T[] array) { _array = array; _index = -1; }
+            public T Current => _array[_index];
+            public bool MoveNext() { _index++; return _index < _array.Length; }
+            public void Reset() => _index = -1;
+            public void Dispose() { }
+        }
+    }
 }
 
 namespace System.Collections.ObjectModel
 {
     /// <summary>提供泛型只读集合的包装器（对齐 .NET 11 ReadOnlyCollection&lt;T&gt;）。</summary>
-    public class ReadOnlyCollection<T> : IEnumerable<T>
+    public class ReadOnlyCollection<T> : IReadOnlyList<T>, IList<T>
     {
         private readonly T[] _items;
 
@@ -422,10 +454,22 @@ namespace System.Collections.ObjectModel
         }
 
         public int Count => _items.Length;
+        public bool IsReadOnly => true;
         public T this[int index] => _items[index];
+        T IList<T>.this[int index]
+        {
+            get => _items[index];
+            set => throw new NotSupportedException("Collection is read-only.");
+        }
 
         public bool Contains(T value) => Array.IndexOf(_items, value) >= 0;
         public int IndexOf(T value) => Array.IndexOf(_items, value);
+        public void CopyTo(T[] array, int index) => Array.Copy(_items, 0, array, index, _items.Length);
+        void ICollection<T>.Add(T item) => throw new NotSupportedException("Collection is read-only.");
+        void ICollection<T>.Clear() => throw new NotSupportedException("Collection is read-only.");
+        bool ICollection<T>.Remove(T item) => throw new NotSupportedException("Collection is read-only.");
+        void IList<T>.Insert(int index, T item) => throw new NotSupportedException("Collection is read-only.");
+        void IList<T>.RemoveAt(int index) => throw new NotSupportedException("Collection is read-only.");
 
         public IEnumerator<T> GetEnumerator() => new Enumerator(_items);
 

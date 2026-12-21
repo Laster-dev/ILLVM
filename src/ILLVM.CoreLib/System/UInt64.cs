@@ -12,9 +12,9 @@ namespace System
         public TypeCode GetTypeCode() => TypeCode.UInt64;
         public int CompareTo(ulong value) => this < value ? -1 : (this > value ? 1 : 0);
         public bool Equals(ulong obj) => this == obj;
-        public int GetHashCode() => unchecked((int)this) ^ (int)(this >> 32);
+        public override int GetHashCode() => unchecked((int)this) ^ (int)(this >> 32);
 
-        public string ToString()
+        public override string ToString()
         {
             ulong v = this;
             if (v == 0UL) return "0";

@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System
 {
     /// <summary>表示一个 UTF-16 代码单元字符（与官方 .NET 11 System.Char 100% 对齐）。</summary>
-    public struct Char
+    public struct Char : IComparable<char>, IEquatable<char>
     {
         public const char MaxValue = '\uFFFF';
         public const char MinValue = '\0';
@@ -23,10 +23,10 @@ namespace System
             return false;
         }
 
-        public int GetHashCode() => (int)this | ((int)this << 16);
+        public override int GetHashCode() => (int)this | ((int)this << 16);
         public TypeCode GetTypeCode() => TypeCode.Char;
 
-        public string ToString() => ToString(this);
+        public override string ToString() => ToString(this);
         public string ToString(IFormatProvider provider) => ToString(this);
 
         public static string ToString(char c) => new string(c, 1);

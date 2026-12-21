@@ -268,7 +268,7 @@ namespace System
         public int CompareTo(decimal value) => CompareInternal(this, value);
         public bool Equals(decimal value) => CompareInternal(this, value) == 0;
         public static bool Equals(decimal d1, decimal d2) => CompareInternal(d1, d2) == 0;
-        public int GetHashCode() => ToDoubleInternal(this).GetHashCode();
+        public override int GetHashCode() => ToDoubleInternal(this).GetHashCode();
 
         // ── Operators ────────────────────────────────────────────────────────────
 
@@ -370,7 +370,7 @@ namespace System
         }
 
         /// <summary>将十进制数格式化为标准字符串（支持任意 96 位尾数与 0~28 位小数标度）。</summary>
-        public string ToString()
+        public override string ToString()
         {
             bool neg = (_flags & unchecked((int)0x80000000)) != 0;
             int scale = (_flags >> 16) & 0xFF;

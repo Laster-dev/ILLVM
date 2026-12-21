@@ -30,7 +30,7 @@ namespace System
 
         public bool Equals(double obj) => obj == this || (IsNaN(obj) && IsNaN(this));
 
-        public int GetHashCode()
+        public override int GetHashCode()
         {
             long bits = BitConverter.DoubleToInt64Bits(this);
             if (((bits - 1) & 0x7FFFFFFFFFFFFFFFL) >= 0x7FF0000000000000L)
@@ -85,7 +85,7 @@ namespace System
 
         // ── Formatting ───────────────────────────────────────────────────────────
 
-        public string ToString() => RuntimeHelpers.DoubleToString(this);
+        public override string ToString() => RuntimeHelpers.DoubleToString(this);
         public string ToString(IFormatProvider provider) => RuntimeHelpers.DoubleToString(this);
         public string ToString(string format) => RuntimeHelpers.DoubleToString(this);
         public string ToString(string format, IFormatProvider provider) => RuntimeHelpers.DoubleToString(this);

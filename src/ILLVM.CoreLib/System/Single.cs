@@ -30,7 +30,7 @@ namespace System
 
         public bool Equals(float obj) => obj == this || (IsNaN(obj) && IsNaN(this));
 
-        public int GetHashCode()
+        public override int GetHashCode()
         {
             int bits = BitConverter.SingleToInt32Bits(this);
             if (((bits - 1) & 0x7FFFFFFF) >= 0x7F800000)
@@ -85,7 +85,7 @@ namespace System
 
         // ── Formatting ───────────────────────────────────────────────────────────
 
-        public string ToString() => RuntimeHelpers.DoubleToString((double)this);
+        public override string ToString() => RuntimeHelpers.DoubleToString((double)this);
         public string ToString(IFormatProvider provider) => RuntimeHelpers.DoubleToString((double)this);
         public string ToString(string format) => RuntimeHelpers.DoubleToString((double)this);
         public string ToString(string format, IFormatProvider provider) => RuntimeHelpers.DoubleToString((double)this);

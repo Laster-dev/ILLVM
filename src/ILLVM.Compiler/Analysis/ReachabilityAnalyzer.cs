@@ -276,15 +276,25 @@ public static class ReachabilityAnalyzer
                         if (instr.OpCode.Code == Code.Newobj || resolved.HasThis)
                             RegisterType(concreteDecl);
 
-                        if (resolved.DeclaringType.IsInterface)
+                        if (resolved.DeclaringType.IsInterface ||
+                            (resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual &&
+                             (instr.OpCode.Code == Code.Callvirt || instr.OpCode.Code == Code.Ldvirtftn)))
                         {
                             var ifaceCall = new SpecializedMethod(resolved, typeArgs, methodArgs);
                             if (visitedIfaceCalls.Add(ifaceCall.Key))
                             {
                                 result.InterfaceCalls.Add(ifaceCall);
-                                for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
-                                    EnqueueInterfaceImpl(concreteClasses[cIdx], ifaceCall);
+                                if (resolved.DeclaringType.IsInterface)
+                                {
+                                    for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
+                                        EnqueueInterfaceImpl(concreteClasses[cIdx], ifaceCall);
+                                    var arrHelper = ResolveArrayInterfaceHelper(ifaceCall);
+                                    if (arrHelper != null)
+                                        EnqueueMethod(arrHelper);
+                                }
                             }
+                            if (resolved.DeclaringType.FullName == "System.Object" && resolved.HasBody)
+                                EnqueueMethod(ifaceCall);
                         }
                         else if (!resolved.IsAbstract)
                         {
@@ -455,6 +465,45 @@ public static class ReachabilityAnalyzer
             }
         }
         return defaultUnicode ? PInvokeStringMarshalKind.Utf16 : PInvokeStringMarshalKind.Ansi;
+    }
+
+    /// <summary>
+    /// 为一维数组 T[]（runtime type_id -11/-12）解析 ECMA-335 隐式泛型集合接口的辅助方法。
+    /// </summary>
+    public static SpecializedMethod? ResolveArrayInterfaceHelper(SpecializedMethod ifaceCall)
+    {
+        var def = ifaceCall.Definition;
+        if (!def.DeclaringType.IsInterface || ifaceCall.TypeArgs.Length != 1 || ifaceCall.MethodArgs.Length != 0)
+            return null;
+
+        string? helperName = (def.DeclaringType.FullName, def.Name, def.Parameters.Count) switch
+        {
+            ("System.Collections.Generic.IEnumerable`1", "GetEnumerator", 0) => "GetEnumerator",
+            ("System.Collections.Generic.IReadOnlyCollection`1", "get_Count", 0) => "GetCount",
+            ("System.Collections.Generic.ICollection`1", "get_Count", 0) => "GetCount",
+            ("System.Collections.Generic.ICollection`1", "get_IsReadOnly", 0) => "GetIsReadOnly",
+            ("System.Collections.Generic.ICollection`1", "Contains", 1) => "Contains",
+            ("System.Collections.Generic.ICollection`1", "CopyTo", 2) => "CopyTo",
+            ("System.Collections.Generic.ICollection`1", "Add", 1) => "ThrowReadOnly1",
+            ("System.Collections.Generic.ICollection`1", "Clear", 0) => "ThrowReadOnly0",
+            ("System.Collections.Generic.ICollection`1", "Remove", 1) => "ThrowReadOnlyBool1",
+            ("System.Collections.Generic.IReadOnlyList`1", "get_Item", 1) => "GetItem",
+            ("System.Collections.Generic.IList`1", "get_Item", 1) => "GetItem",
+            ("System.Collections.Generic.IList`1", "set_Item", 2) => "SetItem",
+            ("System.Collections.Generic.IList`1", "IndexOf", 1) => "IndexOf",
+            ("System.Collections.Generic.IList`1", "Insert", 2) => "ThrowReadOnlyInsert",
+            ("System.Collections.Generic.IList`1", "RemoveAt", 1) => "ThrowReadOnlyInt1",
+            _ => null
+        };
+        if (helperName == null)
+            return null;
+
+        var helperType = def.DeclaringType.Module.GetType("System.ArrayInterfaceHelpers");
+        var helperDef = helperType?.Methods.FirstOrDefault(m => m.Name == helperName && m.IsStatic && m.HasBody);
+        if (helperDef == null)
+            return null;
+
+        return new SpecializedMethod(helperDef, [], ifaceCall.TypeArgs);
     }
 
     private static MethodDefinition? FindMainMethod(AssemblyDefinition assembly)
