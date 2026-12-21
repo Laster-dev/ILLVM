@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace System.Threading.Channels
 {
@@ -58,6 +59,26 @@ namespace System.Threading.Channels
         public abstract bool TryPeek(out T item);
         public abstract bool WaitToRead(CancellationToken cancellationToken = default);
         public abstract T Read(CancellationToken cancellationToken = default);
+        public virtual ValueTask<bool> WaitToReadAsync(CancellationToken cancellationToken = default)
+            => new ValueTask<bool>(Task.Run(() => WaitToRead(cancellationToken), cancellationToken));
+        public virtual async ValueTask<T> ReadAsync(CancellationToken cancellationToken = default)
+        {
+            while (await WaitToReadAsync(cancellationToken))
+            {
+                if (TryRead(out T item)) return item;
+            }
+            throw new ChannelClosedException();
+        }
+        public virtual async IAsyncEnumerable<T> ReadAllAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            while (await WaitToReadAsync(cancellationToken))
+            {
+                while (TryRead(out T item))
+                {
+                    yield return item;
+                }
+            }
+        }
     }
 
     public abstract class ChannelWriter<T>
@@ -65,6 +86,16 @@ namespace System.Threading.Channels
         public abstract bool TryWrite(T item);
         public abstract bool WaitToWrite(CancellationToken cancellationToken = default);
         public abstract void Write(T item, CancellationToken cancellationToken = default);
+        public virtual ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default)
+            => new ValueTask<bool>(Task.Run(() => WaitToWrite(cancellationToken), cancellationToken));
+        public virtual async ValueTask WriteAsync(T item, CancellationToken cancellationToken = default)
+        {
+            while (await WaitToWriteAsync(cancellationToken))
+            {
+                if (TryWrite(item)) return;
+            }
+            throw new ChannelClosedException();
+        }
         public abstract bool TryComplete();
         public void Complete() { if (!TryComplete()) throw new ChannelClosedException(); }
     }

@@ -595,6 +595,41 @@ namespace System.Threading.Tasks
             return combined;
         }
 
+        public static Task WhenAll(IEnumerable<Task> tasks)
+        {
+            if (tasks == null) throw new ArgumentNullException("tasks");
+            var list = new List<Task>();
+            foreach (Task t in tasks) list.Add(t);
+            return WhenAll(list.ToArray());
+        }
+
+        public static Task<TResult[]> WhenAll<TResult>(IEnumerable<Task<TResult>> tasks)
+        {
+            if (tasks == null) throw new ArgumentNullException("tasks");
+            var list = new List<Task<TResult>>();
+            foreach (Task<TResult> t in tasks) list.Add(t);
+            return WhenAll(list.ToArray());
+        }
+
+        public Task ContinueWith(Action<Task> continuationAction)
+        {
+            if (continuationAction == null) throw new ArgumentNullException("continuationAction");
+            var next = new Task();
+            AddContinuation(() =>
+            {
+                try
+                {
+                    continuationAction(this);
+                    next.TrySetCompleted();
+                }
+                catch (Exception ex)
+                {
+                    next.TrySetException(ex);
+                }
+            });
+            return next;
+        }
+
         public static Task<Task> WhenAny(params Task[] tasks)
         {
             if (tasks == null || tasks.Length == 0) throw new ArgumentException("tasks");

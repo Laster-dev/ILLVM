@@ -5291,12 +5291,14 @@ internal static class Program
         Console.WriteLine("\n--- Test: Async Phase 1 & Phase 2 (async/await + Task/ValueTask + Symmetric Transfer + TaskScope + Zero-Pin Win32 IOCP File & Socket) ---");
         const string code = """
             using System;
+            using System.Collections.Generic;
             using System.IO;
             using System.Net;
             using System.Net.Sockets;
             using System.Runtime;
             using System.Text;
             using System.Threading;
+            using System.Threading.Channels;
             using System.Threading.Tasks;
 
             public sealed class AsyncResource : IAsyncDisposable
@@ -5444,6 +5446,46 @@ internal static class Program
                     return srvGot == "你好IOCP" && clientReply == "ECHO:你好IOCP";
                 }
 
+                private static async IAsyncEnumerable<int> GenerateAsync(int n)
+                {
+                    for (int i = 1; i <= n; i++)
+                    {
+                        await Task.Delay(2);
+                        yield return i * 10;
+                    }
+                }
+
+                private static async Task<bool> TestAsyncEnumerableAndChannelAsync()
+                {
+                    int sum1 = 0;
+                    await foreach (int v in GenerateAsync(4))
+                    {
+                        sum1 += v; // 10+20+30+40 = 100
+                    }
+
+                    var ch = Channel.CreateUnbounded<int>();
+                    Task producer = Task.Run(async () =>
+                    {
+                        for (int i = 1; i <= 5; i++)
+                        {
+                            await ch.Writer.WriteAsync(i);
+                            await Task.Delay(2);
+                        }
+                        ch.Writer.Complete();
+                    });
+
+                    int sum2 = 0;
+                    await foreach (int item in ch.Reader.ReadAllAsync())
+                    {
+                        sum2 += item; // 1+2+3+4+5 = 15
+                    }
+                    await producer;
+
+                    bool contRan = false;
+                    await Task.Delay(5).ContinueWith(_ => { contRan = true; });
+                    return sum1 == 100 && sum2 == 15 && contRan;
+                }
+
                 private static async Task RunAllAsync(string dir)
                 {
                     // Warm up ValueTask sync path & check 0 heap allocations
@@ -5458,7 +5500,8 @@ internal static class Program
                     bool okAll = await TestWhenAllAndDisposeAsync();
                     bool okFile = await TestIocpAsyncFileAsync(dir);
                     bool okTcp = await TestIocpAsyncTcpAsync();
-                    Console.WriteLine("ASYNC_P1P2=" + fastZeroAlloc.ToString() + "," + okEx.ToString() + "," + okSym.ToString() + "," + okAll.ToString() + "," + okFile.ToString() + "," + okTcp.ToString());
+                    bool okStream = await TestAsyncEnumerableAndChannelAsync();
+                    Console.WriteLine("ASYNC_P1P2=" + fastZeroAlloc.ToString() + "," + okEx.ToString() + "," + okSym.ToString() + "," + okAll.ToString() + "," + okFile.ToString() + "," + okTcp.ToString() + "," + okStream.ToString());
                 }
 
                 public static int Main(string[] args)
@@ -5483,8 +5526,8 @@ internal static class Program
         string rOut = System.Text.Encoding.UTF8.GetString(rBytes);
         Assert("AsyncPhase12 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
         Assert("AsyncPhase12 zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}");
-        Assert("AsyncPhase12 ValueTask0Alloc + EH/Cancel + SymTransfer + WhenAll/Scope + IOCP File/TCP",
-            rOut.Contains("ASYNC_P1P2=True,True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("AsyncPhase12 ValueTask0Alloc + EH/Cancel + SymTransfer + WhenAll/Scope + IOCP File/TCP + IAsyncEnumerable/Channel",
+            rOut.Contains("ASYNC_P1P2=True,True,True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)

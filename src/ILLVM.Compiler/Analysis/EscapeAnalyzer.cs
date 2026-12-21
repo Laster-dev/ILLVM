@@ -272,6 +272,11 @@ public static class EscapeAnalyzer
                         PushEmpty();
                         break;
 
+                    case Code.Ldvirtftn:
+                        Pop();
+                        PushEmpty();
+                        break;
+
                     case Code.Ldarg_0:
                     case Code.Ldarg_1:
                     case Code.Ldarg_2:

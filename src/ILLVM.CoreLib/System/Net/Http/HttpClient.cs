@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using System.Threading;
 
 namespace System.Net
@@ -183,6 +184,9 @@ namespace System.Net.Http
         public abstract byte[] ReadAsByteArray();
         public virtual string ReadAsString() => Encoding.UTF8.GetString(ReadAsByteArray());
         public virtual Stream ReadAsStream() => new MemoryStream(ReadAsByteArray(), writable: false);
+        public virtual Task<byte[]> ReadAsByteArrayAsync() => Task.FromResult(ReadAsByteArray());
+        public virtual Task<string> ReadAsStringAsync() => Task.FromResult(ReadAsString());
+        public virtual Task<Stream> ReadAsStreamAsync() => Task.FromResult(ReadAsStream());
         public virtual void Dispose() { }
     }
 
@@ -649,6 +653,31 @@ namespace System.Net.Http
 
         public HttpResponseMessage Delete(Uri requestUri)
             => Send(new HttpRequestMessage(HttpMethod.Delete, requestUri));
+
+        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)
+            => Task.Run(() => Send(request));
+        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.Run(() => Send(request), cancellationToken);
+        public Task<HttpResponseMessage> GetAsync(string requestUri)
+            => Task.Run(() => Get(requestUri));
+        public Task<HttpResponseMessage> GetAsync(Uri requestUri)
+            => Task.Run(() => Get(requestUri));
+        public Task<string> GetStringAsync(string requestUri)
+            => Task.Run(() => GetString(requestUri));
+        public Task<string> GetStringAsync(Uri requestUri)
+            => Task.Run(() => GetString(requestUri));
+        public Task<byte[]> GetByteArrayAsync(string requestUri)
+            => Task.Run(() => GetByteArray(requestUri));
+        public Task<byte[]> GetByteArrayAsync(Uri requestUri)
+            => Task.Run(() => GetByteArray(requestUri));
+        public Task<HttpResponseMessage> PostAsync(string requestUri, HttpContent content)
+            => Task.Run(() => Post(requestUri, content));
+        public Task<HttpResponseMessage> PostAsync(Uri requestUri, HttpContent content)
+            => Task.Run(() => Post(requestUri, content));
+        public Task<HttpResponseMessage> PutAsync(string requestUri, HttpContent content)
+            => Task.Run(() => Put(requestUri, content));
+        public Task<HttpResponseMessage> DeleteAsync(string requestUri)
+            => Task.Run(() => Delete(requestUri));
 
         public void Dispose()
         {

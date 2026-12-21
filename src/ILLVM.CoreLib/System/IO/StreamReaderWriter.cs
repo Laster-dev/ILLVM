@@ -1,4 +1,6 @@
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.IO
 {
@@ -85,6 +87,8 @@ namespace System.IO
 
         public override string ReadLine() => base.ReadLine();
         public override string ReadToEnd() => base.ReadToEnd();
+        public virtual Task<string> ReadLineAsync() => Task.Run(() => ReadLine());
+        public virtual Task<string> ReadToEndAsync() => Task.Run(() => ReadToEnd());
         public override void Close() => Dispose();
 
         public override void Dispose()
@@ -178,6 +182,24 @@ namespace System.IO
         {
             if (!string.IsNullOrEmpty(value)) Write(value);
             Write(NewLine);
+        }
+
+        public virtual Task WriteAsync(string value)
+        {
+            Write(value);
+            return Task.CompletedTask;
+        }
+
+        public virtual Task WriteLineAsync(string value)
+        {
+            WriteLine(value);
+            return Task.CompletedTask;
+        }
+
+        public virtual Task FlushAsync()
+        {
+            Flush();
+            return Task.CompletedTask;
         }
 
         public override void Close() => Dispose();

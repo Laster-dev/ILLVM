@@ -36,6 +36,7 @@ internal static class Program
         await TestRoslynWeakRefBreaksCycle();
         await TestRoslynStaticFieldNoFalsePositive();
         await TestRoslynAcyclicAndIgnoredTypesNoFalsePositive();
+        await TestRoslynAsyncUnobservedTaskWarning();
 
         // --- Part 2: ILLVM Compiler ILValidator / ArcCycleDetector tests ---
         TestCompilerDirectSelfCycle();
@@ -313,6 +314,39 @@ internal static class Program
 
         var diags = await RunRoslynAnalyzerAsync(code);
         Assert("Roslyn: Acyclic DAG / object / string / Exception / IntPtr / pointers -> 0 warnings", diags.Length == 0, FormatDiags(diags));
+    }
+
+    private static async Task TestRoslynAsyncUnobservedTaskWarning()
+    {
+        const string code = """
+            using System.Threading.Tasks;
+            public static class AsyncDemo
+            {
+                private static Task DoWorkAsync() => Task.CompletedTask;
+                private static ValueTask<int> GetValueAsync() => new ValueTask<int>(42);
+
+                public static async Task RunAsync()
+                {
+                    DoWorkAsync();          // ILLVM011
+                    GetValueAsync();        // ILLVM011
+                    _ = DoWorkAsync();      // explicit discard -> ok
+                    var t = DoWorkAsync();  // assigned -> ok
+                    await t;
+                    await GetValueAsync();  // awaited -> ok
+                }
+            }
+            """;
+
+        var tree = CSharpSyntaxTree.ParseText(code);
+        var compilation = CSharpCompilation.Create(
+            "AsyncArcTestAssembly",
+            new[] { tree },
+            GetHostMetadataReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var withAnalyzers = compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new AsyncArcAnalyzer()));
+        var diags = (await withAnalyzers.GetAnalyzerDiagnosticsAsync()).Where(d => d.Id == "ILLVM011").ToImmutableArray();
+        Assert("Roslyn: Unobserved Task & ValueTask emit ILLVM011 (2 warnings)", diags.Length == 2, FormatDiags(diags));
+        Assert("Roslyn: ILLVM011 is Warning severity", diags.Length == 2 && diags.All(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Warning), FormatDiags(diags));
     }
 
     // =========================================================================

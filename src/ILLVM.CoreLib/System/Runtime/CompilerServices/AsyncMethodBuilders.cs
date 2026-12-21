@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
+using System.Threading.Tasks.Sources;
 
 namespace System.Runtime.CompilerServices
 {
@@ -110,11 +111,19 @@ namespace System.Runtime.CompilerServices
         public bool IsCompleted => _value.IsCompleted;
         public void OnCompleted(Action continuation)
         {
-            if (_value._task != null) _value._task.AddContinuation(continuation);
-            else AsyncRuntimeNative.RunOrEnqueueInline(continuation);
+            if (_value._source != null)
+                _value._source.OnCompleted(s => ((Action)s)(), continuation, _value._token, ValueTaskSourceOnCompletedFlags.None);
+            else if (_value._task != null)
+                _value._task.AddContinuation(continuation);
+            else
+                AsyncRuntimeNative.RunOrEnqueueInline(continuation);
         }
         public void UnsafeOnCompleted(Action continuation) => OnCompleted(continuation);
-        public void GetResult() { if (_value._task != null) _value._task.Wait(); }
+        public void GetResult()
+        {
+            if (_value._source != null) _value._source.GetResult(_value._token);
+            else if (_value._task != null) _value._task.Wait();
+        }
     }
 
     public readonly struct ValueTaskAwaiter<TResult> : ICriticalNotifyCompletion
@@ -124,11 +133,19 @@ namespace System.Runtime.CompilerServices
         public bool IsCompleted => _value.IsCompleted;
         public void OnCompleted(Action continuation)
         {
-            if (_value._task != null) _value._task.AddContinuation(continuation);
-            else AsyncRuntimeNative.RunOrEnqueueInline(continuation);
+            if (_value._source != null)
+                _value._source.OnCompleted(s => ((Action)s)(), continuation, _value._token, ValueTaskSourceOnCompletedFlags.None);
+            else if (_value._task != null)
+                _value._task.AddContinuation(continuation);
+            else
+                AsyncRuntimeNative.RunOrEnqueueInline(continuation);
         }
         public void UnsafeOnCompleted(Action continuation) => OnCompleted(continuation);
-        public TResult GetResult() => _value._task != null ? _value._task.Result : _value._result;
+        public TResult GetResult()
+        {
+            if (_value._source != null) return _value._source.GetResult(_value._token);
+            return _value._task != null ? _value._task.Result : _value._result;
+        }
     }
 
     public readonly struct ConfiguredValueTaskAwaitable
@@ -552,6 +569,105 @@ namespace System.Runtime.CompilerServices
             _box = box;
             box.StateMachine = stateMachine;
             awaiter.UnsafeOnCompleted(box.MoveNext);
+        }
+    }
+
+    /// <summary>支持 async IAsyncEnumerable&lt;T&gt; (yield return + await foreach) 的无装箱异步迭代器构建器。</summary>
+    public struct AsyncIteratorMethodBuilder
+    {
+        public static AsyncIteratorMethodBuilder Create() => default;
+
+        public void MoveNext<TStateMachine>(ref TStateMachine stateMachine)
+            where TStateMachine : IAsyncStateMachine
+        {
+            stateMachine.MoveNext();
+        }
+
+        public void AwaitOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
+            where TAwaiter : INotifyCompletion
+            where TStateMachine : IAsyncStateMachine
+        {
+            // Roslyn 为 async IAsyncEnumerable<T> 生成的本身就是引用类型 class 状态机，直接回调 MoveNext 即可零装箱
+            IAsyncStateMachine sm = stateMachine;
+            awaiter.OnCompleted(sm.MoveNext);
+        }
+
+        public void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
+            where TAwaiter : ICriticalNotifyCompletion
+            where TStateMachine : IAsyncStateMachine
+        {
+            IAsyncStateMachine sm = stateMachine;
+            awaiter.UnsafeOnCompleted(sm.MoveNext);
+        }
+
+        public void Complete() { }
+    }
+}
+
+namespace System.Threading.Tasks.Sources
+{
+    /// <summary>支持 async IAsyncEnumerable&lt;T&gt; 复用的值类型手动重置异步源（零 GC / Consume-once ARC）。</summary>
+    public struct ManualResetValueTaskSourceCore<TResult>
+    {
+        private Task<TResult> _task;
+        private TResult _result;
+        private Exception _error;
+        private bool _completed;
+        private short _version;
+
+        public bool RunContinuationsAsynchronously { get; set; }
+        public short Version => _version;
+
+        public void Reset()
+        {
+            _version++;
+            _task = null;
+            _result = default;
+            _error = null;
+            _completed = false;
+        }
+
+        public void SetResult(TResult result)
+        {
+            _result = result;
+            _completed = true;
+            var t = _task;
+            if (t != null) t.TrySetResult(result);
+        }
+
+        public void SetException(Exception error)
+        {
+            _error = error;
+            _completed = true;
+            var t = _task;
+            if (t != null) t.TrySetException(error);
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token)
+        {
+            if (token != _version) throw new InvalidOperationException("Invalid ValueTask token.");
+            if (!_completed) return ValueTaskSourceStatus.Pending;
+            return _error != null ? ValueTaskSourceStatus.Faulted : ValueTaskSourceStatus.Succeeded;
+        }
+
+        public TResult GetResult(short token)
+        {
+            if (token != _version) throw new InvalidOperationException("Invalid ValueTask token.");
+            if (!_completed && _task != null) return _task.Result;
+            if (_error != null) throw _error;
+            return _result;
+        }
+
+        public void OnCompleted(Action<object> continuation, object state, short token, ValueTaskSourceOnCompletedFlags flags)
+        {
+            if (token != _version) throw new InvalidOperationException("Invalid ValueTask token.");
+            if (_completed)
+            {
+                AsyncRuntimeNative.RunOrEnqueueInline(() => continuation(state));
+                return;
+            }
+            if (_task == null) _task = new Task<TResult>();
+            _task.AddContinuation(() => continuation(state));
         }
     }
 }

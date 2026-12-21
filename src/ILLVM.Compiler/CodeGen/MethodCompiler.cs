@@ -720,6 +720,48 @@ public sealed class MethodCompiler
                 Push(stack, new StackSlot("ptr", false), "@" + LlvmTypeMapper.MangleMethodName(specTarget));
                 return false;
             }
+            case Code.Ldvirtftn:
+            {
+                var (objVal, objSlot) = Pop(stack);
+                var mr = (MethodReference)instr.Operand;
+                var resolved = mr.Resolve() ?? throw new InvalidOperationException($"Cannot resolve ldvirtftn target '{mr.FullName}'.");
+                var concreteDecl = ctx.Substitute(mr.DeclaringType);
+                var tArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+                TypeReference[] mArgs = mr is GenericInstanceMethod gim
+                    ? gim.GenericArguments.Select(ctx.Substitute).ToArray()
+                    : [];
+                var specTarget = new SpecializedMethod(resolved, tArgs, mArgs);
+
+                string fnResult;
+                if (resolved.DeclaringType.IsInterface)
+                {
+                    fnResult = "@" + IrModuleContext.MangleInterfaceDispatchName(specTarget);
+                }
+                else if (resolved.IsVirtual && !resolved.IsFinal && !resolved.DeclaringType.IsValueType && resolved.DeclaringType.FullName != "System.Object")
+                {
+                    var declLayout = _types.GetOrCreateLayout(concreteDecl);
+                    var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(resolved, specTarget.Context);
+                    int slotIdx = declLayout.VTableSlotLookup[sigKey];
+                    var vtFieldPtr = NextTemp();
+                    var vtPtr = NextTemp();
+                    var fnSlotPtr = NextTemp();
+                    var fnPtr = NextTemp();
+                    _funcs.AppendLine($"  {vtFieldPtr} = getelementptr inbounds %IllvmObjectHeader, ptr {objVal}, i32 0, i32 0");
+                    _funcs.AppendLine($"  {vtPtr} = load ptr, ptr {vtFieldPtr}");
+                    _funcs.AppendLine($"  {fnSlotPtr} = getelementptr inbounds {declLayout.VTableTypeName}, ptr {vtPtr}, i32 0, i32 {3 + slotIdx}");
+                    _funcs.AppendLine($"  {fnPtr} = load ptr, ptr {fnSlotPtr}");
+                    fnResult = fnPtr;
+                }
+                else
+                {
+                    fnResult = "@" + LlvmTypeMapper.MangleMethodName(specTarget);
+                }
+
+                if (objSlot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
+                Push(stack, new StackSlot("ptr", false), fnResult);
+                return false;
+            }
 
             // Arguments
             case Code.Ldarg_0: EmitLoadArg(method, 0, stack); return false;
@@ -2998,6 +3040,7 @@ public sealed class MethodCompiler
             case Code.Ldnull: PushSim("ptr", true); break;
             case Code.Ldstr: PushSim("ptr", true); break;
             case Code.Ldftn: PushSim("ptr", false); break;
+            case Code.Ldvirtftn: PopSim(); PushSim("ptr", false); break;
 
             case Code.Ldarg_0: { var (t, a, _) = _mod.GetArgInfo(method, 0); PushSim(WidenToStackType(t), a); break; }
             case Code.Ldarg_1: { var (t, a, _) = _mod.GetArgInfo(method, 1); PushSim(WidenToStackType(t), a); break; }

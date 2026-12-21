@@ -325,6 +325,15 @@ namespace System.Threading
         {
             if (millisecondsDelay < -1) throw new ArgumentOutOfRangeException("millisecondsDelay");
             if (millisecondsDelay == 0) Cancel();
+            else if (millisecondsDelay > 0)
+            {
+                var weakSelf = new WeakReference<CancellationTokenSource>(this);
+                System.Threading.Tasks.AsyncRuntimeNative.ScheduleTimer(millisecondsDelay, () =>
+                {
+                    if (weakSelf.TryGetTarget(out CancellationTokenSource self))
+                        self.Cancel();
+                });
+            }
         }
 
         public void CancelAfter(TimeSpan delay) => CancelAfter((int)delay.TotalMilliseconds);
