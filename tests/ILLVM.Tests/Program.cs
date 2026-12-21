@@ -48,6 +48,7 @@ internal static class Program
         TestSystemIoChannelsAndVectors();
         TestSwarmWave3();
         TestSwarmWave4();
+        TestSwarmWave5();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -3338,6 +3339,277 @@ internal static class Program
         Assert("SwarmWave4 Uri/UriBuilder IPv6 + MakeRelativeUri + FormUrlEncoded/Multipart", rOut.Contains("URIHTTP=True,True,True,True,True"), rOut);
         Assert("SwarmWave4 RSA-2048 OAEP-SHA256 + PKCS#1 sign/verify + public-only import", rOut.Contains("RSA=True,True,True,True"), rOut);
         Assert("SwarmWave4 XNamespace + XmlWriter + RWLockSlim upgrade + PeriodicTimer + Barrier", rOut.Contains("XMLSYNC=True,True,True,True,True"), rOut);
+    }
+
+    private static void TestSwarmWave5()
+    {
+        const string code = """
+            using System;
+            using System.Buffers;
+            using System.Diagnostics;
+            using System.IO;
+            using System.Net;
+            using System.Net.Http;
+            using System.Security.Cryptography;
+            using System.Text;
+            using System.Text.Encodings.Web;
+            using System.Threading;
+            using System.Xml;
+
+            public static class TestProgram
+            {
+                private static HttpListener s_httpListener;
+                private static bool s_httpServerOk;
+
+                private static void HttpServerLoop()
+                {
+                    try
+                    {
+                        // Handle 2 sequential requests: GET /hello and POST /echo
+                        for (int i = 0; i < 2; i++)
+                        {
+                            HttpListenerContext ctx = s_httpListener.GetContext();
+                            HttpListenerRequest req = ctx.Request;
+                            HttpListenerResponse resp = ctx.Response;
+                            try
+                            {
+                                if (req.HttpMethod == "GET" && req.RawUrl == "/hello")
+                                {
+                                    resp.StatusCode = 200;
+                                    resp.ContentType = "text/plain; charset=utf-8";
+                                    byte[] payload = Encoding.UTF8.GetBytes("Hello from ILLVM HttpListener!");
+                                    resp.Close(payload, false);
+                                }
+                                else if (req.HttpMethod == "POST" && req.RawUrl == "/echo")
+                                {
+                                    string body;
+                                    using (var sr = new StreamReader(req.InputStream))
+                                    {
+                                        body = sr.ReadToEnd();
+                                    }
+                                    resp.StatusCode = 200;
+                                    resp.ContentType = "text/plain; charset=utf-8";
+                                    resp.AddHeader("X-Echo-Length", body.Length.ToString());
+                                    byte[] payload = Encoding.UTF8.GetBytes("ECHO:" + body);
+                                    resp.Close(payload, false);
+                                }
+                                else
+                                {
+                                    resp.StatusCode = 404;
+                                    resp.Close(Encoding.UTF8.GetBytes("Not Found"), false);
+                                }
+                            }
+                            finally
+                            {
+                                resp.Dispose();
+                            }
+                        }
+                        s_httpServerOk = true;
+                    }
+                    catch (Exception)
+                    {
+                        s_httpServerOk = false;
+                    }
+                }
+
+                private static void RunAll()
+                {
+                    // 1. ECDsa (nistP256) sign/verify + tamper rejection + export/import public params
+                    bool ecdsaSignOk = false;
+                    bool ecdsaTamperOk = false;
+                    bool ecdsaPubVerifyOk = false;
+                    using (ECDsa ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+                    {
+                        byte[] msg = Encoding.UTF8.GetBytes("ILLVM Wave5 ECDSA P-256 test payload!");
+                        byte[] sig = ecdsa.SignData(msg, HashAlgorithmName.SHA256);
+                        ecdsaSignOk = ecdsa.KeySize == 256 && sig.Length == 64 && ecdsa.VerifyData(msg, sig, HashAlgorithmName.SHA256);
+
+                        byte[] tampered = new byte[msg.Length];
+                        for (int i = 0; i < msg.Length; i++) tampered[i] = msg[i];
+                        tampered[0] = (byte)(tampered[0] ^ 0xFF);
+                        ecdsaTamperOk = !ecdsa.VerifyData(tampered, sig, HashAlgorithmName.SHA256);
+
+                        ECParameters pubParams = ecdsa.ExportParameters(false);
+                        using (ECDsa pubOnly = ECDsa.Create(pubParams))
+                        {
+                            ecdsaPubVerifyOk = pubParams.D == null
+                                            && pubParams.Q.X != null && pubParams.Q.X.Length == 32
+                                            && pubParams.Q.Y != null && pubParams.Q.Y.Length == 32
+                                            && pubOnly.VerifyData(msg, sig, HashAlgorithmName.SHA256);
+                        }
+                    }
+
+                    // 1b. ECDiffieHellman (nistP256) Alice & Bob derive identical 32-byte shared secret
+                    bool ecdhOk = false;
+                    using (ECDiffieHellman alice = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256))
+                    using (ECDiffieHellman bob = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256))
+                    using (ECDiffieHellmanPublicKey alicePub = alice.PublicKey)
+                    using (ECDiffieHellmanPublicKey bobPub = bob.PublicKey)
+                    {
+                        byte[] aliceSecret = alice.DeriveKeyMaterial(bobPub);
+                        byte[] bobSecret = bob.DeriveKeyMaterial(alicePub);
+                        bool match = aliceSecret.Length == 32 && bobSecret.Length == 32;
+                        bool nonZero = false;
+                        if (match)
+                        {
+                            for (int i = 0; i < 32; i++)
+                            {
+                                if (aliceSecret[i] != bobSecret[i]) match = false;
+                                if (aliceSecret[i] != 0) nonZero = true;
+                            }
+                        }
+                        ecdhOk = match && nonZero;
+                    }
+                    Console.WriteLine($"ECC={ecdsaSignOk},{ecdsaTamperOk},{ecdsaPubVerifyOk},{ecdhOk}");
+
+                    // 2. XmlReader: declaration, namespaces (xmlns:ns), attributes, text, entities, CDATA
+                    string xmlDoc =
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                        "<ns:root xmlns:ns=\"http://illvm.dev/w5\" id=\"42\" title=\"A &amp; B\">" +
+                        "<ns:item kind='text'>Hello &lt;ILLVM&gt; &amp; &quot;Wave5&quot;</ns:item>" +
+                        "<ns:raw><![CDATA[raw <tag> & data]]></ns:raw>" +
+                        "</ns:root>";
+                    bool xmlDeclOk = false;
+                    bool xmlNsOk = false;
+                    bool xmlAttrOk = false;
+                    bool xmlTextOk = false;
+                    bool xmlCdataOk = false;
+                    var xmlSettings = new XmlReaderSettings { IgnoreWhitespace = true };
+                    using (var sr = new StringReader(xmlDoc))
+                    using (XmlReader xr = XmlReader.Create(sr, xmlSettings))
+                    {
+                        while (xr.Read())
+                        {
+                            if (xr.NodeType == XmlNodeType.XmlDeclaration)
+                            {
+                                xmlDeclOk = xr.Name == "xml" && xr.GetAttribute("version") == "1.0" && xr.GetAttribute("encoding") == "utf-8";
+                            }
+                            else if (xr.NodeType == XmlNodeType.Element && xr.LocalName == "root")
+                            {
+                                xmlNsOk = xr.Prefix == "ns" && xr.NamespaceURI == "http://illvm.dev/w5";
+                                xmlAttrOk = xr.GetAttribute("id") == "42" && xr.GetAttribute("title") == "A & B";
+                            }
+                            else if (xr.NodeType == XmlNodeType.Element && xr.LocalName == "item")
+                            {
+                                bool kindOk = xr.GetAttribute("kind") == "text";
+                                string textVal = xr.ReadElementContentAsString();
+                                xmlTextOk = kindOk && textVal == "Hello <ILLVM> & \"Wave5\"";
+                            }
+                            else if (xr.NodeType == XmlNodeType.CDATA)
+                            {
+                                xmlCdataOk = xr.Value == "raw <tag> & data";
+                            }
+                        }
+                    }
+                    Console.WriteLine($"XMLR={xmlDeclOk},{xmlNsOk},{xmlAttrOk},{xmlTextOk},{xmlCdataOk}");
+
+                    // 3. SearchValues.Create("aeiou") + HtmlEncoder / UrlEncoder / JavaScriptEncoder
+                    SearchValues<char> vowels = SearchValues.Create("aeiou");
+                    ReadOnlySpan<char> sample = "rhythm_hello".AsSpan();
+                    int idx = sample.IndexOfAny(vowels);
+                    bool svOk = vowels.Contains('e') && !vowels.Contains('z') && idx == 8 && sample.ContainsAny(vowels);
+
+                    string htmlEnc = HtmlEncoder.Default.Encode("<script>alert('x&y')</script>");
+                    bool htmlOk = htmlEnc == "&lt;script&gt;alert(&#x27;x&amp;y&#x27;)&lt;/script&gt;";
+
+                    string urlEnc = UrlEncoder.Default.Encode("hello world/a&b=1~");
+                    bool urlOk = urlEnc == "hello%20world%2Fa%26b%3D1~";
+
+                    string jsDefault = JavaScriptEncoder.Default.Encode("<a\"b>");
+                    string jsRelaxed = JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode("<a\"b>");
+                    bool jsOk = jsDefault == "\\u003Ca\\u0022b\\u003E" && jsRelaxed == "<a\\\"b>";
+                    Console.WriteLine($"TEXTWEB={svOk},{htmlOk},{urlOk},{jsOk}");
+
+                    // 4. ActivitySource + nested Activity
+                    bool actTraceOk = false;
+                    bool actParentOk = false;
+                    bool actTagEventOk = false;
+                    bool actCurrentNullOk = false;
+                    using (var source = new ActivitySource("ILLVM.Wave5.Test", "1.0.0"))
+                    {
+                        using (Activity parent = source.StartActivity("ParentOp", ActivityKind.Server))
+                        {
+                            parent.SetTag("env", "test");
+                            parent.AddEvent(new ActivityEvent("parent-started"));
+                            using (Activity child = source.StartActivity("ChildOp", ActivityKind.Client))
+                            {
+                                child.SetTag("peer", "loopback");
+                                child.SetStatus(ActivityStatusCode.Ok);
+                                actTraceOk = parent.TraceId == child.TraceId
+                                          && parent.SpanId != child.SpanId
+                                          && child.Id.StartsWith("00-" + parent.TraceId.ToHexString() + "-");
+                                actParentOk = child.ParentSpanId == parent.SpanId
+                                           && (object)Activity.Current == (object)child;
+                                actTagEventOk = parent.GetTagItem("env") == "test"
+                                             && child.GetTagItem("peer") == "loopback"
+                                             && parent.Events.Count == 1;
+                            }
+                            if ((object)Activity.Current != (object)parent) actParentOk = false;
+                        }
+                        actCurrentNullOk = Activity.Current == null;
+                    }
+                    Console.WriteLine($"ACT={actTraceOk},{actParentOk},{actTagEventOk},{actCurrentNullOk}");
+
+                    // 5. HttpListener embedded HTTP/1.1 server on loopback + HttpClient GET & POST round-trip
+                    s_httpServerOk = false;
+                    int httpPort = 19855;
+                    string baseUrl = "http://127.0.0.1:" + httpPort.ToString() + "/";
+                    s_httpListener = new HttpListener();
+                    s_httpListener.Prefixes.Add(baseUrl);
+                    s_httpListener.Start();
+
+                    var httpThread = new Thread(HttpServerLoop);
+                    httpThread.Start();
+
+                    string getResp = "";
+                    string postResp = "";
+                    bool postStatusOk = false;
+                    using (var client = new HttpClient())
+                    {
+                        getResp = client.GetString(baseUrl + "hello");
+                        using (var content = new StringContent("Wave5-Payload-123"))
+                        using (HttpResponseMessage resp = client.Post(baseUrl + "echo", content))
+                        {
+                            postStatusOk = resp.IsSuccessStatusCode;
+                            postResp = resp.Content.ReadAsString();
+                        }
+                    }
+
+                    httpThread.Join();
+                    s_httpListener.Close();
+                    s_httpListener = null;
+                    bool httpOk = s_httpServerOk
+                               && getResp == "Hello from ILLVM HttpListener!"
+                               && postStatusOk
+                               && postResp == "ECHO:Wave5-Payload-123";
+                    Console.WriteLine($"HTTP={httpOk}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SwarmWave5Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SwarmWave5Test", code);
+        var exe = Path.Combine(dir, "SwarmWave5Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("SwarmWave5 compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] SwarmWave5Test.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("SwarmWave5 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("SwarmWave5 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("SwarmWave5 ECDsa P-256 sign/verify/tamper/pub-import + ECDH shared secret", rOut.Contains("ECC=True,True,True,True"), rOut);
+        Assert("SwarmWave5 XmlReader decl + xmlns + attrs + text/entities + CDATA", rOut.Contains("XMLR=True,True,True,True,True"), rOut);
+        Assert("SwarmWave5 SearchValues + HtmlEncoder/UrlEncoder/JavaScriptEncoder", rOut.Contains("TEXTWEB=True,True,True,True"), rOut);
+        Assert("SwarmWave5 ActivitySource + nested Activity TraceId/ParentSpanId/Current", rOut.Contains("ACT=True,True,True,True"), rOut);
+        Assert("SwarmWave5 HttpListener loopback + HttpClient GET/POST round-trip", rOut.Contains("HTTP=True"), rOut);
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode)
