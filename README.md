@@ -48,7 +48,7 @@ dotnet build src\ILLVM.Compiler\ILLVM.Compiler.csproj -c Release
 # 运行静态分析器测试套件（当前 33 passed, 0 failed）
 dotnet run --project tests\ILLVM.Analyzers.Tests\ILLVM.Analyzers.Tests.csproj -c Release
 
-# 运行全量原生 AOT 端到端测试（当前 258 passed, 0 failed，全部 0 ARC 内存泄漏）
+# 运行全量原生 AOT 端到端测试（当前 279 passed, 0 failed，全部 0 ARC 内存泄漏）
 dotnet run --project tests\ILLVM.Tests\ILLVM.Tests.csproj -c Release
 ```
 
@@ -62,11 +62,11 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ---
 
-## 当前已完成能力（258/258 E2E + 33/33 静态分析测试通过，0 警告、0 泄漏）
+## 当前已完成能力（279/279 E2E + 33/33 静态分析测试通过，0 警告、0 泄漏）
 
 ### 1. 已通过 `ILLVM.ApiDiff --strict` 100.0% 对齐的核心类型（约 60 个）
-- **基元与核心值类型**：`Boolean`、`Byte`、`SByte`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`、`Single`、`Double`、`Decimal`、`Guid`（含 RFC 9562 v7）、`Random`、`DateTime`、`TimeSpan`、`Span<T>`、`ReadOnlySpan<T>`、`Array`、`String`、`Char`、`Math`、`MathF`、`Convert`、`Console`
-- **文本与编码**：`StringBuilder`、`Encoding`（UTF-8 / ASCII / UTF-16 LE & BE）
+- **基元与核心值类型**：`Boolean`、`Byte`、`SByte`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`、`Single`、`Double`、`Decimal`、`Guid`（含 RFC 9562 v7）、`Random`、`DateTime`、`TimeSpan`、`ref struct Span<T>` / `ReadOnlySpan<T>`（零拷贝 `String -> ReadOnlySpan<char>` / `AsSpan` / `Slice` / `CastUp` / `stackalloc`，全量 ARC 引用与结构体成员安全）、`Array`、`String`、`Char`、`Math`、`MathF`、`Convert`、`Console`（完整对齐 .NET `WindowsConsoleStream` 的 `OutputEncoding`/`InputEncoding`、`WriteConsoleW`/`ReadConsoleW` 与重定向流代码页读写）
+- **文本与编码**：`StringBuilder`、`Encoding`（UTF-8 / ASCII / UTF-16 LE & BE / Latin1 / UTF-32 及基于零 CRT Win32 `kernel32.dll` 的 OS `CodePageEncoding`，支持 GBK 936 / Big5 950 / Shift-JIS 932 / 1252 / GB18030 等全部 Windows 代码页）
 - **集合与并发集合**：`List<T>`、`Dictionary<K,V>`、`HashSet<T>`、`Queue<T>`、`Stack<T>`、`LinkedList<T>`、`PriorityQueue<T,P>`、`ConcurrentQueue<T>`、`ConcurrentStack<T>`、`ConcurrentBag<T>`、`ConcurrentDictionary<K,V>`
 - **文件系统、流与压缩**：`Path`、`File`、`Directory`、`FileInfo`、`DirectoryInfo`、`Stream`、`MemoryStream`、`FileStream`、`StreamReader`、`StreamWriter`、`BinaryReader`、`BinaryWriter`、`DeflateStream`、`GZipStream`、`ZLibStream`（纯 C# RFC 1951/1952/1950 编解码）
 - **线程与诊断**：`Environment`、`OperatingSystem`、`Stopwatch`、`Lock`、`ManualResetEventSlim`、`SemaphoreSlim`、`CancellationToken`、`CancellationTokenSource`、`Interlocked`、`Volatile`
@@ -89,7 +89,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - **LINQ**：`System.Linq.Enumerable` 常用查询、集合运算与 .NET 11 高阶算子（`GroupBy`、`Join`、`GroupJoin`、`DistinctBy`/`UnionBy`/`IntersectBy`/`ExceptBy`、`MinBy`/`MaxBy`、`CountBy`、`AggregateBy`、`Index`、`Order`/`OrderDescending`、`ToLookup`、`IGrouping`/`ILookup`）
 
 ### 3. 编译器核心与工具链能力
-- **全量 UTF-16LE `IllvmString` 内存布局（.NET 100% 对齐）**：`IllvmString` 采用与官方 .NET 完全一致的原生 UTF-16LE `uint16_t data[]` 内存布局（`RuntimeHelpers.OffsetToStringData == 20`），原生支持 `fixed (char* p = str)` 直接获取 `\0` 结尾的 `char*` 指针并零拷贝传入 Win32 `W` API / P/Invoke，完整对齐 `Length`、`str[i]`、`new string(char*)`、`Rune` 代理对枚举与 `Encoding.UTF8` 编解码，全量 Win32 PAL 零转换直传宽字符 API。
+- **全量 UTF-16LE `IllvmString` 与零拷贝 `ref struct Span<T>` / `ReadOnlySpan<T>`（.NET 100% 对齐）**：`IllvmString` 采用与官方 .NET 完全一致的原生 UTF-16LE `uint16_t data[]` 内存布局（`RuntimeHelpers.OffsetToStringData == 20`），原生支持 `fixed (char* p = str)` 零拷贝直传 Win32 `W` API / P/Invoke，以及零堆分配的 `String -> ReadOnlySpan<char>`、`AsSpan`、`Slice`、`CastUp`、`stackalloc` 与 `new string(ReadOnlySpan<char>)`；`Console.OutputEncoding`/`InputEncoding` 与 OS `CodePageEncoding` 100% 对齐 `WindowsConsoleStream` 行为。
 - **`yield return` / `yield break` 迭代器状态机**：完整支持 `IEnumerable<T>` / `IEnumerator<T>`、泛型迭代器与 `<>4__this` 捕获、`ExceptionHandlerType.Fault` 与嵌套 `try`/`finally` 异常展开保护、确定性 ARC RAII `Dispose()`，以及闭世界接口分发与显式接口实现树摇（`InterfaceDispatchResolver`）。
 - **完整 `unsafe` 指针支持**：支持 `T*` / `void*` / `T**` 指针运算、比较与索引、`struct*` `p->Field` / `p->Method()`、`fixed` 数组/ARC 类字段/固定大小缓冲区（`fixed byte Data[N]`）、`stackalloc`、`sizeof(T)`（含泛型 `unmanaged`）、`cpblk` / `initblk` / `cpobj`、`volatile` / `unaligned` 前缀，以及 `delegate*` / `delegate* unmanaged[Cdecl]` 函数指针与 `calli` 间接调用。
 - **编译期 ARC 强引用循环静态分析（`ILLVM010`）**：基于 Tarjan 强连通分量（SCC）算法在 Roslyn 分析器（`ILLVM.Analyzers`）与 `illvm.exe` `ILValidator` 双端同步检测直接/互指/传递/集合/结构体/继承强引用环并输出 `Warning` 级修复提示，自动识别 `WeakReference<T>` / `WeakRef<T>` 破环。

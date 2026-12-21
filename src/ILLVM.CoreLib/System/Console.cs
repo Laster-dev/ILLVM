@@ -14,6 +14,8 @@ namespace System
         private static TextReader s_in;
         private static TextWriter s_out;
         private static TextWriter s_error;
+        private static Encoding s_inputEncoding;
+        private static Encoding s_outputEncoding;
         private static ConsoleCancelEventHandler s_cancelHandler;
 
         /* === 零 CRT Win32 Console PAL 原生桥接 === */
@@ -43,6 +45,15 @@ namespace System
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_console_write_stream")]
         internal static extern void NativeWriteStream(int stream, string value);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_console_write_utf16")]
+        private static extern void NativeWriteUtf16(int stream, string value);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_console_read_line_utf16")]
+        private static extern string NativeReadLineUtf16();
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_console_read_line_bytes")]
+        private static extern byte[] NativeReadLineBytes();
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_console_write_bytes")]
         internal static extern int NativeWriteBytes(int stream, byte[] buffer, int offset, int count);
@@ -276,23 +287,93 @@ namespace System
         /// <summary>获取或设置控制台用来读取输入的编码。</summary>
         public static Encoding InputEncoding
         {
-            get => Encoding.GetEncoding(NativeGetInputCp());
+            get
+            {
+                if (s_inputEncoding == null)
+                {
+                    int cp = NativeGetInputCp();
+                    s_inputEncoding = cp != 0 ? Encoding.GetEncoding(cp) : Encoding.UTF8;
+                }
+                return s_inputEncoding;
+            }
             set
             {
                 if (value == null) throw new ArgumentNullException("value");
-                NativeSetInputCp(value.CodePage);
+                if (!IsInputRedirected && value.CodePage != 1200 && value.CodePage != 1201)
+                {
+                    NativeSetInputCp(value.CodePage);
+                }
+                s_inputEncoding = value;
             }
         }
 
         /// <summary>获取或设置控制台用来写入输出的编码。</summary>
         public static Encoding OutputEncoding
         {
-            get => Encoding.GetEncoding(NativeGetOutputCp());
+            get
+            {
+                if (s_outputEncoding == null)
+                {
+                    int cp = NativeGetOutputCp();
+                    s_outputEncoding = cp != 0 ? Encoding.GetEncoding(cp) : Encoding.UTF8;
+                }
+                return s_outputEncoding;
+            }
             set
             {
                 if (value == null) throw new ArgumentNullException("value");
-                NativeSetOutputCp(value.CodePage);
+                if (!IsOutputRedirected && value.CodePage != 1200 && value.CodePage != 1201)
+                {
+                    NativeSetOutputCp(value.CodePage);
+                }
+                s_outputEncoding = value;
             }
+        }
+
+        private static bool NeedsManagedAsciiEncoding()
+        {
+            Encoding enc = s_outputEncoding;
+            if (enc == null) return false;
+            int cp = enc.CodePage;
+            return cp == 1200 || cp == 1201 || cp == 12000;
+        }
+
+        private static void WriteEncoded(int stream, string value)
+        {
+            if (value == null || value.Length == 0) return;
+            Encoding enc = s_outputEncoding;
+            if (enc == null)
+            {
+                NativeWriteStream(stream, value);
+                return;
+            }
+            if (enc.CodePage == 1200 && !NativeIsRedirected(stream))
+            {
+                NativeWriteUtf16(stream, value);
+                return;
+            }
+            byte[] bytes = enc.GetBytes(value);
+            if (bytes.Length > 0)
+            {
+                NativeWriteBytes(stream, bytes, 0, bytes.Length);
+            }
+        }
+
+        private static string ReadLineEncoded()
+        {
+            Encoding enc = s_inputEncoding;
+            if (enc == null)
+            {
+                return NativeReadLine();
+            }
+            if (enc.CodePage == 1200 && !NativeIsRedirected(0))
+            {
+                return NativeReadLineUtf16();
+            }
+            byte[] lineBytes = NativeReadLineBytes();
+            if (lineBytes == null) return null;
+            if (lineBytes.Length == 0) return string.Empty;
+            return enc.GetString(lineBytes, 0, lineBytes.Length);
         }
 
         /* === 2. 颜色、标题与清屏 === */
@@ -515,7 +596,7 @@ namespace System
         public static string ReadLine()
         {
             if (s_in != null) return s_in.ReadLine();
-            return NativeReadLine();
+            return ReadLineEncoded();
         }
 
         /// <summary>通过控制台扬声器播放提示音（默认 800Hz，200ms）。</summary>
@@ -543,13 +624,14 @@ namespace System
         public static void Write(bool value)
         {
             if (s_out != null) s_out.Write(value);
+            else if (NeedsManagedAsciiEncoding()) WriteEncoded(1, value ? "True" : "False");
             else NativePrintBool(value);
         }
 
         public static void Write(char value)
         {
             if (s_out != null) s_out.Write(value);
-            else NativePrintString(value.ToString());
+            else WriteEncoded(1, value.ToString());
         }
 
         public static void Write(char[] buffer)
@@ -572,7 +654,7 @@ namespace System
             var sb = new StringBuilder(count);
             for (int i = 0; i < count; i++)
                 sb.Append(buffer[index + i]);
-            NativePrintString(sb.ToString());
+            WriteEncoded(1, sb.ToString());
         }
 
         public static void Write(ReadOnlySpan<char> buffer)
@@ -586,60 +668,65 @@ namespace System
             var sb = new StringBuilder(buffer.Length);
             for (int i = 0; i < buffer.Length; i++)
                 sb.Append(buffer[i]);
-            NativePrintString(sb.ToString());
+            WriteEncoded(1, sb.ToString());
         }
 
         public static void Write(decimal value)
         {
             if (s_out != null) s_out.Write(value);
-            else NativePrintString(value.ToString());
+            else WriteEncoded(1, value.ToString());
         }
 
         public static void Write(double value)
         {
             if (s_out != null) s_out.Write(value);
+            else if (NeedsManagedAsciiEncoding()) WriteEncoded(1, value.ToString());
             else NativePrintF64(value);
         }
 
         public static void Write(float value)
         {
             if (s_out != null) s_out.Write(value);
+            else if (NeedsManagedAsciiEncoding()) WriteEncoded(1, ((double)value).ToString());
             else NativePrintF64((double)value);
         }
 
         public static void Write(int value)
         {
             if (s_out != null) s_out.Write(value);
+            else if (NeedsManagedAsciiEncoding()) WriteEncoded(1, value.ToString());
             else NativePrintI32(value);
         }
 
         public static void Write(uint value)
         {
             if (s_out != null) s_out.Write(value);
-            else NativePrintString(value.ToString());
+            else WriteEncoded(1, value.ToString());
         }
 
         public static void Write(long value)
         {
             if (s_out != null) s_out.Write(value);
+            else if (NeedsManagedAsciiEncoding()) WriteEncoded(1, value.ToString());
             else NativePrintI64(value);
         }
 
         public static void Write(ulong value)
         {
             if (s_out != null) s_out.Write(value);
-            else NativePrintString(value.ToString());
+            else WriteEncoded(1, value.ToString());
         }
 
         public static void Write(string value)
         {
             if (s_out != null) s_out.Write(value);
-            else if (value != null) NativePrintString(value);
+            else if (value != null) WriteEncoded(1, value);
         }
 
         public static void WriteLine()
         {
             if (s_out != null) s_out.WriteLine();
+            else if (NeedsManagedAsciiEncoding()) WriteEncoded(1, "\r\n");
             else NativePrintNewLine();
         }
 
@@ -661,7 +748,7 @@ namespace System
         private sealed class ConsoleTextReader : TextReader
         {
             public override int Read() => NativeReadChar();
-            public override string ReadLine() => NativeReadLine();
+            public override string ReadLine() => ReadLineEncoded();
         }
 
         private sealed class ConsoleTextWriter : TextWriter
@@ -669,10 +756,10 @@ namespace System
             private readonly int _stream;
             public ConsoleTextWriter(int stream) { _stream = stream; }
             public override Encoding Encoding => OutputEncoding;
-            public override void Write(char value) => NativeWriteStream(_stream, value.ToString());
+            public override void Write(char value) => WriteEncoded(_stream, value.ToString());
             public override void Write(string value)
             {
-                if (value != null) NativeWriteStream(_stream, value);
+                if (value != null) WriteEncoded(_stream, value);
             }
         }
 

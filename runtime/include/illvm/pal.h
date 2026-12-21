@@ -74,6 +74,8 @@ int32_t  illvm_pal_console_get_output_cp(void);
 void     illvm_pal_console_set_output_cp(int32_t cp);
 int32_t  illvm_pal_console_get_lock_state(int32_t is_num_lock);
 void     illvm_pal_console_set_ctrl_handler(IllvmCtrlHandler handler);
+int32_t  illvm_pal_cp_get_bytes(int32_t code_page, const uint16_t* chars, int32_t char_count, uint8_t* bytes, int32_t byte_cap);
+int32_t  illvm_pal_cp_get_chars(int32_t code_page, const uint8_t* bytes, int32_t byte_count, uint16_t* chars, int32_t char_cap);
 
 /* 文件系统 */
 int32_t illvm_pal_file_write_all(const char* path, const void* data, uint32_t length);

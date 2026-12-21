@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace System
 {
     /// <summary>表示一维数组的切片段（对齐 .NET 11 System.ArraySegment&lt;T&gt;）。</summary>
@@ -50,32 +52,58 @@ namespace System
     }
 
     /// <summary>
-    /// 连续内存区域的可变切片视图（栈分配值类型，零额外堆分配，对齐 .NET 11 System.Span&lt;T&gt;）。
+    /// 连续内存区域的可变切片视图（栈分配值类型，100% 零拷贝、零额外堆分配，对齐 .NET 11 System.Span&lt;T&gt;）。
+    /// 字段布局（供编译器内建与 ARC 保持一致）：[0]=_owner (ARC), [1]=_ptr (raw), [2]=_length (i32)。
     /// </summary>
-    public struct Span<T>
+    public readonly ref struct Span<T>
     {
-        private T[] _array;
-        private int _start;
-        private int _length;
+        internal readonly object _owner;
+        internal readonly unsafe byte* _ptr;
+        internal readonly int _length;
 
-        public Span(T[] array)
+        internal unsafe Span(object owner, byte* ptr, int length)
+        {
+            _owner = owner;
+            _ptr = ptr;
+            _length = length;
+        }
+
+        public unsafe Span(T[] array)
         {
             if (array == null)
             {
-                _array = null;
-                _start = 0;
+                _owner = null;
+                _ptr = null;
                 _length = 0;
                 return;
             }
-            _array = array;
-            _start = 0;
+            _owner = array;
+            _ptr = CompilerIntrinsics.GetArrayDataPointer(array);
             _length = array.Length;
         }
 
-        public Span(T[] array, int start, int length)
+        public unsafe Span(T[] array, int start, int length)
         {
-            _array = array;
-            _start = start;
+            if (array == null)
+            {
+                if (start != 0 || length != 0) throw new ArgumentOutOfRangeException("start");
+                _owner = null;
+                _ptr = null;
+                _length = 0;
+                return;
+            }
+            if ((uint)start > (uint)array.Length || (uint)length > (uint)(array.Length - start))
+                throw new ArgumentOutOfRangeException("start");
+            _owner = array;
+            _ptr = CompilerIntrinsics.SpanElementAddress<T>(CompilerIntrinsics.GetArrayDataPointer(array), start);
+            _length = length;
+        }
+
+        public unsafe Span(void* pointer, int length)
+        {
+            if (length < 0) throw new ArgumentOutOfRangeException("length");
+            _owner = null;
+            _ptr = (byte*)pointer;
             _length = length;
         }
 
@@ -83,47 +111,82 @@ namespace System
         public int Length => _length;
         public bool IsEmpty => _length == 0;
 
-        public T this[int index]
+        public unsafe T this[int index]
         {
-            get => _array[_start + index];
-            set => _array[_start + index] = value;
+            get
+            {
+                if ((uint)index >= (uint)_length) throw new IndexOutOfRangeException();
+                return CompilerIntrinsics.SpanRead<T>(_ptr, index);
+            }
+            set
+            {
+                if ((uint)index >= (uint)_length) throw new IndexOutOfRangeException();
+                CompilerIntrinsics.SpanWrite<T>(_ptr, index, value);
+            }
         }
 
-        public Span<T> Slice(int start) => new Span<T>(_array, _start + start, _length - start);
-        public Span<T> Slice(int start, int length) => new Span<T>(_array, _start + start, length);
-
-        public void Fill(T value)
+        public unsafe Span<T> Slice(int start)
         {
-            for (int i = 0; i < _length; i++)
-                _array[_start + i] = value;
+            if ((uint)start > (uint)_length) throw new ArgumentOutOfRangeException("start");
+            return new Span<T>(_owner, CompilerIntrinsics.SpanElementAddress<T>(_ptr, start), _length - start);
         }
 
-        public void Clear()
+        public unsafe Span<T> Slice(int start, int length)
         {
-            for (int i = 0; i < _length; i++)
-                _array[_start + i] = default(T);
+            if ((uint)start > (uint)_length || (uint)length > (uint)(_length - start))
+                throw new ArgumentOutOfRangeException("start");
+            return new Span<T>(_owner, CompilerIntrinsics.SpanElementAddress<T>(_ptr, start), length);
         }
 
-        public void CopyTo(Span<T> destination)
+        public unsafe void Fill(T value)
         {
-            if (destination.Length < _length) throw new ArgumentException("Destination is too short.");
             for (int i = 0; i < _length; i++)
-                destination[i] = _array[_start + i];
+                CompilerIntrinsics.SpanWrite<T>(_ptr, i, value);
         }
 
-        public bool TryCopyTo(Span<T> destination)
+        public unsafe void Clear()
         {
-            if (destination.Length < _length) return false;
             for (int i = 0; i < _length; i++)
-                destination[i] = _array[_start + i];
+                CompilerIntrinsics.SpanWrite<T>(_ptr, i, default(T));
+        }
+
+        public unsafe void CopyTo(Span<T> destination)
+        {
+            if (destination._length < _length) throw new ArgumentException("Destination is too short.");
+            if (destination._ptr > _ptr)
+            {
+                for (int i = _length - 1; i >= 0; i--)
+                    CompilerIntrinsics.SpanWrite<T>(destination._ptr, i, CompilerIntrinsics.SpanRead<T>(_ptr, i));
+            }
+            else
+            {
+                for (int i = 0; i < _length; i++)
+                    CompilerIntrinsics.SpanWrite<T>(destination._ptr, i, CompilerIntrinsics.SpanRead<T>(_ptr, i));
+            }
+        }
+
+        public unsafe bool TryCopyTo(Span<T> destination)
+        {
+            if (destination._length < _length) return false;
+            if (destination._ptr > _ptr)
+            {
+                for (int i = _length - 1; i >= 0; i--)
+                    CompilerIntrinsics.SpanWrite<T>(destination._ptr, i, CompilerIntrinsics.SpanRead<T>(_ptr, i));
+            }
+            else
+            {
+                for (int i = 0; i < _length; i++)
+                    CompilerIntrinsics.SpanWrite<T>(destination._ptr, i, CompilerIntrinsics.SpanRead<T>(_ptr, i));
+            }
             return true;
         }
 
-        public T[] ToArray()
+        public unsafe T[] ToArray()
         {
             if (_length == 0) return Array.Empty<T>();
             T[] res = new T[_length];
-            for (int i = 0; i < _length; i++) res[i] = _array[_start + i];
+            for (int i = 0; i < _length; i++)
+                res[i] = CompilerIntrinsics.SpanRead<T>(_ptr, i);
             return res;
         }
 
@@ -131,18 +194,23 @@ namespace System
 
         public int GetHashCode() => throw new NotSupportedException("Span<T>.GetHashCode is not supported.");
 
-        public string ToString() => "System.Span[" + _length.ToString() + "]";
+        public unsafe string ToString()
+        {
+            string s = CompilerIntrinsics.SpanTryToString<T>(_ptr, _length);
+            if (s != null) return s;
+            return "System.Span[" + _length.ToString() + "]";
+        }
 
-        public static bool operator ==(Span<T> left, Span<T> right)
-            => left._length == right._length && left._array == right._array && left._start == right._start;
+        public static unsafe bool operator ==(Span<T> left, Span<T> right)
+            => left._length == right._length && left._ptr == right._ptr;
 
         public static bool operator !=(Span<T> left, Span<T> right) => !(left == right);
 
         public static implicit operator Span<T>(T[] array) => new Span<T>(array);
         public static implicit operator Span<T>(ArraySegment<T> segment) => new Span<T>(segment.Array, segment.Offset, segment.Count);
-        public static implicit operator ReadOnlySpan<T>(Span<T> span) => new ReadOnlySpan<T>(span._array, span._start, span._length);
+        public static unsafe implicit operator ReadOnlySpan<T>(Span<T> span) => new ReadOnlySpan<T>(span._owner, span._ptr, span._length);
 
-        public struct Enumerator
+        public ref struct Enumerator
         {
             private readonly Span<T> _span;
             private int _index;
@@ -154,63 +222,124 @@ namespace System
     }
 
     /// <summary>
-    /// 连续内存区域的只读切片视图（栈分配值类型，零额外堆分配，对齐 .NET 11 System.ReadOnlySpan&lt;T&gt;）。
+    /// 连续内存区域的只读切片视图（栈分配值类型，100% 零拷贝、零额外堆分配，对齐 .NET 11 System.ReadOnlySpan&lt;T&gt;）。
+    /// 字段布局（供编译器 new string(ReadOnlySpan&lt;char&gt;) 与 ARC 保持一致）：[0]=_owner (ARC), [1]=_ptr (raw), [2]=_length (i32)。
     /// </summary>
-    public struct ReadOnlySpan<T>
+    public readonly ref struct ReadOnlySpan<T>
     {
-        private T[] _array;
-        private int _start;
-        private int _length;
+        internal readonly object _owner;
+        internal readonly unsafe byte* _ptr;
+        internal readonly int _length;
 
-        public ReadOnlySpan(T[] array)
+        internal unsafe ReadOnlySpan(object owner, byte* ptr, int length)
+        {
+            _owner = owner;
+            _ptr = ptr;
+            _length = length;
+        }
+
+        public unsafe ReadOnlySpan(T[] array)
         {
             if (array == null)
             {
-                _array = null;
-                _start = 0;
+                _owner = null;
+                _ptr = null;
                 _length = 0;
                 return;
             }
-            _array = array;
-            _start = 0;
+            _owner = array;
+            _ptr = CompilerIntrinsics.GetArrayDataPointer(array);
             _length = array.Length;
         }
 
-        public ReadOnlySpan(T[] array, int start, int length)
+        public unsafe ReadOnlySpan(T[] array, int start, int length)
         {
-            _array = array;
-            _start = start;
+            if (array == null)
+            {
+                if (start != 0 || length != 0) throw new ArgumentOutOfRangeException("start");
+                _owner = null;
+                _ptr = null;
+                _length = 0;
+                return;
+            }
+            if ((uint)start > (uint)array.Length || (uint)length > (uint)(array.Length - start))
+                throw new ArgumentOutOfRangeException("start");
+            _owner = array;
+            _ptr = CompilerIntrinsics.SpanElementAddress<T>(CompilerIntrinsics.GetArrayDataPointer(array), start);
+            _length = length;
+        }
+
+        public unsafe ReadOnlySpan(void* pointer, int length)
+        {
+            if (length < 0) throw new ArgumentOutOfRangeException("length");
+            _owner = null;
+            _ptr = (byte*)pointer;
             _length = length;
         }
 
         public static ReadOnlySpan<T> Empty => default;
         public int Length => _length;
         public bool IsEmpty => _length == 0;
-        public T this[int index] => _array[_start + index];
 
-        public ReadOnlySpan<T> Slice(int start) => new ReadOnlySpan<T>(_array, _start + start, _length - start);
-        public ReadOnlySpan<T> Slice(int start, int length) => new ReadOnlySpan<T>(_array, _start + start, length);
-
-        public void CopyTo(Span<T> destination)
+        public unsafe T this[int index]
         {
-            if (destination.Length < _length) throw new ArgumentException("Destination is too short.");
-            for (int i = 0; i < _length; i++)
-                destination[i] = _array[_start + i];
+            get
+            {
+                if ((uint)index >= (uint)_length) throw new IndexOutOfRangeException();
+                return CompilerIntrinsics.SpanRead<T>(_ptr, index);
+            }
         }
 
-        public bool TryCopyTo(Span<T> destination)
+        public unsafe ReadOnlySpan<T> Slice(int start)
         {
-            if (destination.Length < _length) return false;
-            for (int i = 0; i < _length; i++)
-                destination[i] = _array[_start + i];
+            if ((uint)start > (uint)_length) throw new ArgumentOutOfRangeException("start");
+            return new ReadOnlySpan<T>(_owner, CompilerIntrinsics.SpanElementAddress<T>(_ptr, start), _length - start);
+        }
+
+        public unsafe ReadOnlySpan<T> Slice(int start, int length)
+        {
+            if ((uint)start > (uint)_length || (uint)length > (uint)(_length - start))
+                throw new ArgumentOutOfRangeException("start");
+            return new ReadOnlySpan<T>(_owner, CompilerIntrinsics.SpanElementAddress<T>(_ptr, start), length);
+        }
+
+        public unsafe void CopyTo(Span<T> destination)
+        {
+            if (destination._length < _length) throw new ArgumentException("Destination is too short.");
+            if (destination._ptr > _ptr)
+            {
+                for (int i = _length - 1; i >= 0; i--)
+                    CompilerIntrinsics.SpanWrite<T>(destination._ptr, i, CompilerIntrinsics.SpanRead<T>(_ptr, i));
+            }
+            else
+            {
+                for (int i = 0; i < _length; i++)
+                    CompilerIntrinsics.SpanWrite<T>(destination._ptr, i, CompilerIntrinsics.SpanRead<T>(_ptr, i));
+            }
+        }
+
+        public unsafe bool TryCopyTo(Span<T> destination)
+        {
+            if (destination._length < _length) return false;
+            if (destination._ptr > _ptr)
+            {
+                for (int i = _length - 1; i >= 0; i--)
+                    CompilerIntrinsics.SpanWrite<T>(destination._ptr, i, CompilerIntrinsics.SpanRead<T>(_ptr, i));
+            }
+            else
+            {
+                for (int i = 0; i < _length; i++)
+                    CompilerIntrinsics.SpanWrite<T>(destination._ptr, i, CompilerIntrinsics.SpanRead<T>(_ptr, i));
+            }
             return true;
         }
 
-        public T[] ToArray()
+        public unsafe T[] ToArray()
         {
             if (_length == 0) return Array.Empty<T>();
             T[] res = new T[_length];
-            for (int i = 0; i < _length; i++) res[i] = _array[_start + i];
+            for (int i = 0; i < _length; i++)
+                res[i] = CompilerIntrinsics.SpanRead<T>(_ptr, i);
             return res;
         }
 
@@ -218,24 +347,25 @@ namespace System
 
         public int GetHashCode() => throw new NotSupportedException("ReadOnlySpan<T>.GetHashCode is not supported.");
 
-        public string ToString() => "System.ReadOnlySpan[" + _length.ToString() + "]";
-
-        public static ReadOnlySpan<T> CastUp<TDerived>(ReadOnlySpan<TDerived> items) where TDerived : class, T
+        public unsafe string ToString()
         {
-            T[] arr = new T[items.Length];
-            for (int i = 0; i < items.Length; i++) arr[i] = items[i];
-            return new ReadOnlySpan<T>(arr);
+            string s = CompilerIntrinsics.SpanTryToString<T>(_ptr, _length);
+            if (s != null) return s;
+            return "System.ReadOnlySpan[" + _length.ToString() + "]";
         }
 
-        public static bool operator ==(ReadOnlySpan<T> left, ReadOnlySpan<T> right)
-            => left._length == right._length && left._array == right._array && left._start == right._start;
+        public static unsafe ReadOnlySpan<T> CastUp<TDerived>(ReadOnlySpan<TDerived> items) where TDerived : class, T
+            => new ReadOnlySpan<T>(items._owner, items._ptr, items._length);
+
+        public static unsafe bool operator ==(ReadOnlySpan<T> left, ReadOnlySpan<T> right)
+            => left._length == right._length && left._ptr == right._ptr;
 
         public static bool operator !=(ReadOnlySpan<T> left, ReadOnlySpan<T> right) => !(left == right);
 
         public static implicit operator ReadOnlySpan<T>(T[] array) => new ReadOnlySpan<T>(array);
         public static implicit operator ReadOnlySpan<T>(ArraySegment<T> segment) => new ReadOnlySpan<T>(segment.Array, segment.Offset, segment.Count);
 
-        public struct Enumerator
+        public ref struct Enumerator
         {
             private readonly ReadOnlySpan<T> _span;
             private int _index;
@@ -248,13 +378,39 @@ namespace System
 
     public static class MemoryExtensions
     {
-        public static ReadOnlySpan<char> AsSpan(this string text)
-            => string.IsNullOrEmpty(text) ? ReadOnlySpan<char>.Empty : new ReadOnlySpan<char>(text.ToCharArray());
+        public static unsafe ReadOnlySpan<char> AsSpan(this string text)
+        {
+            if (text == null) return default;
+            return new ReadOnlySpan<char>(text, CompilerIntrinsics.GetStringDataPointer(text), text.Length);
+        }
 
-        public static ReadOnlySpan<char> AsSpan(this string text, int start)
-            => string.IsNullOrEmpty(text) ? ReadOnlySpan<char>.Empty : new ReadOnlySpan<char>(text.ToCharArray(), start, text.Length - start);
+        public static unsafe ReadOnlySpan<char> AsSpan(this string text, int start)
+        {
+            if (text == null)
+            {
+                if (start != 0) throw new ArgumentOutOfRangeException("start");
+                return default;
+            }
+            if ((uint)start > (uint)text.Length) throw new ArgumentOutOfRangeException("start");
+            return new ReadOnlySpan<char>(
+                text,
+                CompilerIntrinsics.SpanElementAddress<char>(CompilerIntrinsics.GetStringDataPointer(text), start),
+                text.Length - start);
+        }
 
-        public static ReadOnlySpan<char> AsSpan(this string text, int start, int length)
-            => string.IsNullOrEmpty(text) ? ReadOnlySpan<char>.Empty : new ReadOnlySpan<char>(text.ToCharArray(), start, length);
+        public static unsafe ReadOnlySpan<char> AsSpan(this string text, int start, int length)
+        {
+            if (text == null)
+            {
+                if (start != 0 || length != 0) throw new ArgumentOutOfRangeException("start");
+                return default;
+            }
+            if ((uint)start > (uint)text.Length || (uint)length > (uint)(text.Length - start))
+                throw new ArgumentOutOfRangeException("start");
+            return new ReadOnlySpan<char>(
+                text,
+                CompilerIntrinsics.SpanElementAddress<char>(CompilerIntrinsics.GetStringDataPointer(text), start),
+                length);
+        }
     }
 }

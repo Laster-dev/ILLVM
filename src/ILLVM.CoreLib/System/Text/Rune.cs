@@ -639,7 +639,7 @@ namespace System.Text
     }
 
     /// <summary>为字符 Span 提供零分配 Unicode Rune 枚举器。</summary>
-    public struct SpanRuneEnumerator
+    public ref struct SpanRuneEnumerator
     {
         private ReadOnlySpan<char> _remaining;
         private Rune _current;

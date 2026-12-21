@@ -103,6 +103,15 @@ __declspec(dllimport) BOOL   __stdcall SetConsoleCP(uint32_t wCodePageID);
 __declspec(dllimport) uint32_t __stdcall GetConsoleOutputCP(void);
 __declspec(dllimport) BOOL   __stdcall SetConsoleOutputCP(uint32_t wCodePageID);
 __declspec(dllimport) BOOL   __stdcall SetConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine, BOOL Add);
+__declspec(dllimport) int32_t __stdcall WideCharToMultiByte(
+    uint32_t CodePage, DWORD dwFlags,
+    const WCHAR* lpWideCharStr, int32_t cchWideChar,
+    char* lpMultiByteStr, int32_t cbMultiByte,
+    const char* lpDefaultChar, BOOL* lpUsedDefaultChar);
+__declspec(dllimport) int32_t __stdcall MultiByteToWideChar(
+    uint32_t CodePage, DWORD dwFlags,
+    const char* lpMultiByteStr, int32_t cbMultiByte,
+    WCHAR* lpWideCharStr, int32_t cchWideChar);
 
 static WORD g_default_attrs = 0x07;
 static int32_t g_default_attrs_init = 0;
@@ -491,4 +500,18 @@ void illvm_pal_console_set_ctrl_handler(IllvmCtrlHandler handler) {
         SetConsoleCtrlHandler(win32_ctrl_handler, 0);
         g_ctrl_handler_installed = 0;
     }
+}
+
+int32_t illvm_pal_cp_get_bytes(int32_t code_page, const uint16_t* chars, int32_t char_count, uint8_t* bytes, int32_t byte_cap) {
+    if (!chars || char_count <= 0) return 0;
+    char* dst = (bytes && byte_cap > 0) ? (char*)bytes : (char*)0;
+    int32_t cap = (bytes && byte_cap > 0) ? byte_cap : 0;
+    return WideCharToMultiByte((uint32_t)code_page, 0, (const WCHAR*)chars, char_count, dst, cap, (const char*)0, (BOOL*)0);
+}
+
+int32_t illvm_pal_cp_get_chars(int32_t code_page, const uint8_t* bytes, int32_t byte_count, uint16_t* chars, int32_t char_cap) {
+    if (!bytes || byte_count <= 0) return 0;
+    WCHAR* dst = (chars && char_cap > 0) ? (WCHAR*)chars : (WCHAR*)0;
+    int32_t cap = (chars && char_cap > 0) ? char_cap : 0;
+    return MultiByteToWideChar((uint32_t)code_page, 0, (const char*)bytes, byte_count, dst, cap);
 }

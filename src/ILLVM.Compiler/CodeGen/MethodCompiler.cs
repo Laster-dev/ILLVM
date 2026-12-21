@@ -1372,13 +1372,11 @@ public sealed class MethodCompiler
             {
                 var spanType = ctorDef.Parameters[0].ParameterType;
                 var spanLlvm = args[0].Slot.LlvmType;
-                var arr = NextTemp();
-                var st = NextTemp();
+                var ptr = NextTemp();
                 var ln = NextTemp();
-                _funcs.AppendLine($"  {arr} = extractvalue {spanLlvm} {args[0].Val}, 0");
-                _funcs.AppendLine($"  {st} = extractvalue {spanLlvm} {args[0].Val}, 1");
+                _funcs.AppendLine($"  {ptr} = extractvalue {spanLlvm} {args[0].Val}, 1");
                 _funcs.AppendLine($"  {ln} = extractvalue {spanLlvm} {args[0].Val}, 2");
-                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_chars(ptr {arr}, i32 {st}, i32 {ln})");
+                _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_utf16(ptr {ptr}, i32 {ln})");
                 EmitReleaseStructValueArcFields(spanType, args[0].Val);
             }
             else if (pCount == 1 && ctorDef.Parameters[0].ParameterType is PointerType ptrChar1 && ptrChar1.ElementType.MetadataType == MetadataType.Char)
@@ -1849,6 +1847,36 @@ public sealed class MethodCompiler
                 EmitIntrinsicCompare(methodArgs[0], stack);
                 return false;
             }
+            if (resolved.Name == "GetArrayDataPointer" && methodArgs.Length == 1)
+            {
+                EmitIntrinsicDataPointer(stack, 24);
+                return false;
+            }
+            if (resolved.Name == "GetStringDataPointer" && methodArgs.Length == 0)
+            {
+                EmitIntrinsicDataPointer(stack, 20);
+                return false;
+            }
+            if (resolved.Name == "SpanElementAddress" && methodArgs.Length == 1)
+            {
+                EmitIntrinsicSpanElementAddress(methodArgs[0], stack);
+                return false;
+            }
+            if (resolved.Name == "SpanRead" && methodArgs.Length == 1)
+            {
+                EmitIntrinsicSpanRead(methodArgs[0], stack);
+                return false;
+            }
+            if (resolved.Name == "SpanWrite" && methodArgs.Length == 1)
+            {
+                EmitIntrinsicSpanWrite(methodArgs[0], stack);
+                return false;
+            }
+            if (resolved.Name == "SpanTryToString" && methodArgs.Length == 1)
+            {
+                EmitIntrinsicSpanTryToString(methodArgs[0], stack);
+                return false;
+            }
         }
 
         // 委托调用：Delegate.Invoke(args...) -> 从 %IllvmDelegate 取出 target 和 fnPtr 间接调用
@@ -2066,6 +2094,102 @@ public sealed class MethodCompiler
 
         if (slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
         Push(stack, new StackSlot("i32", false), hashRes);
+    }
+
+    private void EmitIntrinsicDataPointer(List<StackSlot> stack, int byteOffset)
+    {
+        var (objVal, objSlot) = Pop(stack);
+        var ptr = NextTemp();
+        _funcs.AppendLine($"  {ptr} = getelementptr inbounds i8, ptr {objVal}, i64 {byteOffset}");
+        if (objSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
+        Push(stack, new StackSlot("ptr", false), ptr);
+    }
+
+    private void EmitIntrinsicSpanElementAddress(TypeReference elemType, List<StackSlot> stack)
+    {
+        var (idxVal, idxSlot) = Pop(stack);
+        var (ptrVal, ptrSlot) = Pop(stack);
+        var elemLlvm = _types.MapType(elemType);
+        var basePtr = CoerceValue(ptrVal, ptrSlot.LlvmType, "ptr", unsigned: true);
+        var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
+        var resPtr = NextTemp();
+        _funcs.AppendLine($"  {resPtr} = getelementptr {elemLlvm}, ptr {basePtr}, i64 {idx64}");
+        Push(stack, new StackSlot("ptr", false), resPtr);
+    }
+
+    private void EmitIntrinsicSpanRead(TypeReference elemType, List<StackSlot> stack)
+    {
+        var (idxVal, idxSlot) = Pop(stack);
+        var (ptrVal, ptrSlot) = Pop(stack);
+        var elemLlvm = _types.MapType(elemType);
+        bool isArc = TypeLayoutEngine.IsArcManaged(elemType);
+        bool unsigned = LlvmTypeMapper.IsUnsigned(elemType);
+        var basePtr = CoerceValue(ptrVal, ptrSlot.LlvmType, "ptr", unsigned: true);
+        var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
+        var elemPtr = NextTemp();
+        var loaded = NextTemp();
+        _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {elemLlvm}, ptr {basePtr}, i64 {idx64}");
+        _funcs.AppendLine($"  {loaded} = load {elemLlvm}, ptr {elemPtr}");
+
+        if (isArc)
+            _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {loaded})");
+        else if (HasStructArcFields(elemType))
+            EmitRetainStructArcFields(elemType, elemPtr);
+
+        var st = WidenToStackType(elemLlvm);
+        Push(stack, new StackSlot(st, isArc), CoerceValue(loaded, elemLlvm, st, unsigned));
+    }
+
+    private void EmitIntrinsicSpanWrite(TypeReference elemType, List<StackSlot> stack)
+    {
+        var (val, valSlot) = Pop(stack);
+        var (idxVal, idxSlot) = Pop(stack);
+        var (ptrVal, ptrSlot) = Pop(stack);
+        var elemLlvm = _types.MapType(elemType);
+        bool isArc = TypeLayoutEngine.IsArcManaged(elemType);
+        var basePtr = CoerceValue(ptrVal, ptrSlot.LlvmType, "ptr", unsigned: true);
+        var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
+        var elemPtr = NextTemp();
+        _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {elemLlvm}, ptr {basePtr}, i64 {idx64}");
+
+        if (isArc)
+        {
+            var old = NextTemp();
+            _funcs.AppendLine($"  {old} = load ptr, ptr {elemPtr}");
+            _funcs.AppendLine($"  store ptr {val}, ptr {elemPtr}");
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+        }
+        else if (HasStructArcFields(elemType))
+        {
+            var old = NextTemp();
+            _funcs.AppendLine($"  {old} = load {elemLlvm}, ptr {elemPtr}");
+            var coerced = CoerceValue(val, valSlot.LlvmType, elemLlvm, LlvmTypeMapper.IsUnsigned(elemType));
+            _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {elemPtr}");
+            EmitReleaseStructValueArcFields(elemType, old);
+        }
+        else
+        {
+            var coerced = CoerceValue(val, valSlot.LlvmType, elemLlvm, LlvmTypeMapper.IsUnsigned(elemType));
+            _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {elemPtr}");
+        }
+    }
+
+    private void EmitIntrinsicSpanTryToString(TypeReference elemType, List<StackSlot> stack)
+    {
+        var (lenVal, lenSlot) = Pop(stack);
+        var (ptrVal, ptrSlot) = Pop(stack);
+        if (elemType.MetadataType == MetadataType.Char)
+        {
+            var basePtr = CoerceValue(ptrVal, ptrSlot.LlvmType, "ptr", unsigned: true);
+            var len32 = CoerceValue(lenVal, lenSlot.LlvmType, "i32", unsigned: false);
+            var strObj = NextTemp();
+            _funcs.AppendLine($"  {strObj} = call ptr @illvm_string_from_utf16(ptr {basePtr}, i32 {len32})");
+            Push(stack, new StackSlot("ptr", true), strObj);
+        }
+        else
+        {
+            Push(stack, new StackSlot("ptr", true), "null");
+        }
     }
 
     private void EmitIntrinsicEquals(TypeReference keyType, List<StackSlot> stack)

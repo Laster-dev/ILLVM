@@ -136,11 +136,18 @@ namespace System.Runtime.CompilerServices
     using System.Runtime.InteropServices;
 
     /// <summary>由 ILLVM 编译器在 IR 生成阶段直接内联替换的零开销泛型内建方法。</summary>
-    internal static class CompilerIntrinsics
+    internal static unsafe class CompilerIntrinsics
     {
         public static int GenericGetHashCode<T>(T value) => 0;
         public static bool GenericEquals<T>(T a, T b) => false;
         public static int GenericCompare<T>(T a, T b) => 0;
+
+        public static byte* GetArrayDataPointer<T>(T[] array) => null;
+        public static byte* GetStringDataPointer(string s) => null;
+        public static byte* SpanElementAddress<T>(byte* ptr, int index) => null;
+        public static T SpanRead<T>(byte* ptr, int index) => default;
+        public static void SpanWrite<T>(byte* ptr, int index, T value) { }
+        public static string SpanTryToString<T>(byte* ptr, int length) => null;
     }
 
     /// <summary>供编译器（如 fixed (char* p = str)）与 ILLVM.CoreLib 内部调用的运行时辅助类。</summary>

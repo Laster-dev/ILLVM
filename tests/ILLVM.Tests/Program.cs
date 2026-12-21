@@ -54,6 +54,8 @@ internal static class Program
         TestYieldIterators();
         TestUnsafePointers();
         TestUtf16StringAndFixedCharPtr();
+        TestZeroCopySpanAndStringAsSpan();
+        TestConsoleEncodingParity();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -4756,6 +4758,337 @@ internal static class Program
         Assert("Utf16FixedCharPtr Rune enumeration over Chinese+Emoji", rOut.Contains("RUNE=5,1F600,1"), rOut);
     }
 
+    private static void TestZeroCopySpanAndStringAsSpan()
+    {
+        const string code = """
+            using System;
+            using System.Runtime;
+
+            public class Animal
+            {
+                public string Name;
+                public Animal(string name) { Name = name; }
+            }
+
+            public class Dog : Animal
+            {
+                public Dog(string name) : base(name) { }
+            }
+
+            public static unsafe class TestProgram
+            {
+                private static void RunZeroCopyChecks()
+                {
+                    string cjk = "你好世界-ILLVM";
+                    Dog[] dogs = new Dog[] { new Dog("A"), new Dog("B"), new Dog("C") };
+
+                    // Warm up any static state before measuring strict zero-copy deltas
+                    long before = Arc.LiveObjectCount();
+
+                    // 1. Implicit String -> ReadOnlySpan<char>, AsSpan(...), Slice(...)
+                    ReadOnlySpan<char> full = cjk;
+                    ReadOnlySpan<char> asAll = cjk.AsSpan();
+                    ReadOnlySpan<char> asTail = cjk.AsSpan(2);
+                    ReadOnlySpan<char> asSub = cjk.AsSpan(1, 3);
+                    ReadOnlySpan<char> sliced = full.Slice(5, 5);
+                    bool eqOk = (full == asAll) && (full != asSub) && (asTail.Length == 8)
+                             && (full[0] == '你') && (full[1] == '好') && (full[2] == '世') && (full[3] == '界')
+                             && (asSub[0] == '好') && (asSub[2] == '界')
+                             && (sliced[0] == 'I') && (sliced[4] == 'M');
+
+                    // 2. Zero-copy ReadOnlySpan<Animal>.CastUp(ReadOnlySpan<Dog>)
+                    ReadOnlySpan<Dog> dogSpan = new ReadOnlySpan<Dog>(dogs);
+                    ReadOnlySpan<Animal> animalSpan = ReadOnlySpan<Animal>.CastUp(dogSpan);
+                    bool castOk = (animalSpan.Length == 3) && (animalSpan[0].Name == "A") && (animalSpan[2].Name == "C");
+
+                    // 3. Zero-copy stackalloc -> Span<int> & Span<char>
+                    Span<int> stackInts = stackalloc int[4];
+                    stackInts[0] = 10;
+                    stackInts[1] = 20;
+                    stackInts[2] = 30;
+                    stackInts[3] = 40;
+                    Span<int> intSlice = stackInts.Slice(1, 2);
+                    int intSum = 0;
+                    foreach (int v in intSlice) intSum += v;
+
+                    Span<char> stackChars = stackalloc char[3];
+                    stackChars[0] = '中';
+                    stackChars[1] = '文';
+                    stackChars[2] = '!';
+                    bool stackOk = (intSum == 50) && (stackChars[0] == '中') && (stackChars[1] == '文') && (stackChars[2] == '!');
+
+                    long after = Arc.LiveObjectCount();
+                    long zeroCopyDelta = after - before;
+
+                    // 4. ReadOnlySpan<char>.ToString() & new string(ReadOnlySpan<char>)
+                    string s1 = asSub.ToString();
+                    string s2 = new string(sliced);
+                    string s3 = stackChars.ToString();
+                    bool strOk = (s1 == "好世界") && (s2 == "ILLVM") && (s3 == "中文!");
+
+                    Console.WriteLine("ZC_DELTA=" + zeroCopyDelta.ToString());
+                    Console.WriteLine("ZC_OPS=" + (eqOk ? "1" : "0") + "," + (castOk ? "1" : "0") + "," + (stackOk ? "1" : "0") + "," + (strOk ? "1" : "0"));
+                }
+
+                private static void RunArcSpanOpsAndBounds()
+                {
+                    // 5. Span<string> overwrites, overlapping CopyTo (forward & backward), Fill, Clear
+                    string[] arr = new string[]
+                    {
+                        "S" + 0.ToString(),
+                        "S" + 1.ToString(),
+                        "S" + 2.ToString(),
+                        "S" + 3.ToString(),
+                        "S" + 4.ToString()
+                    };
+                    Span<string> sp = new Span<string>(arr);
+
+                    // Overwrite existing ARC slot
+                    sp[2] = "X" + 2.ToString();
+
+                    // Overlapping CopyTo forward (dest > src): [0..3) -> [1..4) => S0, S0, S1, X2, S4
+                    sp.Slice(0, 3).CopyTo(sp.Slice(1, 3));
+                    bool fwdOk = (arr[0] == "S0") && (arr[1] == "S0") && (arr[2] == "S1") && (arr[3] == "X2") && (arr[4] == "S4");
+
+                    // Overlapping CopyTo backward (dest < src): [2..5) -> [0..3) => S1, X2, S4, X2, S4
+                    sp.Slice(2, 3).CopyTo(sp.Slice(0, 3));
+                    bool bwdOk = (arr[0] == "S1") && (arr[1] == "X2") && (arr[2] == "S4") && (arr[3] == "X2") && (arr[4] == "S4");
+
+                    // Fill & Clear with ARC strings
+                    string filled = "F" + 9.ToString();
+                    sp.Slice(1, 3).Fill(filled);
+                    bool fillOk = (arr[0] == "S1") && (arr[1] == "F9") && (arr[2] == "F9") && (arr[3] == "F9") && (arr[4] == "S4");
+
+                    sp.Slice(0, 2).Clear();
+                    bool clearOk = (arr[0] == null) && (arr[1] == null) && (arr[2] == "F9");
+
+                    // 6. Bounds checks
+                    bool idxThrown = false;
+                    try
+                    {
+                        string bad = sp[10];
+                        if (bad != null) idxThrown = false;
+                    }
+                    catch (IndexOutOfRangeException)
+                    {
+                        idxThrown = true;
+                    }
+
+                    bool sliceThrown = false;
+                    try
+                    {
+                        var badSlice = sp.Slice(3, 5);
+                        if (badSlice.Length > 0) sliceThrown = false;
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        sliceThrown = true;
+                    }
+
+                    Console.WriteLine("SPAN_ARC=" + (fwdOk ? "1" : "0") + "," + (bwdOk ? "1" : "0") + ","
+                                    + (fillOk ? "1" : "0") + "," + (clearOk ? "1" : "0") + ","
+                                    + (idxThrown ? "1" : "0") + "," + (sliceThrown ? "1" : "0"));
+                }
+
+                public static int Main()
+                {
+                    Console.WriteLine("SPAN_ZC_START");
+                    long liveBefore = Arc.LiveObjectCount();
+                    RunZeroCopyChecks();
+                    RunArcSpanOpsAndBounds();
+                    long liveAfter = Arc.LiveObjectCount();
+                    Console.WriteLine("ARC_DELTA=" + (liveAfter - liveBefore).ToString());
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_ZeroCopySpanTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "ZeroCopySpanTest", code, allowUnsafe: true);
+        var exe = Path.Combine(dir, "ZeroCopySpanTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("ZeroCopySpan compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        Assert("ZeroCopySpan zero compiler warnings", !cErr.Contains("warning "), $"STDERR:\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] ZeroCopySpanTest.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("ZeroCopySpan native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("ZeroCopySpan zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("ZeroCopySpan zero ARC live delta", rOut.Contains("ARC_DELTA=0"), rOut);
+        Assert("ZeroCopySpan zero-copy Arc.LiveObjectCount delta == 0", rOut.Contains("ZC_DELTA=0"), rOut);
+        Assert("ZeroCopySpan implicit/AsSpan/Slice/CastUp/stackalloc/ToString/new string", rOut.Contains("ZC_OPS=1,1,1,1"), rOut);
+        Assert("ZeroCopySpan Span<string> overwrite, overlap CopyTo, Fill, Clear, bounds", rOut.Contains("SPAN_ARC=1,1,1,1,1,1"), rOut);
+    }
+
+    private static void TestConsoleEncodingParity()
+    {
+        const string code = """
+            using System;
+            using System.Runtime;
+            using System.Text;
+
+            public static class TestProgram
+            {
+                private static void RunCodePageRoundtrips()
+                {
+                    // CP 936 (GBK)
+                    Encoding gbk = Encoding.GetEncoding(936);
+                    byte[] niHao = gbk.GetBytes("你好");
+                    bool gbkNiHao = (niHao.Length == 4)
+                                 && (niHao[0] == 0xC4) && (niHao[1] == 0xE3)
+                                 && (niHao[2] == 0xBA) && (niHao[3] == 0xC3)
+                                 && (gbk.GetString(niHao) == "你好");
+
+                    string uiText = "用户点击了确定";
+                    byte[] uiBytes = gbk.GetBytes(uiText);
+                    bool gbkUi = (uiBytes.Length == 14) && (gbk.GetString(uiBytes) == uiText);
+
+                    // CP 950 (Big5)
+                    Encoding big5 = Encoding.GetEncoding(950);
+                    string trad = "繁體中文";
+                    byte[] big5Bytes = big5.GetBytes(trad);
+                    bool big5Ok = (big5Bytes.Length == 8) && (big5.GetString(big5Bytes) == trad);
+
+                    // CP 932 (Shift-JIS)
+                    Encoding sjis = Encoding.GetEncoding(932);
+                    string jp = "日本語テスト";
+                    byte[] sjisBytes = sjis.GetBytes(jp);
+                    bool sjisOk = (sjisBytes.Length == 12) && (sjis.GetString(sjisBytes) == jp);
+
+                    // CP 1252 (Windows-1252)
+                    Encoding cp1252 = Encoding.GetEncoding(1252);
+                    string west = "café€";
+                    byte[] wBytes = cp1252.GetBytes(west);
+                    bool cp1252Ok = (wBytes.Length == 5)
+                                 && (wBytes[3] == 0xE9) && (wBytes[4] == 0x80)
+                                 && (cp1252.GetString(wBytes) == west);
+
+                    Console.WriteLine("CP=" + (gbkNiHao ? "1" : "0") + "," + (gbkUi ? "1" : "0") + ","
+                                    + (big5Ok ? "1" : "0") + "," + (sjisOk ? "1" : "0") + "," + (cp1252Ok ? "1" : "0"));
+                }
+
+                public static int Main(string[] args)
+                {
+                    if (args.Length == 0 || args[0] == "enc")
+                    {
+                        // Warm up singletons before delta check
+                        var w = Encoding.UTF8;
+                        if (w == null) return 1;
+                        Console.WriteLine("ENC_START");
+                        long before = Arc.LiveObjectCount();
+                        RunCodePageRoundtrips();
+                        long after = Arc.LiveObjectCount();
+                        Console.WriteLine("ARC_DELTA=" + (after - before).ToString());
+                        return 0;
+                    }
+
+                    if (args[0] == "out")
+                    {
+                        Console.OutputEncoding = Encoding.ASCII;
+                        Console.WriteLine("A你B");
+
+                        Console.OutputEncoding = Encoding.GetEncoding(936);
+                        Console.WriteLine("你好");
+
+                        Console.OutputEncoding = Encoding.UTF8;
+                        Console.WriteLine("你好😀");
+
+                        Console.OutputEncoding = Encoding.Unicode;
+                        Console.WriteLine("Hi");
+                        return 0;
+                    }
+
+                    if (args[0] == "in-gbk")
+                    {
+                        Console.InputEncoding = Encoding.GetEncoding(936);
+                        Console.OutputEncoding = Encoding.UTF8;
+                        string l1 = Console.ReadLine();
+                        string l2 = Console.ReadLine();
+                        string l3 = Console.ReadLine();
+                        bool ok = (l1 == "你好") && (l2 == "用户点击了确定") && (l3 == null);
+                        Console.WriteLine("IN_GBK=" + (ok ? "1" : "0"));
+                        return ok ? 0 : 1;
+                    }
+
+                    if (args[0] == "in-utf8")
+                    {
+                        Console.InputEncoding = Encoding.UTF8;
+                        Console.OutputEncoding = Encoding.UTF8;
+                        string l1 = Console.ReadLine();
+                        string l2 = Console.ReadLine();
+                        string l3 = Console.ReadLine();
+                        bool ok = (l1 == "你好😀") && (l2 == "ILLVM-UTF8") && (l3 == null);
+                        Console.WriteLine("IN_UTF8=" + (ok ? "1" : "0"));
+                        return ok ? 0 : 1;
+                    }
+
+                    return 2;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_ConsoleEncodingParityTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "ConsoleEncodingParityTest", code);
+        var exe = Path.Combine(dir, "ConsoleEncodingParityTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("ConsoleEncodingParity compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        Assert("ConsoleEncodingParity zero compiler warnings", !cErr.Contains("warning "), $"STDERR:\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] ConsoleEncodingParityTest.exe size = {new FileInfo(exe).Length} bytes");
+
+        // 1. CodePageEncoding roundtrips (936, 950, 932, 1252) + ARC zero leak
+        var (eCode, eOut, eErr) = RunProcess(exe, "enc");
+        Assert("ConsoleEncodingParity CodePageEncoding exits 0", eCode == 0, $"exit={eCode}\nOUT:\n{eOut}\nERR:\n{eErr}");
+        Assert("ConsoleEncodingParity CodePageEncoding zero ARC leaks", !eErr.Contains("MEMORY LEAK"), $"STDERR:\n{eErr}");
+        Assert("ConsoleEncodingParity CodePageEncoding zero ARC delta", eOut.Contains("ARC_DELTA=0"), eOut);
+        Assert("ConsoleEncodingParity CP 936/950/932/1252 byte-exact roundtrips", eOut.Contains("CP=1,1,1,1,1"), eOut);
+
+        // 2. Console.OutputEncoding switching (ASCII -> 936 -> UTF8 -> Unicode) raw stdout bytes
+        var (oCode, oBytes, oErr) = RunProcessRaw(exe, "out", stdinBytes: null);
+        byte[] expectedOut =
+        [
+            // ASCII: "A你B\r\n" -> 41 3F 42 0D 0A
+            0x41, 0x3F, 0x42, 0x0D, 0x0A,
+            // CP 936: "你好\r\n" -> C4 E3 BA C3 0D 0A
+            0xC4, 0xE3, 0xBA, 0xC3, 0x0D, 0x0A,
+            // UTF-8: "你好😀\r\n" -> E4 BD A0 E5 A5 BD F0 9F 98 80 0D 0A
+            0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD, 0xF0, 0x9F, 0x98, 0x80, 0x0D, 0x0A,
+            // Unicode (UTF-16LE): "Hi\r\n" -> 48 00 69 00 0D 00 0A 00
+            0x48, 0x00, 0x69, 0x00, 0x0D, 0x00, 0x0A, 0x00
+        ];
+        Assert("ConsoleEncodingParity OutputEncoding switch exits 0", oCode == 0, $"exit={oCode}\nERR:\n{oErr}");
+        Assert("ConsoleEncodingParity OutputEncoding switch zero ARC leaks", !oErr.Contains("MEMORY LEAK"), $"STDERR:\n{oErr}");
+        Assert("ConsoleEncodingParity OutputEncoding raw stdout bytes exact (ASCII/936/UTF8/Unicode)",
+            oBytes.AsSpan().SequenceEqual(expectedOut),
+            $"ACTUAL={BitConverter.ToString(oBytes)}\nEXPECT={BitConverter.ToString(expectedOut)}");
+
+        // 3. Console.InputEncoding = 936 (GBK) + Console.ReadLine() with raw GBK stdin bytes
+        byte[] gbkStdin =
+        [
+            // "你好\r\n"
+            0xC4, 0xE3, 0xBA, 0xC3, 0x0D, 0x0A,
+            // "用户点击了确定\n" (14 GBK bytes + LF)
+            0xD3, 0xC3, 0xBB, 0xA7, 0xB5, 0xE3, 0xBB, 0xF7, 0xC1, 0xCB, 0xC8, 0xB7, 0xB6, 0xA8, 0x0A
+        ];
+        var (igCode, igBytes, igErr) = RunProcessRaw(exe, "in-gbk", gbkStdin);
+        string igOut = System.Text.Encoding.UTF8.GetString(igBytes);
+        Assert("ConsoleEncodingParity InputEncoding GBK (936) ReadLine + EOF", igCode == 0 && igOut.Contains("IN_GBK=1"),
+            $"exit={igCode}\nOUT={igOut}\nERR={igErr}");
+        Assert("ConsoleEncodingParity InputEncoding GBK zero ARC leaks", !igErr.Contains("MEMORY LEAK"), $"STDERR:\n{igErr}");
+
+        // 4. Console.InputEncoding = UTF-8 + Console.ReadLine() with raw UTF-8 stdin bytes
+        byte[] utf8Stdin = System.Text.Encoding.UTF8.GetBytes("你好😀\r\nILLVM-UTF8\n");
+        var (iuCode, iuBytes, iuErr) = RunProcessRaw(exe, "in-utf8", utf8Stdin);
+        string iuOut = System.Text.Encoding.UTF8.GetString(iuBytes);
+        Assert("ConsoleEncodingParity InputEncoding UTF-8 ReadLine + EOF", iuCode == 0 && iuOut.Contains("IN_UTF8=1"),
+            $"exit={iuCode}\nOUT={iuOut}\nERR={iuErr}");
+        Assert("ConsoleEncodingParity InputEncoding UTF-8 zero ARC leaks", !iuErr.Contains("MEMORY LEAK"), $"STDERR:\n{iuErr}");
+    }
+
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)
     {
         Directory.CreateDirectory(dir);
@@ -4812,6 +5145,34 @@ internal static class Program
         var stderr = proc.StandardError.ReadToEnd();
         proc.WaitForExit();
         return (proc.ExitCode, stdout, stderr);
+    }
+
+    private static (int Code, byte[] Stdout, string Stderr) RunProcessRaw(string file, string args, byte[]? stdinBytes, string? workingDir = null)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = file,
+            Arguments = args,
+            WorkingDirectory = workingDir ?? Root,
+            UseShellExecute = false,
+            RedirectStandardInput = stdinBytes != null,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        using var proc = Process.Start(psi)!;
+        if (stdinBytes != null)
+        {
+            proc.StandardInput.BaseStream.Write(stdinBytes, 0, stdinBytes.Length);
+            proc.StandardInput.BaseStream.Flush();
+            proc.StandardInput.BaseStream.Close();
+        }
+        using var ms = new MemoryStream();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        proc.StandardOutput.BaseStream.CopyTo(ms);
+        string stderr = stderrTask.GetAwaiter().GetResult();
+        proc.WaitForExit();
+        return (proc.ExitCode, ms.ToArray(), stderr);
     }
 
     private static void Assert(string name, bool condition, string detail)

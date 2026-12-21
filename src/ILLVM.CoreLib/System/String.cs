@@ -42,8 +42,10 @@ namespace System
         public CharEnumerator GetEnumerator() => new CharEnumerator(this);
         public StringRuneEnumerator EnumerateRunes() => new StringRuneEnumerator(this);
 
-        public static implicit operator ReadOnlySpan<char>(string value)
-            => value == null ? ReadOnlySpan<char>.Empty : new ReadOnlySpan<char>(value.ToCharArray());
+        public static unsafe implicit operator ReadOnlySpan<char>(string value)
+            => value == null
+                ? ReadOnlySpan<char>.Empty
+                : new ReadOnlySpan<char>(value, CompilerIntrinsics.GetStringDataPointer(value), value.Length);
 
         /* === 拷贝与转字符数组 === */
         public char[] ToCharArray() => ToCharArray(0, Length);

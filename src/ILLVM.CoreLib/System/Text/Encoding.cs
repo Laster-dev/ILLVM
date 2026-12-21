@@ -284,6 +284,10 @@ namespace System.Text
                 var e = s_provider.GetEncoding(codepage);
                 if (e != null) return e;
             }
+            if (codepage < 0 || codepage > 65535)
+                throw new ArgumentOutOfRangeException("codepage");
+            if (codepage == 0)
+                return Default;
             return new CodePageEncoding(codepage);
         }
 
@@ -299,6 +303,10 @@ namespace System.Text
             if (name.Equals("utf-16be", StringComparison.OrdinalIgnoreCase)) return BigEndianUnicode;
             if (name.Equals("iso-8859-1", StringComparison.OrdinalIgnoreCase) || name.Equals("latin1", StringComparison.OrdinalIgnoreCase)) return Latin1;
             if (name.Equals("utf-32", StringComparison.OrdinalIgnoreCase)) return UTF32;
+            if (name.Equals("gbk", StringComparison.OrdinalIgnoreCase) || name.Equals("gb2312", StringComparison.OrdinalIgnoreCase) || name.Equals("cp936", StringComparison.OrdinalIgnoreCase)) return GetEncoding(936);
+            if (name.Equals("big5", StringComparison.OrdinalIgnoreCase) || name.Equals("cp950", StringComparison.OrdinalIgnoreCase)) return GetEncoding(950);
+            if (name.Equals("shift_jis", StringComparison.OrdinalIgnoreCase) || name.Equals("cp932", StringComparison.OrdinalIgnoreCase)) return GetEncoding(932);
+            if (name.Equals("gb18030", StringComparison.OrdinalIgnoreCase)) return GetEncoding(54936);
             if (s_provider != null)
             {
                 var e = s_provider.GetEncoding(name);
@@ -358,14 +366,6 @@ namespace System.Text
             public DefaultDecoder(Encoding enc) { _enc = enc; }
             public override int GetCharCount(byte[] bytes, int index, int count) => _enc.GetCharCount(bytes, index, count);
             public override int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex) => _enc.GetChars(bytes, byteIndex, byteCount, chars, charIndex);
-        }
-
-        private sealed class CodePageEncoding : UTF8Encoding
-        {
-            private readonly int _cp;
-            public CodePageEncoding(int cp) : base(false) { _cp = cp; }
-            public override int CodePage => _cp;
-            public override string WebName => "cp" + _cp.ToString();
         }
     }
 }
