@@ -25,6 +25,9 @@ namespace System.Net.Sockets
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_shutdown")]    private static extern bool NativeShutdown(long sock, int how);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_set_opt_int")] private static extern bool NativeSetOptInt(long sock, int level, int optname, int val);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_last_error")]  private static extern int NativeLastError();
+        [DllImport("illvm_runtime", EntryPoint = "illvm_sock_poll")]            private static extern int NativePoll(long sock, int microSeconds, int mode);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_sock_available")]       private static extern int NativeAvailable(long sock);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_sock_last_error")]      private static extern int NativePollLastError();
 
         public Socket(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
         {
@@ -48,7 +51,27 @@ namespace System.Net.Sockets
         public SocketType SocketType => _socketType;
         public ProtocolType ProtocolType => _protocolType;
         public bool Connected => _connected && _handle >= 0;
+        public int Available
+        {
+            get
+            {
+                if (_handle < 0) throw new ObjectDisposedException("Socket");
+                int avail = NativeAvailable(_handle);
+                if (avail < 0) throw new SocketException(NativePollLastError());
+                return avail;
+            }
+        }
         internal long Handle => _handle;
+
+        public bool Poll(int microSeconds, SelectMode mode)
+        {
+            if (_handle < 0) throw new ObjectDisposedException("Socket");
+            int m = (int)mode;
+            if (m < 0 || m > 2) throw new ArgumentOutOfRangeException("mode");
+            int rc = NativePoll(_handle, microSeconds, m);
+            if (rc < 0) throw new SocketException(NativePollLastError());
+            return rc > 0;
+        }
 
         public void SetSocketOption(SocketOptionLevel optionLevel, SocketOptionName optionName, int optionValue)
         {
@@ -180,7 +203,7 @@ namespace System.Net.Sockets
         public override bool CanSeek => false;
         public override bool CanWrite => _socket != null && _writeable;
         public override bool CanTimeout => true;
-        public virtual bool DataAvailable => false;
+        public virtual bool DataAvailable => _socket != null && _socket.Available > 0;
         public override int ReadTimeout { get => _readTimeout; set => _readTimeout = value; }
         public override int WriteTimeout { get => _writeTimeout; set => _writeTimeout = value; }
         public override long Length => throw new NotSupportedException();
@@ -243,7 +266,7 @@ namespace System.Net.Sockets
         }
 
         public Socket Client { get => _client; set => _client = value; }
-        public int Available => 0;
+        public int Available => _client != null ? _client.Available : 0;
         public bool DontFragment { get; set; }
         public bool EnableBroadcast { get; set; }
         public bool ExclusiveAddressUse { get; set; }

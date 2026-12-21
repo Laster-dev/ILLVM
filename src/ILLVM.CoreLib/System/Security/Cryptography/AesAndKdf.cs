@@ -13,7 +13,9 @@ namespace System.Security.Cryptography
     public enum CipherMode
     {
         CBC = 1,
-        ECB = 2
+        ECB = 2,
+        CFB = 4,
+        CTR = 5
     }
 
     /// <summary>
@@ -408,6 +410,133 @@ namespace System.Security.Cryptography
                 for (int i = 0; i < 16; i++) output[off + i] = block[i];
             }
             return RemovePadding(output, paddingMode);
+        }
+
+        public byte[] EncryptCfb(byte[] plaintext, byte[] iv, PaddingMode paddingMode = PaddingMode.None, int feedbackSizeInBits = 128)
+        {
+            if (plaintext == null) throw new ArgumentNullException("plaintext");
+            if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes.", "iv");
+            if (feedbackSizeInBits < 8 || feedbackSizeInBits > 128 || (feedbackSizeInBits % 8) != 0)
+                throw new ArgumentOutOfRangeException("feedbackSizeInBits", "Feedback size must be a multiple of 8 between 8 and 128 bits.");
+
+            int feedbackBytes = feedbackSizeInBits / 8;
+            byte[] input = paddingMode == PaddingMode.None ? plaintext : ApplyPadding(plaintext, paddingMode);
+            if (input.Length == 0) return Array.Empty<byte>();
+
+            byte[] roundKeys = ExpandKey(Key, out int nr);
+            byte[] output = new byte[input.Length];
+            byte[] feedback = new byte[16];
+            for (int i = 0; i < 16; i++) feedback[i] = iv[i];
+            byte[] keystream = new byte[16];
+
+            for (int off = 0; off < input.Length; off += feedbackBytes)
+            {
+                for (int i = 0; i < 16; i++) keystream[i] = feedback[i];
+                EncryptBlock(keystream, roundKeys, nr);
+
+                int take = input.Length - off;
+                if (take > feedbackBytes) take = feedbackBytes;
+
+                for (int i = 0; i < take; i++)
+                    output[off + i] = (byte)(input[off + i] ^ keystream[i]);
+
+                if (feedbackBytes == 16)
+                {
+                    for (int i = 0; i < take; i++) feedback[i] = output[off + i];
+                }
+                else
+                {
+                    int keep = 16 - take;
+                    for (int i = 0; i < keep; i++) feedback[i] = feedback[i + take];
+                    for (int i = 0; i < take; i++) feedback[keep + i] = output[off + i];
+                }
+            }
+            return output;
+        }
+
+        public byte[] DecryptCfb(byte[] ciphertext, byte[] iv, PaddingMode paddingMode = PaddingMode.None, int feedbackSizeInBits = 128)
+        {
+            if (ciphertext == null) throw new ArgumentNullException("ciphertext");
+            if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes.", "iv");
+            if (feedbackSizeInBits < 8 || feedbackSizeInBits > 128 || (feedbackSizeInBits % 8) != 0)
+                throw new ArgumentOutOfRangeException("feedbackSizeInBits", "Feedback size must be a multiple of 8 between 8 and 128 bits.");
+            if (paddingMode != PaddingMode.None && (ciphertext.Length % 16) != 0)
+                throw new CryptographicException("Invalid AES ciphertext length.");
+            if (ciphertext.Length == 0) return Array.Empty<byte>();
+
+            int feedbackBytes = feedbackSizeInBits / 8;
+            byte[] roundKeys = ExpandKey(Key, out int nr);
+            byte[] output = new byte[ciphertext.Length];
+            byte[] feedback = new byte[16];
+            for (int i = 0; i < 16; i++) feedback[i] = iv[i];
+            byte[] keystream = new byte[16];
+
+            for (int off = 0; off < ciphertext.Length; off += feedbackBytes)
+            {
+                for (int i = 0; i < 16; i++) keystream[i] = feedback[i];
+                EncryptBlock(keystream, roundKeys, nr);
+
+                int take = ciphertext.Length - off;
+                if (take > feedbackBytes) take = feedbackBytes;
+
+                for (int i = 0; i < take; i++)
+                    output[off + i] = (byte)(ciphertext[off + i] ^ keystream[i]);
+
+                if (feedbackBytes == 16)
+                {
+                    for (int i = 0; i < take; i++) feedback[i] = ciphertext[off + i];
+                }
+                else
+                {
+                    int keep = 16 - take;
+                    for (int i = 0; i < keep; i++) feedback[i] = feedback[i + take];
+                    for (int i = 0; i < take; i++) feedback[keep + i] = ciphertext[off + i];
+                }
+            }
+            return RemovePadding(output, paddingMode);
+        }
+
+        public byte[] EncryptCtr(byte[] plaintext, byte[] nonceCounter)
+        {
+            if (plaintext == null) throw new ArgumentNullException("plaintext");
+            return TransformCtr(plaintext, nonceCounter);
+        }
+
+        public byte[] DecryptCtr(byte[] ciphertext, byte[] nonceCounter)
+        {
+            if (ciphertext == null) throw new ArgumentNullException("ciphertext");
+            return TransformCtr(ciphertext, nonceCounter);
+        }
+
+        private byte[] TransformCtr(byte[] input, byte[] nonceCounter)
+        {
+            if (nonceCounter == null || nonceCounter.Length != 16)
+                throw new ArgumentException("Nonce/counter must be 16 bytes.", "nonceCounter");
+            if (input.Length == 0) return Array.Empty<byte>();
+
+            byte[] roundKeys = ExpandKey(Key, out int nr);
+            byte[] output = new byte[input.Length];
+            byte[] counter = new byte[16];
+            for (int i = 0; i < 16; i++) counter[i] = nonceCounter[i];
+            byte[] keystream = new byte[16];
+
+            for (int off = 0; off < input.Length; off += 16)
+            {
+                for (int i = 0; i < 16; i++) keystream[i] = counter[i];
+                EncryptBlock(keystream, roundKeys, nr);
+
+                int take = input.Length - off;
+                if (take > 16) take = 16;
+                for (int i = 0; i < take; i++)
+                    output[off + i] = (byte)(input[off + i] ^ keystream[i]);
+
+                for (int i = 15; i >= 0; i--)
+                {
+                    counter[i]++;
+                    if (counter[i] != 0) break;
+                }
+            }
+            return output;
         }
 
         private static byte[] ApplyPadding(byte[] data, PaddingMode mode)

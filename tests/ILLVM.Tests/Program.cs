@@ -50,6 +50,7 @@ internal static class Program
         TestSwarmWave4();
         TestSwarmWave5();
         TestSwarmWave6();
+        TestSwarmWave7();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -3815,6 +3816,263 @@ internal static class Program
         Assert("SwarmWave6 NetworkInterface + PhysicalAddress + UnicastAddresses", rOut.Contains("NETINFO=True,True,True,True"), rOut);
         Assert("SwarmWave6 X509Certificate2 & CertificateRequest (RSA-2048 DER + PEM via crypt32.dll)", rOut.Contains("X509=True,True"), rOut);
         Assert("SwarmWave6 Rune UTF-8/UTF-16 round-trip + CultureInfo TextInfo/CompareInfo", rOut.Contains("RUNE_CULTURE=True,True,True,True"), rOut);
+    }
+
+    private static void TestSwarmWave7()
+    {
+        Console.WriteLine("[Test] SwarmWave7 (Process Enum/Mem, Socket.Poll + ZipArchive Update, Matrix3x2/Plane/TensorPrimitives + AES CFB/CTR, SslStream Schannel, 0 ARC leak)");
+        const string code = """
+            using System;
+            using System.Diagnostics;
+            using System.IO;
+            using System.IO.Compression;
+            using System.Net;
+            using System.Net.Security;
+            using System.Net.Sockets;
+            using System.Numerics;
+            using System.Numerics.Tensors;
+            using System.Security.Authentication;
+            using System.Security.Cryptography;
+            using System.Text;
+
+            public static class SwarmWave7Program
+            {
+                private static void RunAll()
+                {
+                    // 1. Process.GetProcesses(), GetProcessById, WorkingSet64, PrivateMemorySize64, ProcessName, StartTime, TotalProcessorTime
+                    int myPid = Environment.ProcessId;
+                    Process[] allProcs = Process.GetProcesses();
+                    bool hasProcs = allProcs != null && allProcs.Length > 0;
+                    bool foundSelfInAll = false;
+                    for (int i = 0; i < allProcs.Length; i++)
+                    {
+                        if (allProcs[i].Id == myPid)
+                        {
+                            foundSelfInAll = true;
+                            break;
+                        }
+                    }
+                    Process self = Process.GetProcessById(myPid);
+                    bool selfOk = self != null
+                        && self.Id == myPid
+                        && self.ProcessName != null
+                        && self.ProcessName.Length > 0
+                        && self.WorkingSet64 > 0
+                        && self.PrivateMemorySize64 > 0
+                        && self.PeakWorkingSet64 >= self.WorkingSet64
+                        && self.StartTime > DateTime.MinValue
+                        && self.TotalProcessorTime >= TimeSpan.Zero;
+                    bool tryGetOk = Process.TryGetProcessById(myPid, out Process self2) && self2 != null && self2.Id == myPid;
+                    Process[] byName = Process.GetProcessesByName(self.ProcessName);
+                    bool byNameOk = byName != null && byName.Length >= 1;
+                    Console.WriteLine($"PROC={hasProcs},{foundSelfInAll},{selfOk},{tryGetOk},{byNameOk}");
+
+                    // 2. Socket.Poll + Socket.Available + SocketException on loopback TcpListener/TcpClient
+                    bool sockWriteOk = false;
+                    bool sockReadBeforeOk = false;
+                    bool sockReadAfterOk = false;
+                    bool sockAvailOk = false;
+                    bool sockExOk = false;
+                    TcpListener listener = new TcpListener(IPAddress.Loopback, 19887);
+                    listener.Start();
+                    try
+                    {
+                        using (TcpClient client = new TcpClient())
+                        {
+                            client.Connect(IPAddress.Loopback, 19887);
+                            using (TcpClient server = listener.AcceptTcpClient())
+                            {
+                                Socket cs = client.Client;
+                                Socket ss = server.Client;
+
+                                sockWriteOk = cs.Poll(1000000, SelectMode.SelectWrite);
+                                sockReadBeforeOk = !ss.Poll(0, SelectMode.SelectRead);
+
+                                byte[] payload = Encoding.UTF8.GetBytes("PING_W7");
+                                cs.Send(payload, 0, payload.Length);
+
+                                sockReadAfterOk = ss.Poll(2000000, SelectMode.SelectRead);
+                                int avail = ss.Available;
+                                sockAvailOk = avail == payload.Length && server.GetStream().DataAvailable;
+
+                                byte[] recv = new byte[payload.Length];
+                                int got = ss.Receive(recv, 0, recv.Length);
+                                sockAvailOk = sockAvailOk && got == payload.Length && Encoding.UTF8.GetString(recv, 0, got) == "PING_W7";
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        listener.Stop();
+                    }
+                    var testSockEx = new SocketException(SocketError.ConnectionRefused);
+                    sockExOk = testSockEx.SocketErrorCode == SocketError.ConnectionRefused && testSockEx.NativeErrorCode == 10061;
+                    Console.WriteLine($"SOCK={sockWriteOk},{sockReadBeforeOk},{sockReadAfterOk},{sockAvailOk},{sockExOk}");
+
+                    // 3. ZipArchiveMode.Update + Comments (create 2 entries -> Update: delete 1, add 1 + comment -> Read & assert)
+                    bool zipOk = false;
+                    using (MemoryStream zipMs = new MemoryStream())
+                    {
+                        using (ZipArchive za = new ZipArchive(zipMs, ZipArchiveMode.Create, leaveOpen: true))
+                        {
+                            ZipArchiveEntry e1 = za.CreateEntry("keep.txt");
+                            e1.Comment = "keep-comment";
+                            using (Stream s1 = e1.Open())
+                            {
+                                byte[] b1 = Encoding.UTF8.GetBytes("hello-keep");
+                                s1.Write(b1, 0, b1.Length);
+                            }
+
+                            ZipArchiveEntry e2 = za.CreateEntry("remove.txt");
+                            using (Stream s2 = e2.Open())
+                            {
+                                byte[] b2 = Encoding.UTF8.GetBytes("to-be-deleted");
+                                s2.Write(b2, 0, b2.Length);
+                            }
+                        }
+
+                        zipMs.Position = 0;
+                        using (ZipArchive zaUpd = new ZipArchive(zipMs, ZipArchiveMode.Update, leaveOpen: true))
+                        {
+                            ZipArchiveEntry toDel = zaUpd.GetEntry("remove.txt");
+                            if (toDel != null) toDel.Delete();
+
+                            ZipArchiveEntry e3 = zaUpd.CreateEntry("added.txt");
+                            e3.Comment = "added-comment";
+                            using (Stream s3 = e3.Open())
+                            {
+                                byte[] b3 = Encoding.UTF8.GetBytes("brand-new-content");
+                                s3.Write(b3, 0, b3.Length);
+                            }
+                            zaUpd.Comment = "archive-wave7-comment";
+                        }
+
+                        zipMs.Position = 0;
+                        using (ZipArchive zaRead = new ZipArchive(zipMs, ZipArchiveMode.Read, leaveOpen: true))
+                        {
+                            ZipArchiveEntry rk = zaRead.GetEntry("keep.txt");
+                            ZipArchiveEntry rd = zaRead.GetEntry("remove.txt");
+                            ZipArchiveEntry ra = zaRead.GetEntry("added.txt");
+
+                            string keepText = "";
+                            string addedText = "";
+                            if (rk != null)
+                            {
+                                using (StreamReader sr = new StreamReader(rk.Open(), Encoding.UTF8))
+                                    keepText = sr.ReadToEnd();
+                            }
+                            if (ra != null)
+                            {
+                                using (StreamReader sr = new StreamReader(ra.Open(), Encoding.UTF8))
+                                    addedText = sr.ReadToEnd();
+                            }
+
+                            zipOk = zaRead.Entries.Count == 2
+                                && rd == null
+                                && rk != null && keepText == "hello-keep" && rk.Comment == "keep-comment"
+                                && ra != null && addedText == "brand-new-content" && ra.Comment == "added-comment"
+                                && zaRead.Comment == "archive-wave7-comment";
+                        }
+                    }
+                    Console.WriteLine($"ZIP={zipOk}");
+
+                    // 4. Matrix3x2 + Plane + TensorPrimitives + AES CTR/CFB
+                    Matrix3x2 mTrans = Matrix3x2.CreateTranslation(10f, 20f);
+                    Matrix3x2 mScale = Matrix3x2.CreateScale(2f, 3f);
+                    Matrix3x2 mComb = mScale * mTrans;
+                    Vector2 pt = Matrix3x2.Transform(new Vector2(3f, 4f), mComb); // (3*2+10, 4*3+20) = (16, 32)
+                    bool invOk = Matrix3x2.Invert(mComb, out Matrix3x2 mInv);
+                    Vector2 ptBack = Matrix3x2.Transform(pt, mInv);
+                    bool matOk = invOk
+                        && MathF.Abs(pt.X - 16f) < 1e-4f && MathF.Abs(pt.Y - 32f) < 1e-4f
+                        && MathF.Abs(ptBack.X - 3f) < 1e-4f && MathF.Abs(ptBack.Y - 4f) < 1e-4f;
+
+                    Plane plane = Plane.CreateFromVertices(
+                        new Vector3(0f, 0f, 0f),
+                        new Vector3(1f, 0f, 0f),
+                        new Vector3(0f, 1f, 0f));
+                    float distToPlane = Plane.DotCoordinate(plane, new Vector3(5f, 6f, 7f));
+                    bool planeOk = MathF.Abs(MathF.Abs(distToPlane) - 7f) < 1e-4f;
+
+                    float[] aArr = new float[] { 1f, 2f, 3f, 4f };
+                    float[] bArr = new float[] { 2f, 4f, 6f, 8f };
+                    float[] sumArr = new float[4];
+                    TensorPrimitives.Add(new ReadOnlySpan<float>(aArr), new ReadOnlySpan<float>(bArr), new Span<float>(sumArr));
+                    float dotVal = TensorPrimitives.Dot(new ReadOnlySpan<float>(aArr), new ReadOnlySpan<float>(bArr)); // 2+8+18+32 = 60
+                    float sumVal = TensorPrimitives.Sum(new ReadOnlySpan<float>(sumArr)); // 3+6+9+12 = 30
+                    float cosVal = TensorPrimitives.CosineSimilarity(new ReadOnlySpan<float>(aArr), new ReadOnlySpan<float>(bArr)); // 1.0
+                    bool tensorOk = MathF.Abs(dotVal - 60f) < 1e-4f
+                        && MathF.Abs(sumVal - 30f) < 1e-4f
+                        && MathF.Abs(cosVal - 1.0f) < 1e-4f;
+
+                    bool aesCtrOk = false;
+                    bool aesCfbOk = false;
+                    using (Aes aes = Aes.Create())
+                    {
+                        aes.Key = new byte[16] { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
+                        byte[] iv = new byte[16] { 16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1 };
+                        byte[] plain = Encoding.UTF8.GetBytes("ILLVM Wave 7 AES-CTR & AES-CFB zero-GC verification payload!");
+
+                        byte[] ctrEnc = aes.EncryptCtr(plain, iv);
+                        byte[] ctrDec = aes.DecryptCtr(ctrEnc, iv);
+                        aesCtrOk = ctrEnc.Length == plain.Length
+                            && Encoding.UTF8.GetString(ctrDec, 0, ctrDec.Length) == Encoding.UTF8.GetString(plain, 0, plain.Length);
+
+                        byte[] cfbEnc = aes.EncryptCfb(plain, iv, PaddingMode.None, 128);
+                        byte[] cfbDec = aes.DecryptCfb(cfbEnc, iv, PaddingMode.None, 128);
+                        aesCfbOk = cfbEnc.Length == plain.Length
+                            && Encoding.UTF8.GetString(cfbDec, 0, cfbDec.Length) == Encoding.UTF8.GetString(plain, 0, plain.Length);
+                    }
+                    Console.WriteLine($"MATH_AES={matOk},{planeOk},{tensorOk},{aesCtrOk},{aesCfbOk}");
+
+                    // 5. SslStream construction, Win32 Schannel context acquisition & ClientHello over MemoryStream + clean Dispose()
+                    bool sslConstructOk = false;
+                    bool sslHandshakeInitOk = false;
+                    using (MemoryStream tlsMem = new MemoryStream())
+                    {
+                        using (SslStream ssl = new SslStream(tlsMem, leaveInnerStreamOpen: true, (sender, cert, chain, errs) => true))
+                        {
+                            sslConstructOk = !ssl.IsAuthenticated && !ssl.IsEncrypted && !ssl.IsSigned && ssl.SslProtocol == SslProtocols.None;
+                            try
+                            {
+                                ssl.AuthenticateAsClient("localhost");
+                            }
+                            catch (AuthenticationException)
+                            {
+                                // Expected EOF on MemoryStream after Schannel writes TLS ClientHello record (0x16)
+                                byte[] written = tlsMem.ToArray();
+                                sslHandshakeInitOk = written.Length > 40 && written[0] == 0x16;
+                            }
+                        }
+                    }
+                    Console.WriteLine($"SSL={sslConstructOk},{sslHandshakeInitOk}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SwarmWave7Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SwarmWave7Test", code);
+        var exe = Path.Combine(dir, "SwarmWave7Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("SwarmWave7 compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] SwarmWave7Test.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("SwarmWave7 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("SwarmWave7 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("SwarmWave7 Process enum + memory/CPU stats", rOut.Contains("PROC=True,True,True,True,True"), rOut);
+        Assert("SwarmWave7 Socket.Poll + Available + SocketException", rOut.Contains("SOCK=True,True,True,True,True"), rOut);
+        Assert("SwarmWave7 ZipArchiveMode.Update + Comments", rOut.Contains("ZIP=True"), rOut);
+        Assert("SwarmWave7 Matrix3x2 + Plane + TensorPrimitives + AES CTR/CFB", rOut.Contains("MATH_AES=True,True,True,True,True"), rOut);
+        Assert("SwarmWave7 SslStream Schannel init + ClientHello + clean Dispose", rOut.Contains("SSL=True,True"), rOut);
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)

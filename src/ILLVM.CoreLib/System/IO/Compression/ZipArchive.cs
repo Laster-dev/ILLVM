@@ -47,6 +47,85 @@ namespace System.IO.Compression
         }
     }
 
+    internal sealed class ZipEntryUpdateStream : Stream
+    {
+        private readonly ZipArchiveEntry _entry;
+        private readonly MemoryStream _ms;
+        private bool _dirty;
+        private bool _disposed;
+
+        public ZipEntryUpdateStream(ZipArchiveEntry entry, byte[] initialData)
+        {
+            _entry = entry;
+            _ms = new MemoryStream();
+            if (initialData != null && initialData.Length > 0)
+            {
+                _ms.Write(initialData, 0, initialData.Length);
+                _ms.Position = 0;
+            }
+        }
+
+        public override bool CanRead => !_disposed;
+        public override bool CanSeek => !_disposed;
+        public override bool CanWrite => !_disposed;
+        public override long Length => _ms.Length;
+        public override long Position { get => _ms.Position; set => _ms.Position = value; }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            if (_disposed) throw new ObjectDisposedException("ZipEntryUpdateStream");
+            return _ms.Seek(offset, origin);
+        }
+
+        public override void SetLength(long value)
+        {
+            if (_disposed) throw new ObjectDisposedException("ZipEntryUpdateStream");
+            _dirty = true;
+            _ms.SetLength(value);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("ZipEntryUpdateStream");
+            return _ms.Read(buffer, offset, count);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException("ZipEntryUpdateStream");
+            _dirty = true;
+            _ms.Write(buffer, offset, count);
+        }
+
+        public override void Flush()
+        {
+            if (!_disposed)
+            {
+                _ms.Flush();
+                if (_dirty)
+                {
+                    _entry.SetRawData(_ms.ToArray());
+                    _dirty = false;
+                }
+            }
+        }
+
+        public override void Dispose()
+        {
+            if (!_disposed)
+            {
+                if (_dirty)
+                {
+                    _entry.SetRawData(_ms.ToArray());
+                    _dirty = false;
+                }
+                _disposed = true;
+                _ms.Dispose();
+            }
+            base.Dispose();
+        }
+    }
+
     public class ZipArchiveEntry
     {
         private readonly ZipArchiveMode _mode;
@@ -57,6 +136,7 @@ namespace System.IO.Compression
         private uint _crc32;
         private long _uncompressedLen;
         private long _compressedLen;
+        private string _comment = string.Empty;
         internal bool Deleted;
 
         public string FullName { get; }
@@ -75,6 +155,11 @@ namespace System.IO.Compression
         public long CompressedLength => _compressedLen;
         public uint Crc32 => _crc32;
         public DateTimeOffset LastWriteTime { get; set; } = new DateTimeOffset(DateTime.UtcNow, TimeSpan.Zero);
+        public string Comment
+        {
+            get => _comment;
+            set => _comment = value ?? string.Empty;
+        }
 
         internal ZipArchiveEntry(string fullName, ZipArchiveMode mode, CompressionLevel level)
         {
@@ -84,7 +169,7 @@ namespace System.IO.Compression
             _uncompressedData = Array.Empty<byte>();
         }
 
-        internal ZipArchiveEntry(string fullName, ushort method, uint crc32, long compLen, long uncompLen, byte[] compData, ZipArchiveMode mode)
+        internal ZipArchiveEntry(string fullName, ushort method, uint crc32, long compLen, long uncompLen, byte[] compData, ZipArchiveMode mode, string comment = "")
         {
             FullName = fullName;
             _method = method;
@@ -94,6 +179,7 @@ namespace System.IO.Compression
             _compressedData = compData;
             _mode = mode;
             _level = CompressionLevel.Optimal;
+            _comment = comment ?? string.Empty;
         }
 
         internal void SetRawData(byte[] raw)
@@ -123,6 +209,9 @@ namespace System.IO.Compression
 
         public Stream Open()
         {
+            if (Deleted)
+                throw new InvalidOperationException("Cannot open a deleted ZIP entry.");
+
             if (_mode == ZipArchiveMode.Create)
                 return new ZipEntryWriteStream(this);
 
@@ -132,10 +221,19 @@ namespace System.IO.Compression
                 else if (_method == 8) _uncompressedData = DeflateCodec.Decompress(_compressedData, 0, _compressedData.Length);
                 else throw new InvalidDataException("Unsupported ZIP compression method: " + _method.ToString());
             }
+
+            if (_mode == ZipArchiveMode.Update)
+                return new ZipEntryUpdateStream(this, _uncompressedData);
+
             return new MemoryStream(_uncompressedData, writable: false);
         }
 
-        public void Delete() => Deleted = true;
+        public void Delete()
+        {
+            if (_mode != ZipArchiveMode.Update)
+                throw new NotSupportedException("Delete is only supported in Update mode.");
+            Deleted = true;
+        }
 
         public void ExtractToFile(string destinationFileName, bool overwrite = false)
         {
@@ -160,6 +258,7 @@ namespace System.IO.Compression
         private readonly ZipArchiveMode _mode;
         private readonly bool _leaveOpen;
         private readonly List<ZipArchiveEntry> _entries = new List<ZipArchiveEntry>();
+        private string _comment = string.Empty;
         private bool _disposed;
 
         public ZipArchive(Stream stream) : this(stream, ZipArchiveMode.Read, false) { }
@@ -175,7 +274,25 @@ namespace System.IO.Compression
         }
 
         public ZipArchiveMode Mode => _mode;
-        public ReadOnlyCollection<ZipArchiveEntry> Entries => new ReadOnlyCollection<ZipArchiveEntry>(_entries.ToArray());
+        public string Comment
+        {
+            get => _comment;
+            set => _comment = value ?? string.Empty;
+        }
+        public ReadOnlyCollection<ZipArchiveEntry> Entries
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 0; i < _entries.Count; i++)
+                    if (!_entries[i].Deleted) count++;
+                var active = new ZipArchiveEntry[count];
+                int idx = 0;
+                for (int i = 0; i < _entries.Count; i++)
+                    if (!_entries[i].Deleted) active[idx++] = _entries[i];
+                return new ReadOnlyCollection<ZipArchiveEntry>(active);
+            }
+        }
 
         public ZipArchiveEntry CreateEntry(string entryName) => CreateEntry(entryName, CompressionLevel.Optimal);
 
@@ -198,6 +315,7 @@ namespace System.IO.Compression
 
         private void ReadArchive()
         {
+            if (_stream.CanSeek) _stream.Position = 0;
             using var ms = new MemoryStream();
             byte[] buf = new byte[4096];
             int n;
@@ -217,11 +335,20 @@ namespace System.IO.Compression
             {
                 if (data[i] == 0x50 && data[i + 1] == 0x4B && data[i + 2] == 0x05 && data[i + 3] == 0x06)
                 {
-                    eocd = i;
-                    break;
+                    ushort cLen = ReadU16(data, i + 20);
+                    if (i + 22 + cLen == data.Length)
+                    {
+                        eocd = i;
+                        break;
+                    }
                 }
             }
             if (eocd < 0) throw new InvalidDataException("ZIP End of Central Directory not found.");
+
+            ushort archiveCommentLen = ReadU16(data, eocd + 20);
+            _comment = archiveCommentLen > 0
+                ? Encoding.UTF8.GetString(data, eocd + 22, archiveCommentLen)
+                : string.Empty;
 
             ushort entryCount = ReadU16(data, eocd + 10);
             int cdOffset = (int)ReadU32(data, eocd + 16);
@@ -242,6 +369,9 @@ namespace System.IO.Compression
                 int localOff = (int)ReadU32(data, pos + 42);
 
                 string name = Encoding.UTF8.GetString(data, pos + 46, nameLen);
+                string entryComment = commentLen > 0
+                    ? Encoding.UTF8.GetString(data, pos + 46 + nameLen + extraLen, commentLen)
+                    : string.Empty;
                 pos += 46 + nameLen + extraLen + commentLen;
 
                 // Read local header to locate payload start
@@ -253,7 +383,7 @@ namespace System.IO.Compression
                 byte[] compBytes = new byte[compSize];
                 for (int k = 0; k < (int)compSize; k++) compBytes[k] = data[dataOff + k];
 
-                _entries.Add(new ZipArchiveEntry(name, method, crc32, compSize, uncompSize, compBytes, _mode));
+                _entries.Add(new ZipArchiveEntry(name, method, crc32, compSize, uncompSize, compBytes, _mode, entryComment));
             }
         }
 
@@ -298,6 +428,15 @@ namespace System.IO.Compression
             {
                 var e = written[i];
                 byte[] nameBytes = Encoding.UTF8.GetBytes(e.FullName);
+                byte[] commentBytes = string.IsNullOrEmpty(e.Comment)
+                    ? Array.Empty<byte>()
+                    : Encoding.UTF8.GetBytes(e.Comment);
+                if (commentBytes.Length > 0xFFFF)
+                {
+                    byte[] truncated = new byte[0xFFFF];
+                    Array.Copy(commentBytes, 0, truncated, 0, 0xFFFF);
+                    commentBytes = truncated;
+                }
                 byte[] compBytes = e.GetCompressedBytes(out ushort method);
 
                 bw.Write(0x02014B50u);
@@ -312,16 +451,26 @@ namespace System.IO.Compression
                 bw.Write((uint)e.Length);
                 bw.Write((ushort)nameBytes.Length);
                 bw.Write((ushort)0);
-                bw.Write((ushort)0);
+                bw.Write((ushort)commentBytes.Length);
                 bw.Write((ushort)0);
                 bw.Write((ushort)0);
                 bw.Write(0u);
                 bw.Write(offsets[i]);
                 bw.Write(nameBytes);
-                cdSize += 46 + nameBytes.Length;
+                if (commentBytes.Length > 0) bw.Write(commentBytes);
+                cdSize += 46 + nameBytes.Length + commentBytes.Length;
             }
 
             // End of Central Directory
+            byte[] archiveCommentBytes = string.IsNullOrEmpty(_comment)
+                ? Array.Empty<byte>()
+                : Encoding.UTF8.GetBytes(_comment);
+            if (archiveCommentBytes.Length > 0xFFFF)
+            {
+                byte[] truncated = new byte[0xFFFF];
+                Array.Copy(archiveCommentBytes, 0, truncated, 0, 0xFFFF);
+                archiveCommentBytes = truncated;
+            }
             bw.Write(0x06054B50u);
             bw.Write((ushort)0);
             bw.Write((ushort)0);
@@ -329,7 +478,8 @@ namespace System.IO.Compression
             bw.Write((ushort)written.Count);
             bw.Write((uint)cdSize);
             bw.Write(cdStart);
-            bw.Write((ushort)0);
+            bw.Write((ushort)archiveCommentBytes.Length);
+            if (archiveCommentBytes.Length > 0) bw.Write(archiveCommentBytes);
             bw.Flush();
         }
 

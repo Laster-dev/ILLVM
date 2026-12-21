@@ -209,6 +209,7 @@ namespace System.Diagnostics
         private int _pid;
         private int _exitCode;
         private bool _hasExited;
+        private string _processName;
         private ProcessStartInfo _startInfo;
         private StreamWriter _standardInput;
         private StreamReader _standardOutput;
@@ -224,6 +225,13 @@ namespace System.Diagnostics
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_wait")]  private static extern bool NativeWait(IntPtr handle, int timeoutMs, out int exitCode);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_kill")]  private static extern bool NativeKill(IntPtr handle);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_close")] private static extern void NativeClose(IntPtr handle);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_enum_create")]   private static extern long NativeEnumCreate();
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_enum_count")]    private static extern int NativeEnumCount(long snap);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_enum_get_pid")]  private static extern int NativeEnumGetPid(long snap, int idx);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_enum_get_name")] private static extern string NativeEnumGetName(long snap, int idx);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_enum_free")]     private static extern void NativeEnumFree(long snap);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_get_memory")]    private static extern int NativeGetMemory(int pid, out long workingSet, out long privateBytes, out long peakWorkingSet);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_get_times")]     private static extern int NativeGetTimes(int pid, out long startTicksUtc, out long totalCpuTicks);
 
         public Process()
         {
@@ -240,11 +248,30 @@ namespace System.Diagnostics
         public bool HasExited => _hasExited;
         public int ExitCode => _exitCode;
         public string MachineName => ".";
-        public string ProcessName => Path.GetFileNameWithoutExtension(_startInfo != null && !string.IsNullOrEmpty(_startInfo.FileName) ? _startInfo.FileName : (Environment.ProcessPath ?? string.Empty));
+        public string ProcessName => _processName != null
+            ? _processName
+            : Path.GetFileNameWithoutExtension(_startInfo != null && !string.IsNullOrEmpty(_startInfo.FileName) ? _startInfo.FileName : (Environment.ProcessPath ?? string.Empty));
+        public long WorkingSet64 => NativeGetMemory(_pid, out long ws, out _, out _) != 0 ? ws : 0L;
+        public long PrivateMemorySize64 => NativeGetMemory(_pid, out _, out long priv, out _) != 0 ? priv : 0L;
+        public long PeakWorkingSet64 => NativeGetMemory(_pid, out _, out _, out long peak) != 0 ? peak : 0L;
+        public DateTime StartTime => (NativeGetTimes(_pid, out long startTicksUtc, out _) != 0 && startTicksUtc > 0)
+            ? new DateTime(startTicksUtc, DateTimeKind.Utc).ToLocalTime()
+            : DateTime.MinValue;
+        public TimeSpan TotalProcessorTime => (NativeGetTimes(_pid, out _, out long totalCpuTicks) != 0 && totalCpuTicks >= 0)
+            ? new TimeSpan(totalCpuTicks)
+            : TimeSpan.Zero;
         public StreamWriter StandardInput => _standardInput ?? throw new InvalidOperationException("StandardInput has not been redirected.");
         public StreamReader StandardOutput => _standardOutput ?? throw new InvalidOperationException("StandardOutput has not been redirected.");
         public StreamReader StandardError => _standardError ?? throw new InvalidOperationException("StandardError has not been redirected.");
         public string ToString() => "System.Diagnostics.Process (" + ProcessName + ")";
+
+        private static Process CreateFromSnapshot(int pid, string name)
+        {
+            var p = new Process();
+            p._pid = pid;
+            p._processName = name ?? string.Empty;
+            return p;
+        }
 
         public static Process GetCurrentProcess()
         {
@@ -252,6 +279,88 @@ namespace System.Diagnostics
             p._pid = Environment.ProcessId;
             p._startInfo.FileName = Environment.ProcessPath ?? string.Empty;
             return p;
+        }
+
+        public static Process[] GetProcesses()
+        {
+            long snap = NativeEnumCreate();
+            if (snap == 0) return new Process[0];
+            try
+            {
+                int count = NativeEnumCount(snap);
+                if (count <= 0) return new Process[0];
+                var result = new Process[count];
+                for (int i = 0; i < count; i++)
+                {
+                    int pid = NativeEnumGetPid(snap, i);
+                    string name = NativeEnumGetName(snap, i);
+                    result[i] = CreateFromSnapshot(pid, name);
+                }
+                return result;
+            }
+            finally
+            {
+                NativeEnumFree(snap);
+            }
+        }
+
+        public static bool TryGetProcessById(int processId, out Process process)
+        {
+            process = null;
+            if (processId < 0) return false;
+            long snap = NativeEnumCreate();
+            if (snap == 0) return false;
+            try
+            {
+                int count = NativeEnumCount(snap);
+                for (int i = 0; i < count; i++)
+                {
+                    if (NativeEnumGetPid(snap, i) == processId)
+                    {
+                        string name = NativeEnumGetName(snap, i);
+                        process = CreateFromSnapshot(processId, name);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            finally
+            {
+                NativeEnumFree(snap);
+            }
+        }
+
+        public static Process GetProcessById(int processId)
+        {
+            if (TryGetProcessById(processId, out Process process))
+                return process;
+            throw new ArgumentException("Process with an Id of " + processId.ToString() + " is not running.");
+        }
+
+        public static Process[] GetProcessesByName(string processName)
+        {
+            if (string.IsNullOrEmpty(processName)) return new Process[0];
+            long snap = NativeEnumCreate();
+            if (snap == 0) return new Process[0];
+            try
+            {
+                int count = NativeEnumCount(snap);
+                var list = new List<Process>();
+                for (int i = 0; i < count; i++)
+                {
+                    string name = NativeEnumGetName(snap, i);
+                    if (string.Equals(name, processName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        int pid = NativeEnumGetPid(snap, i);
+                        list.Add(CreateFromSnapshot(pid, name));
+                    }
+                }
+                return list.ToArray();
+            }
+            finally
+            {
+                NativeEnumFree(snap);
+            }
         }
 
         public static Process Start(string fileName) => Start(new ProcessStartInfo(fileName));
@@ -275,6 +384,7 @@ namespace System.Diagnostics
             if (string.IsNullOrEmpty(_startInfo.FileName))
                 throw new InvalidOperationException("ProcessStartInfo.FileName must be set.");
             DisposeStreams();
+            _processName = null;
             if ((nint)_handle != (nint)0)
             {
                 NativeClose(_handle);
