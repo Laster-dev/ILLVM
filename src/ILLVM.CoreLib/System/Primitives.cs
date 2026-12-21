@@ -8,6 +8,7 @@ namespace System
         public virtual string ToString() => "";
         public virtual bool Equals(object obj) => this == obj;
         public virtual int GetHashCode() => 0;
+        public Type GetType() => null; // 编译器内建：闭世界静态 Type 标识（按需零开销）
         protected object MemberwiseClone() => throw new NotSupportedException("Object.MemberwiseClone requires runtime type metadata and is not supported in ILLVM.");
         public static bool ReferenceEquals(object objA, object objB) => objA == objB;
         public static bool Equals(object objA, object objB)
@@ -22,7 +23,16 @@ namespace System
     public abstract class ValueType : Object { }
 
     /// <summary>所有枚举类型的基类。</summary>
-    public abstract class Enum : ValueType { }
+    public abstract class Enum : ValueType
+    {
+        public bool HasFlag(Enum flag) => false; // 编译器零装箱内建
+        public static TEnum[] GetValues<TEnum>() where TEnum : struct, Enum => Array.Empty<TEnum>();
+        public static string[] GetNames<TEnum>() where TEnum : struct, Enum => Array.Empty<string>();
+        public static bool TryParse<TEnum>(string value, out TEnum result) where TEnum : struct, Enum { result = default; return false; }
+        public static bool TryParse<TEnum>(string value, bool ignoreCase, out TEnum result) where TEnum : struct, Enum { result = default; return false; }
+        public static bool TryParse<TEnum>(ReadOnlySpan<char> value, out TEnum result) where TEnum : struct, Enum { result = default; return false; }
+        public static bool TryParse<TEnum>(ReadOnlySpan<char> value, bool ignoreCase, out TEnum result) where TEnum : struct, Enum { result = default; return false; }
+    }
 
     /// <summary>表示方法无返回值。</summary>
     public struct Void { }
@@ -91,6 +101,8 @@ namespace System
 
     public abstract class Delegate : Object
     {
+        public object Target => null;
+        public Reflection.MethodInfo Method => null;
         public static Delegate Combine(Delegate a, Delegate b) => b ?? a;
         public static Delegate Remove(Delegate source, Delegate value) => ReferenceEquals(source, value) ? null : source;
     }
@@ -131,11 +143,76 @@ namespace System
         void Dispose();
     }
 
-    /* Roslyn 编译期必需的占位句柄类型（运行期反射已禁用?*/
-    public struct RuntimeTypeHandle { }
+    public struct RuntimeTypeHandle
+    {
+        public IntPtr Value => IntPtr.Zero;
+    }
     public struct RuntimeFieldHandle { }
     public struct RuntimeMethodHandle { }
-    public abstract class Type : Object { }
+
+    /// <summary>
+    /// 闭世界静态类型标识（第一层零反射 Type：仅包含 .rdata 永生常量元数据，0 堆分配，未调用时 0 字节开销）。
+    /// 字段布局（与编译器 IrModuleContext.GetOrCreateTypeGlobal 严格一致）：
+    /// [1]=_typeId, [2]=_baseType, [3]=_name, [4]=_fullName, [5]=_flags
+    /// </summary>
+    public abstract class Type : Object, IEquatable<Type>
+    {
+#pragma warning disable CS0649
+        internal int _typeId;
+        internal Type _baseType;
+        internal string _name;
+        internal string _fullName;
+        internal int _flags; // bit0:ValueType, bit1:Interface, bit2:Enum, bit3:Abstract, bit4:Sealed, bit5:Array, bit6:Primitive
+#pragma warning restore CS0649
+
+        public virtual string Name => _name ?? string.Empty;
+        public virtual string FullName => _fullName ?? _name ?? string.Empty;
+        public virtual string Namespace
+        {
+            get
+            {
+                string fn = FullName;
+                int dot = fn.LastIndexOf('.');
+                return dot > 0 ? fn.Substring(0, dot) : string.Empty;
+            }
+        }
+        public virtual Type BaseType => _baseType;
+        public virtual Reflection.Assembly Assembly => null;
+        public virtual RuntimeTypeHandle TypeHandle => default;
+
+        public bool IsValueType => (_flags & 1) != 0;
+        public bool IsInterface => (_flags & 2) != 0;
+        public bool IsEnum => (_flags & 4) != 0;
+        public bool IsAbstract => (_flags & 8) != 0;
+        public bool IsSealed => (_flags & 16) != 0;
+        public bool IsArray => (_flags & 32) != 0;
+        public bool IsPrimitive => (_flags & 64) != 0;
+        public bool IsClass => (_flags & 3) == 0;
+
+        public virtual bool IsAssignableFrom(Type c)
+        {
+            if (c == null) return false;
+            if (ReferenceEquals(this, c)) return true;
+            for (Type cur = c._baseType; cur != null; cur = cur._baseType)
+                if (ReferenceEquals(this, cur)) return true;
+            if (IsInterface)
+                return Runtime.CompilerServices.CompilerIntrinsics.TypeImplementsInterface(c._typeId, _typeId);
+            return false;
+        }
+
+        public bool IsAssignableTo(Type targetType) => targetType != null && targetType.IsAssignableFrom(this);
+        public virtual bool IsInstanceOfType(object o) => o != null && IsAssignableFrom(o.GetType());
+        public virtual bool IsDefined(Type attributeType, bool inherit) => false;
+
+        public static Type GetTypeFromHandle(RuntimeTypeHandle handle) => null; // 编译器内建
+
+        public static bool operator ==(Type left, Type right) => ReferenceEquals(left, right);
+        public static bool operator !=(Type left, Type right) => !ReferenceEquals(left, right);
+        public override bool Equals(object o) => ReferenceEquals(this, o);
+        public bool Equals(Type o) => ReferenceEquals(this, o);
+        public override int GetHashCode() => _typeId;
+        public override string ToString() => FullName;
+    }
     public class ParamArrayAttribute : Attribute { }
 }
 

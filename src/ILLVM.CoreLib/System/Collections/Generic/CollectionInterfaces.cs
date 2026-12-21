@@ -78,6 +78,18 @@ namespace System.Collections.Generic
         int GetHashCode(T obj);
     }
 
+    public static class CollectionExtensions
+    {
+        public static TValue GetValueOrDefault<TKey, TValue>(this IReadOnlyDictionary<TKey, TValue> dictionary, TKey key)
+            => GetValueOrDefault(dictionary, key, default(TValue));
+
+        public static TValue GetValueOrDefault<TKey, TValue>(this IReadOnlyDictionary<TKey, TValue> dictionary, TKey key, TValue defaultValue)
+        {
+            if (dictionary == null) throw new ArgumentNullException("dictionary");
+            return dictionary.TryGetValue(key, out TValue value) ? value : defaultValue;
+        }
+    }
+
     /// <summary>提供 IComparer&lt;T&gt; 泛型接口实现的基类（编译期单态化，零装箱）。</summary>
     public abstract class Comparer<T> : IComparer<T>
     {

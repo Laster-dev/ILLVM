@@ -4,6 +4,15 @@ using Mono.Cecil;
 
 namespace ILLVM.Compiler.CodeGen;
 
+public sealed record BoxedTypeInfo(
+    TypeReference ValueType,
+    string TypeKey,
+    int TypeId,
+    string BoxLlvmType,
+    string PayloadLlvmType,
+    string VTableGlobalName,
+    string DestroyFunctionName);
+
 /// <summary>
 /// 模块级 LLVM IR 上下文：
 /// 负责管理类型定义、静态 VTable 全局表、静态字段、常驻字符串字面量池、
@@ -22,8 +31,16 @@ public sealed class IrModuleContext
     private readonly HashSet<string> _declaredSymbols = new();
     private readonly Dictionary<string, string> _isInstanceHelpers = new();
     private readonly Dictionary<string, string> _cctorEnsureHelpers = new();
+    private readonly Dictionary<string, (string GlobalName, int TypeId, TypeReference TypeRef)> _typeGlobals = new();
+    private readonly Dictionary<string, BoxedTypeInfo> _boxedTypes = new();
+    private readonly List<BoxedTypeInfo> _orderedBoxedTypes = new();
+    private int _nextSyntheticTypeId = -1000;
+    private bool _emittedTypeVTable;
+    private bool _emittedGetTypeById;
+    private bool _emittedTypeImplementsInterface;
     private readonly StringBuilder _helperFuncs = new();
 
+    public bool EmitTypeNames { get; set; }
     public StringBuilder HelperFuncs => _helperFuncs;
 
     public IrModuleContext(bool emitDebugInfo)
@@ -217,6 +234,49 @@ public sealed class IrModuleContext
         }
     }
 
+    public void RegisterBoxedValueTypes(List<TypeReference> boxedValueTypes)
+    {
+        foreach (var vt in boxedValueTypes)
+            GetOrCreateBoxType(vt);
+    }
+
+    public BoxedTypeInfo GetOrCreateBoxType(TypeReference valueType)
+    {
+        if (valueType is GenericInstanceType git && git.ElementType.FullName == "System.Nullable`1" && git.GenericArguments.Count == 1)
+            valueType = git.GenericArguments[0];
+
+        var key = GenericContext.FormatTypeKey(valueType);
+        if (_boxedTypes.TryGetValue(key, out var existing))
+            return existing;
+
+        int tid = Types.AllocateNextTypeId();
+        var san = LlvmTypeMapper.SanitizeIdentifier(key);
+        var boxLlvmType = $"%IllvmBox_{san}";
+        var payloadLlvmType = Types.MapType(valueType);
+        var vtableName = $"@illvm_vtable_box_{san}";
+        var destroyFn = $"illvm_destroy_box_{san}";
+
+        TypeDefs.AppendLine($"{boxLlvmType} = type {{ %IllvmObjectHeader, {payloadLlvmType} }}");
+        Globals.AppendLine($"{vtableName} = internal constant %IllvmVTable {{ ptr @{destroyFn}, i32 {tid}, i32 0 }}");
+
+        Funcs.AppendLine($"define internal void @{destroyFn}(ptr %obj) {{");
+        Funcs.AppendLine("entry:");
+        if (LlvmTypeMapper.IsAggregate(payloadLlvmType))
+        {
+            Funcs.AppendLine($"  %payload = getelementptr inbounds {boxLlvmType}, ptr %obj, i32 0, i32 1");
+            int idx = 0;
+            EmitReleaseStructFields(valueType, "%payload", ref idx, clearFields: false);
+        }
+        Funcs.AppendLine("  ret void");
+        Funcs.AppendLine("}");
+        Funcs.AppendLine();
+
+        var info = new BoxedTypeInfo(valueType, key, tid, boxLlvmType, payloadLlvmType, vtableName, destroyFn);
+        _boxedTypes[key] = info;
+        _orderedBoxedTypes.Add(info);
+        return info;
+    }
+
     public void EmitClassDestructor(TypeLayoutInfo layout)
     {
         Funcs.AppendLine($"define internal void @{layout.DestroyFunctionName}(ptr %obj) {{");
@@ -276,6 +336,7 @@ public sealed class IrModuleContext
         var ifaceFullName = def.DeclaringType.FullName;
         var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(def, ctx);
         var cases = new List<(int TypeId, SpecializedMethod Impl)>();
+        var boxCases = new List<(BoxedTypeInfo Box, SpecializedMethod? Impl, string Kind)>();
         var arrayHelper = ReachabilityAnalyzer.ResolveArrayInterfaceHelper(ifaceCall);
 
         bool isObjectVirtual = ifaceFullName == "System.Object";
@@ -303,6 +364,66 @@ public sealed class IrModuleContext
                 cases.Add((layout.TypeId, ifaceImpl));
         }
 
+        foreach (var box in _orderedBoxedTypes)
+        {
+            var vtDef = box.ValueType.Resolve();
+            if (vtDef == null) continue;
+            var vtArgs = GenericContext.ExtractTypeArgs(box.ValueType);
+            var vtSpec = new SpecializedType(vtDef, vtArgs);
+
+            if (isObjectVirtual)
+            {
+                MethodDefinition? objOverride = null;
+                foreach (var m in vtDef.Methods)
+                {
+                    if (!m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody &&
+                        m.Name == def.Name && m.Parameters.Count == def.Parameters.Count)
+                    {
+                        if (def.Parameters.Count == 0 ||
+                            (def.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == "System.Object"))
+                        {
+                            objOverride = m;
+                            break;
+                        }
+                    }
+                }
+                if (objOverride != null)
+                {
+                    boxCases.Add((box, new SpecializedMethod(objOverride, vtArgs, []), "override"));
+                }
+                else if (def.Name == "Equals" && totalArgs == 2)
+                {
+                    if (!LlvmTypeMapper.IsAggregate(box.PayloadLlvmType))
+                    {
+                        boxCases.Add((box, null, "scalar_equals"));
+                    }
+                    else
+                    {
+                        var eqT = vtDef.Methods.FirstOrDefault(m =>
+                            !m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody &&
+                            m.Name == "Equals" && m.Parameters.Count == 1 &&
+                            m.Parameters[0].ParameterType.FullName == vtDef.FullName);
+                        if (eqT != null)
+                            boxCases.Add((box, new SpecializedMethod(eqT, vtArgs, []), "equatable_equals"));
+                    }
+                }
+                else if (def.Name == "GetHashCode" && totalArgs == 1 &&
+                         box.PayloadLlvmType is "i1" or "i8" or "i16" or "i32" or "i64")
+                {
+                    boxCases.Add((box, null, "scalar_hash"));
+                }
+                continue;
+            }
+
+            if (!InterfaceDispatchResolver.ImplementsInterface(vtSpec, ifaceFullName, ifaceCall.TypeArgs))
+                continue;
+            var bImpl = InterfaceDispatchResolver.FindInterfaceImpl(
+                vtSpec, ifaceFullName, ifaceCall.TypeArgs, ifaceCall.MethodArgs,
+                sigKey, def.Name, def.Parameters.Count);
+            if (bImpl != null && bImpl.Definition.HasBody)
+                boxCases.Add((box, bImpl, "override"));
+        }
+
         Funcs.AppendLine($"define internal {retLlvm} @{thunkName}({string.Join(", ", paramDefs)}) {{");
         Funcs.AppendLine("entry:");
         Funcs.AppendLine("  %vt.ptr.addr = getelementptr inbounds %IllvmObjectHeader, ptr %arg.0, i32 0, i32 0");
@@ -319,6 +440,8 @@ public sealed class IrModuleContext
         }
         for (int i = 0; i < cases.Count; i++)
             Funcs.AppendLine($"    i32 {cases[i].TypeId}, label %bb_case_{i}");
+        for (int i = 0; i < boxCases.Count; i++)
+            Funcs.AppendLine($"    i32 {boxCases[i].Box.TypeId}, label %bb_box_{i}");
         Funcs.AppendLine("  ]");
 
         if (arrayHelper != null)
@@ -375,6 +498,88 @@ public sealed class IrModuleContext
             {
                 Funcs.AppendLine($"  %r.{i} = call {retLlvm} @{callee}({string.Join(", ", passArgs)})");
                 Funcs.AppendLine($"  ret {retLlvm} %r.{i}");
+            }
+        }
+
+        for (int i = 0; i < boxCases.Count; i++)
+        {
+            var (box, bImpl, kind) = boxCases[i];
+            Funcs.AppendLine($"bb_box_{i}:");
+            if (kind == "override")
+            {
+                var callee = LlvmTypeMapper.MangleMethodName(bImpl!);
+                Funcs.AppendLine($"  %ub.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
+                var bArgs = new List<string>(passArgs) { [0] = $"ptr %ub.{i}" };
+                if (retLlvm == "void")
+                {
+                    Funcs.AppendLine($"  call void @{callee}({string.Join(", ", bArgs)})");
+                    Funcs.AppendLine("  ret void");
+                }
+                else
+                {
+                    Funcs.AppendLine($"  %br.{i} = call {retLlvm} @{callee}({string.Join(", ", bArgs)})");
+                    Funcs.AppendLine($"  ret {retLlvm} %br.{i}");
+                }
+            }
+            else if (kind == "scalar_equals")
+            {
+                Funcs.AppendLine($"  %bn.{i} = icmp eq ptr %arg.1, null");
+                Funcs.AppendLine($"  br i1 %bn.{i}, label %bb_box_eq_f_{i}, label %bb_box_eq_t_{i}");
+                Funcs.AppendLine($"bb_box_eq_t_{i}:");
+                Funcs.AppendLine($"  %bvt1a.{i} = getelementptr inbounds %IllvmObjectHeader, ptr %arg.1, i32 0, i32 0");
+                Funcs.AppendLine($"  %bvt1.{i} = load ptr, ptr %bvt1a.{i}");
+                Funcs.AppendLine($"  %btid1a.{i} = getelementptr inbounds %IllvmVTable, ptr %bvt1.{i}, i32 0, i32 1");
+                Funcs.AppendLine($"  %btid1.{i} = load i32, ptr %btid1a.{i}");
+                Funcs.AppendLine($"  %btok.{i} = icmp eq i32 %btid1.{i}, {box.TypeId}");
+                Funcs.AppendLine($"  br i1 %btok.{i}, label %bb_box_eq_c_{i}, label %bb_box_eq_f_{i}");
+                Funcs.AppendLine($"bb_box_eq_c_{i}:");
+                Funcs.AppendLine($"  %bp0.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
+                Funcs.AppendLine($"  %bp1.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.1, i32 0, i32 1");
+                Funcs.AppendLine($"  %bv0.{i} = load {box.PayloadLlvmType}, ptr %bp0.{i}");
+                Funcs.AppendLine($"  %bv1.{i} = load {box.PayloadLlvmType}, ptr %bp1.{i}");
+                string cmpOp = box.PayloadLlvmType is "float" or "double" ? "fcmp oeq" : "icmp eq";
+                Funcs.AppendLine($"  %beq.{i} = {cmpOp} {box.PayloadLlvmType} %bv0.{i}, %bv1.{i}");
+                Funcs.AppendLine($"  ret i1 %beq.{i}");
+                Funcs.AppendLine($"bb_box_eq_f_{i}:");
+                Funcs.AppendLine("  ret i1 false");
+            }
+            else if (kind == "equatable_equals")
+            {
+                var callee = LlvmTypeMapper.MangleMethodName(bImpl!);
+                Funcs.AppendLine($"  %bn.{i} = icmp eq ptr %arg.1, null");
+                Funcs.AppendLine($"  br i1 %bn.{i}, label %bb_box_eq_f_{i}, label %bb_box_eq_t_{i}");
+                Funcs.AppendLine($"bb_box_eq_t_{i}:");
+                Funcs.AppendLine($"  %bvt1a.{i} = getelementptr inbounds %IllvmObjectHeader, ptr %arg.1, i32 0, i32 0");
+                Funcs.AppendLine($"  %bvt1.{i} = load ptr, ptr %bvt1a.{i}");
+                Funcs.AppendLine($"  %btid1a.{i} = getelementptr inbounds %IllvmVTable, ptr %bvt1.{i}, i32 0, i32 1");
+                Funcs.AppendLine($"  %btid1.{i} = load i32, ptr %btid1a.{i}");
+                Funcs.AppendLine($"  %btok.{i} = icmp eq i32 %btid1.{i}, {box.TypeId}");
+                Funcs.AppendLine($"  br i1 %btok.{i}, label %bb_box_eq_c_{i}, label %bb_box_eq_f_{i}");
+                Funcs.AppendLine($"bb_box_eq_c_{i}:");
+                Funcs.AppendLine($"  %bp0.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
+                Funcs.AppendLine($"  %bp1.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.1, i32 0, i32 1");
+                Funcs.AppendLine($"  %bv1.{i} = load {box.PayloadLlvmType}, ptr %bp1.{i}");
+                Funcs.AppendLine($"  %beq.{i} = call i1 @{callee}(ptr %bp0.{i}, {box.PayloadLlvmType} %bv1.{i})");
+                Funcs.AppendLine($"  ret i1 %beq.{i}");
+                Funcs.AppendLine($"bb_box_eq_f_{i}:");
+                Funcs.AppendLine("  ret i1 false");
+            }
+            else if (kind == "scalar_hash")
+            {
+                Funcs.AppendLine($"  %bp0.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
+                Funcs.AppendLine($"  %bv0.{i} = load {box.PayloadLlvmType}, ptr %bp0.{i}");
+                if (box.PayloadLlvmType == "i32")
+                    Funcs.AppendLine($"  ret i32 %bv0.{i}");
+                else if (box.PayloadLlvmType == "i64")
+                {
+                    Funcs.AppendLine($"  %bh.{i} = trunc i64 %bv0.{i} to i32");
+                    Funcs.AppendLine($"  ret i32 %bh.{i}");
+                }
+                else
+                {
+                    Funcs.AppendLine($"  %bh.{i} = zext {box.PayloadLlvmType} %bv0.{i} to i32");
+                    Funcs.AppendLine($"  ret i32 %bh.{i}");
+                }
             }
         }
 
@@ -450,14 +655,10 @@ public sealed class IrModuleContext
         if (mainParamCount > 1)
             throw new NotSupportedException("Main supports 0 parameters or 1 parameter (string[] args).");
 
-        foreach (var cctor in staticConstructors)
-        {
-            var typeKey = new SpecializedType(cctor.Definition.DeclaringType, cctor.TypeArgs).Key;
-            var target = _cctorEnsureHelpers.TryGetValue(typeKey, out var ensureFn)
-                ? ensureFn
-                : LlvmTypeMapper.MangleMethodName(cctor);
-            Funcs.AppendLine($"  call void @{target}()");
-        }
+        // 按 ECMA-335 规范：静态构造函数 (.cctor) 按需懒初始化，仅在入口类自身有 .cctor 时在 Main 前触发
+        var entryEnsure = GetCctorEnsureHelper(entryPoint.Definition.DeclaringType);
+        if (entryEnsure != null)
+            Funcs.AppendLine($"  call void @{entryEnsure}()");
 
         string callArgs = "";
         if (mainParamCount == 1)
@@ -629,17 +830,59 @@ public sealed class IrModuleContext
         }
 
         var matchingTypeIds = new List<int>();
-        var targetDef = targetType.Resolve();
+        var effectiveTarget = targetType;
+        if (effectiveTarget is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+            effectiveTarget = ngit.GenericArguments[0];
+        var effectiveKey = GenericContext.FormatTypeKey(effectiveTarget);
+        var targetDef = effectiveTarget.Resolve();
         bool targetIsInterface = targetDef != null && targetDef.IsInterface;
+
+        if (effectiveTarget.MetadataType == MetadataType.String)
+            matchingTypeIds.Add(-10);
+        else if (effectiveTarget is ArrayType arrT)
+            matchingTypeIds.Add(TypeLayoutEngine.IsArcManaged(arrT.ElementType) ? -12 : -11);
+        else if (effectiveTarget.FullName == "System.Array")
+        {
+            matchingTypeIds.Add(-11);
+            matchingTypeIds.Add(-12);
+        }
 
         foreach (var layout in Types.OrderedLayouts)
         {
             if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type)) continue;
             bool match = targetIsInterface
-                ? InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, targetDef!.FullName, GenericContext.ExtractTypeArgs(targetType))
-                : IsSameOrSubclassOf(layout.SpecType, key, targetType.FullName);
+                ? InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, targetDef!.FullName, GenericContext.ExtractTypeArgs(effectiveTarget))
+                : IsSameOrSubclassOf(layout.SpecType, effectiveKey, effectiveTarget.FullName);
             if (match)
                 matchingTypeIds.Add(layout.TypeId);
+        }
+
+        foreach (var box in _orderedBoxedTypes)
+        {
+            bool match = false;
+            if (targetIsInterface)
+            {
+                var vtDef = box.ValueType.Resolve();
+                if (vtDef != null)
+                {
+                    var vtSpec = new SpecializedType(vtDef, GenericContext.ExtractTypeArgs(box.ValueType));
+                    match = InterfaceDispatchResolver.ImplementsInterface(vtSpec, targetDef!.FullName, GenericContext.ExtractTypeArgs(effectiveTarget));
+                }
+            }
+            else if (effectiveTarget.FullName == "System.ValueType")
+            {
+                match = true;
+            }
+            else if (effectiveTarget.FullName == "System.Enum")
+            {
+                match = box.ValueType.Resolve()?.IsEnum == true;
+            }
+            else if (box.TypeKey == effectiveKey)
+            {
+                match = true;
+            }
+            if (match)
+                matchingTypeIds.Add(box.TypeId);
         }
 
         _helperFuncs.AppendLine("  br i1 %isnull, label %ret_false, label %check");
@@ -659,6 +902,178 @@ public sealed class IrModuleContext
         _helperFuncs.AppendLine("}");
         _helperFuncs.AppendLine();
         return fnName;
+    }
+
+    /// <summary>
+    /// 按需生成永生静态 Type 常量（.rdata，refcount = -1，0 堆分配；未调用时 0 字节开销）。
+    /// 若程序未访问 Type.Name/FullName，则字符串字段为 null，不生成任何类型名字符串。
+    /// </summary>
+    public (string GlobalName, int TypeId) GetOrCreateTypeGlobal(TypeReference typeRef)
+    {
+        var key = GenericContext.FormatTypeKey(typeRef);
+        if (_typeGlobals.TryGetValue(key, out var existing))
+            return (existing.GlobalName, existing.TypeId);
+
+        EnsureTypeVTableEmitted();
+
+        var def = typeRef.Resolve();
+        int typeId;
+        if (typeRef.MetadataType == MetadataType.String)
+            typeId = -10;
+        else if (typeRef is ArrayType arr)
+            typeId = TypeLayoutEngine.IsArcManaged(arr.ElementType) ? -12 : -11;
+        else if (_boxedTypes.TryGetValue(key, out var boxInfo))
+            typeId = boxInfo.TypeId;
+        else if (def != null && !def.IsValueType && !def.IsInterface && !def.IsAbstract && !TypeLayoutEngine.IsDelegateType(def))
+            typeId = Types.GetOrCreateLayout(typeRef).TypeId;
+        else
+            typeId = _nextSyntheticTypeId--;
+
+        var globalName = "@__illvm_type_" + LlvmTypeMapper.SanitizeIdentifier(key);
+        // 先注册占位，防止基类链递归（如 System.Object）
+        _typeGlobals[key] = (globalName, typeId, typeRef);
+
+        string baseGlobal = "null";
+        if (def != null && def.BaseType != null && typeRef.FullName != "System.Object")
+        {
+            var typeCtx = new GenericContext(GenericContext.ExtractTypeArgs(typeRef), []);
+            var baseRef = typeCtx.Substitute(def.BaseType);
+            baseGlobal = GetOrCreateTypeGlobal(baseRef).GlobalName;
+        }
+
+        string nameLit = "null";
+        string fullNameLit = "null";
+        if (EmitTypeNames)
+        {
+            nameLit = InternString(typeRef.Name);
+            fullNameLit = InternString(typeRef.FullName);
+        }
+
+        int flags = 0;
+        if (typeRef.IsValueType) flags |= 1;
+        if (def != null && def.IsInterface) flags |= 2;
+        if (def != null && def.IsEnum) flags |= 4;
+        if (def != null && def.IsAbstract) flags |= 8;
+        if (def != null && def.IsSealed) flags |= 16;
+        if (typeRef is ArrayType) flags |= 32;
+        if (typeRef.IsPrimitive) flags |= 64;
+
+        var sysTypeLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Type" && !l.Type.IsAbstract);
+        var typeVTableSym = sysTypeLayout != null ? sysTypeLayout.VTableGlobalName : "@illvm_vtable_system_type";
+        Globals.AppendLine($"{globalName} = internal constant %IllvmTypeObject {{ %IllvmObjectHeader {{ ptr {typeVTableSym}, i32 -1, i32 0 }}, i32 {typeId}, ptr {baseGlobal}, ptr {nameLit}, ptr {fullNameLit}, i32 {flags} }}");
+        return (globalName, typeId);
+    }
+
+    private void EnsureTypeVTableEmitted()
+    {
+        if (_emittedTypeVTable) return;
+        _emittedTypeVTable = true;
+        TypeDefs.AppendLine("%IllvmTypeObject = type { %IllvmObjectHeader, i32, ptr, ptr, ptr, i32 }");
+        if (Types.OrderedLayouts.All(l => l.Type.FullName != "System.Type" || l.Type.IsAbstract))
+            Globals.AppendLine("@illvm_vtable_system_type = internal constant %IllvmVTable { ptr null, i32 -30, i32 0 }");
+    }
+
+    /// <summary>按需生成 @__illvm_get_type_by_id(i32 %tid) -> ptr（仅当程序调用 Object.GetType() 时生成）。</summary>
+    public string EnsureGetTypeByIdHelper()
+    {
+        const string fn = "illvm_get_type_by_id";
+        if (_emittedGetTypeById) return fn;
+        _emittedGetTypeById = true;
+
+        var cases = new List<(int TypeId, string GlobalName)>();
+        foreach (var layout in Types.OrderedLayouts)
+        {
+            if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type))
+                continue;
+            TypeReference specRef = layout.Type;
+            if (layout.SpecType.TypeArgs.Length > 0)
+            {
+                var git = new GenericInstanceType(layout.Type);
+                foreach (var ta in layout.SpecType.TypeArgs) git.GenericArguments.Add(ta);
+                specRef = git;
+            }
+            var (gName, _) = GetOrCreateTypeGlobal(specRef);
+            cases.Add((layout.TypeId, gName));
+        }
+        foreach (var box in _orderedBoxedTypes)
+        {
+            var (gName, _) = GetOrCreateTypeGlobal(box.ValueType);
+            cases.Add((box.TypeId, gName));
+        }
+
+        _helperFuncs.AppendLine($"define internal ptr @{fn}(i32 %tid) {{");
+        _helperFuncs.AppendLine("entry:");
+        _helperFuncs.AppendLine("  switch i32 %tid, label %bb_null [");
+        for (int i = 0; i < cases.Count; i++)
+            _helperFuncs.AppendLine($"    i32 {cases[i].TypeId}, label %bb_t_{i}");
+        _helperFuncs.AppendLine("  ]");
+        for (int i = 0; i < cases.Count; i++)
+        {
+            _helperFuncs.AppendLine($"bb_t_{i}:");
+            _helperFuncs.AppendLine($"  ret ptr {cases[i].GlobalName}");
+        }
+        _helperFuncs.AppendLine("bb_null:");
+        _helperFuncs.AppendLine("  ret ptr null");
+        _helperFuncs.AppendLine("}");
+        _helperFuncs.AppendLine();
+        return fn;
+    }
+
+    /// <summary>按需请求生成 @__illvm_type_implements_interface（在全部方法编译结束后由 FinalizeTypeHelpers 统一发射）。</summary>
+    public string RequestTypeImplementsInterfaceHelper()
+    {
+        _emittedTypeImplementsInterface = true;
+        return "illvm_type_implements_interface";
+    }
+
+    public void FinalizeTypeHelpers()
+    {
+        if (!_emittedTypeImplementsInterface) return;
+        const string fn = "illvm_type_implements_interface";
+
+        var pairs = new List<(int SrcTid, int IfaceTid)>();
+        foreach (var kv in _typeGlobals.Values.ToArray())
+        {
+            var ifaceDef = kv.TypeRef.Resolve();
+            if (ifaceDef == null || !ifaceDef.IsInterface) continue;
+            var ifaceArgs = GenericContext.ExtractTypeArgs(kv.TypeRef);
+            foreach (var layout in Types.OrderedLayouts)
+            {
+                if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract) continue;
+                if (InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, ifaceDef.FullName, ifaceArgs))
+                    pairs.Add((layout.TypeId, kv.TypeId));
+            }
+            foreach (var box in _orderedBoxedTypes)
+            {
+                var vtDef = box.ValueType.Resolve();
+                if (vtDef == null) continue;
+                var vtSpec = new SpecializedType(vtDef, GenericContext.ExtractTypeArgs(box.ValueType));
+                if (InterfaceDispatchResolver.ImplementsInterface(vtSpec, ifaceDef.FullName, ifaceArgs))
+                    pairs.Add((box.TypeId, kv.TypeId));
+            }
+        }
+
+        _helperFuncs.AppendLine($"define internal i32 @{fn}(i32 %src, i32 %iface) {{");
+        _helperFuncs.AppendLine("entry:");
+        int idx = 0;
+        foreach (var (s, iTid) in pairs)
+        {
+            var c1 = $"%c1_{idx}";
+            var c2 = $"%c2_{idx}";
+            var ca = $"%ca_{idx}";
+            var nextLbl = $"next_{idx}";
+            _helperFuncs.AppendLine($"  {c1} = icmp eq i32 %src, {s}");
+            _helperFuncs.AppendLine($"  {c2} = icmp eq i32 %iface, {iTid}");
+            _helperFuncs.AppendLine($"  {ca} = and i1 {c1}, {c2}");
+            _helperFuncs.AppendLine($"  br i1 {ca}, label %ret_true, label %{nextLbl}");
+            _helperFuncs.AppendLine($"{nextLbl}:");
+            idx++;
+        }
+        _helperFuncs.AppendLine("  ret i32 0");
+        _helperFuncs.AppendLine("ret_true:");
+        _helperFuncs.AppendLine("  ret i32 1");
+        _helperFuncs.AppendLine("}");
+        _helperFuncs.AppendLine();
     }
 
     private static bool IsSameOrSubclassOf(SpecializedType candidate, string targetKey, string targetFullName)

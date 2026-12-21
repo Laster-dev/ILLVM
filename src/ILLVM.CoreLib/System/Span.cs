@@ -112,17 +112,12 @@ namespace System
         public bool IsEmpty => _length == 0;
         public unsafe ref T GetPinnableReference() => ref CompilerIntrinsics.SpanAsRef<T>(_length != 0 ? _ptr : null);
 
-        public unsafe T this[int index]
+        public unsafe ref T this[int index]
         {
             get
             {
                 if ((uint)index >= (uint)_length) throw new IndexOutOfRangeException();
-                return CompilerIntrinsics.SpanRead<T>(_ptr, index);
-            }
-            set
-            {
-                if ((uint)index >= (uint)_length) throw new IndexOutOfRangeException();
-                CompilerIntrinsics.SpanWrite<T>(_ptr, index, value);
+                return ref CompilerIntrinsics.SpanAsRef<T>(CompilerIntrinsics.SpanElementAddress<T>(_ptr, index));
             }
         }
 
@@ -218,7 +213,7 @@ namespace System
 
             internal Enumerator(Span<T> span) { _span = span; _index = -1; }
             public bool MoveNext() { int i = _index + 1; if (i < _span.Length) { _index = i; return true; } return false; }
-            public T Current => _span[_index];
+            public ref T Current => ref _span[_index];
         }
     }
 
@@ -283,12 +278,12 @@ namespace System
         public bool IsEmpty => _length == 0;
         public unsafe ref readonly T GetPinnableReference() => ref CompilerIntrinsics.SpanAsRef<T>(_length != 0 ? _ptr : null);
 
-        public unsafe T this[int index]
+        public unsafe ref readonly T this[int index]
         {
             get
             {
                 if ((uint)index >= (uint)_length) throw new IndexOutOfRangeException();
-                return CompilerIntrinsics.SpanRead<T>(_ptr, index);
+                return ref CompilerIntrinsics.SpanAsRef<T>(CompilerIntrinsics.SpanElementAddress<T>(_ptr, index));
             }
         }
 
@@ -374,7 +369,7 @@ namespace System
 
             internal Enumerator(ReadOnlySpan<T> span) { _span = span; _index = -1; }
             public bool MoveNext() { int i = _index + 1; if (i < _span.Length) { _index = i; return true; } return false; }
-            public T Current => _span[_index];
+            public ref readonly T Current => ref _span[_index];
         }
     }
 
@@ -386,6 +381,9 @@ namespace System
 
         public static void CopyTo<T>(this T[] source, Span<T> destination)
             => new ReadOnlySpan<T>(source).CopyTo(destination);
+
+        public static void CopyTo<T>(this T[] source, T[] destination, int index)
+            => Array.Copy(source, 0, destination, index, source.Length);
 
         public static void CopyTo<T>(this T[] source, Memory<T> destination)
             => new ReadOnlySpan<T>(source).CopyTo(destination.Span);
@@ -432,7 +430,7 @@ namespace System
                 length);
         }
 
-        public static bool SequenceEqual<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> other) where T : IEquatable<T>
+        public static bool SequenceEqual<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> other)
         {
             if (span.Length != other.Length) return false;
             for (int i = 0; i < span.Length; i++)
@@ -440,7 +438,7 @@ namespace System
             return true;
         }
 
-        public static bool SequenceEqual<T>(this Span<T> span, ReadOnlySpan<T> other) where T : IEquatable<T>
+        public static bool SequenceEqual<T>(this Span<T> span, ReadOnlySpan<T> other)
             => SequenceEqual((ReadOnlySpan<T>)span, other);
 
         public static bool StartsWith<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> value) where T : IEquatable<T>
@@ -545,8 +543,15 @@ namespace System
             return -1;
         }
 
-        public static bool Contains<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
-            => IndexOf(span, value) >= 0;
+        public static bool Contains<T>(this ReadOnlySpan<T> span, T value)
+        {
+            for (int i = 0; i < span.Length; i++)
+                if (CompilerIntrinsics.GenericEquals(span[i], value)) return true;
+            return false;
+        }
+
+        public static bool Contains<T>(this Span<T> span, T value)
+            => Contains((ReadOnlySpan<T>)span, value);
 
         public static bool Contains(this ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
         {
@@ -579,10 +584,24 @@ namespace System
             return span.Slice(s);
         }
 
+        public static ReadOnlySpan<char> TrimStart(this ReadOnlySpan<char> span, char trimChar)
+        {
+            int s = 0;
+            while (s < span.Length && span[s] == trimChar) s++;
+            return span.Slice(s);
+        }
+
         public static ReadOnlySpan<char> TrimEnd(this ReadOnlySpan<char> span)
         {
             int e = span.Length - 1;
             while (e >= 0 && char.IsWhiteSpace(span[e])) e--;
+            return span.Slice(0, e + 1);
+        }
+
+        public static ReadOnlySpan<char> TrimEnd(this ReadOnlySpan<char> span, char trimChar)
+        {
+            int e = span.Length - 1;
+            while (e >= 0 && span[e] == trimChar) e--;
             return span.Slice(0, e + 1);
         }
 

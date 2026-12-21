@@ -57,6 +57,7 @@ namespace System.Text
         private readonly int _maxCapacity;
 
         public StringBuilder() : this(16, int.MaxValue) { }
+        public StringBuilder Append(object value) => value != null ? Append(value.ToString()) : this;
         public StringBuilder(int capacity) : this(capacity, int.MaxValue) { }
 
         public StringBuilder(int capacity, int maxCapacity)

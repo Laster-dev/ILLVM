@@ -19,6 +19,15 @@ namespace System.Numerics
         public static float Distance(Vector2 a, Vector2 b) => (a - b).Length();
         public static Vector2 Normalize(Vector2 v) { float inv = 1f / v.Length(); return new Vector2(v.X * inv, v.Y * inv); }
         public static Vector2 Lerp(Vector2 a, Vector2 b, float t) => new Vector2(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
+        public static Vector2 Transform(Vector2 position, Matrix3x2 matrix)
+            => new Vector2(position.X * matrix.M11 + position.Y * matrix.M21 + matrix.M31,
+                           position.X * matrix.M12 + position.Y * matrix.M22 + matrix.M32);
+        public static Vector2 TransformNormal(Vector2 normal, Matrix3x2 matrix)
+            => new Vector2(normal.X * matrix.M11 + normal.Y * matrix.M21,
+                           normal.X * matrix.M12 + normal.Y * matrix.M22);
+        public static Vector2 Transform(Vector2 position, Matrix4x4 matrix)
+            => new Vector2(position.X * matrix.M11 + position.Y * matrix.M21 + matrix.M41,
+                           position.X * matrix.M12 + position.Y * matrix.M22 + matrix.M42);
 
         public static Vector2 operator +(Vector2 a, Vector2 b) => new Vector2(a.X + b.X, a.Y + b.Y);
         public static Vector2 operator -(Vector2 a, Vector2 b) => new Vector2(a.X - b.X, a.Y - b.Y);

@@ -253,6 +253,7 @@ namespace System.Diagnostics
             : Path.GetFileNameWithoutExtension(_startInfo != null && !string.IsNullOrEmpty(_startInfo.FileName) ? _startInfo.FileName : (Environment.ProcessPath ?? string.Empty));
         public long WorkingSet64 => NativeGetMemory(_pid, out long ws, out _, out _) != 0 ? ws : 0L;
         public long PrivateMemorySize64 => NativeGetMemory(_pid, out _, out long priv, out _) != 0 ? priv : 0L;
+        public long VirtualMemorySize64 => PrivateMemorySize64;
         public long PeakWorkingSet64 => NativeGetMemory(_pid, out _, out _, out long peak) != 0 ? peak : 0L;
         public DateTime StartTime => (NativeGetTimes(_pid, out long startTicksUtc, out _) != 0 && startTicksUtc > 0)
             ? new DateTime(startTicksUtc, DateTimeKind.Utc).ToLocalTime()

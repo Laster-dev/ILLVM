@@ -494,7 +494,19 @@ public static class ClangDriver
             foreach (var lib in nativeLibraries)
             {
                 var libName = Path.GetFileNameWithoutExtension(lib);
-                if (!string.IsNullOrWhiteSpace(libName) && seen.Add(libName))
+                if (string.IsNullOrWhiteSpace(libName)) continue;
+
+                // Windows SDK 中无独立 combase.lib / kernelbase.lib，其导入表由标准伞库提供
+                if (libName.Equals("combase", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (seen.Add("ole32")) args.Add("-lole32");
+                    if (seen.Add("runtimeobject")) args.Add("-lruntimeobject");
+                    continue;
+                }
+                if (libName.Equals("kernelbase", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (seen.Add(libName))
                 {
                     args.Add($"-l{libName}");
                 }

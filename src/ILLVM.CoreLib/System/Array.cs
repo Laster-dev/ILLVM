@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 namespace System
 {
     /// <summary>一维数组基类（由 ARC 自动管理生命周期，提供零装箱泛型 Sort/BinarySearch/Reverse/Find/Fill/Copy/Resize/ConvertAll）。</summary>
-    public abstract class Array : Object
+    public abstract class Array : Object, Collections.IList
     {
         public static int MaxLength => 0X7FFFFFC7;
 
@@ -15,6 +15,24 @@ namespace System
         public bool IsFixedSize => true;
         public bool IsReadOnly => false;
         public bool IsSynchronized => false;
+        public object SyncRoot => this;
+        int Collections.ICollection.Count => Length;
+        public void CopyTo(Array array, int index) => throw new NotSupportedException("Non-generic Array.CopyTo is not supported; use Array.Copy<T>.");
+        public object Clone() => this;
+
+        object Collections.IList.this[int index]
+        {
+            get => throw new NotSupportedException("Non-generic IList indexer boxing is forbidden in ILLVM.");
+            set => throw new NotSupportedException("Non-generic IList indexer boxing is forbidden in ILLVM.");
+        }
+        int Collections.IList.Add(object value) => throw new NotSupportedException("Collection is of a fixed size.");
+        bool Collections.IList.Contains(object value) => throw new NotSupportedException("Non-generic IList.Contains is forbidden in ILLVM.");
+        void Collections.IList.Clear() => throw new NotSupportedException("Non-generic IList.Clear is forbidden in ILLVM.");
+        int Collections.IList.IndexOf(object value) => throw new NotSupportedException("Non-generic IList.IndexOf is forbidden in ILLVM.");
+        void Collections.IList.Insert(int index, object value) => throw new NotSupportedException("Collection is of a fixed size.");
+        void Collections.IList.Remove(object value) => throw new NotSupportedException("Collection is of a fixed size.");
+        void Collections.IList.RemoveAt(int index) => throw new NotSupportedException("Collection is of a fixed size.");
+        Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => throw new NotSupportedException("Non-generic IEnumerable.GetEnumerator is forbidden in ILLVM.");
 
         public int GetLength(int dimension)
         {

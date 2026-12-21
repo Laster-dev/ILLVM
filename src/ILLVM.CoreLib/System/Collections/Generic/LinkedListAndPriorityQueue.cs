@@ -9,10 +9,12 @@ namespace System.Collections.Generic
     {
         internal LinkedListNode<T> NextNode;
         internal WeakReference<LinkedListNode<T>> PrevWeak;
+        internal WeakReference<LinkedList<T>> ListWeak;
         public T Value { get; set; }
 
         public LinkedListNode(T value) { Value = value; }
 
+        public LinkedList<T> List => ListWeak != null && ListWeak.TryGetTarget(out LinkedList<T> l) ? l : null;
         public LinkedListNode<T> Next => NextNode;
 
         public LinkedListNode<T> Previous
@@ -54,6 +56,7 @@ namespace System.Collections.Generic
         public void AddFirst(LinkedListNode<T> node)
         {
             if (node == null) throw new ArgumentNullException("node");
+            node.ListWeak = new WeakReference<LinkedList<T>>(this);
             node.PrevWeak = null;
             if (_head == null)
             {
@@ -80,6 +83,7 @@ namespace System.Collections.Generic
         public void AddLast(LinkedListNode<T> node)
         {
             if (node == null) throw new ArgumentNullException("node");
+            node.ListWeak = new WeakReference<LinkedList<T>>(this);
             node.NextNode = null;
             if (_tail == null)
             {

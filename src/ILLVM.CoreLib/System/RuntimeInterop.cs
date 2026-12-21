@@ -149,6 +149,7 @@ namespace System.Runtime.CompilerServices
         public static void SpanWrite<T>(byte* ptr, int index, T value) { }
         public static string SpanTryToString<T>(byte* ptr, int length) => null;
         public static ref T SpanAsRef<T>(byte* ptr) => throw null;
+        public static bool TypeImplementsInterface(int srcTypeId, int ifaceTypeId) => false;
     }
 
     /// <summary>供编译器（如 fixed (char* p = str)）与 ILLVM.CoreLib 内部调用的运行时辅助类。</summary>
@@ -159,6 +160,19 @@ namespace System.Runtime.CompilerServices
         /// IllvmObjectHeader (16 bytes) + int32_t length (4 bytes) = 20 bytes。
         /// </summary>
         public static int OffsetToStringData => 20;
+        public static void RunClassConstructor(RuntimeTypeHandle type) { }
+        public static int GetHashCode(object o) => o != null ? CompilerIntrinsics.GenericGetHashCode(o) : 0;
+        public static IntPtr AllocateTypeAssociatedMemory(Type type, int size) => InteropServices.Marshal.AllocHGlobal(size);
+
+        public static T[] GetSubArray<T>(T[] array, Range range)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            var (offset, length) = range.GetOffsetAndLength(array.Length);
+            if (length == 0) return Array.Empty<T>();
+            T[] dest = new T[length];
+            Array.Copy(array, offset, dest, 0, length);
+            return dest;
+        }
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_string_concat")]
         internal static extern string StringConcat(string a, string b);

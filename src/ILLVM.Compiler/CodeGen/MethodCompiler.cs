@@ -13,7 +13,23 @@ namespace ILLVM.Compiler.CodeGen;
 /// </summary>
 public sealed class MethodCompiler
 {
-    private readonly record struct StackSlot(string LlvmType, bool IsArc);
+    private readonly struct StackSlot : IEquatable<StackSlot>
+    {
+        public string LlvmType { get; }
+        public bool IsArc { get; }
+        public TypeReference? KnownTypeRef { get; }
+        public StackSlot(string llvmType, bool isArc, TypeReference? knownTypeRef = null)
+        {
+            LlvmType = llvmType;
+            IsArc = isArc;
+            KnownTypeRef = knownTypeRef;
+        }
+        public bool Equals(StackSlot other) => LlvmType == other.LlvmType && IsArc == other.IsArc;
+        public override bool Equals(object? obj) => obj is StackSlot other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(LlvmType, IsArc);
+        public static bool operator ==(StackSlot a, StackSlot b) => a.Equals(b);
+        public static bool operator !=(StackSlot a, StackSlot b) => !a.Equals(b);
+    }
 
     private readonly IrModuleContext _mod;
     private readonly TypeLayoutEngine _types;
@@ -517,20 +533,166 @@ public sealed class MethodCompiler
             case Code.Nop:
             case Code.Readonly:
             case Code.Castclass:
-            case Code.Unbox_Any:
                 return false;
+
+            case Code.Unbox:
+            {
+                var target = ctx.Substitute((TypeReference)instr.Operand);
+                var (objVal, _) = Pop(stack);
+                var boxInfo = _mod.GetOrCreateBoxType(target);
+                var pay = NextTemp();
+                _funcs.AppendLine($"  {pay} = getelementptr inbounds {boxInfo.BoxLlvmType}, ptr {objVal}, i32 0, i32 1");
+                Push(stack, new StackSlot("ptr", false), pay);
+                return false;
+            }
+
+            case Code.Unbox_Any:
+            {
+                var target = ctx.Substitute((TypeReference)instr.Operand);
+                if (!target.IsValueType)
+                    return false;
+
+                var (objVal, objSlot) = Pop(stack);
+                if (target is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+                {
+                    var innerType = ngit.GenericArguments[0];
+                    var nLayout = _types.GetOrCreateLayout(target);
+                    var boxInfo = _mod.GetOrCreateBoxType(innerType);
+                    var hasValField = nLayout.InstanceFields.First(f => f.LlvmType == "i1" || f.Field.Name.Contains("hasValue", StringComparison.OrdinalIgnoreCase));
+                    var valField = nLayout.InstanceFields.First(f => f != hasValField);
+
+                    var resAlloca = NextTemp();
+                    var isNull = NextTemp();
+                    int id = _nextLabelId++;
+                    _funcs.AppendLine($"  {resAlloca} = alloca {nLayout.LlvmTypeName}");
+                    _funcs.AppendLine($"  store {nLayout.LlvmTypeName} zeroinitializer, ptr {resAlloca}");
+                    _funcs.AppendLine($"  {isNull} = icmp eq ptr {objVal}, null");
+                    _funcs.AppendLine($"  br i1 {isNull}, label %bb_unbox_end_{id}, label %bb_unbox_val_{id}");
+                    _funcs.AppendLine($"bb_unbox_val_{id}:");
+                    var payPtr = NextTemp();
+                    var innerVal = NextTemp();
+                    var hvPtr = NextTemp();
+                    var vPtr = NextTemp();
+                    _funcs.AppendLine($"  {payPtr} = getelementptr inbounds {boxInfo.BoxLlvmType}, ptr {objVal}, i32 0, i32 1");
+                    _funcs.AppendLine($"  {innerVal} = load {boxInfo.PayloadLlvmType}, ptr {payPtr}");
+                    if (LlvmTypeMapper.IsAggregate(boxInfo.PayloadLlvmType) && HasStructArcFields(innerType))
+                        EmitRetainStructArcFields(innerType, payPtr);
+                    _funcs.AppendLine($"  {hvPtr} = getelementptr inbounds {nLayout.LlvmTypeName}, ptr {resAlloca}, i32 0, i32 {hasValField.LlvmFieldIndex}");
+                    _funcs.AppendLine($"  store {hasValField.LlvmType} 1, ptr {hvPtr}");
+                    _funcs.AppendLine($"  {vPtr} = getelementptr inbounds {nLayout.LlvmTypeName}, ptr {resAlloca}, i32 0, i32 {valField.LlvmFieldIndex}");
+                    _funcs.AppendLine($"  store {valField.LlvmType} {innerVal}, ptr {vPtr}");
+                    if (objSlot.IsArc)
+                        _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
+                    _funcs.AppendLine($"  br label %bb_unbox_end_{id}");
+                    _funcs.AppendLine($"bb_unbox_end_{id}:");
+                    var loaded = NextTemp();
+                    _funcs.AppendLine($"  {loaded} = load {nLayout.LlvmTypeName}, ptr {resAlloca}");
+                    Push(stack, new StackSlot(nLayout.LlvmTypeName, false), loaded);
+                    return false;
+                }
+
+                var bInfo = _mod.GetOrCreateBoxType(target);
+                var pPtr = NextTemp();
+                var rawVal = NextTemp();
+                _funcs.AppendLine($"  {pPtr} = getelementptr inbounds {bInfo.BoxLlvmType}, ptr {objVal}, i32 0, i32 1");
+                _funcs.AppendLine($"  {rawVal} = load {bInfo.PayloadLlvmType}, ptr {pPtr}");
+                if (LlvmTypeMapper.IsAggregate(bInfo.PayloadLlvmType) && HasStructArcFields(target))
+                    EmitRetainStructArcFields(target, pPtr);
+                if (objSlot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
+                var widenedType = WidenToStackType(bInfo.PayloadLlvmType);
+                bool unsigned = target.MetadataType is MetadataType.Byte or MetadataType.UInt16 or MetadataType.UInt32 or MetadataType.UInt64 or MetadataType.Char or MetadataType.Boolean;
+                var coerced = CoerceValue(rawVal, bInfo.PayloadLlvmType, widenedType, unsigned);
+                Push(stack, new StackSlot(widenedType, false), coerced);
+                return false;
+            }
 
             case Code.Box:
             {
                 var boxTarget = ctx.Substitute((TypeReference)instr.Operand);
-                if (boxTarget.IsValueType)
+                if (!boxTarget.IsValueType)
+                    return false;
+
+                // RyuJIT 风格零装箱 Enum.HasFlag：保留未装箱枚举值供后续 constrained. callvirt Enum::HasFlag 直接位运算
+                if (ILLVM.Compiler.Validation.ILValidator.IsZeroBoxEnumHasFlag(instr))
+                    return false;
+
+                // Roslyn 泛型非空探测习语：box T; brtrue/brfalse（零分配常量折叠）
+                if (instr.Operand is GenericParameter &&
+                    instr.Next?.OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S)
                 {
                     var (bVal, bSlot) = Pop(stack);
                     if (LlvmTypeMapper.IsAggregate(bSlot.LlvmType) && HasStructArcFields(boxTarget))
                         EmitReleaseStructValueArcFields(boxTarget, bVal);
                     Push(stack, new StackSlot("ptr", false), "inttoptr (i64 1 to ptr)");
+                    return false;
                 }
-                return false;
+
+                // ECMA-335 Nullable<T> 装箱：HasValue == false -> null，HasValue == true -> Box<T>
+                if (boxTarget is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+                {
+                    var (nVal, _) = Pop(stack);
+                    var innerType = ngit.GenericArguments[0];
+                    var nLayout = _types.GetOrCreateLayout(boxTarget);
+                    var boxInfo = _mod.GetOrCreateBoxType(innerType);
+                    var hasValField = nLayout.InstanceFields.First(f => f.LlvmType == "i1" || f.Field.Name.Contains("hasValue", StringComparison.OrdinalIgnoreCase));
+                    var valField = nLayout.InstanceFields.First(f => f != hasValField);
+
+                    var nAlloca = NextTemp();
+                    var hvPtr = NextTemp();
+                    var hvRaw = NextTemp();
+                    var hvBool = NextTemp();
+                    int id = _nextLabelId++;
+                    _funcs.AppendLine($"  {nAlloca} = alloca {nLayout.LlvmTypeName}");
+                    _funcs.AppendLine($"  store {nLayout.LlvmTypeName} {nVal}, ptr {nAlloca}");
+                    _funcs.AppendLine($"  {hvPtr} = getelementptr inbounds {nLayout.LlvmTypeName}, ptr {nAlloca}, i32 0, i32 {hasValField.LlvmFieldIndex}");
+                    _funcs.AppendLine($"  {hvRaw} = load {hasValField.LlvmType}, ptr {hvPtr}");
+                    _funcs.AppendLine(hasValField.LlvmType == "i1"
+                        ? $"  {hvBool} = icmp ne i1 {hvRaw}, false"
+                        : $"  {hvBool} = icmp ne {hasValField.LlvmType} {hvRaw}, 0");
+                    _funcs.AppendLine($"  br i1 {hvBool}, label %bb_box_some_{id}, label %bb_box_none_{id}");
+                    int depth = stack.Count;
+                    stack.Add(new StackSlot("ptr", true));
+                    _funcs.AppendLine($"bb_box_some_{id}:");
+                    var vPtr = NextTemp();
+                    var innerVal = NextTemp();
+                    var szPtr = NextTemp();
+                    var szVal = NextTemp();
+                    var boxPtr = NextTemp();
+                    var payPtr = NextTemp();
+                    _funcs.AppendLine($"  {vPtr} = getelementptr inbounds {nLayout.LlvmTypeName}, ptr {nAlloca}, i32 0, i32 {valField.LlvmFieldIndex}");
+                    _funcs.AppendLine($"  {innerVal} = load {valField.LlvmType}, ptr {vPtr}");
+                    _funcs.AppendLine($"  {szPtr} = getelementptr {boxInfo.BoxLlvmType}, ptr null, i32 1");
+                    _funcs.AppendLine($"  {szVal} = ptrtoint ptr {szPtr} to i64");
+                    _funcs.AppendLine($"  {boxPtr} = call ptr @illvm_arc_alloc(i64 {szVal}, ptr {boxInfo.VTableGlobalName})");
+                    _funcs.AppendLine($"  {payPtr} = getelementptr inbounds {boxInfo.BoxLlvmType}, ptr {boxPtr}, i32 0, i32 1");
+                    _funcs.AppendLine($"  store {boxInfo.PayloadLlvmType} {innerVal}, ptr {payPtr}");
+                    _funcs.AppendLine($"  store ptr {boxPtr}, ptr {StackSlotName(depth, "ptr")}");
+                    _funcs.AppendLine($"  br label %bb_box_end_{id}");
+                    _funcs.AppendLine($"bb_box_none_{id}:");
+                    _funcs.AppendLine($"  store ptr null, ptr {StackSlotName(depth, "ptr")}");
+                    _funcs.AppendLine($"  br label %bb_box_end_{id}");
+                    _funcs.AppendLine($"bb_box_end_{id}:");
+                    return false;
+                }
+
+                // 确定性无 GC ARC 装箱：分配 %IllvmBox_<T> = { %IllvmObjectHeader, T }
+                {
+                    var (bVal, bSlot) = Pop(stack);
+                    var boxInfo = _mod.GetOrCreateBoxType(boxTarget);
+                    var szPtr = NextTemp();
+                    var szVal = NextTemp();
+                    var boxPtr = NextTemp();
+                    var payPtr = NextTemp();
+                    _funcs.AppendLine($"  {szPtr} = getelementptr {boxInfo.BoxLlvmType}, ptr null, i32 1");
+                    _funcs.AppendLine($"  {szVal} = ptrtoint ptr {szPtr} to i64");
+                    _funcs.AppendLine($"  {boxPtr} = call ptr @illvm_arc_alloc(i64 {szVal}, ptr {boxInfo.VTableGlobalName})");
+                    _funcs.AppendLine($"  {payPtr} = getelementptr inbounds {boxInfo.BoxLlvmType}, ptr {boxPtr}, i32 0, i32 1");
+                    var storeVal = CoerceValue(bVal, bSlot.LlvmType, boxInfo.PayloadLlvmType, unsigned: false);
+                    _funcs.AppendLine($"  store {boxInfo.PayloadLlvmType} {storeVal}, ptr {payPtr}");
+                    Push(stack, new StackSlot("ptr", true), boxPtr);
+                    return false;
+                }
             }
 
             case Code.Volatile:
@@ -733,7 +895,7 @@ public sealed class MethodCompiler
                 var specTarget = new SpecializedMethod(resolved, tArgs, mArgs);
 
                 string fnResult;
-                if (resolved.DeclaringType.IsInterface || (resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual))
+                if ((resolved.DeclaringType.IsInterface && !resolved.IsStatic) || (resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual))
                 {
                     fnResult = "@" + IrModuleContext.MangleInterfaceDispatchName(specTarget);
                 }
@@ -1024,6 +1186,18 @@ public sealed class MethodCompiler
                 return false;
             }
 
+            case Code.Ldtoken:
+            {
+                if (instr.Operand is TypeReference tokenType)
+                {
+                    var concreteToken = ctx.Substitute(tokenType);
+                    var (typeGlobal, _) = _mod.GetOrCreateTypeGlobal(concreteToken);
+                    Push(stack, new StackSlot("ptr", false, concreteToken), typeGlobal);
+                    return false;
+                }
+                throw new NotSupportedException($"Unsupported ldtoken operand: {instr.Operand}");
+            }
+
             case Code.Localloc:
             {
                 var (sizeVal, sizeSlot) = Pop(stack);
@@ -1110,6 +1284,9 @@ public sealed class MethodCompiler
                 var fr = (FieldReference)instr.Operand;
                 var fd = fr.Resolve()!;
                 var decl = ctx.Substitute(fr.DeclaringType);
+                var ensureCctor = _mod.GetCctorEnsureHelper(decl);
+                if (ensureCctor != null)
+                    _funcs.AppendLine($"  call void @{ensureCctor}()");
                 Push(stack, new StackSlot("ptr", false), LlvmTypeMapper.MangleStaticFieldName(decl, fd));
                 return false;
             }
@@ -1391,6 +1568,9 @@ public sealed class MethodCompiler
         var ctorDef = ctorRef.Resolve()
             ?? throw new InvalidOperationException($"Cannot resolve constructor '{ctorRef.FullName}'.");
         var concreteDecl = ctx.Substitute(ctorRef.DeclaringType);
+        var ensureNewCctor = _mod.GetCctorEnsureHelper(concreteDecl);
+        if (ensureNewCctor != null)
+            _funcs.AppendLine($"  call void @{ensureNewCctor}()");
         var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
         var specCtor = new SpecializedMethod(ctorDef, typeArgs, []);
 
@@ -1901,6 +2081,42 @@ public sealed class MethodCompiler
         {
             if (constrainedType.IsValueType)
             {
+                // RyuJIT 风格零装箱 Enum.HasFlag 降级：(lhs & rhs) == rhs
+                if (resolved.Name == "HasFlag" && resolved.DeclaringType.FullName == "System.Enum")
+                {
+                    var (rhsVal, rhsSlot) = Pop(stack);
+                    var (lhsPtr, _) = Pop(stack);
+                    var enumLlvm = _types.MapType(constrainedType);
+                    var lhsRaw = NextTemp();
+                    _funcs.AppendLine($"  {lhsRaw} = load {enumLlvm}, ptr {lhsPtr}");
+                    string rhsInt;
+                    string opType = enumLlvm is "i64" ? "i64" : "i32";
+                    if (rhsSlot.LlvmType == "ptr")
+                    {
+                        var boxInfo = _mod.GetOrCreateBoxType(constrainedType);
+                        var payPtr = NextTemp();
+                        var rawRhs = NextTemp();
+                        _funcs.AppendLine($"  {payPtr} = getelementptr inbounds {boxInfo.BoxLlvmType}, ptr {rhsVal}, i32 0, i32 1");
+                        _funcs.AppendLine($"  {rawRhs} = load {boxInfo.PayloadLlvmType}, ptr {payPtr}");
+                        if (rhsSlot.IsArc)
+                            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhsVal})");
+                        rhsInt = CoerceValue(rawRhs, boxInfo.PayloadLlvmType, opType, unsigned: true);
+                    }
+                    else
+                    {
+                        rhsInt = CoerceValue(rhsVal, rhsSlot.LlvmType, opType, unsigned: true);
+                    }
+                    var lhsInt = CoerceValue(lhsRaw, enumLlvm, opType, unsigned: true);
+                    var masked = NextTemp();
+                    var eq = NextTemp();
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {masked} = and {opType} {lhsInt}, {rhsInt}");
+                    _funcs.AppendLine($"  {eq} = icmp eq {opType} {masked}, {rhsInt}");
+                    _funcs.AppendLine($"  {res} = zext i1 {eq} to i32");
+                    Push(stack, new StackSlot("i32", false), res);
+                    return false;
+                }
+
                 var vtDef = constrainedType.Resolve();
                 var impl = vtDef != null ? IrModuleContext.FindConstrainedImpl(vtDef, resolved) : null;
                 if (impl != null)
@@ -1976,12 +2192,123 @@ public sealed class MethodCompiler
                 Push(stack, new StackSlot("ptr", false), p);
                 return false;
             }
+            if (resolved.Name == "TypeImplementsInterface")
+            {
+                var (ifaceVal, ifaceSlot) = Pop(stack);
+                var (srcVal, srcSlot) = Pop(stack);
+                var s32 = CoerceValue(srcVal, srcSlot.LlvmType, "i32", unsigned: false);
+                var i32 = CoerceValue(ifaceVal, ifaceSlot.LlvmType, "i32", unsigned: false);
+                var helper = _mod.RequestTypeImplementsInterfaceHelper();
+                var r = NextTemp();
+                _funcs.AppendLine($"  {r} = call i32 @{helper}(i32 {s32}, i32 {i32})");
+                Push(stack, new StackSlot("i32", false), r);
+                return false;
+            }
+        }
+
+        // 第一层静态 Type 标识 + 编译期常量折叠（typeof(T) == typeof(U) / IsValueType / Name / FullName 等 0 字节蒸发）
+        if (resolved.DeclaringType.FullName == "System.Type")
+        {
+            if (resolved.Name == "GetTypeFromHandle" && resolved.Parameters.Count == 1)
+            {
+                var (hVal, hSlot) = Pop(stack);
+                Push(stack, new StackSlot("ptr", true, hSlot.KnownTypeRef), hVal);
+                return false;
+            }
+            if (resolved.Name is "op_Equality" or "op_Inequality" && resolved.Parameters.Count == 2)
+            {
+                var (rVal, rSlot) = Pop(stack);
+                var (lVal, lSlot) = Pop(stack);
+                if (lSlot.KnownTypeRef != null && rSlot.KnownTypeRef != null)
+                {
+                    bool eq = GenericContext.FormatTypeKey(lSlot.KnownTypeRef) == GenericContext.FormatTypeKey(rSlot.KnownTypeRef);
+                    bool res = resolved.Name == "op_Equality" ? eq : !eq;
+                    Push(stack, new StackSlot("i32", false), res ? "1" : "0");
+                    return false;
+                }
+                var cmp = NextTemp();
+                var ext = NextTemp();
+                _funcs.AppendLine($"  {cmp} = icmp {(resolved.Name == "op_Equality" ? "eq" : "ne")} ptr {lVal}, {rVal}");
+                _funcs.AppendLine($"  {ext} = zext i1 {cmp} to i32");
+                if (lSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lVal})");
+                if (rSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rVal})");
+                Push(stack, new StackSlot("i32", false), ext);
+                return false;
+            }
+            if (resolved.HasThis && resolved.Parameters.Count == 0 && stack.Count > 0 && stack[^1].KnownTypeRef != null)
+            {
+                var kt = stack[^1].KnownTypeRef!;
+                var kDef = kt.Resolve();
+                bool? foldedBool = resolved.Name switch
+                {
+                    "get_IsValueType" => kt.IsValueType,
+                    "get_IsInterface" => kDef != null && kDef.IsInterface,
+                    "get_IsEnum" => kDef != null && kDef.IsEnum,
+                    "get_IsAbstract" => kDef != null && kDef.IsAbstract,
+                    "get_IsSealed" => kDef != null && kDef.IsSealed,
+                    "get_IsArray" => kt is ArrayType,
+                    "get_IsPrimitive" => kt.IsPrimitive,
+                    "get_IsClass" => !kt.IsValueType && (kDef == null || !kDef.IsInterface),
+                    _ => null
+                };
+                if (foldedBool.HasValue)
+                {
+                    Pop(stack);
+                    Push(stack, new StackSlot("i32", false), foldedBool.Value ? "1" : "0");
+                    return false;
+                }
+                if (resolved.Name == "get_Name")
+                {
+                    Pop(stack);
+                    Push(stack, new StackSlot("ptr", true), _mod.InternString(kt.Name));
+                    return false;
+                }
+                if (resolved.Name == "get_FullName")
+                {
+                    Pop(stack);
+                    Push(stack, new StackSlot("ptr", true), _mod.InternString(kt.FullName));
+                    return false;
+                }
+            }
+        }
+
+        if (resolved.DeclaringType.FullName == "System.Object" && resolved.Name == "GetType" && resolved.Parameters.Count == 0)
+        {
+            var (objVal, objSlot) = Pop(stack);
+            var helper = _mod.EnsureGetTypeByIdHelper();
+            var vtAddr = NextTemp();
+            var vt = NextTemp();
+            var tidAddr = NextTemp();
+            var tid = NextTemp();
+            var res = NextTemp();
+            _funcs.AppendLine($"  {vtAddr} = getelementptr inbounds %IllvmObjectHeader, ptr {objVal}, i32 0, i32 0");
+            _funcs.AppendLine($"  {vt} = load ptr, ptr {vtAddr}");
+            _funcs.AppendLine($"  {tidAddr} = getelementptr inbounds %IllvmVTable, ptr {vt}, i32 0, i32 1");
+            _funcs.AppendLine($"  {tid} = load i32, ptr {tidAddr}");
+            _funcs.AppendLine($"  {res} = call ptr @{helper}(i32 {tid})");
+            if (objSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
+            Push(stack, new StackSlot("ptr", true), res);
+            return false;
+        }
+
+        if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.Unsafe" && methodArgs.Length == 2 && resolved.Name == "As")
+        {
+            var (pVal, pSlot) = Pop(stack);
+            var p = CoerceValue(pVal, pSlot.LlvmType, "ptr", unsigned: true);
+            Push(stack, new StackSlot("ptr", false), p);
+            return false;
         }
 
         if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.Unsafe" && methodArgs.Length == 1)
         {
             var elemType = methodArgs[0];
             var elemLlvm = _types.MapType(elemType);
+            if (resolved.Name == "As")
+            {
+                var (oVal, oSlot) = Pop(stack);
+                Push(stack, new StackSlot("ptr", oSlot.IsArc), oVal);
+                return false;
+            }
             if (resolved.Name == "SizeOf")
             {
                 if (elemLlvm == "void")
@@ -2209,7 +2536,7 @@ public sealed class MethodCompiler
         bool retIsArc = TypeLayoutEngine.IsArcManaged(concreteRet);
 
         bool isInterfaceCall = !isPInvoke &&
-            (resolved.DeclaringType.IsInterface ||
+            ((resolved.DeclaringType.IsInterface && !resolved.IsStatic) ||
              (isVirtualCall && resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual));
         bool useVTableDispatch = isVirtualCall && !isPInvoke && !isInterfaceCall && resolved.IsVirtual && !resolved.IsFinal
             && !resolved.DeclaringType.IsValueType && resolved.DeclaringType.FullName != "System.Object";
@@ -2237,6 +2564,12 @@ public sealed class MethodCompiler
         }
         else
         {
+            if (resolved.IsStatic && !resolved.IsConstructor)
+            {
+                var ensureCallCctor = _mod.GetCctorEnsureHelper(concreteDecl);
+                if (ensureCallCctor != null)
+                    _funcs.AppendLine($"  call void @{ensureCallCctor}()");
+            }
             string sym = isPInvoke
                 ? ReachabilityAnalyzer.GetPInvokeEntryPoint(resolved)
                 : LlvmTypeMapper.MangleMethodName(specCallee);
@@ -3210,20 +3543,35 @@ public sealed class MethodCompiler
             case Code.Volatile:
             case Code.Unaligned:
             case Code.Castclass:
-            case Code.Unbox_Any:
             case Code.Br:
             case Code.Br_S:
             case Code.Rethrow:
             case Code.Endfinally:
                 break;
 
+            case Code.Unbox:
+                PopSim(); PushSim("ptr", false); break;
+
+            case Code.Unbox_Any:
+            {
+                var target = ctx.Substitute((TypeReference)instr.Operand);
+                if (target.IsValueType)
+                {
+                    PopSim();
+                    PushSim(WidenToStackType(_types.MapType(target)), false);
+                }
+                break;
+            }
+
             case Code.Box:
             {
                 var boxTarget = ctx.Substitute((TypeReference)instr.Operand);
-                if (boxTarget.IsValueType)
+                if (boxTarget.IsValueType && !ILLVM.Compiler.Validation.ILValidator.IsZeroBoxEnumHasFlag(instr))
                 {
+                    bool isZeroNull = instr.Operand is GenericParameter &&
+                        instr.Next?.OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S;
                     PopSim();
-                    PushSim("ptr", false);
+                    PushSim("ptr", !isZeroNull);
                 }
                 break;
             }
@@ -3285,6 +3633,7 @@ public sealed class MethodCompiler
 
             case Code.Localloc: PopSim(); PushSim("ptr", false); break;
             case Code.Sizeof: PushSim("i32"); break;
+            case Code.Ldtoken: PushSim("ptr", false); break;
             case Code.Cpblk: case Code.Initblk: PopSim(); PopSim(); PopSim(); break;
             case Code.Cpobj: PopSim(); PopSim(); break;
             case Code.Newarr: PopSim(); PushSim("ptr", true); break;

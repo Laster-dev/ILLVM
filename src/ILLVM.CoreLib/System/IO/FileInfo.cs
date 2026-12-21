@@ -11,6 +11,8 @@ namespace System.IO
         public virtual string Name => Path.GetFileName(FullPath);
         public string Extension => Path.GetExtension(FullPath);
         public abstract bool Exists { get; }
+        public DateTime LastWriteTime => File.GetLastWriteTimeUtc(FullPath).ToLocalTime();
+        public DateTime LastWriteTimeUtc => File.GetLastWriteTimeUtc(FullPath);
         public FileAttributes Attributes
         {
             get => File.GetAttributes(FullPath);

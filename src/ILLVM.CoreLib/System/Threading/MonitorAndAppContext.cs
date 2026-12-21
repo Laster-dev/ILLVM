@@ -1,0 +1,357 @@
+using System.Runtime.CompilerServices;
+
+namespace System.Threading
+{
+    /// <summary>
+    /// 标准 .NET 11 Monitor 监视器锁（支持 C# 传统 lock (obj) 语法；零 GC ARC 弱表关联原生 Lock）。
+    /// </summary>
+    public static class Monitor
+    {
+        private static readonly ConditionalWeakTable<object, Lock> s_locks = new ConditionalWeakTable<object, Lock>();
+
+        private static Lock GetLock(object obj)
+        {
+            if (obj == null) throw new ArgumentNullException("obj");
+            if (obj is Lock l) return l;
+            return s_locks.GetValue(obj, _ => new Lock());
+        }
+
+        public static void Enter(object obj) => GetLock(obj).Enter();
+
+        public static void Enter(object obj, ref bool lockTaken)
+        {
+            if (lockTaken) throw new ArgumentException("lockTaken must be false.");
+            GetLock(obj).Enter();
+            lockTaken = true;
+        }
+
+        public static bool TryEnter(object obj) => GetLock(obj).TryEnter();
+
+        public static void TryEnter(object obj, ref bool lockTaken)
+        {
+            if (lockTaken) throw new ArgumentException("lockTaken must be false.");
+            lockTaken = GetLock(obj).TryEnter();
+        }
+
+        public static void Exit(object obj) => GetLock(obj).Exit();
+        public static bool Wait(object obj) { Exit(obj); Thread.Sleep(1); Enter(obj); return true; }
+        public static bool Wait(object obj, int millisecondsTimeout) { Exit(obj); Thread.Sleep(millisecondsTimeout > 0 ? 1 : 0); Enter(obj); return true; }
+        public static void Pulse(object obj) { }
+        public static void PulseAll(object obj) { }
+    }
+
+    public enum ApartmentState
+    {
+        STA = 0,
+        MTA = 1,
+        Unknown = 2
+    }
+
+    public delegate void WaitCallback(object state);
+
+    public static class ThreadPool
+    {
+        public static bool QueueUserWorkItem(WaitCallback callBack) => QueueUserWorkItem(callBack, null);
+        public static bool QueueUserWorkItem(WaitCallback callBack, object state)
+        {
+            if (callBack == null) throw new ArgumentNullException("callBack");
+            Tasks.Task.Run(() => callBack(state));
+            return true;
+        }
+        public static bool QueueUserWorkItem<TState>(Action<TState> callBack, TState state, bool preferLocal)
+        {
+            if (callBack == null) throw new ArgumentNullException("callBack");
+            Tasks.Task.Run(() => callBack(state));
+            return true;
+        }
+        public static bool UnsafeQueueUserWorkItem(WaitCallback callBack, object state) => QueueUserWorkItem(callBack, state);
+        public static bool UnsafeQueueUserWorkItem<TState>(Action<TState> callBack, TState state, bool preferLocal) => QueueUserWorkItem(callBack, state, preferLocal);
+    }
+}
+
+namespace System.Runtime.CompilerServices
+{
+    [AttributeUsage(AttributeTargets.All, Inherited = true)]
+    public sealed class CompilerGeneratedAttribute : Attribute { }
+}
+
+namespace Microsoft.Win32
+{
+    public sealed class RegistryKey : System.IDisposable
+    {
+        public object GetValue(string name) => null;
+        public object GetValue(string name, object defaultValue) => defaultValue;
+        public RegistryKey OpenSubKey(string name) => null;
+        public void Dispose() { }
+    }
+
+    public static class Registry
+    {
+        public static readonly RegistryKey CurrentUser = new RegistryKey();
+        public static readonly RegistryKey LocalMachine = new RegistryKey();
+        public static object GetValue(string keyName, string valueName, object defaultValue) => defaultValue;
+    }
+}
+
+namespace System.Security.Cryptography
+{
+    public sealed class IncrementalHash : IDisposable
+    {
+        private readonly IO.MemoryStream _ms = new IO.MemoryStream();
+        private IncrementalHash() { }
+        public static IncrementalHash CreateHash(HashAlgorithmName hashAlgorithm) => new IncrementalHash();
+        public void AppendData(byte[] data) { if (data != null) _ms.Write(data, 0, data.Length); }
+        public void AppendData(byte[] data, int offset, int count) { if (data != null) _ms.Write(data, offset, count); }
+        public void AppendData(ReadOnlySpan<byte> data)
+        {
+            byte[] tmp = data.ToArray();
+            _ms.Write(tmp, 0, tmp.Length);
+        }
+        public byte[] GetHashAndReset()
+        {
+            byte[] all = _ms.ToArray();
+            _ms.SetLength(0);
+            return SHA256.HashData(all);
+        }
+        public void Dispose() { _ms.Dispose(); }
+    }
+}
+
+namespace System.Threading.Tasks
+{
+    public static class Parallel
+    {
+        public static void For(int fromInclusive, int toExclusive, Action<int> body)
+        {
+            if (body == null) throw new ArgumentNullException("body");
+            for (int i = fromInclusive; i < toExclusive; i++) body(i);
+        }
+    }
+
+    public abstract class TaskScheduler
+    {
+        private sealed class DefaultScheduler : TaskScheduler { }
+        public static TaskScheduler Default { get; } = new DefaultScheduler();
+        public static TaskScheduler Current => Default;
+    }
+}
+
+namespace System
+{
+    public readonly struct GCMemoryInfo
+    {
+        public long HeapSizeBytes => 0;
+        public long TotalCommittedBytes => 0;
+        public long TotalAvailableMemoryBytes => 0;
+        public long MemoryLoadBytes => 0;
+        public long FragmentedBytes => 0;
+        public long Index => 0;
+    }
+    public static class Activator
+    {
+        public static T CreateInstance<T>() where T : new() => new T();
+    }
+
+    public abstract class FormattableString : IFormattable
+    {
+        public abstract string Format { get; }
+        public abstract int ArgumentCount { get; }
+        public abstract object[] GetArguments();
+        public abstract object GetArgument(int index);
+        public abstract string ToString(IFormatProvider formatProvider);
+        string IFormattable.ToString(string ignored, IFormatProvider formatProvider) => ToString(formatProvider);
+        public static string Invariant(FormattableString formattable) => formattable?.ToString(Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+    }
+}
+
+namespace System.Collections.Generic
+{
+    public sealed class ReferenceEqualityComparer : IEqualityComparer<object>, IEqualityComparer
+    {
+        public static ReferenceEqualityComparer Instance { get; } = new ReferenceEqualityComparer();
+        private ReferenceEqualityComparer() { }
+        public new bool Equals(object x, object y) => ReferenceEquals(x, y);
+        public int GetHashCode(object obj) => Runtime.CompilerServices.CompilerIntrinsics.GenericGetHashCode(obj);
+    }
+}
+
+namespace System
+{
+    public static class Nullable
+    {
+        public static int Compare<T>(T? n1, T? n2) where T : struct
+        {
+            if (n1.HasValue) return n2.HasValue ? Collections.Generic.Comparer<T>.Default.Compare(n1.Value, n2.Value) : 1;
+            return n2.HasValue ? -1 : 0;
+        }
+        public static bool Equals<T>(T? n1, T? n2) where T : struct
+        {
+            if (n1.HasValue) return n2.HasValue && Collections.Generic.EqualityComparer<T>.Default.Equals(n1.Value, n2.Value);
+            return !n2.HasValue;
+        }
+        public static Type GetUnderlyingType(Type nullableType) => null;
+    }
+    /// <summary>
+    /// ARC 确定性内存模型下的 GC 兼容占位类（KeepAlive / SuppressFinalize 为零开销空操作）。
+    /// </summary>
+    public static class GC
+    {
+        public static void KeepAlive(object obj) { }
+        public static void SuppressFinalize(object obj) { }
+        public static void Collect() { }
+        public static void Collect(int generation) { }
+        public static void WaitForPendingFinalizers() { }
+        public static long GetTotalMemory(bool forceFullCollection) => 0;
+        public static long GetTotalAllocatedBytes(bool precise = false) => 0;
+        public static long GetAllocatedBytesForCurrentThread() => 0;
+        public static GCMemoryInfo GetGCMemoryInfo() => default;
+        public static int CollectionCount(int generation) => 0;
+        public static T[] AllocateUninitializedArray<T>(int length, bool pinned = false) => new T[length];
+        public static T[] AllocateArray<T>(int length, bool pinned = false) => new T[length];
+    }
+
+    /// <summary>应用程序域上下文（对齐 .NET 11 AppContext）。</summary>
+    public static class AppContext
+    {
+        private static readonly Collections.Generic.Dictionary<string, bool> s_switches = new Collections.Generic.Dictionary<string, bool>(StringComparer.Ordinal);
+
+        public static string BaseDirectory
+        {
+            get
+            {
+                string proc = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(proc)) return Environment.CurrentDirectory + "\\";
+                string dir = IO.Path.GetDirectoryName(proc);
+                return string.IsNullOrEmpty(dir) ? Environment.CurrentDirectory + "\\" : (dir.EndsWith("\\") ? dir : dir + "\\");
+            }
+        }
+
+        public static bool TryGetSwitch(string switchName, out bool isEnabled)
+        {
+            if (switchName == null) throw new ArgumentNullException("switchName");
+            return s_switches.TryGetValue(switchName, out isEnabled);
+        }
+
+        public static void SetSwitch(string switchName, bool isEnabled)
+        {
+            if (switchName == null) throw new ArgumentNullException("switchName");
+            s_switches[switchName] = isEnabled;
+        }
+    }
+}
+
+namespace System.Collections
+{
+    public interface ICollection : IEnumerable
+    {
+        int Count { get; }
+        bool IsSynchronized { get; }
+        object SyncRoot { get; }
+        void CopyTo(Array array, int index);
+    }
+
+    public interface IList : ICollection
+    {
+        object this[int index] { get; set; }
+        bool IsReadOnly { get; }
+        bool IsFixedSize { get; }
+        int Add(object value);
+        bool Contains(object value);
+        void Clear();
+        int IndexOf(object value);
+        void Insert(int index, object value);
+        void Remove(object value);
+        void RemoveAt(int index);
+    }
+}
+
+namespace System.Globalization
+{
+    /// <summary>提供将字符串拆分为文本元素的功能（对齐 .NET 11 StringInfo 核心子集）。</summary>
+    public sealed class StringInfo
+    {
+        public string String { get; set; }
+        public StringInfo() : this(string.Empty) { }
+        public StringInfo(string value) { String = value ?? throw new ArgumentNullException("value"); }
+        public int LengthInTextElements => String.Length;
+
+        public static int GetNextTextElementLength(string str, int index)
+        {
+            if (str == null) throw new ArgumentNullException("str");
+            if (index < 0 || index >= str.Length) return 0;
+            if (char.IsHighSurrogate(str[index]) && index + 1 < str.Length && char.IsLowSurrogate(str[index + 1]))
+                return 2;
+            return 1;
+        }
+
+        public static int GetNextTextElementLength(ReadOnlySpan<char> str)
+        {
+            if (str.Length == 0) return 0;
+            if (char.IsHighSurrogate(str[0]) && str.Length > 1 && char.IsLowSurrogate(str[1]))
+                return 2;
+            return 1;
+        }
+
+        public static int[] ParseCombiningCharacters(string str)
+        {
+            if (str == null) throw new ArgumentNullException("str");
+            var list = new Collections.Generic.List<int>(str.Length);
+            int i = 0;
+            while (i < str.Length)
+            {
+                list.Add(i);
+                int step = GetNextTextElementLength(str, i);
+                i += step > 0 ? step : 1;
+            }
+            return list.ToArray();
+        }
+
+        public static TextElementEnumerator GetTextElementEnumerator(string str) => new TextElementEnumerator(str, 0);
+        public static TextElementEnumerator GetTextElementEnumerator(string str, int index) => new TextElementEnumerator(str, index);
+    }
+
+    public sealed class TextElementEnumerator : Collections.IEnumerator
+    {
+        private readonly string _str;
+        private int _index;
+        private int _nextIndex;
+        private string _current;
+        internal TextElementEnumerator(string str, int index) { _str = str ?? throw new ArgumentNullException("str"); _index = index; _nextIndex = index; }
+        public int ElementIndex => _index;
+        public object Current => _current;
+        public string GetTextElement() => _current;
+        public bool MoveNext()
+        {
+            if (_nextIndex >= _str.Length) return false;
+            _index = _nextIndex;
+            int len = StringInfo.GetNextTextElementLength(_str, _index);
+            if (len <= 0) len = 1;
+            _current = _str.Substring(_index, len);
+            _nextIndex = _index + len;
+            return true;
+        }
+        public void Reset() { _index = 0; _nextIndex = 0; _current = null; }
+    }
+}
+
+namespace System.Runtime.CompilerServices
+{
+    public static class FormattableStringFactory
+    {
+        private sealed class ConcreteFormattableString : FormattableString
+        {
+            private readonly string _format;
+            private readonly object[] _args;
+            public ConcreteFormattableString(string format, object[] args) { _format = format; _args = args; }
+            public override string Format => _format;
+            public override int ArgumentCount => _args != null ? _args.Length : 0;
+            public override object[] GetArguments() => _args;
+            public override object GetArgument(int index) => _args[index];
+            public override string ToString(IFormatProvider formatProvider) => string.Format(formatProvider, _format, _args);
+            public override string ToString() => string.Format(_format, _args);
+        }
+
+        public static FormattableString Create(string format, params object[] arguments)
+            => new ConcreteFormattableString(format, arguments);
+    }
+}

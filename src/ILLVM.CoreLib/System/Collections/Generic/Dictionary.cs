@@ -288,13 +288,15 @@ namespace System.Collections.Generic
             public Enumerator GetEnumerator() => new Enumerator(_dict);
             IEnumerator<TKey> IEnumerable<TKey>.GetEnumerator() => new RefEnumerator(_dict);
 
-            public struct Enumerator
+            public struct Enumerator : IEnumerator<TKey>
             {
                 private readonly Dictionary<TKey, TValue> _dict;
                 private int _index;
                 internal Enumerator(Dictionary<TKey, TValue> d) { _dict = d; _index = -1; }
                 public TKey Current => _dict._keys[_index];
                 public bool MoveNext() { while (++_index < _dict._states.Length) if (_dict._states[_index] == 1) return true; return false; }
+                public void Reset() => _index = -1;
+                public void Dispose() { }
             }
 
             private sealed class RefEnumerator : IEnumerator<TKey>

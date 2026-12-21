@@ -520,6 +520,25 @@ namespace System.Globalization
     }
 
     /// <summary>提供有关特定区域性的信息（与 .NET 11 System.Globalization.CultureInfo 对齐，零 GC/零反射/零 ARC 泄漏）。</summary>
+    public sealed class DateTimeFormatInfo : IFormatProvider
+    {
+        public string ShortDatePattern { get; set; } = "yyyy-MM-dd";
+        public string LongDatePattern { get; set; } = "yyyy-MM-dd";
+        public string ShortTimePattern { get; set; } = "HH:mm";
+        public string LongTimePattern { get; set; } = "HH:mm:ss";
+        public DayOfWeek FirstDayOfWeek { get; set; } = DayOfWeek.Sunday;
+        public string[] DayNames { get; set; } = new[] { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+        public string[] AbbreviatedDayNames { get; set; } = new[] { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+        public string[] ShortestDayNames { get; set; } = new[] { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };
+        public string[] MonthNames { get; set; } = new[] { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December", "" };
+        public string[] AbbreviatedMonthNames { get; set; } = new[] { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "" };
+        public string GetAbbreviatedDayName(DayOfWeek dayofweek) => AbbreviatedDayNames[(int)dayofweek];
+        public string GetDayName(DayOfWeek dayofweek) => DayNames[(int)dayofweek];
+        public string GetAbbreviatedMonthName(int month) => AbbreviatedMonthNames[month - 1];
+        public string GetMonthName(int month) => MonthNames[month - 1];
+        public object GetFormat(Type formatType) => this;
+    }
+
     public class CultureInfo : IFormatProvider, IEquatable<CultureInfo>
     {
         private static CultureInfo s_invariant;
@@ -535,6 +554,8 @@ namespace System.Globalization
         private readonly bool _isReadOnly;
         private TextInfo _textInfo;
         private CompareInfo _compareInfo;
+        private DateTimeFormatInfo _dateTimeFormat;
+        public DateTimeFormatInfo DateTimeFormat => _dateTimeFormat ?? (_dateTimeFormat = new DateTimeFormatInfo());
 
         public CultureInfo(string name) : this(name, false) { }
 

@@ -12,8 +12,10 @@ public sealed class ReachabilityResult
     public List<SpecializedMethod> InterfaceCalls { get; } = new();
     public List<MethodDefinition> PInvokeMethods { get; } = new();
     public List<SpecializedType> ReachableTypes { get; } = new();
+    public List<TypeReference> BoxedValueTypes { get; } = new();
     public List<(FieldDefinition Field, TypeReference ConcreteDeclType, TypeReference ConcreteFieldType)> StaticFields { get; } = new();
     public HashSet<string> NativeLibraries { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool NeedsTypeNames { get; set; }
 }
 
 /// <summary>
@@ -38,7 +40,9 @@ public static class ReachabilityAnalyzer
         var visitedStaticFields = new HashSet<string>();
         var visitedCctors = new HashSet<string>();
         var visitedIfaceCalls = new HashSet<string>();
+        var visitedBoxedTypes = new HashSet<string>();
         var concreteClasses = new List<SpecializedType>();
+        var boxedValueSpecs = new List<SpecializedType>();
         var queue = new Queue<SpecializedMethod>();
 
         void EnqueueMethod(SpecializedMethod m)
@@ -75,7 +79,7 @@ public static class ReachabilityAnalyzer
             }
         }
 
-        void RegisterType(TypeReference? typeRef)
+        void RegisterType(TypeReference? typeRef, bool allowSystemObject = false)
         {
             if (typeRef == null) return;
             if (typeRef is PinnedType pinned) { RegisterType(pinned.ElementType); return; }
@@ -92,7 +96,9 @@ public static class ReachabilityAnalyzer
                 return;
             }
 
-            if (typeRef.IsPrimitive || typeRef.FullName is "System.Void" or "System.Object" or "System.String" or "System.ValueType" or "System.Array")
+            if (typeRef.IsPrimitive ||
+                typeRef.FullName is "System.Void" or "System.String" or "System.ValueType" or "System.Array" ||
+                (!allowSystemObject && typeRef.FullName == "System.Object"))
                 return;
 
             var def = typeRef.Resolve();
@@ -152,6 +158,34 @@ public static class ReachabilityAnalyzer
                 for (int i = 0; i < result.InterfaceCalls.Count; i++)
                     EnqueueInterfaceImpl(spec, result.InterfaceCalls[i]);
             }
+        }
+
+        void RegisterBoxedValueType(TypeReference vt)
+        {
+            if (vt is GenericInstanceType git && git.ElementType.FullName == "System.Nullable`1" && git.GenericArguments.Count == 1)
+                vt = git.GenericArguments[0];
+            if (!vt.IsValueType) return;
+            var key = GenericContext.FormatTypeKey(vt);
+            if (!visitedBoxedTypes.Add(key)) return;
+            result.BoxedValueTypes.Add(vt);
+            RegisterType(vt);
+            var vtDef = vt.Resolve();
+            if (vtDef == null) return;
+            var spec = new SpecializedType(vtDef, GenericContext.ExtractTypeArgs(vt));
+            boxedValueSpecs.Add(spec);
+            foreach (var m in vtDef.Methods)
+            {
+                if (!m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody)
+                {
+                    if ((m.Name == "ToString" && m.Parameters.Count == 0) ||
+                        (m.Name == "GetHashCode" && m.Parameters.Count == 0) ||
+                        (m.Name == "Equals" && m.Parameters.Count == 1))
+                        EnqueueMethod(new SpecializedMethod(m, spec.TypeArgs, []));
+                }
+            }
+            for (int i = 0; i < result.InterfaceCalls.Count; i++)
+                if (result.InterfaceCalls[i].Definition.DeclaringType.IsInterface)
+                    EnqueueInterfaceImpl(spec, result.InterfaceCalls[i]);
         }
 
         EnqueueMethod(entry);
@@ -273,10 +307,16 @@ public static class ReachabilityAnalyzer
                                 EnqueueMethod(new SpecializedMethod(helper, [], []));
                         }
 
-                        if (instr.OpCode.Code == Code.Newobj || resolved.HasThis)
-                            RegisterType(concreteDecl);
+                        if (resolved.DeclaringType.FullName == "System.Type" &&
+                            resolved.Name is "get_Name" or "get_FullName" or "get_Namespace" or "ToString")
+                        {
+                            result.NeedsTypeNames = true;
+                        }
 
-                        if (resolved.DeclaringType.IsInterface ||
+                        if (instr.OpCode.Code == Code.Newobj || resolved.HasThis)
+                            RegisterType(concreteDecl, allowSystemObject: instr.OpCode.Code == Code.Newobj);
+
+                        if ((resolved.DeclaringType.IsInterface && !resolved.IsStatic) ||
                             (resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual &&
                              (instr.OpCode.Code == Code.Callvirt || instr.OpCode.Code == Code.Ldvirtftn)))
                         {
@@ -288,6 +328,8 @@ public static class ReachabilityAnalyzer
                                 {
                                     for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
                                         EnqueueInterfaceImpl(concreteClasses[cIdx], ifaceCall);
+                                    for (int bIdx = 0; bIdx < boxedValueSpecs.Count; bIdx++)
+                                        EnqueueInterfaceImpl(boxedValueSpecs[bIdx], ifaceCall);
                                     var arrHelper = ResolveArrayInterfaceHelper(ifaceCall);
                                     if (arrHelper != null)
                                         EnqueueMethod(arrHelper);
@@ -330,7 +372,16 @@ public static class ReachabilityAnalyzer
                 }
                 else if (instr.Operand is TypeReference typeRef)
                 {
-                    RegisterType(ctx.Substitute(typeRef));
+                    var concreteTr = ctx.Substitute(typeRef);
+                    RegisterType(concreteTr);
+                    if (instr.OpCode.Code is Code.Box or Code.Unbox or Code.Unbox_Any)
+                    {
+                        bool isZeroBoxNullCheck = instr.OpCode.Code == Code.Box &&
+                            instr.Operand is GenericParameter &&
+                            instr.Next?.OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S;
+                        if (!isZeroBoxNullCheck && !ILLVM.Compiler.Validation.ILValidator.IsZeroBoxEnumHasFlag(instr) && concreteTr.IsValueType)
+                            RegisterBoxedValueType(concreteTr);
+                    }
                 }
                 else if (instr.Operand is CallSite callSite)
                 {

@@ -35,5 +35,8 @@ namespace System
             for (int i = 0; i < _length; i++) res[i] = _array[_start + i];
             return res;
         }
+
+        public static implicit operator ReadOnlyMemory<T>(T[] array) => new ReadOnlyMemory<T>(array);
+        public static implicit operator ReadOnlyMemory<T>(ArraySegment<T> segment) => new ReadOnlyMemory<T>(segment.Array, segment.Offset, segment.Count);
     }
 }

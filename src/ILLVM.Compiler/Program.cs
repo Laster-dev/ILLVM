@@ -30,6 +30,7 @@ internal static class Program
         bool debugArc = false;
         bool debugInfo = false;
         bool noCache = false;
+        bool noBoxing = false;
         LtoMode ltoMode = LtoMode.Auto;
 
         for (int i = 0; i < args.Length; i++)
@@ -55,6 +56,9 @@ internal static class Program
                     break;
                 case "--no-cache":
                     noCache = true;
+                    break;
+                case "--no-boxing":
+                    noBoxing = true;
                     break;
                 case "--lto":
                     ltoMode = ParseLtoMode(NextArg(args, ref i, "--lto"));
@@ -128,7 +132,7 @@ internal static class Program
                 var reachability = ReachabilityAnalyzer.Analyze(assembly);
 
                 // 2. Validate forbidden IL features
-                var diagnostics = ILValidator.Validate(reachability.ManagedMethods);
+                var diagnostics = ILValidator.Validate(reachability.ManagedMethods, forbidBoxing: noBoxing);
                 if (diagnostics.Count > 0)
                 {
                     foreach (var diag in diagnostics)

@@ -51,19 +51,26 @@ namespace System.Runtime.CompilerServices
         public void AppendFormatted(bool value) => _builder.Append(value);
         public void AppendFormatted(char value) => _builder.Append(value);
         public void AppendFormatted(DateTime value) => _builder.Append(value.ToString());
+        public void AppendFormatted(DateTime value, string format) => _builder.Append(value.ToString(format));
         public void AppendFormatted(TimeSpan value) => _builder.Append(value.ToString());
         public void AppendFormatted(Guid value) => _builder.Append(value.ToString());
         public void AppendFormatted(IntPtr value) => _builder.Append(value.ToString());
 
-        public void AppendFormatted<T>(T value) where T : class
+        public void AppendFormatted<T>(T value)
         {
             if (value != null) _builder.Append(value.ToString());
         }
 
-        public void AppendFormatted<T>(T value, string format) where T : IFormattable
+        public void AppendFormatted<T>(T value, string format)
         {
-            if (value != null) _builder.Append(value.ToString(format, null));
+            if (value != null) _builder.Append(value.ToString());
         }
+
+        public void AppendFormatted<T>(T value, int alignment, string format = null)
+            => AppendFormatted(value, format);
+
+        public void AppendFormatted(ReadOnlySpan<char> value, int alignment = 0, string format = null)
+            => _builder.Append(value);
 
         public string ToStringAndClear()
         {

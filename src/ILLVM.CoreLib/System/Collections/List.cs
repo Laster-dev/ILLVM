@@ -92,20 +92,6 @@ namespace System.Collections.Generic
             while (e.MoveNext()) Add(e.Current);
         }
 
-        public void AddRange(T[] collection)
-        {
-            if (collection == null) throw new ArgumentNullException("collection");
-            EnsureCapacity(_count + collection.Length);
-            for (int i = 0; i < collection.Length; i++) _items[_count++] = collection[i];
-        }
-
-        public void AddRange(List<T> collection)
-        {
-            if (collection == null) throw new ArgumentNullException("collection");
-            EnsureCapacity(_count + collection._count);
-            for (int i = 0; i < collection._count; i++) _items[_count++] = collection._items[i];
-        }
-
         public ReadOnlyCollection<T> AsReadOnly() => new ReadOnlyCollection<T>(ToArray());
 
         public List<TOutput> ConvertAll<TOutput>(Converter<T, TOutput> converter)
@@ -339,7 +325,7 @@ namespace System.Collections.Generic
             public void Dispose() { }
         }
 
-        public struct Enumerator
+        public struct Enumerator : IEnumerator<T>
         {
             private List<T> _list;
             private int _index;
@@ -349,6 +335,9 @@ namespace System.Collections.Generic
                 _list = list;
                 _index = -1;
             }
+
+            public void Reset() => _index = -1;
+            public void Dispose() { }
 
             public T Current => _list[_index];
 

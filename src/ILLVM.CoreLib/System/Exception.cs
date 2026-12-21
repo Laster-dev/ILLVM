@@ -93,6 +93,21 @@ namespace System
         public ArgumentOutOfRangeException() : base("Specified argument was out of the range of valid values.") { }
         public ArgumentOutOfRangeException(string paramName) : base("Argument out of range: " + paramName) { }
         public ArgumentOutOfRangeException(string paramName, string message) : base(message) { }
+        public ArgumentOutOfRangeException(string paramName, object actualValue, string message) : base(message ?? ("Argument out of range: " + paramName)) { }
+
+        public static void ThrowIfNegative(int value, string paramName = null) { if (value < 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfNegative(long value, string paramName = null) { if (value < 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfNegative(double value, string paramName = null) { if (value < 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfNegative(float value, string paramName = null) { if (value < 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfNegativeOrZero(int value, string paramName = null) { if (value <= 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfNegativeOrZero(long value, string paramName = null) { if (value <= 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfNegativeOrZero(double value, string paramName = null) { if (value <= 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfNegativeOrZero(float value, string paramName = null) { if (value <= 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfZero(int value, string paramName = null) { if (value == 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfLessThan<T>(T value, T other, string paramName = null) where T : IComparable<T> { if (value.CompareTo(other) < 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfLessThanOrEqual<T>(T value, T other, string paramName = null) where T : IComparable<T> { if (value.CompareTo(other) <= 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfGreaterThan<T>(T value, T other, string paramName = null) where T : IComparable<T> { if (value.CompareTo(other) > 0) throw new ArgumentOutOfRangeException(paramName); }
+        public static void ThrowIfGreaterThanOrEqual<T>(T value, T other, string paramName = null) where T : IComparable<T> { if (value.CompareTo(other) >= 0) throw new ArgumentOutOfRangeException(paramName); }
     }
 
     public class InvalidOperationException : SystemException
@@ -108,6 +123,8 @@ namespace System
         public string ObjectName { get; }
         public ObjectDisposedException(string objectName) : base("Cannot access a disposed object: " + objectName) { ObjectName = objectName; }
         public ObjectDisposedException(string objectName, string message) : base(message) { ObjectName = objectName; }
+        public static void ThrowIf(bool condition, object instance) { if (condition) throw new ObjectDisposedException(instance != null ? instance.GetType()?.Name : ""); }
+        public static void ThrowIf(bool condition, Type type) { if (condition) throw new ObjectDisposedException(type != null ? type.Name : ""); }
     }
 
     public class TimeoutException : SystemException
@@ -134,6 +151,13 @@ namespace System
         public NotSupportedException(string message) : base(message) { }
     }
 
+    public class PlatformNotSupportedException : NotSupportedException
+    {
+        public PlatformNotSupportedException() : base("Operation is not supported on this platform.") { }
+        public PlatformNotSupportedException(string message) : base(message) { }
+        public PlatformNotSupportedException(string message, Exception innerException) : base(message) { }
+    }
+
     public class FormatException : SystemException
     {
         public FormatException() : base("Input string was not in a correct format.") { }
@@ -154,6 +178,34 @@ namespace System
         public OutOfMemoryException(string message) : base(message) { }
         public OutOfMemoryException(string message, Exception innerException) : base(message, innerException) { }
     }
+
+    public class InvalidCastException : SystemException
+    {
+        public InvalidCastException() : base("Specified cast is not valid.") { }
+        public InvalidCastException(string message) : base(message) { }
+        public InvalidCastException(string message, Exception innerException) : base(message, innerException) { }
+    }
+
+    public class UnauthorizedAccessException : SystemException
+    {
+        public UnauthorizedAccessException() : base("Attempted to perform an unauthorized operation.") { }
+        public UnauthorizedAccessException(string message) : base(message) { }
+        public UnauthorizedAccessException(string message, Exception innerException) : base(message, innerException) { }
+    }
+
+    public class DllNotFoundException : SystemException
+    {
+        public DllNotFoundException() : base("Dll was not found.") { }
+        public DllNotFoundException(string message) : base(message) { }
+        public DllNotFoundException(string message, Exception innerException) : base(message, innerException) { }
+    }
+
+    public class EntryPointNotFoundException : SystemException
+    {
+        public EntryPointNotFoundException() : base("Entry point was not found.") { }
+        public EntryPointNotFoundException(string message) : base(message) { }
+        public EntryPointNotFoundException(string message, Exception innerException) : base(message, innerException) { }
+    }
 }
 
 namespace System.IO
@@ -162,5 +214,22 @@ namespace System.IO
     {
         public IOException() : base("I/O error occurred.") { }
         public IOException(string message) : base(message) { }
+        public IOException(string message, Exception innerException) : base(message, innerException) { }
+    }
+
+    public class InvalidDataException : SystemException
+    {
+        public InvalidDataException() : base("Found invalid data while decoding.") { }
+        public InvalidDataException(string message) : base(message) { }
+        public InvalidDataException(string message, Exception innerException) : base(message, innerException) { }
+    }
+
+    public class FileNotFoundException : IOException
+    {
+        public string FileName { get; }
+        public FileNotFoundException() : base("Unable to find the specified file.") { }
+        public FileNotFoundException(string message) : base(message) { }
+        public FileNotFoundException(string message, string fileName) : base(message) { FileName = fileName; }
+        public FileNotFoundException(string message, Exception innerException) : base(message, innerException) { }
     }
 }

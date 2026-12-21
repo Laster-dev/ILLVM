@@ -346,6 +346,72 @@ namespace System.Linq
             return res;
         }
 
+        public static bool Contains<T>(this IEnumerable<T> source, T value)
+            => Contains(source, value, null);
+
+        public static bool Contains<T>(this IEnumerable<T> source, T value, IEqualityComparer<T> comparer)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            using var e = source.GetEnumerator();
+            while (e.MoveNext())
+                if (comparer != null ? comparer.Equals(e.Current, value) : CompilerIntrinsics.GenericEquals(e.Current, value))
+                    return true;
+            return false;
+        }
+
+        public static int Sum<T>(this IEnumerable<T> source, Func<T, int> selector)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (selector == null) throw new ArgumentNullException("selector");
+            int sum = 0;
+            using var e = source.GetEnumerator();
+            while (e.MoveNext()) sum += selector(e.Current);
+            return sum;
+        }
+
+        public static double Sum<T>(this IEnumerable<T> source, Func<T, double> selector)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (selector == null) throw new ArgumentNullException("selector");
+            double sum = 0;
+            using var e = source.GetEnumerator();
+            while (e.MoveNext()) sum += selector(e.Current);
+            return sum;
+        }
+
+        public static List<T> OrderBy<T, TKey>(this IEnumerable<T> source, Func<T, TKey> keySelector)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var res = new List<T>(source);
+            return res.OrderBy(keySelector);
+        }
+
+        public static List<TResult> OfType<TResult>(this Collections.IEnumerable source) where TResult : class
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            var res = new List<TResult>();
+            var e = source.GetEnumerator();
+            while (e.MoveNext())
+                if (e.Current is TResult r) res.Add(r);
+            return res;
+        }
+
+        public static List<T> Where<T>(this IEnumerable<T> source, Func<T, int, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            var res = new List<T>();
+            int idx = 0;
+            using var e = source.GetEnumerator();
+            while (e.MoveNext())
+            {
+                if (predicate(e.Current, idx)) res.Add(e.Current);
+                idx++;
+            }
+            return res;
+        }
+
         public static TAccumulate Aggregate<TSource, TAccumulate>(this List<TSource> source, TAccumulate seed, Func<TAccumulate, TSource, TAccumulate> func)
         {
             if (source == null) throw new ArgumentNullException("source");

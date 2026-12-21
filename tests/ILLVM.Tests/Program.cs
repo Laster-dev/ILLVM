@@ -936,9 +936,9 @@ internal static class Program
             var dll = BuildCSharpToIL(tempDir, "BadTest", badCode);
             var exe = Path.Combine(tempDir, "BadTest.exe");
 
-            var (ccCode, _, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\"");
-            Assert("ILValidator rejects boxing (exit != 0)", ccCode != 0, $"Expected failure, got exit 0");
-            Assert("ILValidator reports ILLVM002", ccErr.Contains("ILLVM002"), $"STDERR:\n{ccErr}");
+            var (ccCode, _, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --no-boxing");
+            Assert("ILValidator --no-boxing rejects boxing (exit != 0)", ccCode != 0, $"Expected failure, got exit 0");
+            Assert("ILValidator --no-boxing reports ILLVM002", ccErr.Contains("ILLVM002"), $"STDERR:\n{ccErr}");
         }
         finally
         {
@@ -4364,8 +4364,8 @@ internal static class Program
         if (Directory.Exists(boxDir)) Directory.Delete(boxDir, true);
         var boxDll = BuildCSharpToIL(boxDir, "YieldBoxRejectTest", boxCode);
         var boxExe = Path.Combine(boxDir, "YieldBoxRejectTest.exe");
-        var (bCode, bOut, bErr) = RunProcess(CompilerExe, $"\"{boxDll}\" -o \"{boxExe}\" --runtime \"{RuntimeDir}\"");
-        Assert("YieldIterators non-generic IEnumerator.Current boxing still rejected (ILLVM002)", bCode != 0 && bErr.Contains("ILLVM002"), $"exit={bCode}\nOUT:\n{bOut}\nERR:\n{bErr}");
+        var (bCode, bOut, bErr) = RunProcess(CompilerExe, $"\"{boxDll}\" -o \"{boxExe}\" --runtime \"{RuntimeDir}\" --no-boxing");
+        Assert("YieldIterators non-generic IEnumerator.Current boxing rejected under --no-boxing (ILLVM002)", bCode != 0 && bErr.Contains("ILLVM002"), $"exit={bCode}\nOUT:\n{bOut}\nERR:\n{bErr}");
     }
 
     private static void TestUnsafePointers()

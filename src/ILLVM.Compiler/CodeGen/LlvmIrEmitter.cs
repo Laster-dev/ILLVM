@@ -19,7 +19,7 @@ public sealed class LlvmIrEmitter
 
     public string Emit(ReachabilityResult reachability)
     {
-        var mod = new IrModuleContext(_emitDebugInfo);
+        var mod = new IrModuleContext(_emitDebugInfo) { EmitTypeNames = reachability.NeedsTypeNames };
 
         // 1. 计算所有可达特化类型的内存布局与 VTable
         foreach (var specType in reachability.ReachableTypes)
@@ -28,6 +28,7 @@ public sealed class LlvmIrEmitter
         // 2. 生成类型定义、VTable 全局常量与静态字段
         mod.EmitTypeDefinitions();
         mod.EmitVTableGlobals();
+        mod.RegisterBoxedValueTypes(reachability.BoxedValueTypes);
         mod.EmitStaticFields(reachability.StaticFields);
 
         // 3. 声明运行时函数与外部 P/Invoke 函数
@@ -53,8 +54,9 @@ public sealed class LlvmIrEmitter
         foreach (var method in reachability.ManagedMethods)
             methodCompiler.EmitMethod(method);
 
-        // 6. 生成原生入口包装函数 @illvm_user_main
+        // 6. 生成原生入口包装函数 @illvm_user_main 与按需类型辅助函数
         mod.EmitNativeMain(reachability.EntryPoint, reachability.StaticConstructors, reachability.StaticFields);
+        mod.FinalizeTypeHelpers();
 
         // 7. 拼接最终 LLVM IR 文本
         var sb = new StringBuilder();

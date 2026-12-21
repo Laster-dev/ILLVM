@@ -41,6 +41,10 @@ namespace System.Threading
         private string _name;
         private bool _isBackground;
         private ThreadPriority _priority = ThreadPriority.Normal;
+        private ApartmentState _apartmentState = ApartmentState.STA;
+        public ApartmentState GetApartmentState() => _apartmentState;
+        public void SetApartmentState(ApartmentState state) => _apartmentState = state;
+        public bool TrySetApartmentState(ApartmentState state) { _apartmentState = state; return true; }
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_thread_yield")]
         private static extern bool NativeYield();
@@ -206,6 +210,25 @@ namespace System.Threading
         public static sbyte Exchange(ref sbyte location, sbyte value) { sbyte old = location; location = value; NativeBarrier(); return old; }
         public static short Exchange(ref short location, short value) { short old = location; location = value; NativeBarrier(); return old; }
         public static ushort Exchange(ref ushort location, ushort value) { ushort old = location; location = value; NativeBarrier(); return old; }
+
+        private static readonly Lock s_refLock = new Lock();
+        public static T Exchange<T>(ref T location, T value) where T : class
+        {
+            s_refLock.Enter();
+            try { T old = location; location = value; return old; }
+            finally { s_refLock.Exit(); }
+        }
+        public static T CompareExchange<T>(ref T location, T value, T comparand) where T : class
+        {
+            s_refLock.Enter();
+            try
+            {
+                T old = location;
+                if (ReferenceEquals(old, comparand)) location = value;
+                return old;
+            }
+            finally { s_refLock.Exit(); }
+        }
 
         public static int CompareExchange(ref int location, int value, int comparand) => RuntimeHelpers.InterlockedCompareExchange(ref location, value, comparand);
         public static uint CompareExchange(ref uint location, uint value, uint comparand)

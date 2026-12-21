@@ -77,6 +77,17 @@ namespace System.Threading.Tasks
             _innerExceptions = new Exception[0];
         }
 
+        public AggregateException(string message, Collections.Generic.IEnumerable<Exception> innerExceptions) : base(message)
+        {
+            var list = new Collections.Generic.List<Exception>();
+            if (innerExceptions != null)
+            {
+                using var e = innerExceptions.GetEnumerator();
+                while (e.MoveNext()) list.Add(e.Current);
+            }
+            _innerExceptions = list.ToArray();
+        }
+
         public AggregateException(Exception innerException)
             : base(innerException != null ? innerException.Message : "One or more errors occurred.")
         {
@@ -630,6 +641,15 @@ namespace System.Threading.Tasks
             return next;
         }
 
+        public Task WaitAsync(CancellationToken cancellationToken) => this;
+        public Task WaitAsync(TimeSpan timeout) => this;
+        public Task WaitAsync(TimeSpan timeout, CancellationToken cancellationToken) => this;
+
+        public Task ContinueWith(Action<Task> continuationAction, TaskScheduler scheduler)
+            => ContinueWith(continuationAction);
+        public Task ContinueWith(Action<Task> continuationAction, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler)
+            => ContinueWith(continuationAction);
+
         public static Task<Task> WhenAny(params Task[] tasks)
         {
             if (tasks == null || tasks.Length == 0) throw new ArgumentException("tasks");
@@ -688,11 +708,27 @@ namespace System.Threading.Tasks
         public new TaskAwaiter<TResult> GetAwaiter() => new TaskAwaiter<TResult>(this);
         public new ConfiguredTaskAwaitable<TResult> ConfigureAwait(bool continueOnCapturedContext)
             => new ConfiguredTaskAwaitable<TResult>(this);
+        public new Task<TResult> WaitAsync(CancellationToken cancellationToken) => this;
+        public Task ContinueWith(Action<Task<TResult>> continuationAction)
+        {
+            if (continuationAction == null) throw new ArgumentNullException("continuationAction");
+            var next = new Task();
+            AddContinuation(() =>
+            {
+                try { continuationAction(this); next.TrySetCompleted(); }
+                catch (Exception ex) { next.TrySetException(ex); }
+            });
+            return next;
+        }
+        public Task ContinueWith(Action<Task<TResult>> continuationAction, TaskScheduler scheduler) => ContinueWith(continuationAction);
+        public Task ContinueWith(Action<Task<TResult>> continuationAction, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) => ContinueWith(continuationAction);
     }
 
     public class TaskCompletionSource
     {
         private readonly Task _task = new Task();
+        public TaskCompletionSource() { }
+        public TaskCompletionSource(TaskCreationOptions creationOptions) { }
         public Task Task => _task;
         public bool TrySetResult() => _task.TrySetCompleted();
         public void SetResult() { if (!TrySetResult()) throw new InvalidOperationException("Task already completed."); }
@@ -705,6 +741,8 @@ namespace System.Threading.Tasks
     public class TaskCompletionSource<TResult>
     {
         private readonly Task<TResult> _task = new Task<TResult>();
+        public TaskCompletionSource() { }
+        public TaskCompletionSource(TaskCreationOptions creationOptions) { }
         public Task<TResult> Task => _task;
         public bool TrySetResult(TResult result) => _task.TrySetResult(result);
         public void SetResult(TResult result) { if (!TrySetResult(result)) throw new InvalidOperationException("Task already completed."); }

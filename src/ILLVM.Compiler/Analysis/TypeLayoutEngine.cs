@@ -59,6 +59,8 @@ public sealed class TypeLayoutEngine
     private readonly List<TypeLayoutInfo> _orderedLayouts = new();
     private int _nextTypeId = 1;
 
+    public int AllocateNextTypeId() => _nextTypeId++;
+
     public IReadOnlyList<TypeLayoutInfo> OrderedLayouts => _orderedLayouts;
 
     public TypeLayoutInfo? TryGetLayoutByLlvmName(string llvmTypeName)
@@ -138,7 +140,7 @@ public sealed class TypeLayoutEngine
             return GetOrCreateLayout(spec).LlvmTypeName;
         }
 
-        if (type.FullName is "System.IntPtr" or "System.UIntPtr")
+        if (type.FullName is "System.IntPtr" or "System.UIntPtr" or "System.RuntimeTypeHandle")
             return "ptr";
 
         return type.MetadataType switch

@@ -67,6 +67,24 @@ namespace System.Runtime.InteropServices
         [DllImport("kernel32.dll", EntryPoint = "HeapFree")]
         private static extern int Win32HeapFree(IntPtr hHeap, uint dwFlags, void* lpMem);
 
+        [DllImport("kernel32.dll", EntryPoint = "GetLastError")]
+        private static extern int Win32GetLastError();
+
+        [DllImport("kernel32.dll", EntryPoint = "SetLastError")]
+        private static extern void Win32SetLastError(int dwErrCode);
+
+        public static int GetLastSystemError() => Win32GetLastError();
+        public static void SetLastSystemError(int error) => Win32SetLastError(error);
+        public static int GetLastPInvokeError() => Win32GetLastError();
+        public static void SetLastPInvokeError(int error) => Win32SetLastError(error);
+        public static int GetLastWin32Error() => Win32GetLastError();
+
+        public static void ThrowExceptionForHR(int errorCode)
+        {
+            if (errorCode < 0)
+                throw new Exception("COM/Win32 HRESULT failed: 0x" + ((uint)errorCode).ToString("X8"));
+        }
+
         public static IntPtr AllocHGlobal(int cb) => AllocHGlobal((IntPtr)cb);
 
         public static IntPtr AllocHGlobal(IntPtr cb)
@@ -113,6 +131,17 @@ namespace System.Runtime.InteropServices
 
         public static IntPtr StringToHGlobalAnsi(string s) => StringToCoTaskMemUTF8(s);
         public static IntPtr StringToCoTaskMemAnsi(string s) => StringToCoTaskMemUTF8(s);
+
+        public static IntPtr StringToHGlobalUni(string s)
+        {
+            if (s == null) return IntPtr.Zero;
+            IntPtr mem = AllocHGlobal((s.Length + 1) * 2);
+            char* dst = (char*)mem.ToPointer();
+            for (int i = 0; i < s.Length; i++) dst[i] = s[i];
+            dst[s.Length] = '\0';
+            return mem;
+        }
+        public static IntPtr StringToCoTaskMemUni(string s) => StringToHGlobalUni(s);
 
         public static string PtrToStringUTF8(IntPtr ptr)
         {
@@ -201,10 +230,15 @@ namespace System.Runtime.InteropServices
         public static long ReadInt64(IntPtr ptr, int ofs = 0) => *(long*)((byte*)ptr.ToPointer() + ofs);
         public static IntPtr ReadIntPtr(IntPtr ptr, int ofs = 0) => *(IntPtr*)((byte*)ptr.ToPointer() + ofs);
 
+        public static void WriteByte(IntPtr ptr, byte val) => *(byte*)ptr.ToPointer() = val;
         public static void WriteByte(IntPtr ptr, int ofs, byte val) => *((byte*)ptr.ToPointer() + ofs) = val;
+        public static void WriteInt16(IntPtr ptr, short val) => *(short*)ptr.ToPointer() = val;
         public static void WriteInt16(IntPtr ptr, int ofs, short val) => *(short*)((byte*)ptr.ToPointer() + ofs) = val;
+        public static void WriteInt32(IntPtr ptr, int val) => *(int*)ptr.ToPointer() = val;
         public static void WriteInt32(IntPtr ptr, int ofs, int val) => *(int*)((byte*)ptr.ToPointer() + ofs) = val;
+        public static void WriteInt64(IntPtr ptr, long val) => *(long*)ptr.ToPointer() = val;
         public static void WriteInt64(IntPtr ptr, int ofs, long val) => *(long*)((byte*)ptr.ToPointer() + ofs) = val;
+        public static void WriteIntPtr(IntPtr ptr, IntPtr val) => *(IntPtr*)ptr.ToPointer() = val;
         public static void WriteIntPtr(IntPtr ptr, int ofs, IntPtr val) => *(IntPtr*)((byte*)ptr.ToPointer() + ofs) = val;
 
         public static int SizeOf<T>() where T : unmanaged => sizeof(T);
