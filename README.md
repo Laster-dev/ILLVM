@@ -106,6 +106,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 | 开源项目 | 规模 | 源码改动 | 原生 `.exe` 体积 | 验证内容与 `--debug-arc` 结果 |
 | :--- | :--- | :--- | :--- | :--- |
+| [**ImGui.NET**](https://github.com/ImGuiNET/ImGui.NET) + [**rlImGui-cs**](https://github.com/raylib-extras/rlImGui-cs) + **Raylib-cs** | **135 文件 / ~60,000 LOC** | **0 行（100% 原封不动）** | **1.08 MB** | 完整 Dear ImGui 桌面工具 UI（可拖拽/缩放窗口、滑块、RGB 拾色器、复选框、按钮）+ OpenGL 3D 渲染，122+ FPS，**0 ARC 泄漏** |
 | [**ChrisDill/Raylib-cs v7.0.2**](https://github.com/ChrisDill/Raylib-cs) | 36 文件 / ~9,000 LOC | **0 行（100% 原封不动）** | **38.5 KB** | GPU 加速 OpenGL 3D 场景 + 可点击 UI 按钮（`Camera3D`/`Vector3`/`Rectangle`/`Color` 按值 Win64 ABI P/Invoke），144 FPS，**0 ARC 泄漏** |
 | [**ullmark/hashids.net**](https://github.com/ullmark/hashids.net) | ~500 LOC | **0 行（100% 原封不动）** | **164 KB** | `Encode`/`Decode`/`EncodeLong`/`DecodeLong`/`EncodeHex`/`DecodeHex` 全通过，**0 ARC 泄漏** |
 | [**feature23/StringSimilarity.NET**](https://github.com/feature23/StringSimilarity.NET) (`F23.StringSimilarity`) | 31 文件 / ~3,500 LOC | **0 行（100% 原封不动）** | **140 KB** | Levenshtein、Damerau、JaroWinkler、Cosine、Jaccard、SorensenDice、LCS、RatcliffObershelp 等 9 大算法全通过，**0 ARC 泄漏** |

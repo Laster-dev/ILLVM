@@ -1511,6 +1511,15 @@ public sealed class MethodCompiler
             return;
         }
 
+        if (ctorDef.DeclaringType.FullName is "System.IntPtr" or "System.UIntPtr" && ctorDef.Parameters.Count == 1)
+        {
+            var (argVal, argSlot) = Pop(stack);
+            var pt = specCtor.Context.Substitute(ctorDef.Parameters[0].ParameterType);
+            var ptrVal = CoerceValue(argVal, argSlot.LlvmType, "ptr", LlvmTypeMapper.IsUnsigned(pt));
+            Push(stack, new StackSlot("ptr", false), ptrVal);
+            return;
+        }
+
         var layout = _types.GetOrCreateLayout(concreteDecl);
 
         int argCount = ctorDef.Parameters.Count;
@@ -1965,6 +1974,120 @@ public sealed class MethodCompiler
                 var (ptrVal, ptrSlot) = Pop(stack);
                 var p = CoerceValue(ptrVal, ptrSlot.LlvmType, "ptr", unsigned: true);
                 Push(stack, new StackSlot("ptr", false), p);
+                return false;
+            }
+        }
+
+        if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.Unsafe" && methodArgs.Length == 1)
+        {
+            var elemType = methodArgs[0];
+            var elemLlvm = _types.MapType(elemType);
+            if (resolved.Name == "SizeOf")
+            {
+                if (elemLlvm == "void")
+                {
+                    Push(stack, new StackSlot("i32", false), "0");
+                    return false;
+                }
+                var szPtr = NextTemp();
+                var sz32 = NextTemp();
+                _funcs.AppendLine($"  {szPtr} = getelementptr {elemLlvm}, ptr null, i32 1");
+                _funcs.AppendLine($"  {sz32} = ptrtoint ptr {szPtr} to i32");
+                Push(stack, new StackSlot("i32", false), sz32);
+                return false;
+            }
+            if (resolved.Name is "Read" or "ReadUnaligned")
+            {
+                var (srcVal, srcSlot) = Pop(stack);
+                var srcPtr = CoerceValue(srcVal, srcSlot.LlvmType, "ptr", unsigned: true);
+                var loaded = NextTemp();
+                _funcs.AppendLine($"  {loaded} = load {elemLlvm}, ptr {srcPtr}");
+                bool isArc = TypeLayoutEngine.IsArcManaged(elemType);
+                if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {loaded})");
+                var stackType = WidenToStackType(elemLlvm);
+                Push(stack, new StackSlot(stackType, isArc), CoerceValue(loaded, elemLlvm, stackType, LlvmTypeMapper.IsUnsigned(elemType)));
+                return false;
+            }
+            if (resolved.Name is "Write" or "WriteUnaligned")
+            {
+                var (val, valSlot) = Pop(stack);
+                var (dstVal, dstSlot) = Pop(stack);
+                var dstPtr = CoerceValue(dstVal, dstSlot.LlvmType, "ptr", unsigned: true);
+                var coerced = CoerceValue(val, valSlot.LlvmType, elemLlvm, LlvmTypeMapper.IsUnsigned(elemType));
+                _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {dstPtr}");
+                return false;
+            }
+            if (resolved.Name is "AsRef" or "AsPointer")
+            {
+                var (pVal, pSlot) = Pop(stack);
+                var p = CoerceValue(pVal, pSlot.LlvmType, "ptr", unsigned: true);
+                Push(stack, new StackSlot("ptr", false), p);
+                return false;
+            }
+            if (resolved.Name == "Add")
+            {
+                var (offVal, offSlot) = Pop(stack);
+                var (srcVal, srcSlot) = Pop(stack);
+                var srcPtr = CoerceValue(srcVal, srcSlot.LlvmType, "ptr", unsigned: true);
+                var off64 = CoerceValue(offVal, offSlot.LlvmType, "i64", unsigned: false);
+                var gep = NextTemp();
+                _funcs.AppendLine($"  {gep} = getelementptr {elemLlvm}, ptr {srcPtr}, i64 {off64}");
+                Push(stack, new StackSlot("ptr", false), gep);
+                return false;
+            }
+            if (resolved.Name == "AddByteOffset")
+            {
+                var (offVal, offSlot) = Pop(stack);
+                var (srcVal, srcSlot) = Pop(stack);
+                var srcPtr = CoerceValue(srcVal, srcSlot.LlvmType, "ptr", unsigned: true);
+                var off64 = CoerceValue(offVal, offSlot.LlvmType, "i64", unsigned: false);
+                var gep = NextTemp();
+                _funcs.AppendLine($"  {gep} = getelementptr i8, ptr {srcPtr}, i64 {off64}");
+                Push(stack, new StackSlot("ptr", false), gep);
+                return false;
+            }
+        }
+
+        if (resolved.DeclaringType.FullName == "System.Runtime.InteropServices.Marshal" && methodArgs.Length == 1)
+        {
+            if (resolved.Name == "GetFunctionPointerForDelegate")
+            {
+                var (delVal, delSlot) = Pop(stack);
+                var isNull = NextTemp();
+                var lblOk = $"del_fp_ok_{_nextLabelId++}";
+                var lblDone = $"del_fp_done_{_nextLabelId++}";
+                var fpSlot = NextTemp();
+                _funcs.AppendLine($"  {fpSlot} = alloca ptr");
+                _funcs.AppendLine($"  store ptr null, ptr {fpSlot}");
+                _funcs.AppendLine($"  {isNull} = icmp eq ptr {delVal}, null");
+                _funcs.AppendLine($"  br i1 {isNull}, label %{lblDone}, label %{lblOk}");
+                _funcs.AppendLine($"{lblOk}:");
+                var fnField = NextTemp();
+                var fnPtr = NextTemp();
+                _funcs.AppendLine($"  {fnField} = getelementptr inbounds %IllvmDelegate, ptr {delVal}, i32 0, i32 2");
+                _funcs.AppendLine($"  {fnPtr} = load ptr, ptr {fnField}");
+                _funcs.AppendLine($"  store ptr {fnPtr}, ptr {fpSlot}");
+                _funcs.AppendLine($"  br label %{lblDone}");
+                _funcs.AppendLine($"{lblDone}:");
+                var resPtr = NextTemp();
+                _funcs.AppendLine($"  {resPtr} = load ptr, ptr {fpSlot}");
+                if (delSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {delVal})");
+                Push(stack, new StackSlot("ptr", false), resPtr);
+                return false;
+            }
+            if (resolved.Name == "GetDelegateForFunctionPointer")
+            {
+                var (ptrVal, ptrSlot) = Pop(stack);
+                var fnPtr = CoerceValue(ptrVal, ptrSlot.LlvmType, "ptr", unsigned: true);
+                var delObj = NextTemp();
+                var tgtField = NextTemp();
+                var fnField = NextTemp();
+                _funcs.AppendLine($"  {delObj} = call ptr @illvm_arc_alloc(i64 32, ptr @illvm_vtable_delegate)");
+                _funcs.AppendLine($"  {tgtField} = getelementptr inbounds %IllvmDelegate, ptr {delObj}, i32 0, i32 1");
+                _funcs.AppendLine($"  store ptr null, ptr {tgtField}");
+                _funcs.AppendLine($"  {fnField} = getelementptr inbounds %IllvmDelegate, ptr {delObj}, i32 0, i32 2");
+                _funcs.AppendLine($"  store ptr {fnPtr}, ptr {fnField}");
+                Push(stack, new StackSlot("ptr", true), delObj);
                 return false;
             }
         }
@@ -3236,6 +3359,11 @@ public sealed class MethodCompiler
                 var mr = (MethodReference)instr.Operand;
                 var ctor = mr.Resolve()!;
                 for (int i = 0; i < ctor.Parameters.Count; i++) PopSim();
+                if (ctor.DeclaringType.FullName is "System.IntPtr" or "System.UIntPtr")
+                {
+                    PushSim("ptr", false);
+                    break;
+                }
                 var layout = _types.GetOrCreateLayout(ctx.Substitute(mr.DeclaringType));
                 if (layout.IsValueType) PushSim(layout.LlvmTypeName, false);
                 else PushSim("ptr", true);

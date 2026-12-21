@@ -118,6 +118,17 @@ namespace System.Runtime.InteropServices
         public Type[] CallConvs;
         public string EntryPoint;
     }
+
+    [AttributeUsage(AttributeTargets.Delegate, AllowMultiple = false, Inherited = false)]
+    public sealed class UnmanagedFunctionPointerAttribute : Attribute
+    {
+        public CallingConvention CallingConvention { get; }
+        public CharSet CharSet;
+        public bool BestFitMapping;
+        public bool ThrowOnUnmappableChar;
+        public bool SetLastError;
+        public UnmanagedFunctionPointerAttribute(CallingConvention callingConvention) { CallingConvention = callingConvention; }
+    }
 }
 
 namespace System.Security

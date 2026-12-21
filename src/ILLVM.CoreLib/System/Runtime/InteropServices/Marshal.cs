@@ -211,5 +211,8 @@ namespace System.Runtime.InteropServices
         public static int SizeOf<T>(T structure) where T : unmanaged => sizeof(T);
         public static T PtrToStructure<T>(IntPtr ptr) where T : unmanaged => *(T*)ptr.ToPointer();
         public static void StructureToPtr<T>(T structure, IntPtr ptr, bool fDeleteOld) where T : unmanaged => *(T*)ptr.ToPointer() = structure;
+
+        public static IntPtr GetFunctionPointerForDelegate<TDelegate>(TDelegate d) => IntPtr.Zero;
+        public static TDelegate GetDelegateForFunctionPointer<TDelegate>(IntPtr ptr) => default;
     }
 }

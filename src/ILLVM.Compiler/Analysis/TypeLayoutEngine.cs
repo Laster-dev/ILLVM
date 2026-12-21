@@ -138,6 +138,9 @@ public sealed class TypeLayoutEngine
             return GetOrCreateLayout(spec).LlvmTypeName;
         }
 
+        if (type.FullName is "System.IntPtr" or "System.UIntPtr")
+            return "ptr";
+
         return type.MetadataType switch
         {
             MetadataType.Void => "void",
