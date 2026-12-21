@@ -128,7 +128,7 @@ public static class ReachabilityAnalyzer
             // 仅对可实例化的具体 class 入队类虚方法（跳过未调用的 private final 显式接口实现，
             // 显式接口实现按实际可达的 InterfaceCalls 精确入队，避免未调用的非泛型装箱方法触发误报），
             // 同时对 IDisposable 类型入队 Dispose()（含显式实现，供 ARC 析构函数调用）。
-            if (!def.IsValueType && !def.IsInterface && !def.IsAbstract)
+            if ((!def.IsValueType && !def.IsInterface && !def.IsAbstract) || def.FullName == "System.Type")
             {
                 concreteClasses.Add(spec);
 
@@ -298,6 +298,22 @@ public static class ReachabilityAnalyzer
                             }
                         }
 
+                        if (resolved.DeclaringType.FullName == "System.Activator" &&
+                            resolved.Name == "CreateInstance" &&
+                            methodArgs.Length == 1)
+                        {
+                            var targetT = methodArgs[0];
+                            RegisterType(targetT, allowSystemObject: true);
+                            var tDef = targetT.Resolve();
+                            if (tDef != null && !tDef.IsValueType && !tDef.IsAbstract && !tDef.IsInterface)
+                            {
+                                var ctor = tDef.Methods.FirstOrDefault(m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 0);
+                                if (ctor != null)
+                                    EnqueueMethod(new SpecializedMethod(ctor, GenericContext.ExtractTypeArgs(targetT), []));
+                            }
+                            continue;
+                        }
+
                         if (instr.OpCode.Code == Code.Newobj &&
                             resolved.DeclaringType.FullName == "System.String" &&
                             resolved.Parameters.Count == 4)
@@ -311,6 +327,13 @@ public static class ReachabilityAnalyzer
                             resolved.Name is "get_Name" or "get_FullName" or "get_Namespace" or "ToString")
                         {
                             result.NeedsTypeNames = true;
+                        }
+
+                        if (resolved.Name == "get_Method" &&
+                            (resolved.DeclaringType.FullName is "System.Delegate" or "System.MulticastDelegate"))
+                        {
+                            var rmi = resolved.DeclaringType.Module.GetType("System.Reflection.RuntimeMethodInfo");
+                            if (rmi != null) RegisterType(rmi);
                         }
 
                         if (instr.OpCode.Code == Code.Newobj || resolved.HasThis)

@@ -29,3 +29,41 @@ IllvmArray* illvm_array_alloc(int32_t length, int32_t elem_size, int32_t is_arc_
 int32_t illvm_array_length(IllvmArray* arr) {
     return arr ? arr->length : 0;
 }
+
+extern void* memmove(void* dst, const void* src, size_t count);
+
+int32_t illvm_array_copy_to(IllvmArray* src, IllvmArray* dst, int32_t dst_index) {
+    if (!src || !dst) return -1;
+    if (dst_index < 0 || dst_index + src->length > dst->length) return -2;
+    if (src->length == 0) return 0;
+    if (src->elem_size != dst->elem_size) return -3;
+
+    uint8_t* src_data = (uint8_t*)src + sizeof(IllvmArray);
+    uint8_t* dst_data = (uint8_t*)dst + sizeof(IllvmArray);
+    if (src->header.vtable == &illvm_vtable_array_arc) {
+        void** s = (void**)src_data;
+        void** d = (void**)dst_data + dst_index;
+        if (src == dst && dst_index > 0) {
+            for (int32_t i = src->length - 1; i >= 0; i--) {
+                void* v = s[i];
+                illvm_arc_retain(v);
+                void* old = d[i];
+                d[i] = v;
+                illvm_arc_release(old);
+            }
+        } else {
+            for (int32_t i = 0; i < src->length; i++) {
+                void* v = s[i];
+                illvm_arc_retain(v);
+                void* old = d[i];
+                d[i] = v;
+                illvm_arc_release(old);
+            }
+        }
+    } else {
+        memmove(dst_data + (size_t)dst_index * (size_t)src->elem_size,
+                src_data,
+                (size_t)src->length * (size_t)src->elem_size);
+    }
+    return 0;
+}

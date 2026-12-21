@@ -381,6 +381,7 @@ namespace System.Threading
     {
         private IntPtr _handle;
         private int _ownerThreadId;
+        private int _recursionCount;
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_lock_try_enter")]
         private static extern bool NativeTryEnter(IntPtr handle);
@@ -394,14 +395,28 @@ namespace System.Threading
 
         public void Enter()
         {
+            int tid = Thread.CurrentThreadId;
+            if (Volatile.Read(ref _ownerThreadId) == tid)
+            {
+                _recursionCount++;
+                return;
+            }
             RuntimeHelpers.LockEnter(_handle);
-            Volatile.Write(ref _ownerThreadId, Thread.CurrentThreadId);
+            _recursionCount = 1;
+            Volatile.Write(ref _ownerThreadId, tid);
         }
 
         public bool TryEnter()
         {
+            int tid = Thread.CurrentThreadId;
+            if (Volatile.Read(ref _ownerThreadId) == tid)
+            {
+                _recursionCount++;
+                return true;
+            }
             if (!NativeTryEnter(_handle)) return false;
-            Volatile.Write(ref _ownerThreadId, Thread.CurrentThreadId);
+            _recursionCount = 1;
+            Volatile.Write(ref _ownerThreadId, tid);
             return true;
         }
 
@@ -422,6 +437,7 @@ namespace System.Threading
 
         public void Exit()
         {
+            if (--_recursionCount > 0) return;
             Volatile.Write(ref _ownerThreadId, 0);
             RuntimeHelpers.LockExit(_handle);
         }

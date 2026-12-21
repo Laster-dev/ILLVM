@@ -186,7 +186,12 @@ namespace System.Runtime.CompilerServices
         }
 
         public TValue GetOrCreateValue(TKey key)
-            => TryGetValue(key, out TValue existing) ? existing : null;
+        {
+            if (TryGetValue(key, out TValue existing)) return existing;
+            TValue created = Activator.CreateInstance<TValue>();
+            AddOrUpdate(key, created);
+            return created;
+        }
 
         public void Clear()
         {

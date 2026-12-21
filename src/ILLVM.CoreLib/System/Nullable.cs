@@ -37,5 +37,16 @@ namespace System
         public static implicit operator Nullable<T>(T value) => new Nullable<T>(value);
 
         public static explicit operator T(Nullable<T> value) => value.Value;
+
+        public override bool Equals(object other)
+        {
+            if (!_hasValue) return other == null;
+            if (other == null) return false;
+            return other is T t && Collections.Generic.EqualityComparer<T>.Default.Equals(_value, t);
+        }
+
+        public override int GetHashCode() => _hasValue ? Collections.Generic.EqualityComparer<T>.Default.GetHashCode(_value) : 0;
+
+        public override string ToString() => _hasValue ? _value.ToString() : string.Empty;
     }
 }

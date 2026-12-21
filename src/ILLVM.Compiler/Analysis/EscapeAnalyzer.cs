@@ -514,7 +514,7 @@ public static class EscapeAnalyzer
                         int csArgs = cs.Parameters.Count + (cs.HasThis ? 1 : 0);
                         for (int p = 0; p < csArgs; p++)
                             MarkEscaped(Pop());
-                        if (cs.ReturnType.MetadataType != MetadataType.Void)
+                        if (!IsVoidType(cs.ReturnType))
                             PushEmpty();
                         break;
                     }
@@ -684,14 +684,14 @@ public static class EscapeAnalyzer
                             ApplyCalleeEscape(specCallee, isVirtual, argSets, argEscapesMap, concreteClasses, virtualTargetCache, MarkEscaped);
                         }
 
-                        if (calleeRef.ReturnType.MetadataType != MetadataType.Void)
+                        if (!IsVoidType(calleeRef.ReturnType))
                             PushEmpty();
                         break;
                     }
 
                     case Code.Ret:
                     {
-                        if (def.ReturnType.MetadataType != MetadataType.Void)
+                        if (!IsVoidType(def.ReturnType))
                         {
                             var retVal = Pop();
                             MarkEscaped(retVal);
@@ -813,6 +813,13 @@ public static class EscapeAnalyzer
         }
 
         return new MethodEscapeInfo(paramEscapes, stackSites);
+    }
+
+    private static bool IsVoidType(TypeReference tr)
+    {
+        while (tr is RequiredModifierType or OptionalModifierType)
+            tr = ((TypeSpecification)tr).ElementType;
+        return tr.MetadataType == MetadataType.Void;
     }
 
     private static bool IsCandidateStackClass(TypeReference concreteType, TypeDefinition declDef)

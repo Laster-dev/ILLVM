@@ -1,40 +1,68 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace System
 {
-    /// <summary>表示标准 128 位全局唯一标识符（UUID v4/v7，100% 对齐 .NET 11 System.Guid，零装箱）。</summary>
+    /// <summary>表示标准 128 位全局唯一标识符（与 Windows COM GUID / .NET 11 System.Guid 二进制布局 100% 一致，零装箱）。</summary>
+    [StructLayout(LayoutKind.Sequential)]
     public readonly struct Guid : IComparable<Guid>, IEquatable<Guid>
     {
         public static readonly Guid Empty = new Guid();
-        public static Guid AllBitsSet => new Guid(0xFFFFFFFFFFFFFFFFUL, 0xFFFFFFFFFFFFFFFFUL);
+        public static Guid AllBitsSet => new Guid(-1, -1, -1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF);
 
-        // 内部按标准大端展示顺序存储：_lo 高 32 位 = a，中 16 位 = b，低 16 位 = c；_hi = d..k (8 bytes)
-        private readonly ulong _lo;
-        private readonly ulong _hi;
+        // 与 Win32 COM GUID / 原版 .NET System.Guid 100% 一致的二进制内存布局（16 字节）：
+        // Data1 (i32 LE), Data2 (i16 LE), Data3 (i16 LE), Data4[8] (8 bytes)
+        private readonly int _a;
+        private readonly short _b;
+        private readonly short _c;
+        private readonly byte _d;
+        private readonly byte _e;
+        private readonly byte _f;
+        private readonly byte _g;
+        private readonly byte _h;
+        private readonly byte _i;
+        private readonly byte _j;
+        private readonly byte _k;
 
-        private Guid(ulong lo, ulong hi)
+        private ulong DisplayLo => ((ulong)unchecked((uint)_a) << 32) | ((ulong)unchecked((ushort)_b) << 16) | unchecked((ushort)_c);
+        private ulong DisplayHi => ((ulong)_d << 56) | ((ulong)_e << 48) | ((ulong)_f << 40) | ((ulong)_g << 32)
+            | ((ulong)_h << 24) | ((ulong)_i << 16) | ((ulong)_j << 8) | _k;
+
+        private Guid(ulong displayLo, ulong displayHi)
         {
-            _lo = lo;
-            _hi = hi;
+            _a = unchecked((int)(uint)(displayLo >> 32));
+            _b = unchecked((short)(ushort)(displayLo >> 16));
+            _c = unchecked((short)(ushort)displayLo);
+            _d = (byte)(displayHi >> 56);
+            _e = (byte)(displayHi >> 48);
+            _f = (byte)(displayHi >> 40);
+            _g = (byte)(displayHi >> 32);
+            _h = (byte)(displayHi >> 24);
+            _i = (byte)(displayHi >> 16);
+            _j = (byte)(displayHi >> 8);
+            _k = (byte)displayHi;
         }
 
         public Guid(int a, short b, short c, byte d, byte e, byte f, byte g, byte h, byte i, byte j, byte k)
-            : this(unchecked((uint)a), unchecked((ushort)b), unchecked((ushort)c), d, e, f, g, h, i, j, k) { }
+        {
+            _a = a; _b = b; _c = c;
+            _d = d; _e = e; _f = f; _g = g; _h = h; _i = i; _j = j; _k = k;
+        }
 
         public Guid(uint a, ushort b, ushort c, byte d, byte e, byte f, byte g, byte h, byte i, byte j, byte k)
         {
-            _lo = ((ulong)a << 32) | ((ulong)b << 16) | (ulong)c;
-            _hi = ((ulong)d << 56) | ((ulong)e << 48) | ((ulong)f << 40) | ((ulong)g << 32)
-                | ((ulong)h << 24) | ((ulong)i << 16) | ((ulong)j << 8) | (ulong)k;
+            _a = unchecked((int)a);
+            _b = unchecked((short)b);
+            _c = unchecked((short)c);
+            _d = d; _e = e; _f = f; _g = g; _h = h; _i = i; _j = j; _k = k;
         }
 
         public Guid(int a, short b, short c, byte[] d)
         {
             if (d == null) throw new ArgumentNullException("d");
             if (d.Length != 8) throw new ArgumentException("Byte array for Guid must be exactly 8 bytes long.");
-            _lo = ((ulong)unchecked((uint)a) << 32) | ((ulong)unchecked((ushort)b) << 16) | (ulong)unchecked((ushort)c);
-            _hi = ((ulong)d[0] << 56) | ((ulong)d[1] << 48) | ((ulong)d[2] << 40) | ((ulong)d[3] << 32)
-                | ((ulong)d[4] << 24) | ((ulong)d[5] << 16) | ((ulong)d[6] << 8) | (ulong)d[7];
+            _a = a; _b = b; _c = c;
+            _d = d[0]; _e = d[1]; _f = d[2]; _g = d[3]; _h = d[4]; _i = d[5]; _j = d[6]; _k = d[7];
         }
 
         public Guid(byte[] b)
@@ -62,9 +90,11 @@ namespace System
                 b1 = (ushort)(b[4] | (b[5] << 8));
                 c1 = (ushort)(b[6] | (b[7] << 8));
             }
-            _lo = ((ulong)a << 32) | ((ulong)b1 << 16) | (ulong)c1;
-            _hi = ((ulong)b[8] << 56) | ((ulong)b[9] << 48) | ((ulong)b[10] << 40) | ((ulong)b[11] << 32)
-                | ((ulong)b[12] << 24) | ((ulong)b[13] << 16) | ((ulong)b[14] << 8) | (ulong)b[15];
+            _a = unchecked((int)a);
+            _b = unchecked((short)b1);
+            _c = unchecked((short)c1);
+            _d = b[8]; _e = b[9]; _f = b[10]; _g = b[11];
+            _h = b[12]; _i = b[13]; _j = b[14]; _k = b[15];
         }
 
         public Guid(string g)
@@ -73,8 +103,8 @@ namespace System
             this = Parse(g);
         }
 
-        public int Version => (int)((_lo >> 12) & 0xFUL);
-        public int Variant => (int)((_hi >> 60) & 0xFUL);
+        public int Version => (int)((unchecked((ushort)_c) >> 12) & 0xF);
+        public int Variant => (int)((_d >> 4) & 0xF);
 
         public static Guid NewGuid()
         {
@@ -115,9 +145,9 @@ namespace System
         public bool TryWriteBytes(Span<byte> destination, bool bigEndian, out int bytesWritten)
         {
             if (destination.Length < 16) { bytesWritten = 0; return false; }
-            uint a = (uint)(_lo >> 32);
-            ushort b = (ushort)(_lo >> 16);
-            ushort c = (ushort)_lo;
+            uint a = unchecked((uint)_a);
+            ushort b = unchecked((ushort)_b);
+            ushort c = unchecked((ushort)_c);
             if (bigEndian)
             {
                 destination[0] = (byte)(a >> 24); destination[1] = (byte)(a >> 16);
@@ -132,10 +162,10 @@ namespace System
                 destination[4] = (byte)b;        destination[5] = (byte)(b >> 8);
                 destination[6] = (byte)c;        destination[7] = (byte)(c >> 8);
             }
-            destination[8]  = (byte)(_hi >> 56); destination[9]  = (byte)(_hi >> 48);
-            destination[10] = (byte)(_hi >> 40); destination[11] = (byte)(_hi >> 32);
-            destination[12] = (byte)(_hi >> 24); destination[13] = (byte)(_hi >> 16);
-            destination[14] = (byte)(_hi >> 8);  destination[15] = (byte)_hi;
+            destination[8]  = _d; destination[9]  = _e;
+            destination[10] = _f; destination[11] = _g;
+            destination[12] = _h; destination[13] = _i;
+            destination[14] = _j; destination[15] = _k;
             bytesWritten = 16;
             return true;
         }
@@ -144,16 +174,23 @@ namespace System
 
         public int CompareTo(Guid value)
         {
-            if (_lo != value._lo) return _lo < value._lo ? -1 : 1;
-            if (_hi != value._hi) return _hi < value._hi ? -1 : 1;
+            ulong lo1 = DisplayLo, lo2 = value.DisplayLo;
+            if (lo1 != lo2) return lo1 < lo2 ? -1 : 1;
+            ulong hi1 = DisplayHi, hi2 = value.DisplayHi;
+            if (hi1 != hi2) return hi1 < hi2 ? -1 : 1;
             return 0;
         }
 
-        public bool Equals(Guid g) => _lo == g._lo && _hi == g._hi;
-        public override int GetHashCode() => unchecked((int)_lo) ^ (int)(_lo >> 32) ^ unchecked((int)_hi) ^ (int)(_hi >> 32);
+        public bool Equals(Guid g) =>
+            _a == g._a && _b == g._b && _c == g._c &&
+            _d == g._d && _e == g._e && _f == g._f && _g == g._g &&
+            _h == g._h && _i == g._i && _j == g._j && _k == g._k;
 
-        public static bool operator ==(Guid a, Guid b) => a._lo == b._lo && a._hi == b._hi;
-        public static bool operator !=(Guid a, Guid b) => !(a == b);
+        public override int GetHashCode()
+            => _a ^ ((_b << 16) | unchecked((ushort)_c)) ^ ((_f << 24) | _k);
+
+        public static bool operator ==(Guid a, Guid b) => a.Equals(b);
+        public static bool operator !=(Guid a, Guid b) => !a.Equals(b);
         public static bool operator <(Guid left, Guid right) => left.CompareTo(right) < 0;
         public static bool operator <=(Guid left, Guid right) => left.CompareTo(right) <= 0;
         public static bool operator >(Guid left, Guid right) => left.CompareTo(right) > 0;
@@ -165,24 +202,26 @@ namespace System
         public string ToString(string format) => ToString(format, null);
         public string ToString(string format, IFormatProvider provider)
         {
+            ulong lo = DisplayLo;
+            ulong hi = DisplayHi;
             char fmt = string.IsNullOrEmpty(format) ? 'D' : format[0];
             if (fmt == 'n' || fmt == 'N')
             {
                 byte[] buf = new byte[32];
-                WriteHex(buf, 0, _lo, 16);
-                WriteHex(buf, 16, _hi, 16);
+                WriteHex(buf, 0, lo, 16);
+                WriteHex(buf, 16, hi, 16);
                 return RuntimeHelpers.StringFromBytes(buf, 32);
             }
             byte[] dBuf = new byte[36];
-            WriteHex(dBuf, 0, _lo >> 32, 8);
+            WriteHex(dBuf, 0, lo >> 32, 8);
             dBuf[8] = (byte)'-';
-            WriteHex(dBuf, 9, _lo >> 16, 4);
+            WriteHex(dBuf, 9, lo >> 16, 4);
             dBuf[13] = (byte)'-';
-            WriteHex(dBuf, 14, _lo, 4);
+            WriteHex(dBuf, 14, lo, 4);
             dBuf[18] = (byte)'-';
-            WriteHex(dBuf, 19, _hi >> 48, 4);
+            WriteHex(dBuf, 19, hi >> 48, 4);
             dBuf[23] = (byte)'-';
-            WriteHex(dBuf, 24, _hi, 12);
+            WriteHex(dBuf, 24, hi, 12);
             string core = RuntimeHelpers.StringFromBytes(dBuf, 36);
             if (fmt == 'B' || fmt == 'b') return "{" + core + "}";
             if (fmt == 'P' || fmt == 'p') return "(" + core + ")";

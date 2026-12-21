@@ -34,6 +34,9 @@ public sealed class IrModuleContext
     private readonly Dictionary<string, (string GlobalName, int TypeId, TypeReference TypeRef)> _typeGlobals = new();
     private readonly Dictionary<string, BoxedTypeInfo> _boxedTypes = new();
     private readonly List<BoxedTypeInfo> _orderedBoxedTypes = new();
+    private readonly Dictionary<string, string> _delegateCallbackRegistrars = new();
+    private readonly Dictionary<string, TypeReference> _delegateTargetDeclTypes = new();
+    private bool _emittedDelegateGetMethod;
     private int _nextSyntheticTypeId = -1000;
     private bool _emittedTypeVTable;
     private bool _emittedGetTypeById;
@@ -186,7 +189,9 @@ public sealed class IrModuleContext
             foreach (var f in layout.InstanceFields)
                 members.Add(f.LlvmType);
 
-            if (layout.IsValueType && layout.TrailingPaddingBytes > 0)
+            if (layout.IsValueType && layout.InlineArrayLength > 1 && layout.InstanceFields.Count == 1)
+                members.Add($"[{layout.InlineArrayLength - 1} x {layout.InstanceFields[0].LlvmType}]");
+            else if (layout.IsValueType && layout.TrailingPaddingBytes > 0)
                 members.Add($"[{layout.TrailingPaddingBytes} x i8]");
 
             if (members.Count == 0)
@@ -205,11 +210,12 @@ public sealed class IrModuleContext
 
         foreach (var layout in Types.OrderedLayouts)
         {
-            if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type)) continue;
+            bool isSystemType = layout.Type.FullName == "System.Type";
+            if (!isSystemType && (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type))) continue;
 
             var entries = new List<string>
             {
-                $"ptr @{layout.DestroyFunctionName}",
+                isSystemType ? "ptr null" : $"ptr @{layout.DestroyFunctionName}",
                 $"i32 {layout.TypeId}",
                 "i32 0"
             };
@@ -958,7 +964,7 @@ public sealed class IrModuleContext
         if (typeRef is ArrayType) flags |= 32;
         if (typeRef.IsPrimitive) flags |= 64;
 
-        var sysTypeLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Type" && !l.Type.IsAbstract);
+        var sysTypeLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Type");
         var typeVTableSym = sysTypeLayout != null ? sysTypeLayout.VTableGlobalName : "@illvm_vtable_system_type";
         Globals.AppendLine($"{globalName} = internal constant %IllvmTypeObject {{ %IllvmObjectHeader {{ ptr {typeVTableSym}, i32 -1, i32 0 }}, i32 {typeId}, ptr {baseGlobal}, ptr {nameLit}, ptr {fullNameLit}, i32 {flags} }}");
         return (globalName, typeId);
@@ -969,7 +975,7 @@ public sealed class IrModuleContext
         if (_emittedTypeVTable) return;
         _emittedTypeVTable = true;
         TypeDefs.AppendLine("%IllvmTypeObject = type { %IllvmObjectHeader, i32, ptr, ptr, ptr, i32 }");
-        if (Types.OrderedLayouts.All(l => l.Type.FullName != "System.Type" || l.Type.IsAbstract))
+        if (Types.OrderedLayouts.All(l => l.Type.FullName != "System.Type"))
             Globals.AppendLine("@illvm_vtable_system_type = internal constant %IllvmVTable { ptr null, i32 -30, i32 0 }");
     }
 
@@ -981,7 +987,7 @@ public sealed class IrModuleContext
         _emittedGetTypeById = true;
 
         var cases = new List<(int TypeId, string GlobalName)>();
-        foreach (var layout in Types.OrderedLayouts)
+        foreach (var layout in Types.OrderedLayouts.ToArray())
         {
             if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type))
                 continue;
@@ -1026,8 +1032,171 @@ public sealed class IrModuleContext
         return "illvm_type_implements_interface";
     }
 
+    /// <summary>
+    /// 为 Marshal.GetFunctionPointerForDelegate&lt;TDelegate&gt; 按需生成纯 AOT 静态回调跳板池（0 RWX、0 反射、支持任意签名实例委托）。
+    /// 静态委托直接返回原始函数指针；实例委托分配到固定 8 槽静态跳板，精确转发 (target, args...)。
+    /// </summary>
+    public string GetOrEmitDelegateCallbackRegistrar(TypeReference delegateType)
+    {
+        var key = GenericContext.FormatTypeKey(delegateType);
+        if (_delegateCallbackRegistrars.TryGetValue(key, out var existing))
+            return existing;
+
+        var san = LlvmTypeMapper.SanitizeIdentifier(key);
+        var regFn = $"__illvm_dlg_cb_reg_{san}";
+        _delegateCallbackRegistrars[key] = regFn;
+
+        var delDef = delegateType.Resolve();
+        var invokeDef = delDef?.Methods.FirstOrDefault(m => m.Name == "Invoke");
+        if (invokeDef == null)
+        {
+            _helperFuncs.AppendLine($"define internal ptr @{regFn}(ptr %del) {{");
+            _helperFuncs.AppendLine("entry:");
+            _helperFuncs.AppendLine("  %isnull = icmp eq ptr %del, null");
+            _helperFuncs.AppendLine("  br i1 %isnull, label %ret_null, label %ok");
+            _helperFuncs.AppendLine("ok:");
+            _helperFuncs.AppendLine("  %fnp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 2");
+            _helperFuncs.AppendLine("  %fn = load ptr, ptr %fnp");
+            _helperFuncs.AppendLine("  ret ptr %fn");
+            _helperFuncs.AppendLine("ret_null:");
+            _helperFuncs.AppendLine("  ret ptr null");
+            _helperFuncs.AppendLine("}");
+            _helperFuncs.AppendLine();
+            return regFn;
+        }
+
+        var delCtx = new GenericContext(GenericContext.ExtractTypeArgs(delegateType), []);
+        var retLlvm = Types.MapType(delCtx.Substitute(invokeDef.ReturnType));
+        var paramTypes = invokeDef.Parameters.Select(p => Types.MapType(delCtx.Substitute(p.ParameterType))).ToArray();
+        var paramDefs = string.Join(", ", paramTypes.Select((t, i) => $"{t} %a{i}"));
+        var instArgs = paramTypes.Length == 0
+            ? "ptr %tgt"
+            : "ptr %tgt, " + string.Join(", ", paramTypes.Select((t, i) => $"{t} %a{i}"));
+
+        const int PoolSize = 8;
+        var slotsSym = $"@__illvm_dlg_cb_slots_{san}";
+        var nextSym = $"@__illvm_dlg_cb_next_{san}";
+        var thunksSym = $"@__illvm_dlg_cb_thunks_{san}";
+
+        Globals.AppendLine($"{slotsSym} = internal global [{PoolSize} x ptr] zeroinitializer");
+        Globals.AppendLine($"{nextSym} = internal global i32 0");
+
+        var thunkNames = new List<string>(PoolSize);
+        for (int k = 0; k < PoolSize; k++)
+        {
+            var tName = $"__illvm_dlg_cb_thunk_{san}_{k}";
+            thunkNames.Add($"ptr @{tName}");
+            _helperFuncs.AppendLine($"define internal {retLlvm} @{tName}({paramDefs}) {{");
+            _helperFuncs.AppendLine("entry:");
+            _helperFuncs.AppendLine($"  %sp = getelementptr inbounds [{PoolSize} x ptr], ptr {slotsSym}, i32 0, i32 {k}");
+            _helperFuncs.AppendLine("  %del = load ptr, ptr %sp");
+            _helperFuncs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 1");
+            _helperFuncs.AppendLine("  %tgt = load ptr, ptr %tp");
+            _helperFuncs.AppendLine("  %fp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 2");
+            _helperFuncs.AppendLine("  %fn = load ptr, ptr %fp");
+            if (retLlvm == "void")
+            {
+                _helperFuncs.AppendLine($"  call void %fn({instArgs})");
+                _helperFuncs.AppendLine("  ret void");
+            }
+            else
+            {
+                _helperFuncs.AppendLine($"  %r = call {retLlvm} %fn({instArgs})");
+                _helperFuncs.AppendLine($"  ret {retLlvm} %r");
+            }
+            _helperFuncs.AppendLine("}");
+            _helperFuncs.AppendLine();
+        }
+
+        Globals.AppendLine($"{thunksSym} = internal constant [{PoolSize} x ptr] [ {string.Join(", ", thunkNames)} ]");
+
+        _helperFuncs.AppendLine($"define internal ptr @{regFn}(ptr %del) {{");
+        _helperFuncs.AppendLine("entry:");
+        _helperFuncs.AppendLine("  %isnull = icmp eq ptr %del, null");
+        _helperFuncs.AppendLine("  br i1 %isnull, label %ret_null, label %nonnull");
+        _helperFuncs.AppendLine("nonnull:");
+        _helperFuncs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 1");
+        _helperFuncs.AppendLine("  %tgt = load ptr, ptr %tp");
+        _helperFuncs.AppendLine("  %fp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 2");
+        _helperFuncs.AppendLine("  %fn = load ptr, ptr %fp");
+        _helperFuncs.AppendLine("  %is_static = icmp eq ptr %tgt, null");
+        _helperFuncs.AppendLine("  br i1 %is_static, label %ret_static, label %alloc_slot");
+        _helperFuncs.AppendLine("ret_static:");
+        _helperFuncs.AppendLine("  ret ptr %fn");
+        _helperFuncs.AppendLine("alloc_slot:");
+        _helperFuncs.AppendLine($"  %raw_idx = atomicrmw add ptr {nextSym}, i32 1 monotonic");
+        _helperFuncs.AppendLine($"  %slot = and i32 %raw_idx, {PoolSize - 1}");
+        _helperFuncs.AppendLine("  %slot64 = zext i32 %slot to i64");
+        _helperFuncs.AppendLine($"  %dst = getelementptr inbounds [{PoolSize} x ptr], ptr {slotsSym}, i64 0, i64 %slot64");
+        _helperFuncs.AppendLine("  store ptr %del, ptr %dst");
+        _helperFuncs.AppendLine($"  %thp = getelementptr inbounds [{PoolSize} x ptr], ptr {thunksSym}, i64 0, i64 %slot64");
+        _helperFuncs.AppendLine("  %th = load ptr, ptr %thp");
+        _helperFuncs.AppendLine("  ret ptr %th");
+        _helperFuncs.AppendLine("ret_null:");
+        _helperFuncs.AppendLine("  ret ptr null");
+        _helperFuncs.AppendLine("}");
+        _helperFuncs.AppendLine();
+
+        return regFn;
+    }
+
+    public void RecordDelegateTarget(string fnSym, TypeReference declaringType)
+    {
+        _delegateTargetDeclTypes.TryAdd(fnSym, declaringType);
+    }
+
+    public string RequestDelegateGetMethodHelper()
+    {
+        _emittedDelegateGetMethod = true;
+        return "illvm_delegate_get_method";
+    }
+
     public void FinalizeTypeHelpers()
     {
+        if (_emittedDelegateGetMethod)
+        {
+            var rmiLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Reflection.RuntimeMethodInfo");
+            if (rmiLayout != null)
+            {
+                TypeDefs.AppendLine("%IllvmMethodInfoObject = type { %IllvmObjectHeader, ptr }");
+                var fallbackSym = "@__illvm_mi_fallback";
+                Globals.AppendLine($"{fallbackSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr null }}");
+
+                var entries = new List<(string FnSym, string MiSym)>();
+                int miIdx = 0;
+                foreach (var (fnSym, declType) in _delegateTargetDeclTypes)
+                {
+                    var (typeGlobal, _) = GetOrCreateTypeGlobal(declType);
+                    var miSym = $"@__illvm_mi_{miIdx++}";
+                    Globals.AppendLine($"{miSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {typeGlobal} }}");
+                    entries.Add((fnSym, miSym));
+                }
+
+                _helperFuncs.AppendLine("define internal ptr @illvm_delegate_get_method(ptr %del) {");
+                _helperFuncs.AppendLine("entry:");
+                _helperFuncs.AppendLine("  %isnull = icmp eq ptr %del, null");
+                _helperFuncs.AppendLine("  br i1 %isnull, label %ret_fb, label %check");
+                _helperFuncs.AppendLine("check:");
+                _helperFuncs.AppendLine("  %fnp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 2");
+                _helperFuncs.AppendLine("  %fn = load ptr, ptr %fnp");
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var (fnSym, miSym) = entries[i];
+                    var nextLbl = (i + 1 < entries.Count) ? $"next_{i}" : "ret_fb";
+                    _helperFuncs.AppendLine($"  %cmp_{i} = icmp eq ptr %fn, {fnSym}");
+                    _helperFuncs.AppendLine($"  br i1 %cmp_{i}, label %hit_{i}, label %{nextLbl}");
+                    _helperFuncs.AppendLine($"hit_{i}:");
+                    _helperFuncs.AppendLine($"  ret ptr {miSym}");
+                    if (i + 1 < entries.Count)
+                        _helperFuncs.AppendLine($"{nextLbl}:");
+                }
+                _helperFuncs.AppendLine("ret_fb:");
+                _helperFuncs.AppendLine($"  ret ptr {fallbackSym}");
+                _helperFuncs.AppendLine("}");
+                _helperFuncs.AppendLine();
+            }
+        }
+
         if (!_emittedTypeImplementsInterface) return;
         const string fn = "illvm_type_implements_interface";
 
@@ -1037,7 +1206,7 @@ public sealed class IrModuleContext
             var ifaceDef = kv.TypeRef.Resolve();
             if (ifaceDef == null || !ifaceDef.IsInterface) continue;
             var ifaceArgs = GenericContext.ExtractTypeArgs(kv.TypeRef);
-            foreach (var layout in Types.OrderedLayouts)
+            foreach (var layout in Types.OrderedLayouts.ToArray())
             {
                 if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract) continue;
                 if (InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, ifaceDef.FullName, ifaceArgs))

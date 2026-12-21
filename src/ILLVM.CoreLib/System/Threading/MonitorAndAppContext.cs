@@ -149,7 +149,7 @@ namespace System
     }
     public static class Activator
     {
-        public static T CreateInstance<T>() where T : new() => new T();
+        public static T CreateInstance<T>() => default; // 编译器内建：单态化展开为 newobj T::.ctor() 或 zeroinitializer
     }
 
     public abstract class FormattableString : IFormattable

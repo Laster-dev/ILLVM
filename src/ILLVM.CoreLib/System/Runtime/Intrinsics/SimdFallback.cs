@@ -100,4 +100,12 @@ namespace System.Reflection
     }
 
     public abstract class MethodInfo : MethodBase { }
+
+    internal sealed class RuntimeMethodInfo : MethodInfo
+    {
+#pragma warning disable CS0649
+        internal Type _declaringType;
+#pragma warning restore CS0649
+        public override Type DeclaringType => _declaringType;
+    }
 }

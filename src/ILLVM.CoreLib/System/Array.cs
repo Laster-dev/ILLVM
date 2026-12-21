@@ -17,7 +17,16 @@ namespace System
         public bool IsSynchronized => false;
         public object SyncRoot => this;
         int Collections.ICollection.Count => Length;
-        public void CopyTo(Array array, int index) => throw new NotSupportedException("Non-generic Array.CopyTo is not supported; use Array.Copy<T>.");
+        [Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_array_copy_to")]
+        private static extern int NativeArrayCopyTo(Array src, Array dst, int dstIndex);
+
+        public void CopyTo(Array array, int index)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            int rc = NativeArrayCopyTo(this, array, index);
+            if (rc == -2) throw new ArgumentOutOfRangeException("index");
+            if (rc != 0) throw new ArgumentException("Incompatible array element types.");
+        }
         public object Clone() => this;
 
         object Collections.IList.this[int index]

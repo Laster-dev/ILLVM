@@ -51,12 +51,45 @@ namespace System.Runtime.InteropServices
     public struct GCHandle
     {
         private IntPtr _handle;
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_gchandle_alloc")]
+        private static extern IntPtr NativeAlloc(object value);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_gchandle_get")]
+        private static extern object NativeGet(IntPtr handle);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_gchandle_free")]
+        private static extern void NativeFree(IntPtr handle);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_gchandle_pin_addr")]
+        private static extern IntPtr NativePinAddr(IntPtr handle);
+
         public bool IsAllocated => _handle != IntPtr.Zero;
-        public object Target { get => null; set { } }
-        public static GCHandle Alloc(object value) => default;
-        public static GCHandle Alloc(object value, GCHandleType type) => default;
-        public void Free() { _handle = IntPtr.Zero; }
-        public IntPtr AddrOfPinnedObject() => _handle;
+
+        public object Target
+        {
+            get => _handle != IntPtr.Zero ? NativeGet(_handle) : null;
+            set
+            {
+                IntPtr old = _handle;
+                _handle = value != null ? NativeAlloc(value) : IntPtr.Zero;
+                if (old != IntPtr.Zero) NativeFree(old);
+            }
+        }
+
+        public static GCHandle Alloc(object value) => new GCHandle { _handle = value != null ? NativeAlloc(value) : IntPtr.Zero };
+        public static GCHandle Alloc(object value, GCHandleType type) => Alloc(value);
+
+        public void Free()
+        {
+            if (_handle != IntPtr.Zero)
+            {
+                NativeFree(_handle);
+                _handle = IntPtr.Zero;
+            }
+        }
+
+        public IntPtr AddrOfPinnedObject() => _handle != IntPtr.Zero ? NativePinAddr(_handle) : IntPtr.Zero;
         public static IntPtr ToIntPtr(GCHandle value) => value._handle;
         public static GCHandle FromIntPtr(IntPtr value) => new GCHandle { _handle = value };
     }

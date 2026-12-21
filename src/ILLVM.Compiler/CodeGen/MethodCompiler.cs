@@ -879,7 +879,9 @@ public sealed class MethodCompiler
                     ? gim.GenericArguments.Select(ctx.Substitute).ToArray()
                     : [];
                 var specTarget = new SpecializedMethod(resolved, tArgs, mArgs);
-                Push(stack, new StackSlot("ptr", false), "@" + LlvmTypeMapper.MangleMethodName(specTarget));
+                var fnSym = "@" + LlvmTypeMapper.MangleMethodName(specTarget);
+                _mod.RecordDelegateTarget(fnSym, concreteDecl);
+                Push(stack, new StackSlot("ptr", false), fnSym);
                 return false;
             }
             case Code.Ldvirtftn:
@@ -904,6 +906,24 @@ public sealed class MethodCompiler
                     var declLayout = _types.GetOrCreateLayout(concreteDecl);
                     var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(resolved, specTarget.Context);
                     int slotIdx = declLayout.VTableSlotLookup[sigKey];
+                    foreach (var l in _types.OrderedLayouts)
+                    {
+                        if (!l.IsValueType && !l.Type.IsInterface && !l.Type.IsAbstract && l.VTableSlotLookup.TryGetValue(sigKey, out int sIdx))
+                        {
+                            var impl = l.VTableSlots[sIdx].Implementation;
+                            if (!impl.Definition.IsAbstract && impl.Definition.HasBody)
+                            {
+                                TypeReference implDecl = impl.Definition.DeclaringType;
+                                if (impl.TypeArgs.Length > 0)
+                                {
+                                    var git = new GenericInstanceType(impl.Definition.DeclaringType);
+                                    foreach (var ta in impl.TypeArgs) git.GenericArguments.Add(ta);
+                                    implDecl = git;
+                                }
+                                _mod.RecordDelegateTarget("@" + LlvmTypeMapper.MangleMethodName(impl), implDecl);
+                            }
+                        }
+                    }
                     var vtFieldPtr = NextTemp();
                     var vtPtr = NextTemp();
                     var fnSlotPtr = NextTemp();
@@ -1239,7 +1259,7 @@ public sealed class MethodCompiler
             case Code.Ldelem_Any:
             {
                 var elemType = ctx.Substitute((TypeReference)instr.Operand);
-                EmitLdelem(stack, _types.MapType(elemType), TypeLayoutEngine.IsArcManaged(elemType), LlvmTypeMapper.IsUnsigned(elemType));
+                EmitLdelem(stack, _types.MapType(elemType), TypeLayoutEngine.IsArcManaged(elemType), LlvmTypeMapper.IsUnsigned(elemType), elemType);
                 return false;
             }
 
@@ -1254,7 +1274,7 @@ public sealed class MethodCompiler
             case Code.Stelem_Any:
             {
                 var elemType = ctx.Substitute((TypeReference)instr.Operand);
-                EmitStelem(stack, _types.MapType(elemType), TypeLayoutEngine.IsArcManaged(elemType));
+                EmitStelem(stack, _types.MapType(elemType), TypeLayoutEngine.IsArcManaged(elemType), elemType);
                 return false;
             }
             case Code.Ldelema:
@@ -1517,7 +1537,7 @@ public sealed class MethodCompiler
         Push(stack, new StackSlot("ptr", true), arr);
     }
 
-    private void EmitLdelem(List<StackSlot> stack, string elemLlvm, bool isArc, bool unsigned)
+    private void EmitLdelem(List<StackSlot> stack, string elemLlvm, bool isArc, bool unsigned, TypeReference? elemType = null)
     {
         var (idxVal, idxSlot) = Pop(stack);
         var (arrPtr, arrSlot) = Pop(stack);
@@ -1530,13 +1550,15 @@ public sealed class MethodCompiler
         _funcs.AppendLine($"  {loaded} = load {elemLlvm}, ptr {elemPtr}");
 
         if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {loaded})");
+        else if (elemType != null && LlvmTypeMapper.IsAggregate(elemLlvm) && HasStructArcFields(elemType))
+            EmitRetainStructArcFields(elemType, elemPtr);
         if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
 
         var st = WidenToStackType(elemLlvm);
         Push(stack, new StackSlot(st, isArc), CoerceValue(loaded, elemLlvm, st, unsigned));
     }
 
-    private void EmitStelem(List<StackSlot> stack, string elemLlvm, bool isArc)
+    private void EmitStelem(List<StackSlot> stack, string elemLlvm, bool isArc, TypeReference? elemType = null)
     {
         var (val, valSlot) = Pop(stack);
         var (idxVal, idxSlot) = Pop(stack);
@@ -1553,6 +1575,14 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {old} = load ptr, ptr {elemPtr}");
             _funcs.AppendLine($"  store ptr {val}, ptr {elemPtr}");
             _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+        }
+        else if (elemType != null && LlvmTypeMapper.IsAggregate(elemLlvm) && HasStructArcFields(elemType))
+        {
+            var old = NextTemp();
+            var coerced = CoerceValue(val, valSlot.LlvmType, elemLlvm, unsigned: false);
+            _funcs.AppendLine($"  {old} = load {elemLlvm}, ptr {elemPtr}");
+            _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {elemPtr}");
+            EmitReleaseStructValueArcFields(elemType, old);
         }
         else
         {
@@ -2137,6 +2167,106 @@ public sealed class MethodCompiler
 
         bool isPInvoke = resolved.IsPInvokeImpl || ReachabilityAnalyzer.HasDllImportAttribute(resolved);
 
+        // 零反射 Delegate.Method（仅在程序读取 Delegate.Method 时按需发射，返回精确 DeclaringType 的永生 RuntimeMethodInfo）
+        if (resolved.Name == "get_Method" &&
+            resolved.Parameters.Count == 0 &&
+            (resolved.DeclaringType.FullName is "System.Delegate" or "System.MulticastDelegate"))
+        {
+            var (delVal, delSlot) = Pop(stack);
+            var helper = _mod.RequestDelegateGetMethodHelper();
+            var mi = NextTemp();
+            _funcs.AppendLine($"  {mi} = call ptr @{helper}(ptr {delVal})");
+            if (delSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {delVal})");
+            Push(stack, new StackSlot("ptr", true), mi);
+            return false;
+        }
+
+        // 零反射编译期展开 Enum.GetValues<TEnum>() / Enum.GetNames<TEnum>()
+        if (resolved.DeclaringType.FullName == "System.Enum" && methodArgs.Length == 1 && resolved.Parameters.Count == 0)
+        {
+            if (resolved.Name == "GetValues")
+            {
+                var enumType = methodArgs[0];
+                var enumDef = enumType.Resolve();
+                var enumLlvm = _types.MapType(enumType);
+                int elemBytes = enumLlvm switch { "i8" => 1, "i16" => 2, "i64" => 8, _ => 4 };
+                var fields = enumDef?.Fields.Where(f => f.IsStatic && f.HasConstant).ToList() ?? [];
+                var arrPtr = NextTemp();
+                _funcs.AppendLine($"  {arrPtr} = call ptr @illvm_array_alloc(i32 {fields.Count}, i32 {elemBytes}, i32 0)");
+                if (fields.Count > 0)
+                {
+                    var basePtr = NextTemp();
+                    _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+                    for (int i = 0; i < fields.Count; i++)
+                    {
+                        var ep = NextTemp();
+                        long cv = Convert.ToInt64(fields[i].Constant);
+                        _funcs.AppendLine($"  {ep} = getelementptr inbounds {enumLlvm}, ptr {basePtr}, i64 {i}");
+                        _funcs.AppendLine($"  store {enumLlvm} {cv}, ptr {ep}");
+                    }
+                }
+                Push(stack, new StackSlot("ptr", true), arrPtr);
+                return false;
+            }
+            if (resolved.Name == "GetNames")
+            {
+                var enumType = methodArgs[0];
+                var enumDef = enumType.Resolve();
+                var fields = enumDef?.Fields.Where(f => f.IsStatic && f.HasConstant).ToList() ?? [];
+                var arrPtr = NextTemp();
+                _funcs.AppendLine($"  {arrPtr} = call ptr @illvm_array_alloc(i32 {fields.Count}, i32 8, i32 1)");
+                if (fields.Count > 0)
+                {
+                    var basePtr = NextTemp();
+                    _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+                    for (int i = 0; i < fields.Count; i++)
+                    {
+                        var ep = NextTemp();
+                        var strSym = _mod.InternString(fields[i].Name);
+                        _funcs.AppendLine($"  {ep} = getelementptr inbounds ptr, ptr {basePtr}, i64 {i}");
+                        _funcs.AppendLine($"  store ptr {strSym}, ptr {ep}");
+                    }
+                }
+                Push(stack, new StackSlot("ptr", true), arrPtr);
+                return false;
+            }
+        }
+
+        // 零反射泛型 Activator.CreateInstance<T>() 单态化展开为直接 newobj T::.ctor() 或 zeroinitializer
+        if (resolved.DeclaringType.FullName == "System.Activator" &&
+            resolved.Name == "CreateInstance" &&
+            methodArgs.Length == 1)
+        {
+            var targetT = methodArgs[0];
+            if (targetT.IsValueType)
+            {
+                var vtLlvm = WidenToStackType(_types.MapType(targetT));
+                Push(stack, new StackSlot(vtLlvm, false), IrModuleContext.ZeroLiteral(vtLlvm));
+                return false;
+            }
+            var tDef = targetT.Resolve();
+            var ctor = tDef?.Methods.FirstOrDefault(m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 0);
+            if (ctor != null)
+            {
+                var ensureCctor = _mod.GetCctorEnsureHelper(targetT);
+                if (ensureCctor != null)
+                    _funcs.AppendLine($"  call void @{ensureCctor}()");
+                var layout = _types.GetOrCreateLayout(targetT);
+                var szPtr = NextTemp();
+                var szVal = NextTemp();
+                var objPtr = NextTemp();
+                _funcs.AppendLine($"  {szPtr} = getelementptr {layout.LlvmTypeName}, ptr null, i32 1");
+                _funcs.AppendLine($"  {szVal} = ptrtoint ptr {szPtr} to i64");
+                _funcs.AppendLine($"  {objPtr} = call ptr @illvm_arc_alloc(i64 {szVal}, ptr {layout.VTableGlobalName})");
+                var specCtor = new SpecializedMethod(ctor, GenericContext.ExtractTypeArgs(targetT), []);
+                _funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(specCtor)}(ptr {objPtr})");
+                Push(stack, new StackSlot("ptr", true), objPtr);
+                return false;
+            }
+            Push(stack, new StackSlot("ptr", true), "null");
+            return false;
+        }
+
         // 零开销泛型内建方法展开
         if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.CompilerIntrinsics")
         {
@@ -2380,24 +2510,9 @@ public sealed class MethodCompiler
             if (resolved.Name == "GetFunctionPointerForDelegate")
             {
                 var (delVal, delSlot) = Pop(stack);
-                var isNull = NextTemp();
-                var lblOk = $"del_fp_ok_{_nextLabelId++}";
-                var lblDone = $"del_fp_done_{_nextLabelId++}";
-                var fpSlot = NextTemp();
-                _funcs.AppendLine($"  {fpSlot} = alloca ptr");
-                _funcs.AppendLine($"  store ptr null, ptr {fpSlot}");
-                _funcs.AppendLine($"  {isNull} = icmp eq ptr {delVal}, null");
-                _funcs.AppendLine($"  br i1 {isNull}, label %{lblDone}, label %{lblOk}");
-                _funcs.AppendLine($"{lblOk}:");
-                var fnField = NextTemp();
-                var fnPtr = NextTemp();
-                _funcs.AppendLine($"  {fnField} = getelementptr inbounds %IllvmDelegate, ptr {delVal}, i32 0, i32 2");
-                _funcs.AppendLine($"  {fnPtr} = load ptr, ptr {fnField}");
-                _funcs.AppendLine($"  store ptr {fnPtr}, ptr {fpSlot}");
-                _funcs.AppendLine($"  br label %{lblDone}");
-                _funcs.AppendLine($"{lblDone}:");
+                var regFn = _mod.GetOrEmitDelegateCallbackRegistrar(methodArgs[0]);
                 var resPtr = NextTemp();
-                _funcs.AppendLine($"  {resPtr} = load ptr, ptr {fpSlot}");
+                _funcs.AppendLine($"  {resPtr} = call ptr @{regFn}(ptr {delVal})");
                 if (delSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {delVal})");
                 Push(stack, new StackSlot("ptr", false), resPtr);
                 return false;
@@ -2703,13 +2818,44 @@ public sealed class MethodCompiler
             offset = 1;
         }
 
+        bool isUnmanagedCalli = callSite.CallingConvention != MethodCallingConvention.Default;
+        bool isMemberFunc = false;
+        if (isUnmanagedCalli)
+        {
+            var rtCheck = callSite.ReturnType;
+            while (rtCheck is OptionalModifierType optMod)
+            {
+                if (optMod.ModifierType.Name == "CallConvMemberFunction") isMemberFunc = true;
+                rtCheck = optMod.ElementType;
+            }
+        }
+
         for (int i = 0; i < paramCount; i++)
         {
             var pt = ctx.Substitute(callSite.Parameters[i].ParameterType);
             argCecilTypes[offset + i] = pt;
             var expectedLlvm = _types.MapType(pt);
             var coerced = CoerceValue(popped[offset + i].Val, popped[offset + i].Slot.LlvmType, expectedLlvm, LlvmTypeMapper.IsUnsigned(pt));
-            formattedArgs.Add($"{expectedLlvm} {coerced}");
+            if (isUnmanagedCalli && LlvmTypeMapper.IsAggregate(expectedLlvm))
+            {
+                var pInfo = _mod.ClassifyWin64PInvokeType(pt);
+                var tmpSlot = NextTemp();
+                _funcs.AppendLine($"  {tmpSlot} = alloca {expectedLlvm}");
+                _funcs.AppendLine($"  store {expectedLlvm} {coerced}, ptr {tmpSlot}");
+                if (pInfo.IsIndirect)
+                {
+                    formattedArgs.Add($"ptr {tmpSlot}");
+                }
+                else
+                {
+                    var packed = NextTemp();
+                    _funcs.AppendLine($"  {packed} = load {pInfo.AbiType}, ptr {tmpSlot}");
+                    formattedArgs.Add($"{pInfo.AbiType} {packed}");
+                }
+                continue;
+            }
+            var paramAttr = (isUnmanagedCalli && expectedLlvm == "i1") ? "i1 zeroext" : expectedLlvm;
+            formattedArgs.Add($"{paramAttr} {coerced}");
         }
 
         var concreteRet = ctx.Substitute(callSite.ReturnType);
@@ -2717,7 +2863,27 @@ public sealed class MethodCompiler
         bool retIsArc = TypeLayoutEngine.IsArcManaged(concreteRet);
 
         string? resVal = null;
-        if (retLlvm == "void")
+        if (isUnmanagedCalli && LlvmTypeMapper.IsAggregate(retLlvm))
+        {
+            var retInfo = _mod.ClassifyWin64PInvokeType(concreteRet);
+            var retSlot = NextTemp();
+            _funcs.AppendLine($"  {retSlot} = alloca {retLlvm}");
+            if (retInfo.IsIndirect)
+            {
+                int sretIdx = (isMemberFunc && formattedArgs.Count > 0) ? 1 : 0;
+                formattedArgs.Insert(sretIdx, $"ptr sret({retLlvm}) {retSlot}");
+                _funcs.AppendLine($"  call void {fnPtr}({string.Join(", ", formattedArgs)})");
+            }
+            else
+            {
+                var rawRet = NextTemp();
+                _funcs.AppendLine($"  {rawRet} = call {retInfo.AbiType} {fnPtr}({string.Join(", ", formattedArgs)})");
+                _funcs.AppendLine($"  store {retInfo.AbiType} {rawRet}, ptr {retSlot}");
+            }
+            resVal = NextTemp();
+            _funcs.AppendLine($"  {resVal} = load {retLlvm}, ptr {retSlot}");
+        }
+        else if (retLlvm == "void")
         {
             _funcs.AppendLine($"  call void {fnPtr}({string.Join(", ", formattedArgs)})");
         }

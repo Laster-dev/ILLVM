@@ -97,3 +97,29 @@ void illvm_arc_release(void* obj) {
 int64_t illvm_arc_live_count(void) {
     return __atomic_load_n(&g_live_objects, __ATOMIC_RELAXED);
 }
+
+void* illvm_gchandle_alloc(void* obj) {
+    illvm_arc_retain(obj);
+    return obj;
+}
+
+void* illvm_gchandle_get(void* handle) {
+    illvm_arc_retain(handle);
+    return handle;
+}
+
+void illvm_gchandle_free(void* handle) {
+    illvm_arc_release(handle);
+}
+
+void* illvm_gchandle_pin_addr(void* handle) {
+    if (!handle) return (void*)0;
+    IllvmObjectHeader* hdr = (IllvmObjectHeader*)handle;
+    if (hdr->vtable) {
+        if (hdr->vtable->type_id == -11 || hdr->vtable->type_id == -12)
+            return (uint8_t*)handle + 24;
+        if (hdr->vtable->type_id == -10)
+            return (uint8_t*)handle + 20;
+    }
+    return handle;
+}

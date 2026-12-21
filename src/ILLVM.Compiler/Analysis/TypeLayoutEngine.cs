@@ -29,6 +29,7 @@ public sealed class TypeLayoutInfo
     public int ByteSize { get; set; }
     public int ByteAlign { get; set; } = 1;
     public int TrailingPaddingBytes { get; set; }
+    public int InlineArrayLength { get; set; }
     public List<FieldLayoutInfo> InstanceFields { get; } = new();
     public Dictionary<string, FieldLayoutInfo> FieldLookup { get; } = new();
     public List<VTableSlotInfo> VTableSlots { get; } = new();
@@ -233,12 +234,36 @@ public sealed class TypeLayoutEngine
                 offset += fSize;
                 if (effAlign > maxAlign) maxAlign = effAlign;
             }
-            int classSize = typeDef.ClassSize > 0 ? typeDef.ClassSize : 0;
-            int trailingPadding = classSize > offset ? classSize - offset : 0;
-            int finalEnd = offset + trailingPadding;
-            layout.TrailingPaddingBytes = trailingPadding;
-            layout.ByteSize = finalEnd == 0 ? 1 : AlignUp(finalEnd, maxAlign);
-            layout.ByteAlign = maxAlign;
+            int inlineLen = 0;
+            if (layout.InstanceFields.Count == 1 && typeDef.HasCustomAttributes)
+            {
+                foreach (var ca in typeDef.CustomAttributes)
+                {
+                    if (ca.AttributeType.FullName == "System.Runtime.CompilerServices.InlineArrayAttribute" &&
+                        ca.ConstructorArguments.Count == 1 &&
+                        ca.ConstructorArguments[0].Value is int len && len > 1)
+                    {
+                        inlineLen = len;
+                        break;
+                    }
+                }
+            }
+            if (inlineLen > 1)
+            {
+                layout.InlineArrayLength = inlineLen;
+                int elemStride = AlignUp(offset == 0 ? 1 : offset, maxAlign);
+                layout.ByteSize = elemStride * inlineLen;
+                layout.ByteAlign = maxAlign;
+            }
+            else
+            {
+                int classSize = typeDef.ClassSize > 0 ? typeDef.ClassSize : 0;
+                int trailingPadding = classSize > offset ? classSize - offset : 0;
+                int finalEnd = offset + trailingPadding;
+                layout.TrailingPaddingBytes = trailingPadding;
+                layout.ByteSize = finalEnd == 0 ? 1 : AlignUp(finalEnd, maxAlign);
+                layout.ByteAlign = maxAlign;
+            }
         }
         else
         {
