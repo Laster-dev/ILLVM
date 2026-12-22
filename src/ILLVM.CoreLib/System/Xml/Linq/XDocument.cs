@@ -127,14 +127,50 @@ namespace System.Xml.Linq
         public override string ToString() => string.IsNullOrEmpty(NamespaceName) ? LocalName : ("{" + NamespaceName + "}" + LocalName);
     }
 
-    public sealed class XAttribute
+    public sealed class XAttribute : XObject
     {
         private static readonly XAttribute[] s_emptySequence = new XAttribute[0];
         public static IEnumerable<XAttribute> EmptySequence => s_emptySequence;
 
+        private string _value;
+
         public XName Name { get; }
-        public string Value { get; set; }
-        public XmlNodeType NodeType => XmlNodeType.Attribute;
+        public string Value
+        {
+            get => _value;
+            set
+            {
+                if (value == null) throw new ArgumentNullException(nameof(value));
+                NotifyChanging(this, XObjectChangeEventArgs.Value);
+                _value = value;
+                NotifyChanged(this, XObjectChangeEventArgs.Value);
+            }
+        }
+        public override XmlNodeType NodeType => XmlNodeType.Attribute;
+
+        public XAttribute NextAttribute
+        {
+            get
+            {
+                XElement p = Parent;
+                if (p == null) return null;
+                var attrs = p.RawAttributes;
+                int idx = attrs.IndexOf(this);
+                return (idx >= 0 && idx + 1 < attrs.Count) ? attrs[idx + 1] : null;
+            }
+        }
+
+        public XAttribute PreviousAttribute
+        {
+            get
+            {
+                XElement p = Parent;
+                if (p == null) return null;
+                var attrs = p.RawAttributes;
+                int idx = attrs.IndexOf(this);
+                return idx > 0 ? attrs[idx - 1] : null;
+            }
+        }
 
         public bool IsNamespaceDeclaration
             => (Name.Namespace == XNamespace.None && Name.LocalName == "xmlns") || Name.Namespace == XNamespace.Xmlns;
@@ -142,27 +178,34 @@ namespace System.Xml.Linq
         public XAttribute(XName name, string value)
         {
             Name = name ?? throw new ArgumentNullException("name");
-            Value = value ?? string.Empty;
+            _value = value ?? string.Empty;
         }
 
         public XAttribute(XName name, object value)
         {
             Name = name ?? throw new ArgumentNullException("name");
             if (value == null) throw new ArgumentNullException("value");
-            Value = XmlCodec.GetStringValue(value);
+            _value = XmlCodec.GetStringValue(value);
         }
 
         public XAttribute(XAttribute other)
         {
             if (other == null) throw new ArgumentNullException("other");
             Name = other.Name;
-            Value = other.Value;
+            _value = other._value;
         }
 
         public void SetValue(object value)
         {
             if (value == null) throw new ArgumentNullException("value");
             Value = XmlCodec.GetStringValue(value);
+        }
+
+        public void Remove()
+        {
+            XElement p = Parent;
+            if (p == null) throw new InvalidOperationException("The parent is missing.");
+            p.RemoveAttribute(this);
         }
 
         public override string ToString()
@@ -271,10 +314,257 @@ namespace System.Xml.Linq
         }
     }
 
-    public abstract class XNode
+    public abstract class XNode : XObject
     {
         private static XNodeEqualityComparer s_equalityComparer;
+        private static XNodeDocumentOrderComparer s_documentOrderComparer;
         public static XNodeEqualityComparer EqualityComparer => s_equalityComparer ?? (s_equalityComparer = new XNodeEqualityComparer());
+        public static XNodeDocumentOrderComparer DocumentOrderComparer => s_documentOrderComparer ?? (s_documentOrderComparer = new XNodeDocumentOrderComparer());
+
+        public XNode NextNode
+        {
+            get
+            {
+                XContainer p = GetParent();
+                if (p == null) return null;
+                var nodes = p.RawNodes;
+                int idx = nodes.IndexOf(this);
+                return (idx >= 0 && idx + 1 < nodes.Count) ? nodes[idx + 1] : null;
+            }
+        }
+
+        public XNode PreviousNode
+        {
+            get
+            {
+                XContainer p = GetParent();
+                if (p == null) return null;
+                var nodes = p.RawNodes;
+                int idx = nodes.IndexOf(this);
+                return idx > 0 ? nodes[idx - 1] : null;
+            }
+        }
+
+        public IEnumerable<XElement> Ancestors()
+        {
+            var res = new List<XElement>();
+            XElement p = Parent;
+            while (p != null)
+            {
+                res.Add(p);
+                p = p.Parent;
+            }
+            return res;
+        }
+
+        public IEnumerable<XElement> Ancestors(XName name)
+        {
+            var res = new List<XElement>();
+            if (name == null) return res;
+            XElement p = Parent;
+            while (p != null)
+            {
+                if (p.Name == name) res.Add(p);
+                p = p.Parent;
+            }
+            return res;
+        }
+
+        public IEnumerable<XNode> NodesAfterSelf()
+        {
+            var res = new List<XNode>();
+            XContainer p = GetParent();
+            if (p == null) return res;
+            var nodes = p.RawNodes;
+            int idx = nodes.IndexOf(this);
+            if (idx >= 0)
+            {
+                for (int i = idx + 1; i < nodes.Count; i++)
+                    res.Add(nodes[i]);
+            }
+            return res;
+        }
+
+        public IEnumerable<XNode> NodesBeforeSelf()
+        {
+            var res = new List<XNode>();
+            XContainer p = GetParent();
+            if (p == null) return res;
+            var nodes = p.RawNodes;
+            int idx = nodes.IndexOf(this);
+            if (idx > 0)
+            {
+                for (int i = 0; i < idx; i++)
+                    res.Add(nodes[i]);
+            }
+            return res;
+        }
+
+        public IEnumerable<XElement> ElementsAfterSelf()
+        {
+            var res = new List<XElement>();
+            XContainer p = GetParent();
+            if (p == null) return res;
+            var nodes = p.RawNodes;
+            int idx = nodes.IndexOf(this);
+            if (idx >= 0)
+            {
+                for (int i = idx + 1; i < nodes.Count; i++)
+                {
+                    if (nodes[i] is XElement el) res.Add(el);
+                }
+            }
+            return res;
+        }
+
+        public IEnumerable<XElement> ElementsAfterSelf(XName name)
+        {
+            var res = new List<XElement>();
+            if (name == null) return res;
+            XContainer p = GetParent();
+            if (p == null) return res;
+            var nodes = p.RawNodes;
+            int idx = nodes.IndexOf(this);
+            if (idx >= 0)
+            {
+                for (int i = idx + 1; i < nodes.Count; i++)
+                {
+                    if (nodes[i] is XElement el && el.Name == name) res.Add(el);
+                }
+            }
+            return res;
+        }
+
+        public IEnumerable<XElement> ElementsBeforeSelf()
+        {
+            var res = new List<XElement>();
+            XContainer p = GetParent();
+            if (p == null) return res;
+            var nodes = p.RawNodes;
+            int idx = nodes.IndexOf(this);
+            if (idx > 0)
+            {
+                for (int i = 0; i < idx; i++)
+                {
+                    if (nodes[i] is XElement el) res.Add(el);
+                }
+            }
+            return res;
+        }
+
+        public IEnumerable<XElement> ElementsBeforeSelf(XName name)
+        {
+            var res = new List<XElement>();
+            if (name == null) return res;
+            XContainer p = GetParent();
+            if (p == null) return res;
+            var nodes = p.RawNodes;
+            int idx = nodes.IndexOf(this);
+            if (idx > 0)
+            {
+                for (int i = 0; i < idx; i++)
+                {
+                    if (nodes[i] is XElement el && el.Name == name) res.Add(el);
+                }
+            }
+            return res;
+        }
+
+        public void Remove()
+        {
+            XContainer p = GetParent();
+            if (p == null) throw new InvalidOperationException("The parent is missing.");
+            p.RemoveNode(this);
+        }
+
+        public void AddAfterSelf(object content)
+        {
+            XContainer p = GetParent();
+            if (p == null) throw new InvalidOperationException("The parent is missing.");
+            var nodes = new List<XNode>();
+            p.CollectContentNodes(content, nodes, null);
+            int idx = p.RawNodes.IndexOf(this);
+            if (idx < 0) throw new InvalidOperationException("The parent is missing.");
+            for (int i = 0; i < nodes.Count; i++)
+                p.InsertNodeAt(idx + 1 + i, nodes[i]);
+        }
+
+        public void AddAfterSelf(params object[] content) => AddAfterSelf((object)content);
+
+        public void AddBeforeSelf(object content)
+        {
+            XContainer p = GetParent();
+            if (p == null) throw new InvalidOperationException("The parent is missing.");
+            var nodes = new List<XNode>();
+            p.CollectContentNodes(content, nodes, null);
+            int idx = p.RawNodes.IndexOf(this);
+            if (idx < 0) throw new InvalidOperationException("The parent is missing.");
+            for (int i = 0; i < nodes.Count; i++)
+                p.InsertNodeAt(idx + i, nodes[i]);
+        }
+
+        public void AddBeforeSelf(params object[] content) => AddBeforeSelf((object)content);
+
+        public void ReplaceWith(object content)
+        {
+            XContainer p = GetParent();
+            if (p == null) throw new InvalidOperationException("The parent is missing.");
+            var nodes = new List<XNode>();
+            p.CollectContentNodes(content, nodes, null);
+            int idx = p.RawNodes.IndexOf(this);
+            if (idx < 0) throw new InvalidOperationException("The parent is missing.");
+            p.RemoveNode(this);
+            for (int i = 0; i < nodes.Count; i++)
+                p.InsertNodeAt(idx + i, nodes[i]);
+        }
+
+        public void ReplaceWith(params object[] content) => ReplaceWith((object)content);
+
+        public static int CompareDocumentOrder(XNode n1, XNode n2)
+        {
+            if (ReferenceEquals(n1, n2)) return 0;
+            if (n1 == null) return -1;
+            if (n2 == null) return 1;
+
+            var path1 = new List<XNode>();
+            XNode c1 = n1;
+            while (c1 != null)
+            {
+                path1.Add(c1);
+                c1 = c1.GetParent();
+            }
+
+            var path2 = new List<XNode>();
+            XNode c2 = n2;
+            while (c2 != null)
+            {
+                path2.Add(c2);
+                c2 = c2.GetParent();
+            }
+
+            int i1 = path1.Count - 1;
+            int i2 = path2.Count - 1;
+            if (!ReferenceEquals(path1[i1], path2[i2]))
+                throw new InvalidOperationException("A common ancestor is missing.");
+
+            while (i1 > 0 && i2 > 0 && ReferenceEquals(path1[i1 - 1], path2[i2 - 1]))
+            {
+                i1--;
+                i2--;
+            }
+
+            if (i1 == 0 && i2 == 0) return 0;
+            if (i1 == 0) return -1;
+            if (i2 == 0) return 1;
+
+            XContainer common = (XContainer)path1[i1];
+            int idx1 = common.RawNodes.IndexOf(path1[i1 - 1]);
+            int idx2 = common.RawNodes.IndexOf(path2[i2 - 1]);
+            return idx1.CompareTo(idx2);
+        }
+
+        public bool IsBefore(XNode node) => CompareDocumentOrder(this, node) < 0;
+        public bool IsAfter(XNode node) => CompareDocumentOrder(this, node) > 0;
 
         internal abstract void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope);
         internal abstract XNode CloneNode();
@@ -333,7 +623,7 @@ namespace System.Xml.Linq
     public class XText : XNode
     {
         public string Value { get; set; }
-        public virtual XmlNodeType NodeType => XmlNodeType.Text;
+        public override XmlNodeType NodeType => XmlNodeType.Text;
 
         public XText(string value) { Value = value ?? string.Empty; }
 
@@ -398,7 +688,7 @@ namespace System.Xml.Linq
     public sealed class XComment : XNode
     {
         public string Value { get; set; }
-        public XmlNodeType NodeType => XmlNodeType.Comment;
+        public override XmlNodeType NodeType => XmlNodeType.Comment;
 
         public XComment(string value) { Value = value ?? string.Empty; }
 
@@ -436,7 +726,7 @@ namespace System.Xml.Linq
     {
         public string Target { get; set; }
         public string Data { get; set; }
-        public XmlNodeType NodeType => XmlNodeType.ProcessingInstruction;
+        public override XmlNodeType NodeType => XmlNodeType.ProcessingInstruction;
 
         public XProcessingInstruction(string target, string data)
         {
@@ -488,7 +778,7 @@ namespace System.Xml.Linq
         public string PublicId { get; set; }
         public string SystemId { get; set; }
         public string InternalSubset { get; set; }
-        public XmlNodeType NodeType => XmlNodeType.DocumentType;
+        public override XmlNodeType NodeType => XmlNodeType.DocumentType;
 
         public XDocumentType(string name, string publicId, string systemId, string internalSubset)
         {
@@ -558,19 +848,17 @@ namespace System.Xml.Linq
     /// <summary>
     /// 标准 XML 元素 DOM 节点（对齐 System.Xml.Linq.XElement，零反射、零 GC、无父指针 ARC 循环引用）。
     /// </summary>
-    public sealed class XElement : XNode
+    public sealed class XElement : XContainer
     {
         private static readonly XElement[] s_emptySequence = new XElement[0];
         public static IEnumerable<XElement> EmptySequence => s_emptySequence;
 
         private readonly List<XAttribute> _attributes = new List<XAttribute>();
-        private readonly List<XNode> _nodes = new List<XNode>();
 
         internal List<XAttribute> RawAttributes => _attributes;
-        internal List<XNode> RawNodes => _nodes;
 
         public XName Name { get; set; }
-        public XmlNodeType NodeType => XmlNodeType.Element;
+        public override XmlNodeType NodeType => XmlNodeType.Element;
 
         public XAttribute FirstAttribute => _attributes.Count > 0 ? _attributes[0] : null;
         public XAttribute LastAttribute => _attributes.Count > 0 ? _attributes[_attributes.Count - 1] : null;
@@ -579,12 +867,12 @@ namespace System.Xml.Linq
 
         public XElement(XName name, string value) : this(name)
         {
-            if (value != null) _nodes.Add(new XText(value));
+            if (value != null) AppendNode(new XText(value));
         }
 
         public XElement(XName name, XNode child) : this(name)
         {
-            if (child != null) _nodes.Add(child);
+            if (child != null) AppendNode(child);
         }
 
         public XElement(XName name, object content) : this(name)
@@ -601,40 +889,54 @@ namespace System.Xml.Linq
             }
         }
 
+        public XElement(XStreamingElement other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            Name = other.Name;
+            other.MaterializeInto(this);
+        }
+
         public XElement(XElement other)
         {
             if (other == null) throw new ArgumentNullException("other");
             Name = other.Name;
             for (int i = 0; i < other._attributes.Count; i++)
-                _attributes.Add(new XAttribute(other._attributes[i]));
+            {
+                var a = new XAttribute(other._attributes[i]);
+                a.SetParent(this);
+                _attributes.Add(a);
+            }
             for (int i = 0; i < other._nodes.Count; i++)
-                _nodes.Add(other._nodes[i].CloneNode());
+            {
+                var n = other._nodes[i].CloneNode();
+                n.SetParent(this);
+                _nodes.Add(n);
+            }
         }
 
-        private void AddContentObject(object content)
+        internal override void AddAttribute(XAttribute attr)
         {
-            if (content == null) return;
-            if (content is XNode node)
+            if (attr == null) return;
+            if (attr.GetParent() != null) attr = new XAttribute(attr);
+            for (int i = 0; i < _attributes.Count; i++)
             {
-                _nodes.Add(node);
+                if (_attributes[i].Name == attr.Name)
+                    throw new InvalidOperationException("Duplicate attribute.");
             }
-            else if (content is XAttribute attr)
-            {
-                SetAttributeValue(attr.Name, attr.Value);
-            }
-            else if (content is string s)
-            {
-                _nodes.Add(new XText(s));
-            }
-            else if (content is IEnumerable seq)
-            {
-                foreach (object item in seq)
-                    AddContentObject(item);
-            }
-            else
-            {
-                _nodes.Add(new XText(XmlCodec.GetStringValue(content)));
-            }
+            NotifyChanging(attr, XObjectChangeEventArgs.Add);
+            attr.SetParent(this);
+            _attributes.Add(attr);
+            NotifyChanged(attr, XObjectChangeEventArgs.Add);
+        }
+
+        internal void RemoveAttribute(XAttribute attr)
+        {
+            int idx = _attributes.IndexOf(attr);
+            if (idx < 0) return;
+            NotifyChanging(attr, XObjectChangeEventArgs.Remove);
+            _attributes.RemoveAt(idx);
+            attr.SetParent(null);
+            NotifyChanged(attr, XObjectChangeEventArgs.Remove);
         }
 
         private void AddAttributeObject(object content)
@@ -676,8 +978,9 @@ namespace System.Xml.Linq
             }
             set
             {
-                _nodes.Clear();
-                if (!string.IsNullOrEmpty(value)) _nodes.Add(new XText(value));
+                if (value == null) throw new ArgumentNullException(nameof(value));
+                RemoveNodes();
+                if (!string.IsNullOrEmpty(value)) AppendNode(new XText(value));
             }
         }
 
@@ -690,9 +993,6 @@ namespace System.Xml.Linq
             }
         }
 
-        public void Add(XNode node) { if (node != null) _nodes.Add(node); }
-        public void Add(XAttribute attr) { if (attr != null) SetAttributeValue(attr.Name, attr.Value); }
-
         public void SetAttributeValue(XName name, string value)
         {
             if (name == null) throw new ArgumentNullException("name");
@@ -700,12 +1000,19 @@ namespace System.Xml.Linq
             {
                 if (_attributes[i].Name == name)
                 {
-                    if (value == null) _attributes.RemoveAt(i);
+                    if (value == null) RemoveAttribute(_attributes[i]);
                     else _attributes[i].Value = value;
                     return;
                 }
             }
-            if (value != null) _attributes.Add(new XAttribute(name, value));
+            if (value != null)
+            {
+                var attr = new XAttribute(name, value);
+                NotifyChanging(attr, XObjectChangeEventArgs.Add);
+                attr.SetParent(this);
+                _attributes.Add(attr);
+                NotifyChanged(attr, XObjectChangeEventArgs.Add);
+            }
         }
 
         public void SetAttributeValue(XName name, object value)
@@ -721,12 +1028,12 @@ namespace System.Xml.Linq
             {
                 if (_nodes[i] is XElement el && el.Name == name)
                 {
-                    if (value == null) _nodes.RemoveAt(i);
+                    if (value == null) RemoveNode(el);
                     else el.SetValue(value);
                     return;
                 }
             }
-            if (value != null) _nodes.Add(new XElement(name, XmlCodec.GetStringValue(value)));
+            if (value != null) AppendNode(new XElement(name, XmlCodec.GetStringValue(value)));
         }
 
         public void SetValue(object value)
@@ -734,31 +1041,32 @@ namespace System.Xml.Linq
             if (value == null) throw new ArgumentNullException("value");
             if (value is XNode || value is XAttribute)
                 throw new ArgumentException("SetValue cannot accept an XNode or XAttribute.");
-            _nodes.Clear();
+            RemoveNodes();
             string s = XmlCodec.GetStringValue(value);
-            if (!string.IsNullOrEmpty(s)) _nodes.Add(new XText(s));
+            if (!string.IsNullOrEmpty(s)) AppendNode(new XText(s));
         }
 
         public void RemoveAttributes()
         {
-            _attributes.Clear();
+            while (_attributes.Count > 0)
+                RemoveAttribute(_attributes[_attributes.Count - 1]);
         }
 
         public void RemoveAll()
         {
-            _attributes.Clear();
-            _nodes.Clear();
+            RemoveAttributes();
+            RemoveNodes();
         }
 
         public void ReplaceAttributes(object content)
         {
-            _attributes.Clear();
+            RemoveAttributes();
             AddAttributeObject(content);
         }
 
         public void ReplaceAttributes(params object[] content)
         {
-            _attributes.Clear();
+            RemoveAttributes();
             if (content != null)
             {
                 for (int i = 0; i < content.Length; i++)
@@ -768,20 +1076,19 @@ namespace System.Xml.Linq
 
         public void ReplaceAll(object content)
         {
-            _attributes.Clear();
-            _nodes.Clear();
-            AddContentObject(content);
+            var nodes = new List<XNode>();
+            var attrs = new List<XAttribute>();
+            CollectContentNodes(content, nodes, attrs);
+            RemoveAll();
+            for (int i = 0; i < attrs.Count; i++)
+                AddAttribute(attrs[i]);
+            for (int i = 0; i < nodes.Count; i++)
+                AppendNode(nodes[i]);
         }
 
         public void ReplaceAll(params object[] content)
         {
-            _attributes.Clear();
-            _nodes.Clear();
-            if (content != null)
-            {
-                for (int i = 0; i < content.Length; i++)
-                    AddContentObject(content[i]);
-            }
+            ReplaceAll((object)content);
         }
 
         public XAttribute Attribute(XName name)
@@ -791,7 +1098,7 @@ namespace System.Xml.Linq
             return null;
         }
 
-        public List<XAttribute> Attributes()
+        public IEnumerable<XAttribute> Attributes()
         {
             var res = new List<XAttribute>(_attributes.Count);
             for (int i = 0; i < _attributes.Count; i++) res.Add(_attributes[i]);
@@ -807,46 +1114,29 @@ namespace System.Xml.Linq
             return res;
         }
 
-        public XElement Element(XName name)
-        {
-            for (int i = 0; i < _nodes.Count; i++)
-                if (_nodes[i] is XElement el && el.Name == name) return el;
-            return null;
-        }
-
-        public List<XElement> Elements()
+        public IEnumerable<XElement> AncestorsAndSelf()
         {
             var res = new List<XElement>();
-            for (int i = 0; i < _nodes.Count; i++)
-                if (_nodes[i] is XElement el) res.Add(el);
-            return res;
-        }
-
-        public List<XElement> Elements(XName name)
-        {
-            var res = new List<XElement>();
-            for (int i = 0; i < _nodes.Count; i++)
-                if (_nodes[i] is XElement el && el.Name == name) res.Add(el);
-            return res;
-        }
-
-        public List<XElement> Descendants(XName name)
-        {
-            var res = new List<XElement>();
-            CollectDescendants(name, res);
-            return res;
-        }
-
-        private void CollectDescendants(XName name, List<XElement> acc)
-        {
-            for (int i = 0; i < _nodes.Count; i++)
+            XElement p = this;
+            while (p != null)
             {
-                if (_nodes[i] is XElement el)
-                {
-                    if (name == null || el.Name == name) acc.Add(el);
-                    el.CollectDescendants(name, acc);
-                }
+                res.Add(p);
+                p = p.Parent;
             }
+            return res;
+        }
+
+        public IEnumerable<XElement> AncestorsAndSelf(XName name)
+        {
+            var res = new List<XElement>();
+            if (name == null) return res;
+            XElement p = this;
+            while (p != null)
+            {
+                if (p.Name == name) res.Add(p);
+                p = p.Parent;
+            }
+            return res;
         }
 
         public IEnumerable<XElement> DescendantsAndSelf()
@@ -869,18 +1159,9 @@ namespace System.Xml.Linq
         public IEnumerable<XNode> DescendantNodesAndSelf()
         {
             var res = new List<XNode>();
-            CollectDescendantNodesAndSelf(res);
+            res.Add(this);
+            CollectDescendantNodes(res);
             return res;
-        }
-
-        private void CollectDescendantNodesAndSelf(List<XNode> acc)
-        {
-            acc.Add(this);
-            for (int i = 0; i < _nodes.Count; i++)
-            {
-                if (_nodes[i] is XElement el) el.CollectDescendantNodesAndSelf(acc);
-                else acc.Add(_nodes[i]);
-            }
         }
 
         public XNamespace GetDefaultNamespace()
@@ -926,7 +1207,12 @@ namespace System.Xml.Linq
         public static XElement Parse(string text, LoadOptions options) => XmlCodec.ParseElement(text, (options & LoadOptions.PreserveWhitespace) != 0);
 
         public static XElement Load(string uri) => Parse(File.ReadAllText(uri));
-        public static XElement Load(string uri, LoadOptions options) => Parse(File.ReadAllText(uri), options);
+        public static XElement Load(string uri, LoadOptions options)
+        {
+            var el = Parse(File.ReadAllText(uri), options);
+            if ((options & LoadOptions.SetBaseUri) != 0) el.SetBaseUri(uri);
+            return el;
+        }
 
         public static XElement Load(Stream stream) => Load(stream, LoadOptions.None);
         public static XElement Load(Stream stream, LoadOptions options)
@@ -1209,17 +1495,34 @@ namespace System.Xml.Linq
         }
     }
 
-    public sealed class XDocument
+    public sealed class XDocument : XContainer
     {
-        private XDocumentType _documentType;
-
         public XDeclaration Declaration { get; set; }
-        public XDocumentType DocumentType => _documentType;
-        public XElement Root { get; set; }
-        public XmlNodeType NodeType => XmlNodeType.Document;
+
+        public XDocumentType DocumentType
+        {
+            get
+            {
+                for (int i = 0; i < _nodes.Count; i++)
+                    if (_nodes[i] is XDocumentType dt) return dt;
+                return null;
+            }
+        }
+
+        public XElement Root
+        {
+            get
+            {
+                for (int i = 0; i < _nodes.Count; i++)
+                    if (_nodes[i] is XElement el) return el;
+                return null;
+            }
+        }
+
+        public override XmlNodeType NodeType => XmlNodeType.Document;
 
         public XDocument() { }
-        public XDocument(XElement root) { Root = root; }
+        public XDocument(XElement root) { if (root != null) AppendNode(root); }
 
         public XDocument(params object[] content)
         {
@@ -1239,31 +1542,38 @@ namespace System.Xml.Linq
         {
             if (other == null) throw new ArgumentNullException("other");
             if (other.Declaration != null) Declaration = new XDeclaration(other.Declaration);
-            if (other._documentType != null) _documentType = new XDocumentType(other._documentType);
-            if (other.Root != null) Root = new XElement(other.Root);
+            for (int i = 0; i < other._nodes.Count; i++)
+            {
+                var n = other._nodes[i].CloneNode();
+                n.SetParent(this);
+                _nodes.Add(n);
+            }
+        }
+
+        internal override void AddString(string s)
+        {
+            if (!string.IsNullOrWhiteSpace(s))
+                throw new ArgumentException("Non-whitespace characters cannot be added to content.");
+        }
+
+        internal override void ValidateNode(XNode node, XNode previous)
+        {
+            if (node is XElement && Root != null)
+                throw new InvalidOperationException("This operation would create an incorrectly structured document.");
+            if (node is XDocumentType && DocumentType != null)
+                throw new InvalidOperationException("This operation would create an incorrectly structured document.");
         }
 
         private void AddDocumentContent(object content)
         {
             if (content == null) return;
-            if (content is XElement el)
-            {
-                if (Root != null) throw new InvalidOperationException("This operation would create an incorrectly structured document.");
-                Root = el;
-            }
-            else if (content is XDocumentType dt)
-            {
-                if (_documentType != null) throw new InvalidOperationException("This operation would create an incorrectly structured document.");
-                _documentType = dt;
-            }
-            else if (content is XDeclaration decl)
+            if (content is XDeclaration decl)
             {
                 Declaration = decl;
             }
-            else if (content is IEnumerable seq && !(content is string))
+            else
             {
-                foreach (object item in seq)
-                    AddDocumentContent(item);
+                AddContentObject(content);
             }
         }
 
@@ -1271,7 +1581,12 @@ namespace System.Xml.Linq
         public static XDocument Parse(string text, LoadOptions options) => new XDocument(XmlCodec.ParseElement(text, (options & LoadOptions.PreserveWhitespace) != 0));
 
         public static XDocument Load(string uri) => Parse(File.ReadAllText(uri));
-        public static XDocument Load(string uri, LoadOptions options) => Parse(File.ReadAllText(uri), options);
+        public static XDocument Load(string uri, LoadOptions options)
+        {
+            var doc = Parse(File.ReadAllText(uri), options);
+            if ((options & LoadOptions.SetBaseUri) != 0) doc.SetBaseUri(uri);
+            return doc;
+        }
 
         public static XDocument Load(Stream stream) => Load(stream, LoadOptions.None);
         public static XDocument Load(Stream stream, LoadOptions options)
@@ -1297,15 +1612,15 @@ namespace System.Xml.Linq
             {
                 if (reader.NodeType == XmlNodeType.Element)
                 {
-                    doc.Root = (XElement)XmlCodec.ReadNode(reader);
+                    doc.AppendNode((XElement)XmlCodec.ReadNode(reader));
                 }
                 else if (reader.NodeType == XmlNodeType.DocumentType)
                 {
-                    doc._documentType = new XDocumentType(
+                    doc.AppendNode(new XDocumentType(
                         reader.Name,
                         reader.GetAttribute("PUBLIC"),
                         reader.GetAttribute("SYSTEM"),
-                        reader.Value);
+                        reader.Value));
                 }
                 else if (reader.NodeType == XmlNodeType.XmlDeclaration)
                 {
@@ -1390,19 +1705,30 @@ namespace System.Xml.Linq
             return Task.CompletedTask;
         }
 
-        public void WriteTo(XmlWriter writer)
+        public override void WriteTo(XmlWriter writer)
         {
             if (writer == null) throw new ArgumentNullException("writer");
-            if (_documentType != null) _documentType.WriteTo(writer);
-            if (Root != null) Root.WriteTo(writer);
+            for (int i = 0; i < _nodes.Count; i++)
+                _nodes[i].WriteTo(writer);
         }
 
-        public Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        public override Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
         {
             if (writer == null) throw new ArgumentNullException("writer");
             if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
             WriteTo(writer);
             return Task.CompletedTask;
+        }
+
+        internal override XNode CloneNode() => new XDocument(this);
+
+        internal override void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope)
+        {
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                if (i > 0 && indented) sb.Append('\n');
+                _nodes[i].WriteTo(sb, indent, indented, nsScope);
+            }
         }
 
         private string ToStringInternal(SaveOptions options)
@@ -1412,17 +1738,9 @@ namespace System.Xml.Linq
             if (Declaration != null)
             {
                 sb.Append(Declaration.ToString());
-                if (indented && (_documentType != null || Root != null)) sb.Append('\n');
+                if (indented && _nodes.Count > 0) sb.Append('\n');
             }
-            if (_documentType != null)
-            {
-                _documentType.WriteTo(sb, 0, indented, new List<XmlNsBinding>());
-                if (indented && Root != null) sb.Append('\n');
-            }
-            if (Root != null)
-            {
-                sb.Append(Root.ToString(options));
-            }
+            WriteTo(sb, 0, indented, new List<XmlNsBinding>());
             return sb.ToString();
         }
 
@@ -1984,6 +2302,8 @@ namespace System.Xml
         private readonly XmlWriterSettings _settings;
         private readonly List<ElementFrame> _stack = new List<ElementFrame>();
         private readonly List<System.Xml.Linq.XmlNsBinding> _nsScope = new List<System.Xml.Linq.XmlNsBinding>();
+        private System.Xml.Linq.XContainer _containerTarget;
+        private List<System.Xml.Linq.XContainer> _containerStack;
         private bool _inStartTag;
         private bool _hasOutput;
         private bool _docStarted;
@@ -1995,6 +2315,17 @@ namespace System.Xml
             _ownsWriter = ownsWriter;
             _settings = settings != null ? settings.Clone() : new XmlWriterSettings();
         }
+
+        private XmlWriter(System.Xml.Linq.XContainer container)
+        {
+            _containerTarget = container ?? throw new ArgumentNullException("container");
+            _containerStack = new List<System.Xml.Linq.XContainer>();
+            _containerStack.Add(container);
+            _settings = new XmlWriterSettings();
+        }
+
+        internal static XmlWriter Create(System.Xml.Linq.XContainer container)
+            => new XmlWriter(container);
 
         public XmlWriterSettings Settings => _settings;
 
@@ -2057,6 +2388,7 @@ namespace System.Xml
         public void WriteStartDocument()
         {
             CheckDisposed();
+            if (_containerTarget != null) { _docStarted = true; return; }
             if (_docStarted || _hasOutput) throw new InvalidOperationException("WriteStartDocument must be called at the start of the document.");
             _docStarted = true;
             if (_settings.OmitXmlDeclaration) return;
@@ -2072,6 +2404,7 @@ namespace System.Xml
         public void WriteStartDocument(bool standalone)
         {
             CheckDisposed();
+            if (_containerTarget != null) { _docStarted = true; return; }
             if (_docStarted || _hasOutput) throw new InvalidOperationException("WriteStartDocument must be called at the start of the document.");
             _docStarted = true;
             if (_settings.OmitXmlDeclaration) return;
@@ -2089,6 +2422,12 @@ namespace System.Xml
         public void WriteEndDocument()
         {
             CheckDisposed();
+            if (_containerTarget != null)
+            {
+                while (_containerStack.Count > 1) _containerStack.RemoveAt(_containerStack.Count - 1);
+                _docStarted = false;
+                return;
+            }
             while (_stack.Count > 0)
                 WriteEndElement();
             _docStarted = false;
@@ -2104,6 +2443,19 @@ namespace System.Xml
         {
             CheckDisposed();
             if (string.IsNullOrEmpty(localName)) throw new ArgumentException("localName cannot be null or empty.");
+
+            if (_containerTarget != null)
+            {
+                var name = string.IsNullOrEmpty(ns)
+                    ? System.Xml.Linq.XName.Get(localName)
+                    : System.Xml.Linq.XName.Get(localName, ns);
+                var el = new System.Xml.Linq.XElement(name);
+                if (!string.IsNullOrEmpty(prefix) && !string.IsNullOrEmpty(ns))
+                    el.SetAttributeValue(System.Xml.Linq.XNamespace.Xmlns.GetName(prefix), ns);
+                _containerStack[_containerStack.Count - 1].AppendNode(el);
+                _containerStack.Add(el);
+                return;
+            }
 
             CloseStartTagIfNeeded(isChildElement: true);
             WriteIndent(_stack.Count);
@@ -2187,6 +2539,12 @@ namespace System.Xml
         public void WriteEndElement()
         {
             CheckDisposed();
+            if (_containerTarget != null)
+            {
+                if (_containerStack.Count <= 1) throw new InvalidOperationException("No open XML element to close.");
+                _containerStack.RemoveAt(_containerStack.Count - 1);
+                return;
+            }
             if (_stack.Count == 0) throw new InvalidOperationException("No open XML element to close.");
 
             int top = _stack.Count - 1;
@@ -2214,6 +2572,12 @@ namespace System.Xml
         public void WriteFullEndElement()
         {
             CheckDisposed();
+            if (_containerTarget != null)
+            {
+                if (_containerStack.Count <= 1) throw new InvalidOperationException("No open XML element to close.");
+                _containerStack.RemoveAt(_containerStack.Count - 1);
+                return;
+            }
             if (_stack.Count == 0) throw new InvalidOperationException("No open XML element to close.");
 
             if (_inStartTag)
@@ -2245,6 +2609,22 @@ namespace System.Xml
         public void WriteAttributeString(string prefix, string localName, string ns, string value)
         {
             CheckDisposed();
+            if (_containerTarget != null)
+            {
+                var el = _containerStack[_containerStack.Count - 1] as System.Xml.Linq.XElement;
+                if (el == null) throw new InvalidOperationException("WriteAttributeString can only be called while writing an element.");
+                System.Xml.Linq.XName attrName;
+                if (localName == "xmlns" && string.IsNullOrEmpty(prefix))
+                    attrName = System.Xml.Linq.XName.Get("xmlns");
+                else if (prefix == "xmlns")
+                    attrName = System.Xml.Linq.XNamespace.Xmlns.GetName(localName);
+                else if (!string.IsNullOrEmpty(ns))
+                    attrName = System.Xml.Linq.XName.Get(localName, ns);
+                else
+                    attrName = System.Xml.Linq.XName.Get(localName);
+                el.SetAttributeValue(attrName, value ?? string.Empty);
+                return;
+            }
             if (!_inStartTag) throw new InvalidOperationException("WriteAttributeString can only be called while writing a start element tag.");
             if (string.IsNullOrEmpty(localName)) throw new ArgumentException("localName cannot be null or empty.");
 
@@ -2305,6 +2685,11 @@ namespace System.Xml
         {
             CheckDisposed();
             if (string.IsNullOrEmpty(text)) return;
+            if (_containerTarget != null)
+            {
+                _containerStack[_containerStack.Count - 1].AddString(text);
+                return;
+            }
             CloseStartTagIfNeeded(isChildElement: false);
             _writer.Write(System.Xml.Linq.XmlCodec.EscapeText(text));
             _hasOutput = true;
@@ -2314,6 +2699,11 @@ namespace System.Xml
         {
             CheckDisposed();
             if (string.IsNullOrEmpty(data)) return;
+            if (_containerTarget != null)
+            {
+                _containerStack[_containerStack.Count - 1].AddString(data);
+                return;
+            }
             CloseStartTagIfNeeded(isChildElement: false);
             _writer.Write(data);
             _hasOutput = true;
@@ -2346,6 +2736,11 @@ namespace System.Xml
             string t = text ?? string.Empty;
             if (t.IndexOf("--") >= 0 || (t.Length > 0 && t[t.Length - 1] == '-'))
                 throw new ArgumentException("XML comment cannot contain '--' or end with '-'.");
+            if (_containerTarget != null)
+            {
+                _containerStack[_containerStack.Count - 1].AppendNode(new System.Xml.Linq.XComment(t));
+                return;
+            }
             CloseStartTagIfNeeded(isChildElement: true);
             WriteIndent(_stack.Count);
             _writer.Write("<!--");
@@ -2360,6 +2755,11 @@ namespace System.Xml
             string t = text ?? string.Empty;
             if (t.IndexOf("]]>") >= 0)
                 throw new ArgumentException("CDATA section cannot contain ']]>'.");
+            if (_containerTarget != null)
+            {
+                _containerStack[_containerStack.Count - 1].AppendNode(new System.Xml.Linq.XCData(t));
+                return;
+            }
             CloseStartTagIfNeeded(isChildElement: false);
             _writer.Write("<![CDATA[");
             _writer.Write(t);
@@ -2374,6 +2774,11 @@ namespace System.Xml
             string t = text ?? string.Empty;
             if (t.IndexOf("?>") >= 0)
                 throw new ArgumentException("Processing instruction cannot contain '?>'.");
+            if (_containerTarget != null)
+            {
+                _containerStack[_containerStack.Count - 1].AppendNode(new System.Xml.Linq.XProcessingInstruction(name, t));
+                return;
+            }
             CloseStartTagIfNeeded(isChildElement: true);
             WriteIndent(_stack.Count);
             _writer.Write("<?");
@@ -2391,6 +2796,11 @@ namespace System.Xml
         {
             CheckDisposed();
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("name cannot be null or empty.");
+            if (_containerTarget != null)
+            {
+                _containerStack[_containerStack.Count - 1].AppendNode(new System.Xml.Linq.XDocumentType(name, pubid, sysid, subset));
+                return;
+            }
             CloseStartTagIfNeeded(isChildElement: true);
             WriteIndent(_stack.Count);
             _writer.Write("<!DOCTYPE ");
@@ -2426,7 +2836,7 @@ namespace System.Xml
         public void Flush()
         {
             CheckDisposed();
-            _writer.Flush();
+            _writer?.Flush();
         }
 
         public void Close() => Dispose();
@@ -2435,6 +2845,13 @@ namespace System.Xml
         {
             if (!_disposed)
             {
+                if (_containerTarget != null)
+                {
+                    _disposed = true;
+                    _containerTarget = null;
+                    _containerStack = null;
+                    return;
+                }
                 try
                 {
                     while (_stack.Count > 0)

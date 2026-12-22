@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Security.Authentication
 {
@@ -37,6 +38,24 @@ namespace System.Security.Authentication
             _ = innerException;
         }
     }
+
+    public class InvalidCredentialException : AuthenticationException
+    {
+        public InvalidCredentialException()
+            : base("Invalid credentials.")
+        {
+        }
+
+        public InvalidCredentialException(string message)
+            : base(message)
+        {
+        }
+
+        public InvalidCredentialException(string message, Exception innerException)
+            : base(message, innerException)
+        {
+        }
+    }
 }
 
 namespace System.Net.Security
@@ -59,7 +78,7 @@ namespace System.Net.Security
     /// <summary>
     /// 基于 Win32 Schannel（secur32.dll）的 TLS 客户端加密流，对齐 .NET 11 System.Net.Security.SslStream。
     /// </summary>
-    public class SslStream : Stream
+    public class SslStream : AuthenticatedStream
     {
         [DllImport("illvm_runtime", EntryPoint = "illvm_tls_client_create")]
         private static extern long NativeClientCreate(int ignoreCertErrors);
@@ -129,6 +148,8 @@ namespace System.Net.Security
         private readonly Stream _innerStream;
         private readonly bool _leaveInnerStreamOpen;
         private readonly RemoteCertificateValidationCallback _userCertificateValidationCallback;
+        private readonly LocalCertificateSelectionCallback _userCertificateSelectionCallback;
+        private readonly EncryptionPolicy _encryptionPolicy;
 
         private long _tlsCtx;
         private int _disposed;
@@ -137,6 +158,12 @@ namespace System.Net.Security
         private bool _isServer;
         private bool _eofReached;
         private SslProtocols _sslProtocol;
+        private string _targetHostName = string.Empty;
+        private bool _checkCertRevocationStatus;
+        private SslApplicationProtocol _negotiatedApplicationProtocol;
+        private TlsCipherSuite _negotiatedCipherSuite = default;
+        private X509Certificate2 _localCertificate;
+        private X509Certificate2 _remoteCertificate = null;
 
         private byte[] _encBuf;
         private int _encCount;
@@ -145,31 +172,74 @@ namespace System.Net.Security
         private int _plainCount;
         private byte[] _writeOutBuf;
 
+        public SslStream(Stream innerStream)
+            : this(innerStream, leaveInnerStreamOpen: false, userCertificateValidationCallback: null, userCertificateSelectionCallback: null, EncryptionPolicy.RequireEncryption)
+        {
+        }
+
+        public SslStream(Stream innerStream, bool leaveInnerStreamOpen)
+            : this(innerStream, leaveInnerStreamOpen, userCertificateValidationCallback: null, userCertificateSelectionCallback: null, EncryptionPolicy.RequireEncryption)
+        {
+        }
+
         public SslStream(
             Stream innerStream,
-            bool leaveInnerStreamOpen = false,
-            RemoteCertificateValidationCallback userCertificateValidationCallback = null)
+            bool leaveInnerStreamOpen,
+            RemoteCertificateValidationCallback userCertificateValidationCallback)
+            : this(innerStream, leaveInnerStreamOpen, userCertificateValidationCallback, userCertificateSelectionCallback: null, EncryptionPolicy.RequireEncryption)
         {
-            if (innerStream == null) throw new ArgumentNullException("innerStream");
+        }
+
+        public SslStream(
+            Stream innerStream,
+            bool leaveInnerStreamOpen,
+            RemoteCertificateValidationCallback userCertificateValidationCallback,
+            LocalCertificateSelectionCallback userCertificateSelectionCallback)
+            : this(innerStream, leaveInnerStreamOpen, userCertificateValidationCallback, userCertificateSelectionCallback, EncryptionPolicy.RequireEncryption)
+        {
+        }
+
+        public SslStream(
+            Stream innerStream,
+            bool leaveInnerStreamOpen,
+            RemoteCertificateValidationCallback userCertificateValidationCallback,
+            LocalCertificateSelectionCallback userCertificateSelectionCallback,
+            EncryptionPolicy encryptionPolicy)
+            : base(innerStream, leaveInnerStreamOpen)
+        {
             _innerStream = innerStream;
             _leaveInnerStreamOpen = leaveInnerStreamOpen;
             _userCertificateValidationCallback = userCertificateValidationCallback;
+            _userCertificateSelectionCallback = userCertificateSelectionCallback;
+            _encryptionPolicy = encryptionPolicy;
             _sslProtocol = SslProtocols.None;
         }
 
-        public Stream InnerStream => _innerStream;
+        public new Stream InnerStream => _innerStream;
 
-        public bool IsAuthenticated => _isAuthenticated;
+        public override bool IsAuthenticated => _isAuthenticated;
 
-        public bool IsEncrypted => _isAuthenticated;
+        public override bool IsEncrypted => _isAuthenticated;
 
-        public bool IsSigned => _isAuthenticated;
+        public override bool IsSigned => _isAuthenticated;
 
-        public bool IsMutuallyAuthenticated => false;
+        public override bool IsMutuallyAuthenticated => false;
 
-        public bool IsServer => _isServer;
+        public override bool IsServer => _isServer;
 
         public SslProtocols SslProtocol => _sslProtocol;
+
+        public SslApplicationProtocol NegotiatedApplicationProtocol => _negotiatedApplicationProtocol;
+
+        public TlsCipherSuite NegotiatedCipherSuite => _negotiatedCipherSuite;
+
+        public string TargetHostName => _targetHostName;
+
+        public bool CheckCertRevocationStatus => _checkCertRevocationStatus;
+
+        public X509Certificate2 LocalCertificate => _localCertificate;
+
+        public X509Certificate2 RemoteCertificate => _remoteCertificate;
 
         public override bool CanRead => _isAuthenticated && _innerStream.CanRead;
 
@@ -204,8 +274,112 @@ namespace System.Net.Security
             AuthenticateAsClient(targetHost, SslProtocols.None);
         }
 
+        public void AuthenticateAsClient(SslClientAuthenticationOptions sslClientAuthenticationOptions)
+        {
+            if (sslClientAuthenticationOptions == null) throw new ArgumentNullException(nameof(sslClientAuthenticationOptions));
+            AuthenticateAsClientCore(
+                sslClientAuthenticationOptions.TargetHost ?? string.Empty,
+                sslClientAuthenticationOptions.EnabledSslProtocols,
+                sslClientAuthenticationOptions.RemoteCertificateValidationCallback ?? _userCertificateValidationCallback,
+                sslClientAuthenticationOptions.ApplicationProtocols,
+                checkCertificateRevocation: false);
+        }
+
+        public Task AuthenticateAsClientAsync(string targetHost)
+        {
+            AuthenticateAsClient(targetHost);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsClientAsync(
+            SslClientAuthenticationOptions sslClientAuthenticationOptions,
+            CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            AuthenticateAsClient(sslClientAuthenticationOptions);
+            return Task.CompletedTask;
+        }
+
         public void AuthenticateAsServer(X509Certificate2 serverCertificate)
             => AuthenticateAsServer(serverCertificate, clientCertificateRequired: false, enabledSslProtocols: SslProtocols.None, checkCertificateRevocation: false);
+
+        public void AuthenticateAsServer(X509Certificate2 serverCertificate, bool clientCertificateRequired, bool checkCertificateRevocation)
+            => AuthenticateAsServer(serverCertificate, clientCertificateRequired, SslProtocols.None, checkCertificateRevocation);
+
+        public void AuthenticateAsServer(SslServerAuthenticationOptions sslServerAuthenticationOptions)
+        {
+            if (sslServerAuthenticationOptions == null) throw new ArgumentNullException(nameof(sslServerAuthenticationOptions));
+            X509Certificate2 cert = sslServerAuthenticationOptions.ServerCertificateContext != null
+                ? sslServerAuthenticationOptions.ServerCertificateContext.TargetCertificate
+                : sslServerAuthenticationOptions.ServerCertificate;
+            if (cert == null && sslServerAuthenticationOptions.ServerCertificateSelectionCallback != null)
+            {
+                cert = sslServerAuthenticationOptions.ServerCertificateSelectionCallback(this, string.Empty);
+            }
+            if (sslServerAuthenticationOptions.ApplicationProtocols != null && sslServerAuthenticationOptions.ApplicationProtocols.Count > 0)
+            {
+                _negotiatedApplicationProtocol = sslServerAuthenticationOptions.ApplicationProtocols[0];
+            }
+            AuthenticateAsServer(
+                cert,
+                sslServerAuthenticationOptions.ClientCertificateRequired,
+                sslServerAuthenticationOptions.EnabledSslProtocols,
+                checkCertificateRevocation: false);
+        }
+
+        public Task AuthenticateAsServerAsync(X509Certificate2 serverCertificate)
+        {
+            AuthenticateAsServer(serverCertificate);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsServerAsync(X509Certificate2 serverCertificate, bool clientCertificateRequired, bool checkCertificateRevocation)
+        {
+            AuthenticateAsServer(serverCertificate, clientCertificateRequired, checkCertificateRevocation);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsServerAsync(X509Certificate2 serverCertificate, bool clientCertificateRequired, SslProtocols enabledSslProtocols, bool checkCertificateRevocation)
+        {
+            AuthenticateAsServer(serverCertificate, clientCertificateRequired, enabledSslProtocols, checkCertificateRevocation);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsServerAsync(
+            SslServerAuthenticationOptions sslServerAuthenticationOptions,
+            CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            AuthenticateAsServer(sslServerAuthenticationOptions);
+            return Task.CompletedTask;
+        }
+
+        public async Task AuthenticateAsServerAsync(
+            ServerOptionsSelectionCallback optionsCallback,
+            object state,
+            CancellationToken cancellationToken = default)
+        {
+            if (optionsCallback == null) throw new ArgumentNullException(nameof(optionsCallback));
+            cancellationToken.ThrowIfCancellationRequested();
+            var helloInfo = new SslClientHelloInfo(string.Empty, SslProtocols.None);
+            SslServerAuthenticationOptions options = await optionsCallback(this, helloInfo, state, cancellationToken);
+            AuthenticateAsServer(options);
+        }
+
+        public Task NegotiateClientCertificateAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            ThrowIfDisposed();
+            if (!_isAuthenticated) throw new InvalidOperationException("SslStream must be authenticated.");
+            return Task.CompletedTask;
+        }
+
+        public Task ShutdownAsync()
+        {
+            ThrowIfDisposed();
+            _eofReached = true;
+            return Task.CompletedTask;
+        }
 
         public void AuthenticateAsServer(X509Certificate2 serverCertificate, bool clientCertificateRequired, SslProtocols enabledSslProtocols, bool checkCertificateRevocation)
         {
@@ -280,6 +454,8 @@ namespace System.Net.Security
 
                 _isServer = true;
                 _isAuthenticated = true;
+                _localCertificate = serverCertificate;
+                _checkCertRevocationStatus = checkCertificateRevocation;
                 _sslProtocol = MapProtocol(NativeGetProtocol(ctx));
             }
             catch
@@ -292,12 +468,23 @@ namespace System.Net.Security
 
         public void AuthenticateAsClient(string targetHost, SslProtocols enabledSslProtocols)
         {
+            AuthenticateAsClientCore(targetHost, enabledSslProtocols, _userCertificateValidationCallback, null, false);
+        }
+
+        private void AuthenticateAsClientCore(
+            string targetHost,
+            SslProtocols enabledSslProtocols,
+            RemoteCertificateValidationCallback validationCallback,
+            System.Collections.Generic.List<SslApplicationProtocol> appProtocols,
+            bool checkCertificateRevocation)
+        {
             ThrowIfDisposed();
             if (targetHost == null) throw new ArgumentNullException("targetHost");
             if (_isAuthenticated)
                 throw new InvalidOperationException("SslStream is already authenticated.");
 
-            bool hasCustomCallback = _userCertificateValidationCallback != null;
+            _ = enabledSslProtocols;
+            bool hasCustomCallback = validationCallback != null;
             long ctx = NativeClientCreate(hasCustomCallback ? 1 : 0);
             if (ctx == 0L)
                 throw new AuthenticationException("Failed to initialize Schannel TLS client credentials.");
@@ -391,12 +578,18 @@ namespace System.Net.Security
 
                 if (hasCustomCallback)
                 {
-                    if (!_userCertificateValidationCallback(this, null, null, SslPolicyErrors.None))
+                    if (!validationCallback(this, null, null, SslPolicyErrors.None))
                         throw new AuthenticationException("The remote certificate is invalid according to the validation procedure.");
                 }
 
                 int protoBits = NativeGetProtocol(ctx);
                 _sslProtocol = MapProtocol(protoBits);
+                _targetHostName = targetHost;
+                _checkCertRevocationStatus = checkCertificateRevocation;
+                if (appProtocols != null && appProtocols.Count > 0)
+                {
+                    _negotiatedApplicationProtocol = appProtocols[0];
+                }
                 _isAuthenticated = true;
             }
             catch
@@ -523,10 +716,79 @@ namespace System.Net.Security
             }
         }
 
+        public override int ReadByte()
+        {
+            byte[] one = new byte[1];
+            int n = Read(one, 0, 1);
+            return n == 0 ? -1 : one[0];
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (buffer.Length == 0) return 0;
+            byte[] tmp = new byte[buffer.Length];
+            int n = Read(tmp, 0, tmp.Length);
+            for (int i = 0; i < n; i++) buffer[i] = tmp[i];
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
+            return Task.FromResult(Read(buffer, offset, count));
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return new ValueTask<int>(Read(buffer.Span));
+        }
+
+        public void Write(byte[] buffer)
+        {
+            if (buffer == null) throw new ArgumentNullException(nameof(buffer));
+            Write(buffer, 0, buffer.Length);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            byte[] one = new byte[1];
+            one[0] = value;
+            Write(one, 0, 1);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (buffer.Length == 0) return;
+            byte[] tmp = buffer.ToArray();
+            Write(tmp, 0, tmp.Length);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Write(buffer, offset, count);
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            Write(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+
         public override void Flush()
         {
             ThrowIfDisposed();
             _innerStream.Flush();
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Flush();
+            return Task.CompletedTask;
         }
 
         public override long Seek(long offset, SeekOrigin origin)
@@ -539,7 +801,7 @@ namespace System.Net.Security
             throw new NotSupportedException("SslStream does not support SetLength.");
         }
 
-        public override void Dispose()
+        protected override void Dispose(bool disposing)
         {
             Interlocked.Exchange(ref _disposed, 1);
             _isAuthenticated = false;
@@ -551,10 +813,17 @@ namespace System.Net.Security
                 NativeDestroy(ctx);
             }
 
-            if (!_leaveInnerStreamOpen && Interlocked.Exchange(ref _innerClosed, 1) == 0)
+            if (disposing && !_leaveInnerStreamOpen && Interlocked.Exchange(ref _innerClosed, 1) == 0)
             {
                 _innerStream.Dispose();
             }
+            base.Dispose(disposing);
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
         }
 
         private void ThrowIfDisposed()

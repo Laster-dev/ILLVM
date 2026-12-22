@@ -381,14 +381,49 @@ namespace System.Threading
         public int Count => _count;
         public bool NextSpinWillYield => _count >= 10;
 
-        public void SpinOnce()
+        public void SpinOnce() => SpinOnce(20);
+
+        public void SpinOnce(int sleep1Threshold)
         {
+            if (sleep1Threshold < -1) throw new ArgumentOutOfRangeException("sleep1Threshold");
             if (NextSpinWillYield)
-                Thread.Yield();
+            {
+                if (sleep1Threshold >= 0 && _count >= sleep1Threshold)
+                    Thread.Sleep(1);
+                else
+                    Thread.Yield();
+            }
             _count++;
         }
 
         public void Reset() => _count = 0;
+
+        public static void SpinUntil(Func<bool> condition) => SpinUntil(condition, -1);
+
+        public static bool SpinUntil(Func<bool> condition, TimeSpan timeout)
+        {
+            long totalMs = (long)timeout.TotalMilliseconds;
+            if (totalMs < -1 || totalMs > int.MaxValue)
+                throw new ArgumentOutOfRangeException("timeout");
+            return SpinUntil(condition, (int)totalMs);
+        }
+
+        public static bool SpinUntil(Func<bool> condition, int millisecondsTimeout)
+        {
+            if (condition == null) throw new ArgumentNullException("condition");
+            if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException("millisecondsTimeout");
+            if (condition()) return true;
+            if (millisecondsTimeout == 0) return false;
+
+            SpinWait sw = default;
+            long deadline = millisecondsTimeout < 0 ? long.MaxValue : (Environment.TickCount64 + millisecondsTimeout);
+            while (true)
+            {
+                sw.SpinOnce();
+                if (condition()) return true;
+                if (millisecondsTimeout >= 0 && Environment.TickCount64 >= deadline) return false;
+            }
+        }
     }
 
     /// <summary>

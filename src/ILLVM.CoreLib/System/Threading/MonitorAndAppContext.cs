@@ -8,6 +8,9 @@ namespace System.Threading
     public static class Monitor
     {
         private static readonly ConditionalWeakTable<object, Lock> s_locks = new ConditionalWeakTable<object, Lock>();
+        private static long s_lockContentionCount;
+
+        public static long LockContentionCount => Interlocked.Read(ref s_lockContentionCount);
 
         private static Lock GetLock(object obj)
         {
@@ -16,16 +19,33 @@ namespace System.Threading
             return s_locks.GetValue(obj, _ => new Lock());
         }
 
-        public static void Enter(object obj) => GetLock(obj).Enter();
+        public static void Enter(object obj)
+        {
+            Lock l = GetLock(obj);
+            if (!l.TryEnter())
+            {
+                Interlocked.Increment(ref s_lockContentionCount);
+                l.Enter();
+            }
+        }
 
         public static void Enter(object obj, ref bool lockTaken)
         {
             if (lockTaken) throw new ArgumentException("lockTaken must be false.");
-            GetLock(obj).Enter();
+            Lock l = GetLock(obj);
+            if (!l.TryEnter())
+            {
+                Interlocked.Increment(ref s_lockContentionCount);
+                l.Enter();
+            }
             lockTaken = true;
         }
 
         public static bool TryEnter(object obj) => GetLock(obj).TryEnter();
+
+        public static bool TryEnter(object obj, int millisecondsTimeout) => GetLock(obj).TryEnter(millisecondsTimeout);
+
+        public static bool TryEnter(object obj, TimeSpan timeout) => GetLock(obj).TryEnter(timeout);
 
         public static void TryEnter(object obj, ref bool lockTaken)
         {
@@ -33,11 +53,25 @@ namespace System.Threading
             lockTaken = GetLock(obj).TryEnter();
         }
 
+        public static void TryEnter(object obj, int millisecondsTimeout, ref bool lockTaken)
+        {
+            if (lockTaken) throw new ArgumentException("lockTaken must be false.");
+            lockTaken = GetLock(obj).TryEnter(millisecondsTimeout);
+        }
+
+        public static void TryEnter(object obj, TimeSpan timeout, ref bool lockTaken)
+        {
+            if (lockTaken) throw new ArgumentException("lockTaken must be false.");
+            lockTaken = GetLock(obj).TryEnter(timeout);
+        }
+
         public static void Exit(object obj) => GetLock(obj).Exit();
         public static bool IsEntered(object obj) => GetLock(obj).IsHeldByCurrentThread;
         public static bool Wait(object obj) => GetLock(obj).Wait(-1);
         public static bool Wait(object obj, int millisecondsTimeout) => GetLock(obj).Wait(millisecondsTimeout);
+        public static bool Wait(object obj, int millisecondsTimeout, bool exitContext) => GetLock(obj).Wait(millisecondsTimeout);
         public static bool Wait(object obj, TimeSpan timeout) => GetLock(obj).Wait((int)timeout.TotalMilliseconds);
+        public static bool Wait(object obj, TimeSpan timeout, bool exitContext) => GetLock(obj).Wait((int)timeout.TotalMilliseconds);
         public static void Pulse(object obj) => GetLock(obj).Pulse();
         public static void PulseAll(object obj) => GetLock(obj).PulseAll();
     }

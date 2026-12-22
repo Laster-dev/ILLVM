@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace System
@@ -20,10 +21,160 @@ namespace System
 
 namespace System.Threading
 {
+    public enum EventResetMode
+    {
+        AutoReset = 0,
+        ManualReset = 1
+    }
+
+    public struct NamedWaitHandleOptions
+    {
+        public bool CurrentUserOnly { get; set; }
+        public bool CurrentSessionOnly { get; set; }
+    }
+
+    public class AbandonedMutexException : SystemException
+    {
+        private readonly int _mutexIndex = -1;
+        private readonly Mutex _mutex;
+
+        public AbandonedMutexException()
+            : base("The wait completed due to an abandoned mutex.") { }
+
+        public AbandonedMutexException(string message)
+            : base(message) { }
+
+        public AbandonedMutexException(string message, Exception inner)
+            : base(message, inner) { }
+
+        public AbandonedMutexException(int location, WaitHandle handle)
+            : base("The wait completed due to an abandoned mutex.")
+        {
+            _mutexIndex = location;
+            _mutex = handle as Mutex;
+        }
+
+        public AbandonedMutexException(string message, int location, WaitHandle handle)
+            : base(message)
+        {
+            _mutexIndex = location;
+            _mutex = handle as Mutex;
+        }
+
+        public AbandonedMutexException(string message, Exception inner, int location, WaitHandle handle)
+            : base(message, inner)
+        {
+            _mutexIndex = location;
+            _mutex = handle as Mutex;
+        }
+
+        public Mutex Mutex => _mutex;
+        public int MutexIndex => _mutexIndex;
+    }
+
+    internal sealed class SharedNamedHandle
+    {
+        public readonly string Key;
+        public readonly IntPtr Handle;
+        public int RefCount;
+
+        public SharedNamedHandle(string key, IntPtr handle)
+        {
+            Key = key;
+            Handle = handle;
+            RefCount = 1;
+        }
+    }
+
+    internal static class NamedWaitHandleRegistry
+    {
+        private static readonly Lock s_lock = new Lock();
+        private static readonly Dictionary<string, SharedNamedHandle> s_handles = new Dictionary<string, SharedNamedHandle>();
+
+        internal static string MakeKey(string kind, string name, NamedWaitHandleOptions options)
+        {
+            string scope = options.CurrentSessionOnly ? "S:" : (options.CurrentUserOnly ? "U:" : "G:");
+            return kind + ":" + scope + name;
+        }
+
+        internal static SharedNamedHandle GetOrCreate(string kind, string name, NamedWaitHandleOptions options, Func<IntPtr> createHandle, out bool createdNew)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                createdNew = true;
+                return null;
+            }
+
+            string key = MakeKey(kind, name, options);
+            s_lock.Enter();
+            try
+            {
+                if (s_handles.TryGetValue(key, out SharedNamedHandle existing))
+                {
+                    existing.RefCount++;
+                    createdNew = false;
+                    return existing;
+                }
+
+                IntPtr h = createHandle();
+                SharedNamedHandle created = new SharedNamedHandle(key, h);
+                s_handles[key] = created;
+                createdNew = true;
+                return created;
+            }
+            finally { s_lock.Exit(); }
+        }
+
+        internal static bool TryOpen(string kind, string name, NamedWaitHandleOptions options, out SharedNamedHandle handle)
+        {
+            if (name == null) throw new ArgumentNullException("name");
+            if (name.Length == 0)
+            {
+                handle = null;
+                return false;
+            }
+
+            string key = MakeKey(kind, name, options);
+            s_lock.Enter();
+            try
+            {
+                if (s_handles.TryGetValue(key, out SharedNamedHandle existing))
+                {
+                    existing.RefCount++;
+                    handle = existing;
+                    return true;
+                }
+                handle = null;
+                return false;
+            }
+            finally { s_lock.Exit(); }
+        }
+
+        internal static void Release(SharedNamedHandle shared)
+        {
+            if (shared == null) return;
+            bool shouldClose = false;
+            s_lock.Enter();
+            try
+            {
+                if (--shared.RefCount <= 0)
+                {
+                    s_handles.Remove(shared.Key);
+                    shouldClose = true;
+                }
+            }
+            finally { s_lock.Exit(); }
+
+            if (shouldClose && (nint)shared.Handle != (nint)0)
+                WaitHandle.NativeClose(shared.Handle);
+        }
+    }
+
     /// <summary>封装等待对共享资源的独占访问的操作系统特定对象（基于 Win32 WaitForSingleObject）。</summary>
     public abstract class WaitHandle : IDisposable
     {
         protected IntPtr Handle;
+        internal SharedNamedHandle _sharedHandle;
         private bool _disposed;
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sync_wait")]
@@ -45,7 +196,13 @@ namespace System.Threading
             if (!_disposed)
             {
                 _disposed = true;
-                if ((nint)Handle != (nint)0)
+                if (_sharedHandle != null)
+                {
+                    NamedWaitHandleRegistry.Release(_sharedHandle);
+                    _sharedHandle = null;
+                    Handle = default;
+                }
+                else if ((nint)Handle != (nint)0)
                 {
                     NativeClose(Handle);
                     Handle = default;
@@ -69,6 +226,66 @@ namespace System.Threading
         internal EventWaitHandle(bool initialState, bool manualReset)
         {
             Handle = NativeCreate(manualReset, initialState);
+        }
+
+        private EventWaitHandle(SharedNamedHandle shared)
+        {
+            _sharedHandle = shared;
+            Handle = shared.Handle;
+        }
+
+        public EventWaitHandle(bool initialState, EventResetMode mode)
+            : this(initialState, mode, null, default, out _) { }
+
+        public EventWaitHandle(bool initialState, EventResetMode mode, string name)
+            : this(initialState, mode, name, default, out _) { }
+
+        public EventWaitHandle(bool initialState, EventResetMode mode, string name, out bool createdNew)
+            : this(initialState, mode, name, default, out createdNew) { }
+
+        public EventWaitHandle(bool initialState, EventResetMode mode, string name, NamedWaitHandleOptions options)
+            : this(initialState, mode, name, options, out _) { }
+
+        public EventWaitHandle(bool initialState, EventResetMode mode, string name, NamedWaitHandleOptions options, out bool createdNew)
+        {
+            if (mode != EventResetMode.AutoReset && mode != EventResetMode.ManualReset)
+                throw new ArgumentException("Invalid EventResetMode.", "mode");
+
+            bool manual = mode == EventResetMode.ManualReset;
+            if (string.IsNullOrEmpty(name))
+            {
+                Handle = NativeCreate(manual, initialState);
+                createdNew = true;
+            }
+            else
+            {
+                _sharedHandle = NamedWaitHandleRegistry.GetOrCreate("Event", name, options, () => NativeCreate(manual, initialState), out createdNew);
+                Handle = _sharedHandle.Handle;
+            }
+        }
+
+        public static EventWaitHandle OpenExisting(string name) => OpenExisting(name, default);
+
+        public static EventWaitHandle OpenExisting(string name, NamedWaitHandleOptions options)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            if (!TryOpenExisting(name, options, out EventWaitHandle result))
+                throw new WaitHandleCannotBeOpenedException();
+            return result;
+        }
+
+        public static bool TryOpenExisting(string name, out EventWaitHandle result)
+            => TryOpenExisting(name, default, out result);
+
+        public static bool TryOpenExisting(string name, NamedWaitHandleOptions options, out EventWaitHandle result)
+        {
+            if (NamedWaitHandleRegistry.TryOpen("Event", name, options, out SharedNamedHandle shared))
+            {
+                result = new EventWaitHandle(shared);
+                return true;
+            }
+            result = null;
+            return false;
         }
 
         public bool Set() => NativeSet(Handle);
@@ -145,11 +362,69 @@ namespace System.Threading
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_mutex_release")]
         private static extern bool NativeRelease(IntPtr handle);
 
+        private Mutex(SharedNamedHandle shared)
+        {
+            _sharedHandle = shared;
+            Handle = shared.Handle;
+        }
+
         public Mutex() : this(false) { }
 
         public Mutex(bool initiallyOwned)
         {
             Handle = NativeCreate(initiallyOwned);
+        }
+
+        public Mutex(bool initiallyOwned, string name)
+            : this(initiallyOwned, name, default, out _) { }
+
+        public Mutex(bool initiallyOwned, string name, out bool createdNew)
+            : this(initiallyOwned, name, default, out createdNew) { }
+
+        public Mutex(string name, NamedWaitHandleOptions options)
+            : this(false, name, options, out _) { }
+
+        public Mutex(bool initiallyOwned, string name, NamedWaitHandleOptions options)
+            : this(initiallyOwned, name, options, out _) { }
+
+        public Mutex(bool initiallyOwned, string name, NamedWaitHandleOptions options, out bool createdNew)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                Handle = NativeCreate(initiallyOwned);
+                createdNew = true;
+            }
+            else
+            {
+                _sharedHandle = NamedWaitHandleRegistry.GetOrCreate("Mutex", name, options, () => NativeCreate(initiallyOwned), out createdNew);
+                Handle = _sharedHandle.Handle;
+                if (!createdNew && initiallyOwned)
+                    WaitOne();
+            }
+        }
+
+        public static Mutex OpenExisting(string name) => OpenExisting(name, default);
+
+        public static Mutex OpenExisting(string name, NamedWaitHandleOptions options)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            if (!TryOpenExisting(name, options, out Mutex result))
+                throw new WaitHandleCannotBeOpenedException();
+            return result;
+        }
+
+        public static bool TryOpenExisting(string name, out Mutex result)
+            => TryOpenExisting(name, default, out result);
+
+        public static bool TryOpenExisting(string name, NamedWaitHandleOptions options, out Mutex result)
+        {
+            if (NamedWaitHandleRegistry.TryOpen("Mutex", name, options, out SharedNamedHandle shared))
+            {
+                result = new Mutex(shared);
+                return true;
+            }
+            result = null;
+            return false;
         }
 
         public void ReleaseMutex()
@@ -168,11 +443,63 @@ namespace System.Threading
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_semaphore_release")]
         private static extern int NativeRelease(IntPtr handle, int releaseCount);
 
+        private Semaphore(SharedNamedHandle shared)
+        {
+            _sharedHandle = shared;
+            Handle = shared.Handle;
+        }
+
         public Semaphore(int initialCount, int maximumCount)
+            : this(initialCount, maximumCount, null, default, out _) { }
+
+        public Semaphore(int initialCount, int maximumCount, string name)
+            : this(initialCount, maximumCount, name, default, out _) { }
+
+        public Semaphore(int initialCount, int maximumCount, string name, out bool createdNew)
+            : this(initialCount, maximumCount, name, default, out createdNew) { }
+
+        public Semaphore(int initialCount, int maximumCount, string name, NamedWaitHandleOptions options)
+            : this(initialCount, maximumCount, name, options, out _) { }
+
+        public Semaphore(int initialCount, int maximumCount, string name, NamedWaitHandleOptions options, out bool createdNew)
         {
             if (initialCount < 0 || maximumCount < 1 || initialCount > maximumCount)
                 throw new ArgumentOutOfRangeException("initialCount");
-            Handle = NativeCreate(initialCount, maximumCount);
+
+            if (string.IsNullOrEmpty(name))
+            {
+                Handle = NativeCreate(initialCount, maximumCount);
+                createdNew = true;
+            }
+            else
+            {
+                _sharedHandle = NamedWaitHandleRegistry.GetOrCreate("Semaphore", name, options, () => NativeCreate(initialCount, maximumCount), out createdNew);
+                Handle = _sharedHandle.Handle;
+            }
+        }
+
+        public static Semaphore OpenExisting(string name) => OpenExisting(name, default);
+
+        public static Semaphore OpenExisting(string name, NamedWaitHandleOptions options)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            if (!TryOpenExisting(name, options, out Semaphore result))
+                throw new WaitHandleCannotBeOpenedException();
+            return result;
+        }
+
+        public static bool TryOpenExisting(string name, out Semaphore result)
+            => TryOpenExisting(name, default, out result);
+
+        public static bool TryOpenExisting(string name, NamedWaitHandleOptions options, out Semaphore result)
+        {
+            if (NamedWaitHandleRegistry.TryOpen("Semaphore", name, options, out SharedNamedHandle shared))
+            {
+                result = new Semaphore(shared);
+                return true;
+            }
+            result = null;
+            return false;
         }
 
         public int Release() => Release(1);
