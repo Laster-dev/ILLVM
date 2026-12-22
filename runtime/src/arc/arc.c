@@ -130,7 +130,7 @@ void* illvm_arc_alloc(size_t total_size, const IllvmVTable* vtable) {
     return mem;
 }
 
-void illvm_arc_retain(void* obj) {
+ILLVM_PRESERVE_MOST void illvm_arc_retain(void* obj) {
     if (!obj) return;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;
     if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
@@ -215,7 +215,7 @@ static __attribute__((noinline, cold)) void illvm_arc_destroy_mt(IllvmObjectHead
     illvm_arc_weak_release(obj);
 }
 
-void illvm_arc_release(void* obj) {
+ILLVM_PRESERVE_MOST void illvm_arc_release(void* obj) {
     if (!obj) return;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;
     if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
@@ -234,18 +234,18 @@ void illvm_arc_release(void* obj) {
     }
 }
 
-void illvm_arc_release_2(void* a, void* b) {
+ILLVM_PRESERVE_MOST void illvm_arc_release_2(void* a, void* b) {
     illvm_arc_release(a);
     illvm_arc_release(b);
 }
 
-void illvm_arc_release_3(void* a, void* b, void* c) {
+ILLVM_PRESERVE_MOST void illvm_arc_release_3(void* a, void* b, void* c) {
     illvm_arc_release(a);
     illvm_arc_release(b);
     illvm_arc_release(c);
 }
 
-void illvm_arc_release_4(void* a, void* b, void* c, void* d) {
+ILLVM_PRESERVE_MOST void illvm_arc_release_4(void* a, void* b, void* c, void* d) {
     illvm_arc_release(a);
     illvm_arc_release(b);
     illvm_arc_release(c);

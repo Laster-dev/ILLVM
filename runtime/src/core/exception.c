@@ -41,7 +41,7 @@ void illvm_eh_throw(void* ex) {
 }
 
 /** 快速检查当前线程是否存在未处理异常（无在途异常时 1 周期零系统调用返回 NULL） */
-void* illvm_eh_peek(void) {
+ILLVM_PRESERVE_MOST void* illvm_eh_peek(void) {
     if (__builtin_expect(__atomic_load_n(&illvm_eh_active, __ATOMIC_ACQUIRE) == 0, 1))
         return (void*)0;
     uint32_t key = __atomic_load_n(&g_eh_tls_key, __ATOMIC_ACQUIRE);

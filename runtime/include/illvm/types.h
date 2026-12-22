@@ -8,6 +8,13 @@
 extern "C" {
 #endif
 
+/** 热路径运行时辅助函数（ARC/EH）使用 preserve_most 调用约定，避免调用点溢出/恢复易失寄存器 */
+#if defined(__clang__) && defined(__x86_64__)
+#define ILLVM_PRESERVE_MOST __attribute__((preserve_most))
+#else
+#define ILLVM_PRESERVE_MOST
+#endif
+
 /** 不可变常驻对象的引用计数哨兵值（用于编译期字符串字面量，零堆分配） */
 #define ILLVM_REFCOUNT_IMMORTAL  (-1)
 

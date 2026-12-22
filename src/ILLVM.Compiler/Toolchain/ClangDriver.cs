@@ -390,10 +390,10 @@ public static class ClangDriver
             irFlags.Add("-g");
             irFlags.Add("-gcodeview");
         }
-        else
+        if (optFlag == "-Oz")
         {
-            irFlags.Add("-ffunction-sections");
-            irFlags.Add("-fdata-sections");
+            irFlags.Add("-mllvm");
+            irFlags.Add("-enable-machine-outliner=always");
         }
         if (thinLto)
         {

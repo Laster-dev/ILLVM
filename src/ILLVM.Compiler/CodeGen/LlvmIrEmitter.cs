@@ -105,14 +105,25 @@ public sealed class LlvmIrEmitter
         sb.AppendLine();
 
         sb.AppendLine("; === Functions ===");
-        sb.Append(mod.Funcs);
+        sb.Append(ApplyPreserveMostCalls(mod.Funcs));
         if (mod.HelperFuncs.Length > 0)
         {
             sb.AppendLine("; === Static Subtype Helpers ===");
-            sb.Append(mod.HelperFuncs);
+            sb.Append(ApplyPreserveMostCalls(mod.HelperFuncs));
         }
 
         mod.DebugInfo.EmitModuleFooter(sb);
         return sb.ToString();
+    }
+
+    private static string ApplyPreserveMostCalls(StringBuilder src)
+    {
+        return src.ToString()
+            .Replace("call void @illvm_arc_retain(", "call preserve_mostcc void @illvm_arc_retain(", StringComparison.Ordinal)
+            .Replace("call void @illvm_arc_release(", "call preserve_mostcc void @illvm_arc_release(", StringComparison.Ordinal)
+            .Replace("call void @illvm_arc_release_2(", "call preserve_mostcc void @illvm_arc_release_2(", StringComparison.Ordinal)
+            .Replace("call void @illvm_arc_release_3(", "call preserve_mostcc void @illvm_arc_release_3(", StringComparison.Ordinal)
+            .Replace("call void @illvm_arc_release_4(", "call preserve_mostcc void @illvm_arc_release_4(", StringComparison.Ordinal)
+            .Replace("call ptr @illvm_eh_peek()", "call preserve_mostcc ptr @illvm_eh_peek()", StringComparison.Ordinal);
     }
 }

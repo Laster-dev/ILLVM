@@ -74,7 +74,7 @@ public sealed class IrModuleContext
     public void EmitRuntimeDeclarations()
     {
         DeclareRaw("illvm_arc_alloc", "declare ptr @illvm_arc_alloc(i64, ptr)");
-        DeclareRaw("illvm_arc_retain", "declare void @illvm_arc_retain(ptr)");
+        DeclareRaw("illvm_arc_retain", "declare preserve_mostcc void @illvm_arc_retain(ptr)");
         DeclareRaw("illvm_marshal_string_to_utf16", "declare ptr @illvm_marshal_string_to_utf16(ptr)");
         DeclareRaw("illvm_marshal_string_to_ansi", "declare ptr @illvm_marshal_string_to_ansi(ptr)");
         DeclareRaw("illvm_marshal_string_to_utf8", "declare ptr @illvm_marshal_string_to_utf8(ptr)");
@@ -86,10 +86,10 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_marshal_sb_alloc_ansi", "declare ptr @illvm_marshal_sb_alloc_ansi(ptr, i32)");
         DeclareRaw("illvm_marshal_sb_alloc_utf8", "declare ptr @illvm_marshal_sb_alloc_utf8(ptr, i32)");
         DeclareRaw("illvm_marshal_free", "declare void @illvm_marshal_free(ptr)");
-        DeclareRaw("illvm_arc_release", "declare void @illvm_arc_release(ptr)");
-        DeclareRaw("illvm_arc_release_2", "declare void @illvm_arc_release_2(ptr, ptr)");
-        DeclareRaw("illvm_arc_release_3", "declare void @illvm_arc_release_3(ptr, ptr, ptr)");
-        DeclareRaw("illvm_arc_release_4", "declare void @illvm_arc_release_4(ptr, ptr, ptr, ptr)");
+        DeclareRaw("illvm_arc_release", "declare preserve_mostcc void @illvm_arc_release(ptr)");
+        DeclareRaw("illvm_arc_release_2", "declare preserve_mostcc void @illvm_arc_release_2(ptr, ptr)");
+        DeclareRaw("illvm_arc_release_3", "declare preserve_mostcc void @illvm_arc_release_3(ptr, ptr, ptr)");
+        DeclareRaw("illvm_arc_release_4", "declare preserve_mostcc void @illvm_arc_release_4(ptr, ptr, ptr, ptr)");
         DeclareRaw("illvm_arc_live_count", "declare i64 @illvm_arc_live_count()");
         DeclareRaw("illvm_array_alloc", "declare ptr @illvm_array_alloc(i32, i32, i32)");
         DeclareRaw("illvm_array_length", "declare i32 @illvm_array_length(ptr)");
@@ -102,7 +102,7 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_string_equals", "declare i32 @illvm_string_equals(ptr, ptr)");
         DeclareRaw("illvm_string_compare", "declare i32 @illvm_string_compare(ptr, ptr)");
         DeclareRaw("illvm_eh_throw", "declare void @illvm_eh_throw(ptr)");
-        DeclareRaw("illvm_eh_peek", "declare ptr @illvm_eh_peek()");
+        DeclareRaw("illvm_eh_peek", "declare preserve_mostcc ptr @illvm_eh_peek()");
         DeclareRaw("illvm_eh_take", "declare ptr @illvm_eh_take()");
         DeclareRaw("illvm_eh_active", "@illvm_eh_active = external global i32");
         DeclareRaw("llvm.expect.i1", "declare i1 @llvm.expect.i1(i1, i1)");
@@ -1032,7 +1032,9 @@ public sealed class IrModuleContext
 
         string nameLit = "null";
         string fullNameLit = "null";
-        if (EmitTypeNames)
+        if (EmitTypeNames &&
+            !typeRef.Name.StartsWith("<>c", StringComparison.Ordinal) &&
+            !typeRef.Name.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal))
         {
             nameLit = InternString(typeRef.Name);
             fullNameLit = InternString(typeRef.FullName);

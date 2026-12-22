@@ -9,11 +9,11 @@ extern "C" {
 
 /** ARC 强/弱引用计数与对象生命周期核心接口（平台无关） */
 void*   illvm_arc_alloc(size_t total_size, const IllvmVTable* vtable);
-void    illvm_arc_retain(void* obj);
-void    illvm_arc_release(void* obj);
-void    illvm_arc_release_2(void* a, void* b);
-void    illvm_arc_release_3(void* a, void* b, void* c);
-void    illvm_arc_release_4(void* a, void* b, void* c, void* d);
+ILLVM_PRESERVE_MOST void illvm_arc_retain(void* obj);
+ILLVM_PRESERVE_MOST void illvm_arc_release(void* obj);
+ILLVM_PRESERVE_MOST void illvm_arc_release_2(void* a, void* b);
+ILLVM_PRESERVE_MOST void illvm_arc_release_3(void* a, void* b, void* c);
+ILLVM_PRESERVE_MOST void illvm_arc_release_4(void* a, void* b, void* c, void* d);
 void    illvm_arc_weak_retain(void* obj);
 void*   illvm_arc_weak_retain_ptr(void* obj);
 void    illvm_arc_weak_release(void* obj);

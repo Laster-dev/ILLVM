@@ -13,7 +13,7 @@ extern "C" {
  * 跨栈帧传播与捕获全程保持引用计数守恒、零内存泄漏。
  */
 void  illvm_eh_throw(void* ex);
-void* illvm_eh_peek(void);
+ILLVM_PRESERVE_MOST void* illvm_eh_peek(void);
 void* illvm_eh_take(void);
 void  illvm_eh_check_unhandled(void);
 
