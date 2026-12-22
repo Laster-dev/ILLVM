@@ -100,34 +100,42 @@ void* illvm_arc_weak_load(void* obj) {
     return (void*)0;
 }
 
+static __attribute__((noinline, cold)) void illvm_arc_destroy_st(IllvmObjectHeader* hdr, void* obj) {
+    hdr->ref_count = ILLVM_REFCOUNT_DEINITING;
+    if (hdr->vtable && hdr->vtable->dtor) {
+        hdr->vtable->dtor(obj);
+    }
+    g_live_objects--;
+    if (--hdr->weak_count == 0) {
+        illvm_pal_free(obj);
+    }
+}
+
+static __attribute__((noinline, cold)) void illvm_arc_destroy_mt(IllvmObjectHeader* hdr, void* obj) {
+    __atomic_store_n(&hdr->ref_count, ILLVM_REFCOUNT_DEINITING, __ATOMIC_RELEASE);
+    if (hdr->vtable && hdr->vtable->dtor) {
+        hdr->vtable->dtor(obj);
+    }
+    __atomic_fetch_sub(&g_live_objects, 1, __ATOMIC_RELAXED);
+    illvm_arc_weak_release(obj);
+}
+
 void illvm_arc_release(void* obj) {
     if (!obj) return;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;
     if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
         int32_t cur = hdr->ref_count;
         if (cur <= 0) return;
-        if (cur == 1) {
-            hdr->ref_count = ILLVM_REFCOUNT_DEINITING;
-            if (hdr->vtable && hdr->vtable->dtor) {
-                hdr->vtable->dtor(obj);
-            }
-            g_live_objects--;
-            if (--hdr->weak_count == 0) {
-                illvm_pal_free(obj);
-            }
+        if (__builtin_expect(cur == 1, 0)) {
+            illvm_arc_destroy_st(hdr, obj);
         } else {
             hdr->ref_count = cur - 1;
         }
         return;
     }
     if (__atomic_load_n(&hdr->ref_count, __ATOMIC_RELAXED) <= 0) return;
-    if (__atomic_fetch_sub(&hdr->ref_count, 1, __ATOMIC_ACQ_REL) == 1) {
-        __atomic_store_n(&hdr->ref_count, ILLVM_REFCOUNT_DEINITING, __ATOMIC_RELEASE);
-        if (hdr->vtable && hdr->vtable->dtor) {
-            hdr->vtable->dtor(obj);
-        }
-        __atomic_fetch_sub(&g_live_objects, 1, __ATOMIC_RELAXED);
-        illvm_arc_weak_release(obj);
+    if (__builtin_expect(__atomic_fetch_sub(&hdr->ref_count, 1, __ATOMIC_ACQ_REL) == 1, 0)) {
+        illvm_arc_destroy_mt(hdr, obj);
     }
 }
 

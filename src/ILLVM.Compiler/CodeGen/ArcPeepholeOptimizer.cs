@@ -268,7 +268,8 @@ internal static class ArcPeepholeOptimizer
             // 6. 其他任何 call 指令：非借用且非局部变量持有的对象生命周期可能被被调函数改变，清空之
             //    注：@illvm_eh_peek() 仅读取 TLS 异常指针，不修改任何对象引用计数，可安全跨越。
             if (line.Contains(" call ", StringComparison.Ordinal) &&
-                !line.Contains("@illvm_eh_peek()", StringComparison.Ordinal))
+                !line.Contains("@illvm_eh_peek()", StringComparison.Ordinal) &&
+                !line.Contains("@llvm.expect.i1(", StringComparison.Ordinal))
             {
                 ClearNonBorrowedPending(pendingRetains);
             }

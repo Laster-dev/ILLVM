@@ -11,16 +11,9 @@ namespace ILLVM.Compiler.Analysis;
 /// </summary>
 public static class GenericCanonAnalyzer
 {
-    /// <summary>
-    /// 分析所有可达托管方法，返回映射表：原特化方法符号名 -> 规范代表方法符号名（仅包含被重定向的重复方法）。
-    /// </summary>
-    public static Dictionary<string, string> Analyze(ReachabilityResult reachability)
+    /// <summary>收集所有作为 ldftn/ldvirtftn 委托目标的托管方法符号名（这些函数的地址身份需保留，不标记 unnamed_addr）。</summary>
+    public static HashSet<string> CollectDelegateTargets(ReachabilityResult reachability)
     {
-        var methodBySym = new Dictionary<string, SpecializedMethod>(StringComparer.Ordinal);
-        foreach (var m in reachability.ManagedMethods)
-            methodBySym[CodeGen.LlvmTypeMapper.MangleMethodName(m)] = m;
-
-        // 收集所有作为 ldftn/ldvirtftn 委托目标的方法（保持 Delegate.Method.DeclaringType 精确性）
         var delegateTargets = new HashSet<string>(StringComparer.Ordinal);
         foreach (var m in reachability.ManagedMethods)
         {
@@ -39,6 +32,20 @@ public static class GenericCanonAnalyzer
                 }
             }
         }
+        return delegateTargets;
+    }
+
+    /// <summary>
+    /// 分析所有可达托管方法，返回映射表：原特化方法符号名 -> 规范代表方法符号名（仅包含被重定向的重复方法）。
+    /// </summary>
+    public static Dictionary<string, string> Analyze(ReachabilityResult reachability, HashSet<string>? delegateTargets = null)
+    {
+        var methodBySym = new Dictionary<string, SpecializedMethod>(StringComparer.Ordinal);
+        foreach (var m in reachability.ManagedMethods)
+            methodBySym[CodeGen.LlvmTypeMapper.MangleMethodName(m)] = m;
+
+        // 收集所有作为 ldftn/ldvirtftn 委托目标的方法（保持 Delegate.Method.DeclaringType 精确性）
+        delegateTargets ??= CollectDelegateTargets(reachability);
 
         // 第一阶段：筛选满足本地安全条件的候选方法，并记录其跨泛型调用依赖
         var eligible = new HashSet<string>(StringComparer.Ordinal);

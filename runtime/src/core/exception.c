@@ -10,6 +10,8 @@
 #define ILLVM_TLS_UNINIT 0xFFFFFFFFu
 
 static uint32_t g_eh_tls_key = ILLVM_TLS_UNINIT;
+/** 全局在途异常计数（导出供编译器热路径 1 周期无寄存器破坏内联检查） */
+int32_t illvm_eh_active = 0;
 
 static uint32_t ensure_tls_key(void) {
     uint32_t key = __atomic_load_n(&g_eh_tls_key, __ATOMIC_ACQUIRE);
@@ -30,11 +32,18 @@ void illvm_eh_throw(void* ex) {
     if (prev && prev != ex) {
         illvm_arc_release(prev);
     }
+    if (!prev && ex) {
+        __atomic_fetch_add(&illvm_eh_active, 1, __ATOMIC_RELEASE);
+    } else if (prev && !ex) {
+        __atomic_fetch_sub(&illvm_eh_active, 1, __ATOMIC_RELEASE);
+    }
     illvm_pal_tls_set(key, ex);
 }
 
-/** 快速检查当前线程是否存在未处理异常（不改变引用计数） */
+/** 快速检查当前线程是否存在未处理异常（无在途异常时 1 周期零系统调用返回 NULL） */
 void* illvm_eh_peek(void) {
+    if (__builtin_expect(__atomic_load_n(&illvm_eh_active, __ATOMIC_ACQUIRE) == 0, 1))
+        return (void*)0;
     uint32_t key = __atomic_load_n(&g_eh_tls_key, __ATOMIC_ACQUIRE);
     if (key == ILLVM_TLS_UNINIT) return (void*)0;
     return illvm_pal_tls_get(key);
@@ -42,10 +51,15 @@ void* illvm_eh_peek(void) {
 
 /** 捕获异常：清空异常槽并将 +1 ARC 所有权移交给 catch 块 */
 void* illvm_eh_take(void) {
+    if (__builtin_expect(__atomic_load_n(&illvm_eh_active, __ATOMIC_ACQUIRE) == 0, 1))
+        return (void*)0;
     uint32_t key = __atomic_load_n(&g_eh_tls_key, __ATOMIC_ACQUIRE);
     if (key == ILLVM_TLS_UNINIT) return (void*)0;
     void* ex = illvm_pal_tls_get(key);
-    illvm_pal_tls_set(key, (void*)0);
+    if (ex) {
+        illvm_pal_tls_set(key, (void*)0);
+        __atomic_fetch_sub(&illvm_eh_active, 1, __ATOMIC_RELEASE);
+    }
     return ex;
 }
 

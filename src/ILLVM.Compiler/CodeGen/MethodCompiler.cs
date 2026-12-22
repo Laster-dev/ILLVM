@@ -161,13 +161,15 @@ public sealed class MethodCompiler
         string dbgHeader = subprogramId >= 0 ? $" !dbg !{subprogramId}" : "";
         bool isExported = def.CustomAttributes.Any(a => a.AttributeType.Name == "UnmanagedCallersOnlyAttribute");
         string linkage = isExported ? "" : "internal ";
+        bool canUnnamedAddr = !isExported && (_mod.DelegateTargetSymbols == null || !_mod.DelegateTargetSymbols.Contains(fnName));
+        string unnamedAddr = canUnnamedAddr ? " unnamed_addr" : "";
         string fnAttrs = _optLevel switch
         {
             "-Oz" => " minsize optsize nounwind",
             "-Os" => " optsize nounwind",
             _ => " nounwind"
         };
-        _funcs.AppendLine($"define {linkage}{retType} @{fnName}({string.Join(", ", paramDefs)}){fnAttrs}{dbgHeader} {{");
+        _funcs.AppendLine($"define {linkage}{retType} @{fnName}({string.Join(", ", paramDefs)}){unnamedAddr}{fnAttrs}{dbgHeader} {{");
         _funcs.AppendLine("entry:");
         int entryBlockStart = _funcs.Length;
 
@@ -489,6 +491,7 @@ public sealed class MethodCompiler
         // 确定性析构所有已初始化的栈分配 class 实例（先调 IDisposable.Dispose，再释放其内部 ARC 字段）
         foreach (var (ilOffset, layout) in _stackNewobjSlots)
         {
+            if (!_mod.HasDestructorWork(layout)) continue;
             var isInit = NextTemp();
             var dtorLbl = $"ea_exit_dtor_{_nextLabelId++}";
             var contLbl = $"ea_exit_cont_{_nextLabelId++}";
@@ -1933,16 +1936,19 @@ public sealed class MethodCompiler
                 obj = $"%ea.{ilOffset:X}";
 
                 // 若在循环中重用同一栈槽位，先确定性析构上一轮迭代的对象
-                var wasInit = NextTemp();
-                var reinitDtor = $"ea_reinit_dtor_{_nextLabelId++}";
-                var reinitCont = $"ea_reinit_cont_{_nextLabelId++}";
-                _funcs.AppendLine($"  {wasInit} = load i1, ptr %ea.{ilOffset:X}.init");
-                _funcs.AppendLine($"  br i1 {wasInit}, label %{reinitDtor}, label %{reinitCont}");
-                _funcs.AppendLine($"{reinitDtor}:");
-                _funcs.AppendLine($"  call void @{stackLayout.DestroyFunctionName}(ptr {obj})");
-                _funcs.AppendLine($"  store i1 false, ptr %ea.{ilOffset:X}.init");
-                _funcs.AppendLine($"  br label %{reinitCont}");
-                _funcs.AppendLine($"{reinitCont}:");
+                if (_mod.HasDestructorWork(stackLayout))
+                {
+                    var wasInit = NextTemp();
+                    var reinitDtor = $"ea_reinit_dtor_{_nextLabelId++}";
+                    var reinitCont = $"ea_reinit_cont_{_nextLabelId++}";
+                    _funcs.AppendLine($"  {wasInit} = load i1, ptr %ea.{ilOffset:X}.init");
+                    _funcs.AppendLine($"  br i1 {wasInit}, label %{reinitDtor}, label %{reinitCont}");
+                    _funcs.AppendLine($"{reinitDtor}:");
+                    _funcs.AppendLine($"  call void @{stackLayout.DestroyFunctionName}(ptr {obj})");
+                    _funcs.AppendLine($"  store i1 false, ptr %ea.{ilOffset:X}.init");
+                    _funcs.AppendLine($"  br label %{reinitCont}");
+                    _funcs.AppendLine($"{reinitCont}:");
+                }
 
                 // 清零对象内存并写入常驻对象头（ref_count = -1，使 retain/release 变为零副作用）
                 _funcs.AppendLine($"  store {stackLayout.LlvmTypeName} zeroinitializer, ptr {obj}");
@@ -2165,9 +2171,28 @@ public sealed class MethodCompiler
         var ehCur = NextTemp();
         var hasEh = NextTemp();
         int id = _nextLabelId++;
-        _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
-        _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
-        _funcs.AppendLine($"  br i1 {hasEh}, label %bb_eh_disp_{id}, label %bb_eh_ok_{id}");
+        if (_optLevel is "-Oz" or "-Os")
+        {
+            // 体积优先模式：单条 call @illvm_eh_peek() 仅 10 字节，其内部已具备 illvm_eh_active == 0 1 周期快路径
+            _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
+            _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
+            _funcs.AppendLine($"  br i1 {hasEh}, label %bb_eh_disp_{id}, label %bb_eh_ok_{id}");
+        }
+        else
+        {
+            // 性能优先模式：热路径 1 次全局计数器读取，无 call 寄存器破坏，零栈溢出；仅存在在途异常时进入冷路径查 TLS
+            var ehAct = NextTemp();
+            var ehNz = NextTemp();
+            var ehLikely = NextTemp();
+            _funcs.AppendLine($"  {ehAct} = load i32, ptr @illvm_eh_active");
+            _funcs.AppendLine($"  {ehNz} = icmp ne i32 {ehAct}, 0");
+            _funcs.AppendLine($"  {ehLikely} = call i1 @llvm.expect.i1(i1 {ehNz}, i1 false)");
+            _funcs.AppendLine($"  br i1 {ehLikely}, label %bb_eh_slow_{id}, label %bb_eh_ok_{id}");
+            _funcs.AppendLine($"bb_eh_slow_{id}:");
+            _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
+            _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
+            _funcs.AppendLine($"  br i1 {hasEh}, label %bb_eh_disp_{id}, label %bb_eh_ok_{id}");
+        }
         _funcs.AppendLine($"bb_eh_disp_{id}:");
         EmitExceptionDispatch(method, instrOffset, stack, handlers, excludeHandler: null);
         _funcs.AppendLine($"bb_eh_ok_{id}:");

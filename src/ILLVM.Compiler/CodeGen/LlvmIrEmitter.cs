@@ -21,11 +21,19 @@ public sealed class LlvmIrEmitter
 
     public string Emit(ReachabilityResult reachability)
     {
+        var delegateTargets = GenericCanonAnalyzer.CollectDelegateTargets(reachability);
         var mod = new IrModuleContext(_emitDebugInfo)
         {
             EmitTypeNames = reachability.NeedsTypeNames,
             EmbeddedResources = reachability.EmbeddedResources,
-            ReachableMethodKeys = reachability.ReachableMethodKeys
+            ReachableMethodKeys = reachability.ReachableMethodKeys,
+            DelegateTargetSymbols = delegateTargets,
+            HelperFnAttrs = _optLevel switch
+            {
+                "-Oz" => "minsize optsize nounwind",
+                "-Os" => "optsize nounwind",
+                _ => "nounwind"
+            }
         };
         mod.Types.CalledVirtualSignatureKeys = reachability.CalledVirtualSignatureKeys;
 
@@ -34,7 +42,7 @@ public sealed class LlvmIrEmitter
             mod.Types.GetOrCreateLayout(specType);
 
         // 1.5 闭世界引用类型泛型 __Canon 代码共享分析
-        mod.CanonMethodRedirects = GenericCanonAnalyzer.Analyze(reachability);
+        mod.CanonMethodRedirects = GenericCanonAnalyzer.Analyze(reachability, delegateTargets);
 
         // 2. 生成类型定义、VTable 全局常量与静态字段
         mod.EmitTypeDefinitions();

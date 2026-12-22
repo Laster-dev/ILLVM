@@ -30,6 +30,8 @@ public sealed class IrModuleContext
     /// <summary>闭世界引用类型泛型 __Canon 方法重定向表：原特化符号 -> 规范代表符号。</summary>
     public Dictionary<string, string>? CanonMethodRedirects { get; set; }
     public HashSet<string>? ReachableMethodKeys { get; set; }
+    public HashSet<string>? DelegateTargetSymbols { get; set; }
+    public string HelperFnAttrs { get; set; } = "nounwind";
 
     public string ResolveMethodSymbol(SpecializedMethod method)
     {
@@ -99,13 +101,15 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_eh_throw", "declare void @illvm_eh_throw(ptr)");
         DeclareRaw("illvm_eh_peek", "declare ptr @illvm_eh_peek()");
         DeclareRaw("illvm_eh_take", "declare ptr @illvm_eh_take()");
+        DeclareRaw("illvm_eh_active", "@illvm_eh_active = external global i32");
+        DeclareRaw("llvm.expect.i1", "declare i1 @llvm.expect.i1(i1, i1)");
         if (DebugInfo.Enabled)
         {
             DeclareRaw("llvm.dbg.declare", "declare void @llvm.dbg.declare(metadata, metadata, metadata)");
         }
         TypeDefs.AppendLine("%IllvmDelegate = type { %IllvmObjectHeader, ptr, ptr }");
-        Globals.AppendLine("@illvm_vtable_delegate = internal constant %IllvmVTable { ptr @__destroy_illvm_delegate, i32 -20, i32 0 }");
-        Funcs.AppendLine("define internal void @__destroy_illvm_delegate(ptr %obj) {");
+        Globals.AppendLine("@illvm_vtable_delegate = internal unnamed_addr constant %IllvmVTable { ptr @__destroy_illvm_delegate, i32 -20, i32 0 }");
+        Funcs.AppendLine($"define internal void @__destroy_illvm_delegate(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
         Funcs.AppendLine("entry:");
         Funcs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %obj, i32 0, i32 1");
         Funcs.AppendLine("  %tv = load ptr, ptr %tp");
@@ -225,9 +229,10 @@ public sealed class IrModuleContext
             bool isSystemType = layout.Type.FullName == "System.Type";
             if (!isSystemType && (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type))) continue;
 
+            bool hasDtor = !isSystemType && HasDestructorWork(layout);
             var entries = new List<string>
             {
-                isSystemType ? "ptr null" : $"ptr @{layout.DestroyFunctionName}",
+                hasDtor ? $"ptr @{layout.DestroyFunctionName}" : "ptr null",
                 $"i32 {layout.TypeId}",
                 "i32 0"
             };
@@ -239,7 +244,7 @@ public sealed class IrModuleContext
                 else
                     entries.Add($"ptr @{ResolveMethodSymbol(slot.Implementation)}");
             }
-            Globals.AppendLine($"{layout.VTableGlobalName} = internal constant {layout.VTableTypeName} {{ {string.Join(", ", entries)} }}");
+            Globals.AppendLine($"{layout.VTableGlobalName} = internal unnamed_addr constant {layout.VTableTypeName} {{ {string.Join(", ", entries)} }}");
         }
     }
 
@@ -288,7 +293,7 @@ public sealed class IrModuleContext
         TypeDefs.AppendLine($"{boxLlvmType} = type {{ %IllvmObjectHeader, {payloadLlvmType} }}");
         Globals.AppendLine($"{vtableName} = internal constant %IllvmVTable {{ ptr @{destroyFn}, i32 {tid}, i32 0 }}");
 
-        HelperFuncs.AppendLine($"define internal void @{destroyFn}(ptr %obj) {{");
+        HelperFuncs.AppendLine($"define internal void @{destroyFn}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
         HelperFuncs.AppendLine("entry:");
         if (LlvmTypeMapper.IsAggregate(payloadLlvmType))
         {
@@ -306,9 +311,41 @@ public sealed class IrModuleContext
         return info;
     }
 
+    public bool HasDestructorWork(TypeLayoutInfo layout)
+    {
+        if (InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, "System.IDisposable", []) &&
+            InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType) != null)
+            return true;
+
+        foreach (var field in layout.InstanceFields)
+        {
+            if (field.IsArcManaged)
+                return true;
+            if (field.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(field.LlvmType) &&
+                StructHasArcFields(field.ConcreteFieldType))
+                return true;
+        }
+        return false;
+    }
+
+    private bool StructHasArcFields(TypeReference structType)
+    {
+        var layout = Types.GetOrCreateLayout(structType);
+        foreach (var f in layout.InstanceFields)
+        {
+            if (f.IsArcManaged) return true;
+            if (f.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(f.LlvmType) &&
+                StructHasArcFields(f.ConcreteFieldType))
+                return true;
+        }
+        return false;
+    }
+
     public void EmitClassDestructor(TypeLayoutInfo layout)
     {
-        Funcs.AppendLine($"define internal void @{layout.DestroyFunctionName}(ptr %obj) {{");
+        if (!HasDestructorWork(layout))
+            return;
+        Funcs.AppendLine($"define internal void @{layout.DestroyFunctionName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
         Funcs.AppendLine("entry:");
 
         // 实现 IDisposable 的类在释放 ARC 字段前自动调用 Dispose() 实现确定性 RAII（同时支持显式接口实现）
@@ -453,7 +490,7 @@ public sealed class IrModuleContext
                 boxCases.Add((box, bImpl, "override"));
         }
 
-        Funcs.AppendLine($"define internal {retLlvm} @{thunkName}({string.Join(", ", paramDefs)}) {{");
+        Funcs.AppendLine($"define internal {retLlvm} @{thunkName}({string.Join(", ", paramDefs)}) unnamed_addr {HelperFnAttrs} {{");
         Funcs.AppendLine("entry:");
         Funcs.AppendLine("  %vt.ptr.addr = getelementptr inbounds %IllvmObjectHeader, ptr %arg.0, i32 0, i32 0");
         Funcs.AppendLine("  %vt.ptr = load ptr, ptr %vt.ptr.addr");
@@ -647,7 +684,7 @@ public sealed class IrModuleContext
             _cctorEnsureHelpers[typeKey] = ensureFn;
 
             Globals.AppendLine($"{doneGlobal} = internal global i1 false");
-            _helperFuncs.AppendLine($"define internal void @{ensureFn}() {{");
+            _helperFuncs.AppendLine($"define internal void @{ensureFn}() unnamed_addr {HelperFnAttrs} {{");
             _helperFuncs.AppendLine("entry:");
             _helperFuncs.AppendLine($"  %done = load i1, ptr {doneGlobal}");
             _helperFuncs.AppendLine("  br i1 %done, label %ret, label %init");
@@ -847,7 +884,7 @@ public sealed class IrModuleContext
         var fnName = "illvm_isinst_" + LlvmTypeMapper.SanitizeIdentifier(key);
         _isInstanceHelpers[key] = fnName;
 
-        _helperFuncs.AppendLine($"define internal i1 @{fnName}(ptr %obj) {{");
+        _helperFuncs.AppendLine($"define internal i1 @{fnName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
         _helperFuncs.AppendLine("entry:");
         _helperFuncs.AppendLine("  %isnull = icmp eq ptr %obj, null");
         if (targetType.FullName == "System.Object")
