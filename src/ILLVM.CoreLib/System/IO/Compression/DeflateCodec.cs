@@ -21,14 +21,19 @@ namespace System.IO.Compression
         Default = 0,
         Filtered = 1,
         HuffmanOnly = 2,
+        RunLengthEncoding = 3,
         RunLengthEncoded = 3,
         Fixed = 4
     }
 
     public sealed class ZLibCompressionOptions
     {
+        public static int DefaultWindowLog2 => 15;
+        public static int MinWindowLog2 => 8;
+        public static int MaxWindowLog2 => 15;
         public int CompressionLevel { get; set; } = -1;
         public ZLibCompressionStrategy CompressionStrategy { get; set; } = ZLibCompressionStrategy.Default;
+        public int WindowLog2 { get; set; } = 15;
     }
 
     /// <summary>

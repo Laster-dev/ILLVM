@@ -222,11 +222,20 @@ namespace System.Diagnostics
 
     public sealed class ProcessThreadCollection : IEnumerable<ProcessThread>
     {
-        private readonly ProcessThread[] _items;
-        internal ProcessThreadCollection(ProcessThread[] items) { _items = items ?? Array.Empty<ProcessThread>(); }
-        public int Count => _items.Length;
+        private readonly List<ProcessThread> _items;
+        public ProcessThreadCollection(ProcessThread[] processThreads)
+        {
+            _items = processThreads != null ? new List<ProcessThread>(processThreads) : new List<ProcessThread>();
+        }
+        public int Count => _items.Count;
         public ProcessThread this[int index] => _items[index];
-        public IEnumerator<ProcessThread> GetEnumerator() => ((IEnumerable<ProcessThread>)_items).GetEnumerator();
+        public int Add(ProcessThread thread) { _items.Add(thread); return _items.Count - 1; }
+        public void Insert(int index, ProcessThread thread) => _items.Insert(index, thread);
+        public void Remove(ProcessThread thread) => _items.Remove(thread);
+        public bool Contains(ProcessThread thread) => _items.Contains(thread);
+        public int IndexOf(ProcessThread thread) => _items.IndexOf(thread);
+        public void CopyTo(ProcessThread[] array, int index) => _items.CopyTo(array, index);
+        public IEnumerator<ProcessThread> GetEnumerator() => _items.GetEnumerator();
     }
 
     public sealed class ProcessModule
@@ -235,6 +244,7 @@ namespace System.Diagnostics
         public string FileName { get; }
         public IntPtr BaseAddress { get; }
         public int ModuleMemorySize { get; }
+        public IntPtr EntryPointAddress { get; }
         internal ProcessModule(string moduleName, string fileName, IntPtr baseAddress, int moduleMemorySize)
         {
             ModuleName = moduleName ?? string.Empty;
@@ -248,9 +258,17 @@ namespace System.Diagnostics
     public sealed class ProcessModuleCollection : IEnumerable<ProcessModule>
     {
         private readonly ProcessModule[] _items;
-        internal ProcessModuleCollection(ProcessModule[] items) { _items = items ?? Array.Empty<ProcessModule>(); }
+        public ProcessModuleCollection(ProcessModule[] processModules) { _items = processModules ?? Array.Empty<ProcessModule>(); }
         public int Count => _items.Length;
         public ProcessModule this[int index] => _items[index];
+        public bool Contains(ProcessModule module) => IndexOf(module) >= 0;
+        public int IndexOf(ProcessModule module)
+        {
+            for (int i = 0; i < _items.Length; i++)
+                if (ReferenceEquals(_items[i], module)) return i;
+            return -1;
+        }
+        public void CopyTo(ProcessModule[] array, int index) => Array.Copy(_items, 0, array, index, _items.Length);
         public IEnumerator<ProcessModule> GetEnumerator() => ((IEnumerable<ProcessModule>)_items).GetEnumerator();
     }
 

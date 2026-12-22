@@ -47,16 +47,23 @@ namespace System.Text.Json
 
         public JsonException() : base("Invalid JSON.") { }
         public JsonException(string message) : base(message) { }
+        public JsonException(string message, Exception innerException) : base(message) { _ = innerException; }
         public JsonException(string message, string path, long? lineNumber, long? bytePositionInLine) : base(message)
         {
             Path = path;
             LineNumber = lineNumber;
             BytePositionInLine = bytePositionInLine;
         }
+        public JsonException(string message, string path, long? lineNumber, long? bytePositionInLine, Exception innerException) : this(message, path, lineNumber, bytePositionInLine)
+        {
+            _ = innerException;
+        }
+        public override string Message => base.Message;
     }
 
     public struct JsonDocumentOptions
     {
+        public bool AllowDuplicateProperties { get; set; }
         public bool AllowTrailingCommas { get; set; }
         public JsonCommentHandling CommentHandling { get; set; }
         public int MaxDepth { get; set; }
@@ -64,6 +71,7 @@ namespace System.Text.Json
 
     public struct JsonWriterOptions
     {
+        public Text.Encodings.Web.JavaScriptEncoder Encoder { get; set; }
         public bool Indented { get; set; }
         public char IndentCharacter { get; set; }
         public int IndentSize { get; set; }
@@ -93,13 +101,24 @@ namespace System.Text.Json
             return new JsonEncodedText(escaped, Encoding.UTF8.GetBytes(escaped));
         }
 
+        public static JsonEncodedText Encode(string value, Text.Encodings.Web.JavaScriptEncoder encoder)
+            => Encode(value);
+
         public static JsonEncodedText Encode(ReadOnlySpan<char> value)
+            => Encode(new string(value));
+
+        public static JsonEncodedText Encode(ReadOnlySpan<char> value, Text.Encodings.Web.JavaScriptEncoder encoder)
             => Encode(new string(value));
 
         public static JsonEncodedText Encode(ReadOnlySpan<byte> utf8Value)
             => Encode(Encoding.UTF8.GetString(utf8Value));
 
+        public static JsonEncodedText Encode(ReadOnlySpan<byte> utf8Value, Text.Encodings.Web.JavaScriptEncoder encoder)
+            => Encode(Encoding.UTF8.GetString(utf8Value));
+
         public bool Equals(JsonEncodedText other) => Value == other.Value;
+        public override bool Equals(object obj) => obj is JsonEncodedText other && Equals(other);
+        public override int GetHashCode() => Value.GetHashCode();
         public override string ToString() => Value;
     }
 

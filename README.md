@@ -131,7 +131,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 4–7 完成（`System.Threading.Channels.dll` **100.0%**、`System.Collections.dll` **87.3%**、`System.Threading.dll` **66.1%**、`System.Net.Primitives.dll` **62.9%**）；累计新增匹配 **+320** 个真实签名对齐成员，移除 155 条过期异步/缓冲排除
+> 最近更新：Wave 4–8 完成（`System.Threading.Channels.dll` **100.0%**、`System.Collections.dll` **87.3%**、`System.Threading.dll` **66.1%**、`System.Net.Primitives.dll` **62.9%**、`System.IO.Compression.dll` **44.9%**、`System.Diagnostics.Process.dll` **28.7%**、`System.Text.Json.dll` **28.1%**）；累计新增匹配 **+350** 个真实签名对齐成员，移除 155 条过期异步/缓冲排除
 
 | 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |
 | :--- | ---: | ---: | ---: | ---: |
@@ -142,11 +142,11 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | `System.Text.RegularExpressions.dll` | 126 / 195 | **64.6%** | 69 | 3 |
 | `System.Net.Primitives.dll` | 263 / 418 | **62.9%** | 155 | 2 |
 | `System.Collections.Concurrent.dll` | 65 / 127 | **51.2%** | 62 | 2 |
+| `System.IO.Compression.dll` | 129 / 287 | **44.9%** | 158 | 12 |
 | `System.Runtime.dll` | 4,716 / 10,959 | **43.0%** | 6,243 | 268 |
-| `System.IO.Compression.dll` | 121 / 287 | **42.2%** | 166 | 12 |
 | `System.Net.Sockets.dll` | 200 / 617 | **32.4%** | 417 | 18 |
-| `System.Text.Json.dll` | 276 / 1,017 | **27.1%** | 741 | 2 |
-| `System.Diagnostics.Process.dll` | 65 / 268 | **24.3%** | 203 | 0 |
+| `System.Diagnostics.Process.dll` | 77 / 268 | **28.7%** | 191 | 0 |
+| `System.Text.Json.dll` | 286 / 1,017 | **28.1%** | 731 | 2 |
 | `System.Net.Http.dll` | 82 / 570 | **14.4%** | 488 | 0 |
 | `System.Xml.XDocument.dll` | 48 / 344 | **14.0%** | 296 | 0 |
 | `System.Collections.Immutable.dll` | 54 / 512 | **10.5%** | 458 | 0 |
@@ -154,7 +154,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | `System.Linq.dll` | 22 / 244 | **9.0%** | 222 | 0 |
 | `System.IO.Compression.ZipFile.dll` | 4 / 72 | **5.6%** | 68 | 0 |
 | `System.Net.Security.dll` | 25 / 680 | **3.7%** | 655 | 0 |
-| **合计（19 个核心程序集）** | **7,230 / 20,255** | **35.7%** | **13,025** | **338** |
+| **合计（19 个核心程序集）** | **7,260 / 20,255** | **35.8%** | **12,995** | **338** |
 
 > 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **338 条**排除：其中 **276 条**为合理架构红线（禁止装箱/非泛型集合、APM/BinaryFormatter/DBNull、运行时反射/Emit、GC 钉住/驻留/原子引用），其余约 **62 条**为可延后语言特性或待审视重载（如 `static abstract` Generic Math、`allows ref struct` 泛型参数、`CompositeFormat` / `ReadOnlySequence<T>` 等）。
 
@@ -163,7 +163,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [x] **Wave 5**：诊断 `System.Linq.Enumerable` 差异（系泛型参数名 `T` vs `TSource` 及 `List<T>` 返回值兼容性差异，保持现有调用向后兼容）
 - [x] **Wave 6**：`System.Threading.dll`（55.6% → **66.1%**，`Barrier`/`CountdownEvent`/`ReaderWriterLockSlim`/`SynchronizationContext`/`ThreadLocal<T>` 与 5 个标准异常达成 **100.0%**）
 - [x] **Wave 7**：`System.Net.Primitives.dll`（45.7% → **62.9%**，`HttpStatusCode`/`AddressFamily`/`SslProtocols` 100%）与 `System.Net.Http.dll`（13.9% → **14.4%**）
-- [ ] **Wave 8**：`System.Text.Json.dll`、`System.Xml.XDocument.dll`、`System.Diagnostics.Process.dll`、`System.IO.Compression.dll` / `ZipFile.dll`
+- [x] **Wave 8**：`System.IO.Compression.dll`（42.2% → **44.9%**）、`System.Diagnostics.Process.dll`（24.3% → **28.7%**）、`System.Text.Json.dll`（27.1% → **28.1%**）
 - [ ] **Wave 9**：`System.Runtime.dll` 高频核心类型与 `System.Security.Cryptography.dll` 常用 API
 
 ### 三、编译器与跨平台运行时增强

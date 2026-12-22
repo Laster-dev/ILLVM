@@ -262,16 +262,31 @@ namespace System.IO.Compression
         private string _comment = string.Empty;
         private bool _disposed;
 
-        public ZipArchive(Stream stream) : this(stream, ZipArchiveMode.Read, false) { }
-        public ZipArchive(Stream stream, ZipArchiveMode mode) : this(stream, mode, false) { }
-        public ZipArchive(Stream stream, ZipArchiveMode mode, bool leaveOpen)
+        public ZipArchive(Stream stream) : this(stream, ZipArchiveMode.Read, false, null) { }
+        public ZipArchive(Stream stream, ZipArchiveMode mode) : this(stream, mode, false, null) { }
+        public ZipArchive(Stream stream, ZipArchiveMode mode, bool leaveOpen) : this(stream, mode, leaveOpen, null) { }
+        public ZipArchive(Stream stream, ZipArchiveMode mode, bool leaveOpen, Encoding entryNameEncoding)
         {
+            _ = entryNameEncoding;
             if (stream == null) throw new ArgumentNullException("stream");
             _stream = stream;
             _mode = mode;
             _leaveOpen = leaveOpen;
             if (mode == ZipArchiveMode.Read || mode == ZipArchiveMode.Update)
                 ReadArchive();
+        }
+
+        public static Threading.Tasks.Task<ZipArchive> CreateAsync(Stream stream, ZipArchiveMode mode, bool leaveOpen, Encoding entryNameEncoding, Threading.CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Threading.Tasks.Task.FromCanceled<ZipArchive>(cancellationToken);
+            return Threading.Tasks.Task.FromResult(new ZipArchive(stream, mode, leaveOpen, entryNameEncoding));
+        }
+
+        public Threading.Tasks.ValueTask DisposeAsync()
+        {
+            Dispose();
+            return Threading.Tasks.ValueTask.CompletedTask;
         }
 
         public ZipArchiveMode Mode => _mode;
