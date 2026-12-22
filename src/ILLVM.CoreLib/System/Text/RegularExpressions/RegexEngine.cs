@@ -162,6 +162,129 @@ namespace System.Text.RegularExpressions
         public string GroupNameFromNumber(int i)
             => (i >= 0 && i < GroupNames.Length) ? GroupNames[i] : string.Empty;
 
+        public bool TryFastReplace(string input, string replacement, int count, int startAt, out string result)
+        {
+            if (GroupCount == 1 && Root.Kind == RxNodeKind.Quantifier && !Root.Lazy && Root.Min >= 1 &&
+                (Root.Inner.Kind == RxNodeKind.CharClass || Root.Inner.Kind == RxNodeKind.Literal))
+            {
+                bool ignoreCase = (Options & RegexOptions.IgnoreCase) != 0;
+                RxNode inner = Root.Inner;
+                int maxReps = Root.Max < 0 ? int.MaxValue : Root.Max;
+                int len = input.Length;
+                StringBuilder sb = null;
+                int lastEnd = 0;
+                int replaced = 0;
+                int p = startAt;
+                while (p < len && (count < 0 || replaced < count))
+                {
+                    if (!RxMatcher.MatchSingleAtomStatic(inner, input[p], ignoreCase, false))
+                    {
+                        p++;
+                        continue;
+                    }
+                    int end = p + 1;
+                    int run = 1;
+                    while (end < len && run < maxReps && RxMatcher.MatchSingleAtomStatic(inner, input[end], ignoreCase, false))
+                    {
+                        end++;
+                        run++;
+                    }
+                    if (run >= Root.Min)
+                    {
+                        if (sb == null) sb = new StringBuilder(len);
+                        if (p > lastEnd) sb.Append(input, lastEnd, p - lastEnd);
+                        sb.Append(replacement);
+                        lastEnd = end;
+                        replaced++;
+                    }
+                    p = end;
+                }
+                if (sb == null) { result = input; return true; }
+                if (lastEnd < len) sb.Append(input, lastEnd, len - lastEnd);
+                result = sb.ToString();
+                return true;
+            }
+            result = null;
+            return false;
+        }
+
+        public bool FindMatch(string input, int startBound, int endBound, int startAt, out int matchStart, out int matchEnd, out int[] groupStarts, out int[] groupLengths)
+        {
+            // Fast path for single greedy CharClass/Literal quantifier with Min >= 1 (e.g. \s+, \d+, \w+)
+            if (GroupCount == 1 && Root.Kind == RxNodeKind.Quantifier && !Root.Lazy && Root.Min >= 1 &&
+                (Root.Inner.Kind == RxNodeKind.CharClass || Root.Inner.Kind == RxNodeKind.Literal))
+            {
+                bool ignoreCase = (Options & RegexOptions.IgnoreCase) != 0;
+                RxNode inner = Root.Inner;
+                int maxReps = Root.Max < 0 ? int.MaxValue : Root.Max;
+                for (int p = startAt; p < endBound; p++)
+                {
+                    if (!RxMatcher.MatchSingleAtomStatic(inner, input[p], ignoreCase, false))
+                        continue;
+                    int end = p + 1;
+                    int count = 1;
+                    while (end < endBound && count < maxReps && RxMatcher.MatchSingleAtomStatic(inner, input[end], ignoreCase, false))
+                    {
+                        end++;
+                        count++;
+                    }
+                    if (count >= Root.Min)
+                    {
+                        matchStart = p;
+                        matchEnd = end;
+                        groupStarts = new int[] { p };
+                        groupLengths = new int[] { end - p };
+                        return true;
+                    }
+                    p = end - 1;
+                }
+                matchStart = 0; matchEnd = 0; groupStarts = null; groupLengths = null;
+                return false;
+            }
+
+            groupStarts = new int[GroupCount];
+            groupLengths = new int[GroupCount];
+            var matcher = new RxMatcher(input, startBound, endBound, Options, groupStarts, groupLengths);
+
+            if (LiteralPrefix != null && LiteralPrefix.Length > 0)
+            {
+                StringComparison cmp = (Options & RegexOptions.IgnoreCase) != 0
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+                int p = startAt;
+                while (p <= endBound - LiteralPrefix.Length)
+                {
+                    int found = input.IndexOf(LiteralPrefix, p, endBound - p, cmp);
+                    if (found < 0) break;
+                    for (int i = 0; i < GroupCount; i++) { groupStarts[i] = -1; groupLengths[i] = -1; }
+                    if (matcher.MatchRootSeq(RootSeq, found, out matchEnd))
+                    {
+                        groupStarts[0] = found;
+                        groupLengths[0] = matchEnd - found;
+                        matchStart = found;
+                        return true;
+                    }
+                    p = found + 1;
+                }
+                matchStart = 0; matchEnd = 0; groupStarts = null; groupLengths = null;
+                return false;
+            }
+
+            for (int p = startAt; p <= endBound; p++)
+            {
+                for (int i = 0; i < GroupCount; i++) { groupStarts[i] = -1; groupLengths[i] = -1; }
+                if (matcher.MatchRootSeq(RootSeq, p, out matchEnd))
+                {
+                    groupStarts[0] = p;
+                    groupLengths[0] = matchEnd - p;
+                    matchStart = p;
+                    return true;
+                }
+            }
+            matchStart = 0; matchEnd = 0; groupStarts = null; groupLengths = null;
+            return false;
+        }
+
         public bool TryMatchAt(string input, int startBound, int endBound, int pos, out int matchEnd, out int[] groupStarts, out int[] groupLengths)
         {
             groupStarts = new int[GroupCount];
@@ -526,12 +649,17 @@ namespace System.Text.RegularExpressions
         public bool MatchRootSeq(RxNode[] seq, int pos, out int nextPos)
             => MatchSequence(seq, 0, pos, out nextPos);
 
-        private bool MatchSingleAtom(RxNode node, char ch)
+        internal static bool MatchSingleAtomStatic(RxNode node, char ch, bool ignoreCase, bool singleline)
         {
-            if (node.Kind == RxNodeKind.Literal) return CharEquals(ch, node.LiteralChar);
-            if (node.Kind == RxNodeKind.Any) return _singleline || ch != '\n';
-            return MatchCharClass(node, ch);
+            if (node.Kind == RxNodeKind.Literal)
+                return ch == node.LiteralChar || (ignoreCase && char.ToLowerInvariant(ch) == char.ToLowerInvariant(node.LiteralChar));
+            if (node.Kind == RxNodeKind.Any)
+                return singleline || ch != '\n';
+            return MatchCharClassStatic(node, ch, ignoreCase);
         }
+
+        private bool MatchSingleAtom(RxNode node, char ch)
+            => MatchSingleAtomStatic(node, ch, _ignoreCase, _singleline);
 
         private bool MatchSequence(RxNode[] seq, int idx, int pos, out int endPos)
         {
@@ -787,9 +915,51 @@ namespace System.Text.RegularExpressions
                         cur++;
                     }
                     int remMax = maxReps - q.Min;
+                    // Look ahead past any end-capture markers to filter impossible continuation positions in O(1)
+                    int nextIdx = idx + 1;
+                    while (nextIdx < seq.Length && seq[nextIdx].Kind == RxNodeKind.Group && seq[nextIdx].GroupNumber < 0)
+                        nextIdx++;
+                    RxNode nextNode = nextIdx < seq.Length ? seq[nextIdx] : null;
+                    RxNode afterOptNode = null;
+                    if (nextNode != null && nextNode.Kind == RxNodeKind.Quantifier && nextNode.Min == 0 &&
+                        (nextNode.Inner.Kind == RxNodeKind.CharClass || nextNode.Inner.Kind == RxNodeKind.Literal))
+                    {
+                        int afterIdx = nextIdx + 1;
+                        while (afterIdx < seq.Length && seq[afterIdx].Kind == RxNodeKind.Group && seq[afterIdx].GroupNumber < 0)
+                            afterIdx++;
+                        if (afterIdx < seq.Length && seq[afterIdx].Kind == RxNodeKind.Literal)
+                            afterOptNode = seq[afterIdx];
+                    }
+
                     for (int r = 0; r <= remMax; r++)
                     {
-                        if (MatchSequence(seq, idx + 1, cur, out endPos)) return true;
+                        bool canTry = true;
+                        if (nextNode != null && cur < _endBound)
+                        {
+                            if (nextNode.Kind == RxNodeKind.Literal)
+                            {
+                                canTry = CharEquals(_input[cur], nextNode.LiteralChar);
+                            }
+                            else if (afterOptNode != null)
+                            {
+                                if (CharEquals(_input[cur], afterOptNode.LiteralChar))
+                                {
+                                    canTry = true;
+                                }
+                                else if (MatchSingleAtom(nextNode.Inner, _input[cur]))
+                                {
+                                    int scan = cur + 1;
+                                    while (scan < _endBound && MatchSingleAtom(nextNode.Inner, _input[scan]))
+                                        scan++;
+                                    canTry = scan < _endBound && CharEquals(_input[scan], afterOptNode.LiteralChar);
+                                }
+                                else
+                                {
+                                    canTry = false;
+                                }
+                            }
+                        }
+                        if (canTry && MatchSequence(seq, idx + 1, cur, out endPos)) return true;
                         if (r == remMax || cur >= _endBound || !MatchSingleAtom(inner, _input[cur])) break;
                         cur++;
                     }
@@ -867,17 +1037,23 @@ namespace System.Text.RegularExpressions
         }
 
         private bool MatchCharClass(RxNode node, char ch)
+            => MatchCharClassStatic(node, ch, _ignoreCase);
+
+        internal static bool MatchCharClassStatic(RxNode node, char ch, bool ignoreCase)
         {
             bool matched = false;
             for (int i = 0; i < node.ClassSingles.Count; i++)
-                if (CharEquals(ch, node.ClassSingles[i])) { matched = true; break; }
+            {
+                char s = node.ClassSingles[i];
+                if (ch == s || (ignoreCase && char.ToLowerInvariant(ch) == char.ToLowerInvariant(s))) { matched = true; break; }
+            }
             if (!matched)
             {
-                char cmp = _ignoreCase ? char.ToLowerInvariant(ch) : ch;
+                char cmp = ignoreCase ? char.ToLowerInvariant(ch) : ch;
                 for (int i = 0; i < node.ClassRangeStarts.Count; i++)
                 {
-                    char lo = _ignoreCase ? char.ToLowerInvariant(node.ClassRangeStarts[i]) : node.ClassRangeStarts[i];
-                    char hi = _ignoreCase ? char.ToLowerInvariant(node.ClassRangeEnds[i]) : node.ClassRangeEnds[i];
+                    char lo = ignoreCase ? char.ToLowerInvariant(node.ClassRangeStarts[i]) : node.ClassRangeStarts[i];
+                    char hi = ignoreCase ? char.ToLowerInvariant(node.ClassRangeEnds[i]) : node.ClassRangeEnds[i];
                     if (cmp >= lo && cmp <= hi) { matched = true; break; }
                 }
             }

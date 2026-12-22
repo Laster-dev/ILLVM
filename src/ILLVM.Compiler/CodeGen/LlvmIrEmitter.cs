@@ -11,10 +11,12 @@ namespace ILLVM.Compiler.CodeGen;
 public sealed class LlvmIrEmitter
 {
     private readonly bool _emitDebugInfo;
+    private readonly string _optLevel;
 
-    public LlvmIrEmitter(bool emitDebugInfo = false)
+    public LlvmIrEmitter(bool emitDebugInfo = false, string optLevel = "-O2")
     {
         _emitDebugInfo = emitDebugInfo;
+        _optLevel = optLevel;
     }
 
     public string Emit(ReachabilityResult reachability)
@@ -50,11 +52,12 @@ public sealed class LlvmIrEmitter
 
         mod.RegisterStaticConstructors(reachability.StaticConstructors);
 
-        // 4.5 闭世界过程间逃逸分析：识别可安全降级为栈分配（alloca）的局部 class newobj
+        // 4.5 闭世界过程间逃逸分析与 NoThrow 静态分析
         var escapeAnalysis = EscapeAnalyzer.Analyze(reachability, mod.Types);
+        var noThrowMethods = NoThrowAnalyzer.Analyze(reachability);
 
         // 5. 编译所有可达的特化托管方法
-        var methodCompiler = new MethodCompiler(mod, escapeAnalysis);
+        var methodCompiler = new MethodCompiler(mod, escapeAnalysis, noThrowMethods, _optLevel);
         foreach (var method in reachability.ManagedMethods)
             methodCompiler.EmitMethod(method);
 

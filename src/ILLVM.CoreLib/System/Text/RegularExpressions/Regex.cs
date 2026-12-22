@@ -277,28 +277,8 @@ namespace System.Text.RegularExpressions
         internal Match MatchInternal(string input, int startBound, int endBound, int startAt)
         {
             var c = EnsureCompiled();
-            string prefix = c.LiteralPrefix;
-            if (prefix != null && prefix.Length > 0)
-            {
-                StringComparison cmp = (c.Options & RegexOptions.IgnoreCase) != 0
-                    ? StringComparison.OrdinalIgnoreCase
-                    : StringComparison.Ordinal;
-                int p = startAt;
-                while (p <= endBound - prefix.Length)
-                {
-                    int found = input.IndexOf(prefix, p, endBound - p, cmp);
-                    if (found < 0) break;
-                    if (c.TryMatchAt(input, startBound, endBound, found, out int matchEnd, out int[] gs, out int[] gl))
-                        return new Match(this, input, startBound, endBound, found, matchEnd - found, true, gs, gl);
-                    p = found + 1;
-                }
-                return RegularExpressions.Match.Empty;
-            }
-            for (int p = startAt; p <= endBound; p++)
-            {
-                if (c.TryMatchAt(input, startBound, endBound, p, out int matchEnd, out int[] gs, out int[] gl))
-                    return new Match(this, input, startBound, endBound, p, matchEnd - p, true, gs, gl);
-            }
+            if (c.FindMatch(input, startBound, endBound, startAt, out int matchStart, out int matchEnd, out int[] gs, out int[] gl))
+                return new Match(this, input, startBound, endBound, matchStart, matchEnd - matchStart, true, gs, gl);
             return RegularExpressions.Match.Empty;
         }
 
@@ -354,6 +334,9 @@ namespace System.Text.RegularExpressions
             if (input == null) throw new ArgumentNullException("input");
             if (replacement == null) throw new ArgumentNullException("replacement");
             if (count == 0) return input;
+            var c = EnsureCompiled();
+            if (replacement.IndexOf('$') < 0 && c.TryFastReplace(input, replacement, count, startat, out string fastResult))
+                return fastResult;
             var sb = new StringBuilder(input.Length);
             int lastEnd = 0;
             int replaced = 0;

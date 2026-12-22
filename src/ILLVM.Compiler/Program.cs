@@ -140,8 +140,8 @@ internal static class Program
                     return 1;
                 }
 
-                // 3. Emit LLVM IR (with optional CodeView debug metadata)
-                var emitter = new LlvmIrEmitter(emitDebugInfo: debugInfo);
+                // 3. Emit LLVM IR (with optional CodeView debug metadata and optimization level)
+                var emitter = new LlvmIrEmitter(emitDebugInfo: debugInfo, optLevel: optLevel ?? (debugInfo ? "-O0" : "-O2"));
                 ir = emitter.Emit(reachability);
                 nativeLibs = reachability.NativeLibraries;
             } // Close assembly & portable PDB handle before lld writes native CodeView PDB

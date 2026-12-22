@@ -196,7 +196,7 @@ public static class ClangDriver
             // 3. 链接最终零 CRT 原生可执行文件（ThinLTO 模式启用 /lldltocache）
             LinkExecutable(
                 clangPath, lldLinkPath, userObj, runtimeLib, fullOutputExe,
-                cache, options.DebugInfo, useThinLto, options.NativeLibraries);
+                cache, options.DebugInfo, useThinLto, options.OptimizationLevel ?? (options.DebugInfo ? "-O0" : "-O2"), options.NativeLibraries);
         }
         finally
         {
@@ -383,6 +383,8 @@ public static class ClangDriver
             "-ffreestanding",
             "-fno-builtin",
             "-mno-stack-arg-probe",
+            "-ffunction-sections",
+            "-fdata-sections",
             "-Wno-override-module"
         };
         if (debugInfo)
@@ -444,13 +446,17 @@ public static class ClangDriver
         BuildCache cache,
         bool debugInfo,
         bool thinLto,
+        string optLevel,
         IEnumerable<string>? nativeLibraries)
     {
         var args = new List<string>();
         if (lldLinkPath != null)
             args.Add("-fuse-ld=lld");
         if (thinLto)
+        {
             args.Add("-flto=thin");
+            args.Add(optLevel);
+        }
         if (debugInfo)
         {
             args.Add("-g");

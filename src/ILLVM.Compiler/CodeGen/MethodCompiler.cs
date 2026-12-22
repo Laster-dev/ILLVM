@@ -35,6 +35,8 @@ public sealed class MethodCompiler
     private readonly TypeLayoutEngine _types;
     private readonly StringBuilder _funcs;
     private readonly EscapeAnalysisResult? _escapeAnalysis;
+    private readonly HashSet<string>? _noThrowMethods;
+    private readonly string _optLevel;
     private int _nextTempId;
     private int _nextLabelId;
     private bool _needsEhUnwind;
@@ -46,16 +48,24 @@ public sealed class MethodCompiler
     private TypeReference? _constrainedType;
     private bool _isVolatile;
     private int? _unalignedAlign;
+    private bool[] _borrowedArgs = [];
+    private bool[] _argHasAlloca = [];
 
     private bool ConsumeVolatile() { var v = _isVolatile; _isVolatile = false; return v; }
     private int? ConsumeUnaligned() { var a = _unalignedAlign; _unalignedAlign = null; return a; }
 
-    public MethodCompiler(IrModuleContext moduleContext, EscapeAnalysisResult? escapeAnalysis = null)
+    public MethodCompiler(
+        IrModuleContext moduleContext,
+        EscapeAnalysisResult? escapeAnalysis = null,
+        HashSet<string>? noThrowMethods = null,
+        string optLevel = "-O2")
     {
         _mod = moduleContext;
         _types = moduleContext.Types;
         _funcs = moduleContext.Funcs;
         _escapeAnalysis = escapeAnalysis;
+        _noThrowMethods = noThrowMethods;
+        _optLevel = optLevel;
     }
 
     public void EmitMethod(SpecializedMethod method)
@@ -121,21 +131,65 @@ public sealed class MethodCompiler
 
         var localNames = CollectLocalVariableNames(def);
 
+        // 识别只读借用参数（方法体内无 starg/ldarga 写操作的参数：调用方保证其整个被调期间存活，免除入口 retain 与退出 release）
+        var mutatedArgs = new bool[totalArgs];
+        foreach (var instr in instructions)
+        {
+            if (instr.OpCode.Code is Code.Starg or Code.Starg_S or Code.Ldarga or Code.Ldarga_S)
+            {
+                int aIdx = instr.Operand is ParameterDefinition pd
+                    ? ResolveArgIndex(def, pd)
+                    : Convert.ToInt32(instr.Operand);
+                if (aIdx >= 0 && aIdx < totalArgs)
+                    mutatedArgs[aIdx] = true;
+            }
+        }
+        _borrowedArgs = new bool[totalArgs];
+        _argHasAlloca = new bool[totalArgs];
+        var borrowedArcArgNames = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < totalArgs; i++)
+        {
+            _borrowedArgs[i] = !mutatedArgs[i];
+            if (_borrowedArgs[i])
+            {
+                var (_, isArcArg, _) = _mod.GetArgInfo(method, i);
+                if (isArcArg) borrowedArcArgNames.Add($"%arg.{i}");
+            }
+        }
+
+        int fnStartOffset = _funcs.Length;
         string dbgHeader = subprogramId >= 0 ? $" !dbg !{subprogramId}" : "";
-        _funcs.AppendLine($"define {retType} @{fnName}({string.Join(", ", paramDefs)}){dbgHeader} {{");
+        bool isExported = def.CustomAttributes.Any(a => a.AttributeType.Name == "UnmanagedCallersOnlyAttribute");
+        string linkage = isExported ? "" : "internal ";
+        string fnAttrs = _optLevel switch
+        {
+            "-Oz" => " minsize optsize nounwind",
+            "-Os" => " optsize nounwind",
+            _ => " nounwind"
+        };
+        _funcs.AppendLine($"define {linkage}{retType} @{fnName}({string.Join(", ", paramDefs)}){fnAttrs}{dbgHeader} {{");
         _funcs.AppendLine("entry:");
         int entryBlockStart = _funcs.Length;
 
-        // 分配参数槽位（ARC 参数及含 ARC 字段的值类型参数：入口 retain，退出统一 release）
+        // 分配参数槽位（只读借用参数免除入口 retain/退出 release；Release 模式下非聚合借用参数更直接免除 %p.i alloca）
         for (int i = 0; i < totalArgs; i++)
         {
             var (pt, isArc, cecilType) = _mod.GetArgInfo(method, i);
-            _funcs.AppendLine($"  %p.{i} = alloca {pt}");
-            _funcs.AppendLine($"  store {pt} %arg.{i}, ptr %p.{i}");
-            if (isArc)
-                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr %arg.{i})");
-            else if (LlvmTypeMapper.IsAggregate(pt) && HasStructArcFields(cecilType))
-                EmitRetainStructArcFields(cecilType, $"%p.{i}");
+            bool borrowed = _borrowedArgs[i];
+            bool needsAlloca = !borrowed || subprogramId >= 0 || (LlvmTypeMapper.IsAggregate(pt) && HasStructArcFields(cecilType));
+            _argHasAlloca[i] = needsAlloca;
+            if (needsAlloca)
+            {
+                _funcs.AppendLine($"  %p.{i} = alloca {pt}");
+                _funcs.AppendLine($"  store {pt} %arg.{i}, ptr %p.{i}");
+            }
+            if (!borrowed)
+            {
+                if (isArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_retain(ptr %arg.{i})");
+                else if (LlvmTypeMapper.IsAggregate(pt) && HasStructArcFields(cecilType))
+                    EmitRetainStructArcFields(cecilType, $"%p.{i}");
+            }
 
             if (subprogramId >= 0)
             {
@@ -281,6 +335,12 @@ public sealed class MethodCompiler
 
         _funcs.AppendLine("}");
         _funcs.AppendLine();
+
+        // 函数级 ARC 窥孔优化：消除冗余配对 retain/release 及永生全局常量/null 的无效 ARC 调用
+        var rawFnIr = _funcs.ToString(fnStartOffset, _funcs.Length - fnStartOffset);
+        var optFnIr = ArcPeepholeOptimizer.OptimizeFunction(rawFnIr, borrowedArcArgNames);
+        _funcs.Length = fnStartOffset;
+        _funcs.Append(optFnIr);
     }
 
     private static Dictionary<int, string> CollectLocalVariableNames(MethodDefinition def)
@@ -412,6 +472,8 @@ public sealed class MethodCompiler
         int totalArgs = IrModuleContext.GetTotalArgCount(def);
         for (int i = 0; i < totalArgs; i++)
         {
+            if (i < _borrowedArgs.Length && _borrowedArgs[i])
+                continue;
             var (pt, isArc, cecilType) = _mod.GetArgInfo(method, i);
             if (isArc)
             {
@@ -1402,9 +1464,13 @@ public sealed class MethodCompiler
             }
 
             case Code.Newobj:
-                EmitNewobj(instr.Offset, (MethodReference)instr.Operand, ctx, stack);
-                EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
+            {
+                var ctorRef = (MethodReference)instr.Operand;
+                EmitNewobj(instr.Offset, ctorRef, ctx, stack);
+                if (!IsNewobjNoThrow(ctorRef, ctx))
+                    EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
+            }
 
             // Stack
             case Code.Pop:
@@ -2959,7 +3025,30 @@ public sealed class MethodCompiler
             var stackType = WidenToStackType(retLlvm);
             Push(stack, new StackSlot(stackType, retIsArc), CoerceValue(resVal, retLlvm, stackType, LlvmTypeMapper.IsUnsigned(concreteRet)));
         }
-        return !isPInvoke;
+        if (isPInvoke) return false;
+        bool isDirectCall = !isVirtualCall || resolved.IsFinal || !resolved.IsVirtual ||
+                            resolved.DeclaringType.IsSealed || resolved.DeclaringType.IsValueType;
+        if (isDirectCall && _noThrowMethods != null &&
+            _noThrowMethods.Contains(LlvmTypeMapper.MangleMethodName(specCallee)) &&
+            _mod.GetCctorEnsureHelper(concreteDecl) == null)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private bool IsNewobjNoThrow(MethodReference ctorRef, GenericContext ctx)
+    {
+        var ctorDef = ctorRef.Resolve();
+        if (ctorDef == null) return false;
+        if (ctorDef.DeclaringType.FullName == "System.String" || TypeLayoutEngine.IsDelegateType(ctorDef.DeclaringType))
+            return true;
+        var concreteDecl = ctx.Substitute(ctorRef.DeclaringType);
+        if (_mod.GetCctorEnsureHelper(concreteDecl) != null)
+            return false;
+        var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+        var specCtor = new SpecializedMethod(ctorDef, typeArgs, []);
+        return _noThrowMethods != null && _noThrowMethods.Contains(LlvmTypeMapper.MangleMethodName(specCtor));
     }
 
     private void EmitCalli(CallSite callSite, GenericContext ctx, List<StackSlot> stack)
@@ -3416,12 +3505,21 @@ public sealed class MethodCompiler
     private void EmitLoadArg(SpecializedMethod method, int index, List<StackSlot> stack)
     {
         var (lt, isArc, cecilType) = _mod.GetArgInfo(method, index);
-        var tmp = NextTemp();
-        _funcs.AppendLine($"  {tmp} = load {lt}, ptr %p.{index}");
-        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+        string valExpr;
+        if (index < _argHasAlloca.Length && !_argHasAlloca[index])
+        {
+            valExpr = $"%arg.{index}";
+        }
+        else
+        {
+            var tmp = NextTemp();
+            _funcs.AppendLine($"  {tmp} = load {lt}, ptr %p.{index}");
+            valExpr = tmp;
+        }
+        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {valExpr})");
         else if (LlvmTypeMapper.IsAggregate(lt) && HasStructArcFields(cecilType)) EmitRetainStructArcFields(cecilType, $"%p.{index}");
         var st = WidenToStackType(lt);
-        Push(stack, new StackSlot(st, isArc), CoerceValue(tmp, lt, st, LlvmTypeMapper.IsUnsigned(cecilType)));
+        Push(stack, new StackSlot(st, isArc), CoerceValue(valExpr, lt, st, LlvmTypeMapper.IsUnsigned(cecilType)));
     }
 
     private void EmitStoreArg(SpecializedMethod method, int index, List<StackSlot> stack)
