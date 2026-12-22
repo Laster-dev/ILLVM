@@ -388,20 +388,9 @@ namespace System.Net.Security
                     throw new AuthenticationException("Negotiate handshake failed with status: " + status.ToString());
                 }
 
+                WriteHandshakeMessage(HandshakeProgress, outgoing ?? Array.Empty<byte>());
                 while (true)
                 {
-                    if (status == NegotiateAuthenticationStatusCode.Completed)
-                    {
-                        WriteHandshakeMessage(HandshakeDone, outgoing ?? Array.Empty<byte>());
-                        ReadHandshakePayload(out byte ackId);
-                        if (ackId == HandshakeError)
-                        {
-                            throw new AuthenticationException("The server rejected the Negotiate handshake.");
-                        }
-                        break;
-                    }
-
-                    WriteHandshakeMessage(HandshakeProgress, outgoing ?? Array.Empty<byte>());
                     byte[] incoming = ReadHandshakePayload(out byte messageId);
                     if (messageId == HandshakeError)
                     {
@@ -409,19 +398,29 @@ namespace System.Net.Security
                     }
 
                     outgoing = _auth.GetOutgoingBlob(incoming, out status);
-                    if (messageId == HandshakeDone)
-                    {
-                        WriteHandshakeMessage(HandshakeDone, outgoing ?? Array.Empty<byte>());
-                        break;
-                    }
                     if (status != NegotiateAuthenticationStatusCode.ContinueNeeded && status != NegotiateAuthenticationStatusCode.Completed)
                     {
                         throw new AuthenticationException("Negotiate handshake failed with status: " + status.ToString());
                     }
+
+                    if (messageId == HandshakeDone)
+                    {
+                        if (status == NegotiateAuthenticationStatusCode.Completed)
+                        {
+                            WriteHandshakeMessage(HandshakeDone, outgoing ?? Array.Empty<byte>());
+                            break;
+                        }
+
+                        WriteHandshakeMessage(HandshakeProgress, outgoing ?? Array.Empty<byte>());
+                        continue;
+                    }
+
+                    WriteHandshakeMessage(HandshakeProgress, outgoing ?? Array.Empty<byte>());
                 }
             }
             else
             {
+                bool sentDone = false;
                 while (true)
                 {
                     byte[] incoming = ReadHandshakePayload(out byte messageId);
@@ -430,27 +429,30 @@ namespace System.Net.Security
                         throw new AuthenticationException("The client aborted the Negotiate handshake.");
                     }
 
-                    byte[]? outgoing = _auth.GetOutgoingBlob(incoming, out NegotiateAuthenticationStatusCode status);
-                    if (status == NegotiateAuthenticationStatusCode.Completed)
+                    if (sentDone && messageId == HandshakeDone && incoming.Length == 0)
                     {
-                        WriteHandshakeMessage(HandshakeDone, outgoing ?? Array.Empty<byte>());
-                        if (messageId == HandshakeProgress)
-                        {
-                            // Consume the client's final Done acknowledgement.
-                            ReadHandshakePayload(out byte ackId);
-                            if (ackId == HandshakeError)
-                            {
-                                throw new AuthenticationException("The client aborted the Negotiate handshake.");
-                            }
-                        }
                         break;
                     }
-                    if (status != NegotiateAuthenticationStatusCode.ContinueNeeded)
+
+                    byte[]? outgoing = _auth.GetOutgoingBlob(incoming, out NegotiateAuthenticationStatusCode status);
+                    if (status != NegotiateAuthenticationStatusCode.ContinueNeeded && status != NegotiateAuthenticationStatusCode.Completed)
                     {
                         throw new AuthenticationException("Negotiate handshake failed with status: " + status.ToString());
                     }
 
-                    WriteHandshakeMessage(HandshakeProgress, outgoing ?? Array.Empty<byte>());
+                    if (status == NegotiateAuthenticationStatusCode.Completed)
+                    {
+                        WriteHandshakeMessage(HandshakeDone, outgoing ?? Array.Empty<byte>());
+                        sentDone = true;
+                        if (messageId == HandshakeDone)
+                        {
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        WriteHandshakeMessage(HandshakeProgress, outgoing ?? Array.Empty<byte>());
+                    }
                 }
             }
 

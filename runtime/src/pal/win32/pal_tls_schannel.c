@@ -22,6 +22,22 @@ typedef void*        HMODULE;
 #define SCH_CRED_NO_DEFAULT_CREDS               0x00000010u
 #define SCH_CRED_AUTO_CRED_VALIDATION           0x00000020u
 #define SCH_USE_STRONG_CRYPTO                   0x00400000u
+#define SCH_CRED_REVOCATION_CHECK_END_CERT      0x00000100u
+#define SCH_CRED_REVOCATION_CHECK_CHAIN         0x00000200u
+#define SP_PROT_SSL2_CLIENT                     0x00000008u
+#define SP_PROT_SSL2_SERVER                     0x00000004u
+#define SP_PROT_SSL3_CLIENT                     0x00000020u
+#define SP_PROT_SSL3_SERVER                     0x00000010u
+#define SP_PROT_TLS1_0_CLIENT                   0x00000080u
+#define SP_PROT_TLS1_0_SERVER                   0x00000040u
+#define SP_PROT_TLS1_1_CLIENT                   0x00000200u
+#define SP_PROT_TLS1_1_SERVER                   0x00000100u
+#define SP_PROT_TLS1_2_CLIENT                   0x00000800u
+#define SP_PROT_TLS1_2_SERVER                   0x00000400u
+#define SP_PROT_TLS1_3_CLIENT                   0x00002000u
+#define SP_PROT_TLS1_3_SERVER                   0x00001000u
+#define SECPKG_ATTR_REMOTE_CERT_CONTEXT         0x53u
+#define SEC_E_NO_CREDENTIALS                    0x8009030Eu
 
 #define ISC_REQ_REPLAY_DETECT                   0x00000004u
 #define ISC_REQ_SEQUENCE_DETECT                 0x00000008u
@@ -98,6 +114,16 @@ typedef struct _ILLVM_STREAM_SIZES {
     ULONG cBuffers;
     ULONG cbBlockSize;
 } ILLVM_STREAM_SIZES;
+
+typedef struct _ILLVM_TLS_CERT_CONTEXT {
+    DWORD dwCertEncodingType;
+    BYTE* pbCertEncoded;
+    DWORD cbCertEncoded;
+    void* pCertInfo;
+    void* hCertStore;
+} ILLVM_TLS_CERT_CONTEXT;
+
+typedef int32_t (__stdcall *PFN_CertFreeCertificateContext)(const ILLVM_TLS_CERT_CONTEXT* pCertContext);
 
 typedef struct _ILLVM_CONNECTION_INFO {
     DWORD dwProtocol;
@@ -207,6 +233,42 @@ typedef struct IllvmTlsContext {
 
 static SecSchannelApi   g_sec;
 static volatile int32_t g_sec_init_done = 0;
+static PFN_CertFreeCertificateContext g_pCertFree = (PFN_CertFreeCertificateContext)0;
+static volatile int32_t g_crypt_init_done = 0;
+
+static int32_t tls_ensure_crypt(void) {
+    if (__atomic_load_n(&g_crypt_init_done, __ATOMIC_ACQUIRE) != 0) {
+        return 1;
+    }
+    HMODULE mod = LoadLibraryA("crypt32.dll");
+    if (mod) {
+        g_pCertFree = (PFN_CertFreeCertificateContext)GetProcAddress(mod, "CertFreeCertificateContext");
+    }
+    __atomic_store_n(&g_crypt_init_done, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static void tls_free_cert_context(const ILLVM_TLS_CERT_CONTEXT* cert) {
+    if (!cert) return;
+    tls_ensure_crypt();
+    if (g_pCertFree) {
+        g_pCertFree(cert);
+    }
+}
+
+static uint32_t tls_map_protocols(uint32_t enabledProtocols, int32_t isServer) {
+    uint32_t out = 0u;
+    if (enabledProtocols == 0u) {
+        return 0u;
+    }
+    if ((enabledProtocols & 0x0000000Cu) != 0u) out |= isServer ? SP_PROT_SSL2_SERVER : SP_PROT_SSL2_CLIENT;
+    if ((enabledProtocols & 0x00000030u) != 0u) out |= isServer ? SP_PROT_SSL3_SERVER : SP_PROT_SSL3_CLIENT;
+    if ((enabledProtocols & 0x000000C0u) != 0u) out |= isServer ? SP_PROT_TLS1_0_SERVER : SP_PROT_TLS1_0_CLIENT;
+    if ((enabledProtocols & 0x00000300u) != 0u) out |= isServer ? SP_PROT_TLS1_1_SERVER : SP_PROT_TLS1_1_CLIENT;
+    if ((enabledProtocols & 0x00000C00u) != 0u) out |= isServer ? SP_PROT_TLS1_2_SERVER : SP_PROT_TLS1_2_CLIENT;
+    if ((enabledProtocols & 0x00003000u) != 0u) out |= isServer ? SP_PROT_TLS1_3_SERVER : SP_PROT_TLS1_3_CLIENT;
+    return out;
+}
 
 /* 零 CRT 字节拷贝与清零（使用 volatile 防止编译器在 -O2 下改写为 CRT memcpy/memset） */
 static void tls_zero_mem(void* dst, size_t n) {
@@ -277,7 +339,12 @@ static int32_t tls_ensure_stream_sizes(IllvmTlsContext* c) {
     return 1;
 }
 
-int64_t illvm_tls_client_create(int32_t ignoreCertErrors) {
+static int64_t tls_client_create_impl(
+    int32_t ignoreCertErrors,
+    uint32_t enabledProtocols,
+    int32_t checkRevocation,
+    IllvmArray* clientCertHandles)
+{
     if (!tls_ensure_init()) return 0;
 
     static const WCHAR kUnispNameW[] = {
@@ -291,11 +358,32 @@ int64_t illvm_tls_client_create(int32_t ignoreCertErrors) {
     IllvmTlsContext* ctx = (IllvmTlsContext*)illvm_pal_alloc_zero(sizeof(IllvmTlsContext));
     if (!ctx) return 0;
 
+    void** certPtrs = (void**)0;
+    DWORD certCount = 0u;
+    if (clientCertHandles && clientCertHandles->length > 0) {
+        certCount = (DWORD)clientCertHandles->length;
+        certPtrs = (void**)illvm_pal_alloc((size_t)certCount * sizeof(void*));
+        if (!certPtrs) {
+            illvm_pal_free(ctx);
+            return 0;
+        }
+        const int64_t* handles = (const int64_t*)(clientCertHandles + 1);
+        for (DWORD i = 0u; i < certCount; i++) {
+            certPtrs[i] = (void*)(uintptr_t)handles[i];
+        }
+    }
+
     ILLVM_SCHANNEL_CRED cred;
     tls_zero_mem(&cred, sizeof(cred));
     cred.dwVersion = SCHANNEL_CRED_VERSION;
+    cred.cCreds = certCount;
+    cred.paCred = (certCount > 0u) ? (void*)certPtrs : (void*)0;
+    cred.grbitEnabledProtocols = tls_map_protocols(enabledProtocols, 0);
     cred.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO |
                    (ignoreCertErrors != 0 ? SCH_CRED_MANUAL_CRED_VALIDATION : SCH_CRED_AUTO_CRED_VALIDATION);
+    if (checkRevocation != 0) {
+        cred.dwFlags |= SCH_CRED_REVOCATION_CHECK_END_CERT | SCH_CRED_REVOCATION_CHECK_CHAIN;
+    }
 
     ILLVM_TIMESTAMP expiry;
     tls_zero_mem(&expiry, sizeof(expiry));
@@ -311,6 +399,10 @@ int64_t illvm_tls_client_create(int32_t ignoreCertErrors) {
         &ctx->hCred,
         &expiry);
 
+    if (certPtrs) {
+        illvm_pal_free(certPtrs);
+    }
+
     if (st != SEC_E_OK) {
         illvm_pal_free(ctx);
         return 0;
@@ -319,6 +411,19 @@ int64_t illvm_tls_client_create(int32_t ignoreCertErrors) {
     ctx->hasCred = 1;
     ctx->ignoreCertErrors = (ignoreCertErrors != 0) ? 1 : 0;
     return (int64_t)(uintptr_t)ctx;
+}
+
+int64_t illvm_tls_client_create(int32_t ignoreCertErrors) {
+    return tls_client_create_impl(ignoreCertErrors, 0u, 0, (IllvmArray*)0);
+}
+
+int64_t illvm_tls_client_create_ex(
+    int32_t ignoreCertErrors,
+    uint32_t enabledProtocols,
+    int32_t checkRevocation,
+    IllvmArray* clientCertHandles)
+{
+    return tls_client_create_impl(ignoreCertErrors, enabledProtocols, checkRevocation, clientCertHandles);
 }
 
 int32_t illvm_tls_client_handshake_step(
@@ -636,6 +741,44 @@ int32_t illvm_tls_get_protocol(int64_t ctx) {
     return (int32_t)info.dwProtocol;
 }
 
+int32_t illvm_tls_remote_cert_size(int64_t ctx) {
+    if (ctx == 0 || !tls_ensure_init()) return -1;
+    IllvmTlsContext* c = (IllvmTlsContext*)(uintptr_t)ctx;
+    if (!c->hasContext) return -1;
+    const ILLVM_TLS_CERT_CONTEXT* cert = (const ILLVM_TLS_CERT_CONTEXT*)0;
+    SECURITY_STATUS st = g_sec.QueryContextAttributesW(&c->hCtx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &cert);
+    if (st != SEC_E_OK || !cert) {
+        return 0;
+    }
+    int32_t len = (int32_t)cert->cbCertEncoded;
+    tls_free_cert_context(cert);
+    return len;
+}
+
+int32_t illvm_tls_export_remote_cert(int64_t ctx, IllvmArray* outDer) {
+    if (ctx == 0 || !tls_ensure_init()) return -1;
+    if (!outDer) return -2;
+    IllvmTlsContext* c = (IllvmTlsContext*)(uintptr_t)ctx;
+    if (!c->hasContext) return -1;
+    const ILLVM_TLS_CERT_CONTEXT* cert = (const ILLVM_TLS_CERT_CONTEXT*)0;
+    SECURITY_STATUS st = g_sec.QueryContextAttributesW(&c->hCtx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &cert);
+    if (st != SEC_E_OK || !cert) {
+        return 0;
+    }
+    int32_t len = (int32_t)cert->cbCertEncoded;
+    if (len <= 0 || !cert->pbCertEncoded) {
+        tls_free_cert_context(cert);
+        return 0;
+    }
+    if (outDer->length < len) {
+        tls_free_cert_context(cert);
+        return -2;
+    }
+    tls_copy_mem((BYTE*)(outDer + 1), cert->pbCertEncoded, (size_t)len);
+    tls_free_cert_context(cert);
+    return len;
+}
+
 void illvm_tls_destroy(int64_t ctx) {
     if (ctx == 0) return;
 
@@ -681,7 +824,7 @@ void illvm_tls_destroy(int64_t ctx) {
 #define ASC_REQ_STREAM            0x00010000u
 #define ASC_REQ_MUTUAL_AUTH       0x00000002u
 
-int64_t illvm_tls_server_create(int64_t certContextHandle, int32_t requireClientCert) {
+static int64_t tls_server_create_impl(int64_t certContextHandle, int32_t requireClientCert, uint32_t enabledProtocols, int32_t checkRevocation) {
     if (certContextHandle == 0 || !tls_ensure_init() || !g_sec.AcceptSecurityContext) return 0;
 
     static const WCHAR kUnispNameW[] = {
@@ -701,7 +844,11 @@ int64_t illvm_tls_server_create(int64_t certContextHandle, int32_t requireClient
     cred.dwVersion = SCHANNEL_CRED_VERSION;
     cred.cCreds = 1u;
     cred.paCred = &certPtr;
+    cred.grbitEnabledProtocols = tls_map_protocols(enabledProtocols, 1);
     cred.dwFlags = SCH_USE_STRONG_CRYPTO | (requireClientCert != 0 ? 0u : SCH_CRED_NO_DEFAULT_CREDS);
+    if (checkRevocation != 0) {
+        cred.dwFlags |= SCH_CRED_REVOCATION_CHECK_END_CERT | SCH_CRED_REVOCATION_CHECK_CHAIN;
+    }
 
     ILLVM_TIMESTAMP expiry;
     tls_zero_mem(&expiry, sizeof(expiry));
@@ -724,6 +871,15 @@ int64_t illvm_tls_server_create(int64_t certContextHandle, int32_t requireClient
 
     ctx->hasCred = 1;
     return (int64_t)(uintptr_t)ctx;
+}
+
+
+int64_t illvm_tls_server_create(int64_t certContextHandle, int32_t requireClientCert) {
+    return tls_server_create_impl(certContextHandle, requireClientCert, 0u, 0);
+}
+
+int64_t illvm_tls_server_create_ex(int64_t certContextHandle, int32_t requireClientCert, uint32_t enabledProtocols, int32_t checkRevocation) {
+    return tls_server_create_impl(certContextHandle, requireClientCert, enabledProtocols, checkRevocation);
 }
 
 int32_t illvm_tls_server_handshake_step(

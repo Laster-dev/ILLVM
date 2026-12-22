@@ -8,6 +8,7 @@ using BrotliDecoderStream = ILLVM.CoreLib.System.IO.Compression.BrotliStream;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Principal;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
@@ -37,11 +38,13 @@ namespace System.Net.Http
             public IPEndPoint? RemoteEndPoint;
             public string Key = string.Empty;
             public bool SetupPending;
+            public bool SlotHeld;
         }
 
         private readonly Dictionary<string, List<PooledConnection>> _connectionPool = new Dictionary<string, List<PooledConnection>>(StringComparer.Ordinal);
         private readonly object _poolLock = new object();
         private long _nextConnectionId;
+        private readonly Dictionary<string, int> _connectionCounts = new Dictionary<string, int>(StringComparer.Ordinal);
 
         internal bool SendTransport(
             HttpRequestMessage request,
@@ -74,131 +77,300 @@ namespace System.Net.Http
                 }
             }
 
-            string? authHeader = BuildAuthorizationHeader(uri, proxy, proxyUri);
+            string? proxyAuthHeader = proxyUri != null ? BuildProxyAuthorization(proxy, proxyUri) : null;
+            string? authHeader = null;
+            NegotiateAuthentication? negotiateAuth = null;
             bool keepAlive = true;
-            for (int attempt = 0; attempt < 2; attempt++)
+            int authAttempts = 0;
+
+            if (PreAuthenticate)
             {
-                PooledConnection connection = GetConnection(request, uri, isHttps, proxyUri, cancellationToken);
-                connection.LastUsedUtc = default;
-                try
+                if (UseDefaultCredentials)
                 {
-                    if (connection.SetupPending)
+                    authHeader = CreateNegotiateHeader(uri, ref negotiateAuth, ReadOnlySpan<byte>.Empty, out NegotiateAuthenticationStatusCode preStatus);
+                    if (preStatus != NegotiateAuthenticationStatusCode.Completed && preStatus != NegotiateAuthenticationStatusCode.ContinueNeeded)
                     {
-                        if (isHttps && proxyUri != null)
-                        {
-                            SendConnectRequest(connection.Stream, uri, proxy, proxyUri, cancellationToken, timeoutMs);
-                            connection.Stream = AuthenticateTls(request, connection.Stream, uri, cancellationToken);
-                        }
-                        else if (isHttps)
-                        {
-                            connection.Stream = AuthenticateTls(request, connection.Stream, uri, cancellationToken);
-                        }
-                        connection.SetupPending = false;
+                        negotiateAuth?.Dispose();
+                        negotiateAuth = null;
+                        authHeader = null;
                     }
-
-                    string target;
-                    if (proxyUri != null && !isHttps)
-                    {
-                        target = uri.AbsoluteUri;
-                    }
-                    else
-                    {
-                        target = uri.PathAndQuery;
-                        if (string.IsNullOrEmpty(target)) target = "/";
-                    }
-
-                    var sb = new StringBuilder();
-                    sb.Append(method);
-                    sb.Append(' ');
-                    sb.Append(target);
-                    sb.Append(" HTTP/1.1\r\n");
-                    sb.Append("Host: ");
-                    sb.Append(uri.Host);
-                    if (!uri.IsDefaultPort)
-                    {
-                        sb.Append(':');
-                        sb.Append(uri.Port);
-                    }
-                    sb.Append("\r\n");
-                    sb.Append(headersRaw);
-                    if (!ContainsHeader(headersRaw, "Connection:"))
-                    {
-                        sb.Append(keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
-                    }
-                    if (body != null && !ContainsHeader(headersRaw, "Content-Length:") && !ContainsHeader(headersRaw, "Transfer-Encoding:"))
-                    {
-                        sb.Append("Content-Length: ");
-                        sb.Append(body.Length);
-                        sb.Append("\r\n");
-                    }
-                    if (AutomaticDecompression != DecompressionMethods.None && !ContainsHeader(headersRaw, "Accept-Encoding:"))
-                    {
-                        string enc = BuildAcceptEncoding(AutomaticDecompression);
-                        if (enc.Length > 0)
-                        {
-                            sb.Append("Accept-Encoding: ");
-                            sb.Append(enc);
-                            sb.Append("\r\n");
-                        }
-                    }
-                    if (!string.IsNullOrEmpty(authHeader) && !ContainsHeader(headersRaw, "Authorization:"))
-                    {
-                        sb.Append("Authorization: ");
-                        sb.Append(authHeader);
-                        sb.Append("\r\n");
-                    }
-                    sb.Append("\r\n");
-
-                    byte[] headerBytes = Encoding.UTF8.GetBytes(sb.ToString());
-                    connection.Stream.Write(headerBytes, 0, headerBytes.Length);
-                    if (body != null && body.Length > 0)
-                    {
-                        connection.Stream.Write(body, 0, body.Length);
-                    }
-                    connection.Stream.Flush();
-
-                    ReadResponse(connection.Stream, method, out statusCode, out respHeadersRaw, out respBody,
-                        out bool connectionClose, out bool hasLength, out bool chunked);
-
-                    if (statusCode == 401 && attempt == 0)
-                    {
-                        string? newAuth = HandleUnauthorized(uri, respHeadersRaw, authHeader ?? string.Empty);
-                        if (newAuth != null)
-                        {
-                            authHeader = newAuth;
-                            DisposeConnection(connection);
-                            continue;
-                        }
-                    }
-
-                    bool reusable = !connectionClose && hasLength && !string.IsNullOrEmpty(respHeadersRaw)
-                        && respHeadersRaw.StartsWith("HTTP/1.1 ", StringComparison.Ordinal);
-                    if (AutomaticDecompression != DecompressionMethods.None)
-                    {
-                        respBody = DecompressResponse(respHeadersRaw, respBody, AutomaticDecompression);
-                    }
-
-                    if (reusable)
-                    {
-                        connection.LastUsedUtc = DateTime.UtcNow;
-                        ReturnConnection(connection);
-                    }
-                    else
-                    {
-                        DisposeConnection(connection);
-                    }
-                    return true;
                 }
-                catch
+                else if (Credentials != null)
                 {
-                    DisposeConnection(connection);
-                    throw;
+                    NetworkCredential? cred = Credentials.GetCredential(uri, "Basic");
+                    if (cred != null && !string.IsNullOrEmpty(cred.UserName))
+                    {
+                        authHeader = BuildBasicHeader(cred);
+                    }
                 }
             }
-            statusCode = 0;
-            respHeadersRaw = string.Empty;
-            respBody = Array.Empty<byte>();
-            return false;
+
+            try
+            {
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    PooledConnection connection = GetConnection(request, uri, isHttps, proxyUri, timeoutMs, cancellationToken);
+                    connection.LastUsedUtc = default;
+                    try
+                    {
+                        if (connection.SetupPending)
+                        {
+                            if (isHttps && proxyUri != null)
+                            {
+                                SendConnectRequest(connection.Stream, uri, proxyUri, proxyAuthHeader);
+                                connection.Stream = AuthenticateTls(request, connection.Stream, uri, cancellationToken);
+                            }
+                            else if (isHttps)
+                            {
+                                connection.Stream = AuthenticateTls(request, connection.Stream, uri, cancellationToken);
+                            }
+                            connection.SetupPending = false;
+                        }
+
+                        string target;
+                        if (proxyUri != null && !isHttps)
+                        {
+                            target = uri.AbsoluteUri;
+                        }
+                        else
+                        {
+                            target = uri.PathAndQuery;
+                            if (string.IsNullOrEmpty(target)) target = "/";
+                        }
+
+                        var sb = new StringBuilder();
+                        sb.Append(method);
+                        sb.Append(' ');
+                        sb.Append(target);
+                        sb.Append(" HTTP/1.1\r\n");
+                        sb.Append("Host: ");
+                        sb.Append(uri.Host);
+                        if (!uri.IsDefaultPort)
+                        {
+                            sb.Append(':');
+                            sb.Append(uri.Port);
+                        }
+                        sb.Append("\r\n");
+                        sb.Append(headersRaw);
+                        if (!ContainsHeader(headersRaw, "Connection:"))
+                        {
+                            sb.Append(keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
+                        }
+                        if (body != null && !ContainsHeader(headersRaw, "Content-Length:") && !ContainsHeader(headersRaw, "Transfer-Encoding:"))
+                        {
+                            sb.Append("Content-Length: ");
+                            sb.Append(body.Length);
+                            sb.Append("\r\n");
+                        }
+                        if (AutomaticDecompression != DecompressionMethods.None && !ContainsHeader(headersRaw, "Accept-Encoding:"))
+                        {
+                            string enc = BuildAcceptEncoding(AutomaticDecompression);
+                            if (enc.Length > 0)
+                            {
+                                sb.Append("Accept-Encoding: ");
+                                sb.Append(enc);
+                                sb.Append("\r\n");
+                            }
+                        }
+                        if (proxyUri != null && !isHttps && !string.IsNullOrEmpty(proxyAuthHeader) &&
+                            !ContainsHeader(headersRaw, "Proxy-Authorization:"))
+                        {
+                            sb.Append("Proxy-Authorization: ");
+                            sb.Append(proxyAuthHeader);
+                            sb.Append("\r\n");
+                        }
+                        if (!string.IsNullOrEmpty(authHeader) && !ContainsHeader(headersRaw, "Authorization:"))
+                        {
+                            sb.Append("Authorization: ");
+                            sb.Append(authHeader);
+                            sb.Append("\r\n");
+                        }
+                        sb.Append("\r\n");
+
+                        byte[] headerBytes = Encoding.UTF8.GetBytes(sb.ToString());
+                        connection.Stream.Write(headerBytes, 0, headerBytes.Length);
+                        if (body != null && body.Length > 0)
+                        {
+                            connection.Stream.Write(body, 0, body.Length);
+                        }
+                        connection.Stream.Flush();
+
+                        ReadResponse(connection.Stream, method, out statusCode, out respHeadersRaw, out respBody,
+                            out bool connectionClose, out bool hasLength, out bool chunked);
+
+                        if (statusCode == 407 && authAttempts < 4)
+                        {
+                            string? nextProxy = HandleProxyUnauthorized(proxyUri, respHeadersRaw, proxyAuthHeader ?? string.Empty);
+                            if (nextProxy != null)
+                            {
+                                proxyAuthHeader = nextProxy;
+                                authAttempts++;
+                                DisposeConnection(connection);
+                                continue;
+                            }
+                        }
+                        if (statusCode == 401 && authAttempts < 5)
+                        {
+                            string? nextAuth = BuildUnauthorizedHeader(uri, respHeadersRaw, authHeader ?? string.Empty, ref negotiateAuth);
+                            if (nextAuth != null)
+                            {
+                                authHeader = nextAuth;
+                                authAttempts++;
+                                DisposeConnection(connection);
+                                continue;
+                            }
+                        }
+
+                        bool reusable = !connectionClose && hasLength && !string.IsNullOrEmpty(respHeadersRaw)
+                            && (respHeadersRaw.StartsWith("HTTP/1.1 ", StringComparison.Ordinal) ||
+                                respHeadersRaw.StartsWith("HTTP/1.0 ", StringComparison.Ordinal));
+                        if (AutomaticDecompression != DecompressionMethods.None)
+                        {
+                            respBody = DecompressResponse(respHeadersRaw, respBody, AutomaticDecompression);
+                        }
+
+                        if (reusable)
+                        {
+                            connection.LastUsedUtc = DateTime.UtcNow;
+                            ReturnConnection(connection);
+                        }
+                        else
+                        {
+                            DisposeConnection(connection);
+                        }
+                        return true;
+                    }
+                    catch
+                    {
+                        DisposeConnection(connection);
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                negotiateAuth?.Dispose();
+            }
+        }
+
+        private string? BuildUnauthorizedHeader(
+            Uri uri,
+            string headersRaw,
+            string currentAuth,
+            ref NegotiateAuthentication? negotiateAuth)
+        {
+            bool hasNegotiate = false;
+            bool hasBasic = false;
+            string negotiateToken = string.Empty;
+            string[] lines = headersRaw.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                int colon = line.IndexOf(':');
+                if (colon <= 0) continue;
+                string name = line.Substring(0, colon).Trim();
+                if (!string.Equals(name, "WWW-Authenticate", StringComparison.OrdinalIgnoreCase)) continue;
+                string value = line.Substring(colon + 1).Trim();
+                if (value.StartsWith("Negotiate", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasNegotiate = true;
+                    if (value.Length > 9) negotiateToken = value.Substring(9).Trim();
+                }
+                else if (value.StartsWith("NTLM", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasNegotiate = true;
+                    if (value.Length > 4) negotiateToken = value.Substring(4).Trim();
+                }
+                else if (value.StartsWith("Basic", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasBasic = true;
+                }
+            }
+
+            if (hasNegotiate && (UseDefaultCredentials || Credentials != null))
+            {
+                bool canUse = UseDefaultCredentials;
+                if (!canUse && Credentials != null)
+                {
+                    NetworkCredential? negotiateCred = Credentials.GetCredential(uri, "Negotiate");
+                    canUse = negotiateCred != null;
+                }
+                if (canUse)
+                {
+                    byte[] incoming = Array.Empty<byte>();
+                    if (!string.IsNullOrEmpty(negotiateToken))
+                    {
+                        try { incoming = Convert.FromBase64String(negotiateToken); }
+                        catch (FormatException) { incoming = Array.Empty<byte>(); }
+                    }
+                    string? header = CreateNegotiateHeader(uri, ref negotiateAuth, incoming, out NegotiateAuthenticationStatusCode status);
+                    if (status == NegotiateAuthenticationStatusCode.Completed || status == NegotiateAuthenticationStatusCode.ContinueNeeded)
+                    {
+                        if (status == NegotiateAuthenticationStatusCode.Completed)
+                        {
+                            negotiateAuth?.Dispose();
+                            negotiateAuth = null;
+                        }
+                        return header;
+                    }
+                    negotiateAuth?.Dispose();
+                    negotiateAuth = null;
+                }
+            }
+
+            if (hasBasic && Credentials != null)
+            {
+                NetworkCredential? cred = Credentials.GetCredential(uri, "Basic");
+                if (cred != null && !string.IsNullOrEmpty(cred.UserName))
+                {
+                    string header = BuildBasicHeader(cred);
+                    if (header != currentAuth) return header;
+                }
+            }
+            return null;
+        }
+
+        private string? CreateNegotiateHeader(
+            Uri uri,
+            ref NegotiateAuthentication? negotiateAuth,
+            ReadOnlySpan<byte> incoming,
+            out NegotiateAuthenticationStatusCode status)
+        {
+            if (negotiateAuth == null)
+            {
+                NetworkCredential? cred = null;
+                if (!UseDefaultCredentials && Credentials != null)
+                {
+                    cred = Credentials.GetCredential(uri, "Negotiate");
+                }
+                var options = new NegotiateAuthenticationClientOptions
+                {
+                    Package = "Negotiate",
+                    Credential = cred,
+                    TargetName = "HTTP/" + uri.DnsSafeHost,
+                    RequiredProtectionLevel = ProtectionLevel.None,
+                    RequireMutualAuthentication = false,
+                    AllowedImpersonationLevel = TokenImpersonationLevel.Identification,
+                };
+                negotiateAuth = new NegotiateAuthentication(options);
+            }
+            byte[]? outgoing = negotiateAuth.GetOutgoingBlob(incoming, out status);
+            if (outgoing == null || outgoing.Length == 0) return null;
+            return "Negotiate " + Convert.ToBase64String(outgoing);
+        }
+
+        private string? HandleProxyUnauthorized(Uri? proxyUri, string headersRaw, string currentAuth)
+        {
+            if (proxyUri == null) return null;
+            bool basic = headersRaw.IndexOf("Basic", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!basic) return null;
+            IWebProxy? proxy = Proxy ?? HttpClient.DefaultProxy;
+            ICredentials? creds = DefaultProxyCredentials ?? proxy?.Credentials;
+            NetworkCredential? cred = creds?.GetCredential(proxyUri, "Basic");
+            if (cred == null || string.IsNullOrEmpty(cred.UserName)) return null;
+            string header = BuildBasicHeader(cred);
+            return header == currentAuth ? null : header;
         }
 
         private PooledConnection GetConnection(
@@ -206,115 +378,140 @@ namespace System.Net.Http
             Uri uri,
             bool isHttps,
             Uri? proxyUri,
+            int timeoutMs,
             CancellationToken cancellationToken)
         {
             string connectHost = proxyUri != null ? proxyUri.DnsSafeHost : uri.DnsSafeHost;
             int connectPort = proxyUri != null ? (proxyUri.Port > 0 ? proxyUri.Port : 80) : uri.Port;
             string key = (isHttps ? "https://" : "http://") + connectHost + ":" + connectPort +
                          (proxyUri != null ? "|proxy=" + proxyUri.AbsoluteUri : string.Empty);
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs > 0 ? timeoutMs : 100000);
+            long connectionId = 0;
 
-            PooledConnection? reused = null;
             lock (_poolLock)
             {
-                if (_connectionPool.TryGetValue(key, out List<PooledConnection>? list))
+                while (true)
                 {
-                    DateTime now = DateTime.UtcNow;
-                    for (int i = list.Count - 1; i >= 0; i--)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (_connectionPool.TryGetValue(key, out List<PooledConnection>? list))
                     {
-                        PooledConnection c = list[i];
-                        bool expired = (PooledConnectionIdleTimeout > TimeSpan.Zero && c.LastUsedUtc != default &&
-                                        now - c.LastUsedUtc > PooledConnectionIdleTimeout) ||
-                                       (PooledConnectionLifetime > TimeSpan.Zero &&
-                                        now - c.CreatedUtc > PooledConnectionLifetime);
-                        bool socketClosed = c.Socket != null && !c.Socket.Connected;
-                        if (expired || socketClosed)
+                        DateTime now = DateTime.UtcNow;
+                        for (int i = list.Count - 1; i >= 0; i--)
                         {
-                            list.RemoveAt(i);
-                            DisposeConnection(c);
-                            continue;
-                        }
-                        if (ShouldEvictConnection != null)
-                        {
-                            DateTime last = c.LastUsedUtc == default ? now : c.LastUsedUtc;
-                            var evictCtx = new SocketsHttpConnectionEvictionContext(
-                                c.EndPoint, c.RemoteEndPoint, HttpVersion.Version11, c.Id, now - last);
-                            Task<bool> evictTask = ShouldEvictConnection(evictCtx, cancellationToken);
-                            if (!evictTask.IsCompleted) evictTask.GetAwaiter().GetResult();
-                            if (evictTask.Result)
+                            PooledConnection c = list[i];
+                            bool expired = (PooledConnectionIdleTimeout > TimeSpan.Zero && c.LastUsedUtc != default &&
+                                            now - c.LastUsedUtc > PooledConnectionIdleTimeout) ||
+                                           (PooledConnectionLifetime > TimeSpan.Zero &&
+                                            now - c.CreatedUtc > PooledConnectionLifetime);
+                            bool socketClosed = c.Socket != null && !c.Socket.Connected;
+                            if (expired || socketClosed)
                             {
                                 list.RemoveAt(i);
                                 DisposeConnection(c);
                                 continue;
                             }
+                            if (ShouldEvictConnection != null)
+                            {
+                                DateTime last = c.LastUsedUtc == default ? now : c.LastUsedUtc;
+                                var evictCtx = new SocketsHttpConnectionEvictionContext(
+                                    c.EndPoint, c.RemoteEndPoint, HttpVersion.Version11, c.Id, now - last);
+                                Task<bool> evictTask = ShouldEvictConnection(evictCtx, cancellationToken);
+                                if (!evictTask.IsCompleted) evictTask.GetAwaiter().GetResult();
+                                if (evictTask.Result)
+                                {
+                                    list.RemoveAt(i);
+                                    DisposeConnection(c);
+                                    continue;
+                                }
+                            }
+                            list.RemoveAt(i);
+                            return c;
                         }
-                        reused = c;
-                        list.RemoveAt(i);
-                        break;
                     }
-                }
-            }
-            if (reused != null) return reused;
 
-            cancellationToken.ThrowIfCancellationRequested();
-            long connectionId;
-            lock (_poolLock)
-            {
-                _nextConnectionId++;
-                connectionId = _nextConnectionId;
-            }
-            var endPoint = new DnsEndPoint(connectHost, connectPort);
-
-            Stream stream;
-            Socket? socket = null;
-            if (ConnectCallback != null)
-            {
-                var ctx = new SocketsHttpConnectionContext(endPoint, request, connectionId);
-                ValueTask<Stream> vt = ConnectCallback(ctx, cancellationToken);
-                if (!vt.IsCompletedSuccessfully) vt.AsTask().GetAwaiter().GetResult();
-                stream = vt.Result ?? throw new IOException("ConnectCallback returned a null stream.");
-            }
-            else
-            {
-                socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                try
-                {
-                    if (timeoutMsForSocket() > 0)
+                    int count = _connectionCounts.TryGetValue(key, out int existing) ? existing : 0;
+                    if (MaxConnectionsPerServer > 0 && count >= MaxConnectionsPerServer)
                     {
-                        socket.SendTimeout = timeoutMsForSocket();
-                        socket.ReceiveTimeout = timeoutMsForSocket();
+                        int waitMs = 50;
+                        DateTime nowWait = DateTime.UtcNow;
+                        if (nowWait >= deadline)
+                        {
+                            throw new TimeoutException("Timed out waiting for an HTTP connection slot for " + key + ".");
+                        }
+                        int remain = (int)Math.Min(waitMs, Math.Max(1.0, (deadline - nowWait).TotalMilliseconds));
+                        Monitor.Wait(_poolLock, remain);
+                        continue;
                     }
-                    socket.NoDelay = true;
-                    socket.Connect(connectHost, connectPort);
+
+                    _connectionCounts[key] = count + 1;
+                    _nextConnectionId++;
+                    connectionId = _nextConnectionId;
+                    break;
                 }
-                catch
+            }
+
+            var endPoint = new DnsEndPoint(connectHost, connectPort);
+            try
+            {
+                Stream stream;
+                Socket? socket = null;
+                if (ConnectCallback != null)
                 {
-                    socket.Dispose();
-                    throw;
+                    var ctx = new SocketsHttpConnectionContext(endPoint, request, connectionId);
+                    ValueTask<Stream> vt = ConnectCallback(ctx, cancellationToken);
+                    if (!vt.IsCompletedSuccessfully) vt.AsTask().GetAwaiter().GetResult();
+                    stream = vt.Result ?? throw new IOException("ConnectCallback returned a null stream.");
                 }
-                stream = new NetworkStream(socket, ownsSocket: true);
-            }
+                else
+                {
+                    socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        int socketTimeout = timeoutMs > 0 ? timeoutMs : timeoutMsForSocket();
+                        if (socketTimeout > 0)
+                        {
+                            socket.SendTimeout = socketTimeout;
+                            socket.ReceiveTimeout = socketTimeout;
+                        }
+                        socket.NoDelay = true;
+                        socket.Connect(connectHost, connectPort);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                    stream = new NetworkStream(socket, ownsSocket: true);
+                }
 
-            if (PlaintextStreamFilter != null)
-            {
-                var filterCtx = new SocketsHttpPlaintextStreamFilterContext(
-                    stream, request, HttpVersion.Version11, connectionId);
-                ValueTask<Stream> vt = PlaintextStreamFilter(filterCtx, cancellationToken);
-                if (!vt.IsCompletedSuccessfully) vt.AsTask().GetAwaiter().GetResult();
-                stream = vt.Result ?? throw new IOException("PlaintextStreamFilter returned a null stream.");
-            }
+                if (PlaintextStreamFilter != null)
+                {
+                    var filterCtx = new SocketsHttpPlaintextStreamFilterContext(
+                        stream, request, HttpVersion.Version11, connectionId);
+                    ValueTask<Stream> vt = PlaintextStreamFilter(filterCtx, cancellationToken);
+                    if (!vt.IsCompletedSuccessfully) vt.AsTask().GetAwaiter().GetResult();
+                    stream = vt.Result ?? throw new IOException("PlaintextStreamFilter returned a null stream.");
+                }
 
-            return new PooledConnection
+                return new PooledConnection
+                {
+                    Stream = stream,
+                    Socket = socket,
+                    CreatedUtc = DateTime.UtcNow,
+                    LastUsedUtc = default,
+                    Id = connectionId,
+                    EndPoint = endPoint,
+                    RemoteEndPoint = socket?.RemoteEndPoint as IPEndPoint,
+                    Key = key,
+                    SetupPending = true,
+                    SlotHeld = true,
+                };
+            }
+            catch
             {
-                Stream = stream,
-                Socket = socket,
-                CreatedUtc = DateTime.UtcNow,
-                LastUsedUtc = default,
-                Id = connectionId,
-                EndPoint = endPoint,
-                RemoteEndPoint = socket?.RemoteEndPoint as IPEndPoint,
-                Key = key,
-                SetupPending = true,
-            };
+                ReleaseConnectionSlot(key);
+                throw;
+            }
         }
 
         private int _socketTimeoutMs;
@@ -355,12 +552,9 @@ namespace System.Net.Http
         private void SendConnectRequest(
             Stream stream,
             Uri target,
-            IWebProxy? proxy,
             Uri proxyUri,
-            CancellationToken cancellationToken,
-            int timeoutMs)
+            string? proxyAuthHeader)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             var sb = new StringBuilder();
             sb.Append("CONNECT ");
             sb.Append(target.Host);
@@ -371,11 +565,10 @@ namespace System.Net.Http
             sb.Append(':');
             sb.Append(target.Port);
             sb.Append("\r\n");
-            string? proxyAuth = BuildProxyAuthorization(proxy, proxyUri);
-            if (proxyAuth != null)
+            if (!string.IsNullOrEmpty(proxyAuthHeader))
             {
                 sb.Append("Proxy-Authorization: ");
-                sb.Append(proxyAuth);
+                sb.Append(proxyAuthHeader);
                 sb.Append("\r\n");
             }
             sb.Append("Proxy-Connection: keep-alive\r\n\r\n");
@@ -400,7 +593,11 @@ namespace System.Net.Http
                 int b = stream.ReadByte();
                 if (b < 0) throw new IOException("Unexpected end of stream while reading HTTP response headers.");
                 ms.WriteByte((byte)b);
-                buf[count++ & 3] = (byte)b;
+                buf[0] = buf[1];
+                buf[1] = buf[2];
+                buf[2] = buf[3];
+                buf[3] = (byte)b;
+                count++;
                 if (ms.Length > 1024 * 1024) throw new IOException("HTTP response headers are too large.");
                 if (count >= 4 &&
                     buf[0] == (byte)'\r' && buf[1] == (byte)'\n' &&
@@ -584,43 +781,17 @@ namespace System.Net.Http
                    string.Equals(a.AbsolutePath.TrimEnd('/'), b.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal);
         }
 
-        private string? BuildAuthorizationHeader(Uri uri, IWebProxy? proxy, Uri? proxyUri)
-        {
-            if (proxyUri != null && string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
-            {
-                return BuildProxyAuthorization(proxy, proxyUri);
-            }
-            if (PreAuthenticate && Credentials != null)
-            {
-                NetworkCredential? cred = Credentials.GetCredential(uri, "Basic");
-                return cred == null ? null : BuildBasicHeader(cred);
-            }
-            return null;
-        }
-
         private string? BuildProxyAuthorization(IWebProxy? proxy, Uri proxyUri)
         {
             ICredentials? creds = DefaultProxyCredentials ?? proxy?.Credentials;
             NetworkCredential? cred = creds?.GetCredential(proxyUri, "Basic");
-            return cred == null ? null : "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(cred.UserName + ":" + cred.Password));
+            return cred == null || string.IsNullOrEmpty(cred.UserName) ? null : BuildBasicHeader(cred);
         }
 
         private static string BuildBasicHeader(NetworkCredential cred)
         {
-            return "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(cred.UserName + ":" + cred.Password));
-        }
-
-        private string? HandleUnauthorized(Uri uri, string headersRaw, string currentAuth)
-        {
-            bool basic = headersRaw.IndexOf("Basic", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (!basic || Credentials == null)
-            {
-                return null;
-            }
-            NetworkCredential? cred = Credentials.GetCredential(uri, "Basic");
-            if (cred == null) return null;
-            string header = BuildBasicHeader(cred);
-            return header == currentAuth ? null : header;
+            string user = string.IsNullOrEmpty(cred.Domain) ? cred.UserName : cred.Domain + "\\" + cred.UserName;
+            return "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + cred.Password));
         }
 
         private static string BuildAcceptEncoding(DecompressionMethods methods)
@@ -726,11 +897,30 @@ namespace System.Net.Http
             }
         }
 
-        private static void DisposeConnection(PooledConnection connection)
+        private void DisposeConnection(PooledConnection connection)
         {
             try { connection.Stream?.Dispose(); } catch { }
             connection.Stream = null!;
             connection.Socket = null;
+            if (connection.SlotHeld)
+            {
+                connection.SlotHeld = false;
+                ReleaseConnectionSlot(connection.Key);
+            }
+        }
+
+        private void ReleaseConnectionSlot(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            lock (_poolLock)
+            {
+                if (_connectionCounts.TryGetValue(key, out int count))
+                {
+                    if (count <= 1) _connectionCounts.Remove(key);
+                    else _connectionCounts[key] = count - 1;
+                }
+                Monitor.PulseAll(_poolLock);
+            }
         }
 
         protected override void Dispose(bool disposing)

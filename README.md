@@ -131,7 +131,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 27 + Gate 3 主要实装（标准 Zstandard 帧/Raw 块与 XXH64、SSPI NegotiateAuthentication/NegotiateStream、纯托管 Socket+SslStream HTTP/1.1 传输与 WebProxy/WinHTTP 系统代理）；审计修正（`System.Runtime.dll` 46.5% → **48.4%**，补齐 `Tuple` 系列与 `TupleExtensions`、`System.Text.Ascii`、`BufferedStream`、`ArraySegment<T>`、`KeyValuePair.ToString`、`ReadOnlyCollection.CreateCollection/CreateSet`）；审计发现 22 条“待实现”条目不应计入永久排除，已从 `Members` 移到独立 `Pending` 清单，因此 `System.Net.Http.dll` 为 **99.5%**（565/568，Missing=3）、`System.Text.Json.dll` 为 **98.1%**（959/978，Missing=19）；全量 19 程序集 **13,174 / 20,118（65.5%）**，Missing=**6,944**，Excluded=**475**（另有 Pending=**22**）
+> 最近更新：Wave 27 + Gate 3 完成（Zstandard Compressed/Huffman/FSE/字典训练、SSPI NegotiateAuthentication/NegotiateStream、HTTP Basic/Negotiate/连接限制、Schannel 原生协议/证书/吊销、纯托管 Socket+SslStream HTTP/1.1 传输与 WebProxy/WinHTTP 系统代理；真实网络与 SSPI 回环已验证）；审计修正（`System.Runtime.dll` 46.5% → **48.4%**，补齐 `Tuple` 系列与 `TupleExtensions`、`System.Text.Ascii`、`BufferedStream`、`ArraySegment<T>`、`KeyValuePair.ToString`、`ReadOnlyCollection.CreateCollection/CreateSet`）；审计发现 22 条“待实现”条目不应计入永久排除，已从 `Members` 移到独立 `Pending` 清单，因此 `System.Net.Http.dll` 为 **99.5%**（565/568，Missing=3）、`System.Text.Json.dll` 为 **98.1%**（959/978，Missing=19）；全量 19 程序集 **13,174 / 20,118（65.5%）**，Missing=**6,944**，Excluded=**475**（另有 Pending=**22**）
 > 上一波（Wave 26）：`System.IO.Compression.dll` 收口至 **100.0%**（`ZstandardStream`、Zstandard 选项/字典/编解码器），`System.Collections`、`System.Collections.Immutable`、`System.Threading`、`System.Diagnostics.Process`、`System.Text.RegularExpressions`、`System.Net.Sockets` 全部收口至 **100.0%**
 
 | 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |

@@ -86,6 +86,18 @@ namespace System.Net.Security
         [DllImport("illvm_runtime", EntryPoint = "illvm_tls_server_create")]
         private static extern long NativeServerCreate(long certContextHandle, int requireClientCert);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_tls_client_create_ex")]
+        private static extern long NativeClientCreateEx(int ignoreCertErrors, uint enabledSslProtocols, int checkRevocation, long[] clientCertHandles);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_tls_server_create_ex")]
+        private static extern long NativeServerCreateEx(long certContextHandle, int requireClientCert, uint enabledSslProtocols, int checkRevocation);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_tls_remote_cert_size")]
+        private static extern int NativeRemoteCertSize(long ctx);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_tls_export_remote_cert")]
+        private static extern int NativeExportRemoteCert(long ctx, byte[] outDer);
+
         [DllImport("illvm_runtime", EntryPoint = "illvm_tls_server_handshake_step")]
         private static extern int NativeServerHandshakeStep(
             long ctx,
@@ -285,30 +297,32 @@ namespace System.Net.Security
 
         public void AuthenticateAsClient(string targetHost)
         {
-            AuthenticateAsClient(targetHost, SslProtocols.None);
+            AuthenticateAsClientCore(targetHost, null, SslProtocols.None, _userCertificateValidationCallback, null, false, null, null);
         }
 
         public void AuthenticateAsClient(string targetHost, X509CertificateCollection clientCertificates, bool checkCertificateRevocation)
         {
-            _ = clientCertificates;
-            AuthenticateAsClientCore(targetHost, SslProtocols.None, _userCertificateValidationCallback, null, checkCertificateRevocation);
+            AuthenticateAsClientCore(targetHost, clientCertificates, SslProtocols.None, _userCertificateValidationCallback, null, checkCertificateRevocation, null, null);
         }
 
         public void AuthenticateAsClient(string targetHost, X509CertificateCollection clientCertificates, SslProtocols enabledSslProtocols, bool checkCertificateRevocation)
         {
-            _ = clientCertificates;
-            AuthenticateAsClientCore(targetHost, enabledSslProtocols, _userCertificateValidationCallback, null, checkCertificateRevocation);
+            AuthenticateAsClientCore(targetHost, clientCertificates, enabledSslProtocols, _userCertificateValidationCallback, null, checkCertificateRevocation, null, null);
         }
 
         public void AuthenticateAsClient(SslClientAuthenticationOptions sslClientAuthenticationOptions)
         {
             if (sslClientAuthenticationOptions == null) throw new ArgumentNullException(nameof(sslClientAuthenticationOptions));
+            bool checkRevocation = sslClientAuthenticationOptions.CertificateRevocationCheckMode != X509RevocationMode.NoCheck;
             AuthenticateAsClientCore(
                 sslClientAuthenticationOptions.TargetHost ?? string.Empty,
+                sslClientAuthenticationOptions.ClientCertificates,
                 sslClientAuthenticationOptions.EnabledSslProtocols,
                 sslClientAuthenticationOptions.RemoteCertificateValidationCallback ?? _userCertificateValidationCallback,
                 sslClientAuthenticationOptions.ApplicationProtocols,
-                checkCertificateRevocation: false);
+                checkRevocation,
+                sslClientAuthenticationOptions.LocalCertificateSelectionCallback ?? _userCertificateSelectionCallback,
+                sslClientAuthenticationOptions.CertificateChainPolicy);
         }
 
         public Task AuthenticateAsClientAsync(string targetHost)
@@ -371,7 +385,7 @@ namespace System.Net.Security
                 cert,
                 sslServerAuthenticationOptions.ClientCertificateRequired,
                 sslServerAuthenticationOptions.EnabledSslProtocols,
-                checkCertificateRevocation: false);
+                sslServerAuthenticationOptions.CertificateRevocationCheckMode != X509RevocationMode.NoCheck);
         }
 
         public Task AuthenticateAsServerAsync(X509Certificate2 serverCertificate)
@@ -453,7 +467,7 @@ namespace System.Net.Security
             if (_isAuthenticated)
                 throw new InvalidOperationException("SslStream is already authenticated.");
 
-            long ctx = NativeServerCreate(serverCertificate.NativeContext, clientCertificateRequired ? 1 : 0);
+            long ctx = NativeServerCreateEx(serverCertificate.NativeContext, clientCertificateRequired ? 1 : 0, (uint)enabledSslProtocols, checkCertificateRevocation ? 1 : 0);
             if (ctx == 0L)
                 throw new AuthenticationException("Failed to initialize Schannel TLS server credentials (ensure certificate has an associated private key).");
 
@@ -522,6 +536,12 @@ namespace System.Net.Security
                 _localCertificate = serverCertificate;
                 _checkCertRevocationStatus = checkCertificateRevocation;
                 _sslProtocol = MapProtocol(NativeGetProtocol(ctx));
+                CaptureRemoteCertificate(ctx);
+                if (enabledSslProtocols != SslProtocols.None && _sslProtocol != SslProtocols.None &&
+                    (_sslProtocol & enabledSslProtocols) == 0)
+                {
+                    throw new AuthenticationException("The negotiated TLS protocol is not in the enabled protocol set.");
+                }
             }
             catch
             {
@@ -533,24 +553,34 @@ namespace System.Net.Security
 
         public void AuthenticateAsClient(string targetHost, SslProtocols enabledSslProtocols)
         {
-            AuthenticateAsClientCore(targetHost, enabledSslProtocols, _userCertificateValidationCallback, null, false);
+            AuthenticateAsClientCore(targetHost, null, enabledSslProtocols, _userCertificateValidationCallback, null, false, null, null);
         }
 
         private void AuthenticateAsClientCore(
             string targetHost,
+            X509CertificateCollection clientCertificates,
             SslProtocols enabledSslProtocols,
             RemoteCertificateValidationCallback validationCallback,
             System.Collections.Generic.List<SslApplicationProtocol> appProtocols,
-            bool checkCertificateRevocation)
+            bool checkCertificateRevocation,
+            LocalCertificateSelectionCallback selectionCallback,
+            X509ChainPolicy chainPolicy)
         {
             ThrowIfDisposed();
             if (targetHost == null) throw new ArgumentNullException("targetHost");
             if (_isAuthenticated)
                 throw new InvalidOperationException("SslStream is already authenticated.");
 
-            _ = enabledSslProtocols;
             bool hasCustomCallback = validationCallback != null;
-            long ctx = NativeClientCreate(hasCustomCallback ? 1 : 0);
+            var keepAliveCerts = new System.Collections.Generic.List<X509Certificate2>();
+            long[] certHandles = BuildClientCertificateHandles(
+                targetHost, clientCertificates, selectionCallback, keepAliveCerts);
+
+            long ctx = NativeClientCreateEx(
+                hasCustomCallback ? 1 : 0,
+                (uint)enabledSslProtocols,
+                checkCertificateRevocation ? 1 : 0,
+                certHandles);
             if (ctx == 0L)
                 throw new AuthenticationException("Failed to initialize Schannel TLS client credentials.");
 
@@ -572,7 +602,6 @@ namespace System.Net.Security
 
                 byte[] handshakeOut = new byte[HandshakeOutBufSize];
 
-                // Step 1: 生成 ClientHello
                 int status = NativeHandshakeStep(
                     ctx,
                     targetHost,
@@ -592,7 +621,6 @@ namespace System.Net.Security
                     _innerStream.Flush();
                 }
 
-                // Step 2: 驱动剩余握手步骤直到完成
                 while (status != 0)
                 {
                     if (status == 2 || _encCount == 0)
@@ -619,7 +647,6 @@ namespace System.Net.Security
 
                     if (status == 2)
                     {
-                        // 数据不完整，保留 _encBuf 中已有字节继续读取
                         continue;
                     }
 
@@ -641,16 +668,51 @@ namespace System.Net.Security
                     }
                 }
 
-                if (hasCustomCallback)
-                {
-                    if (!validationCallback(this, null, null, SslPolicyErrors.None))
-                        throw new AuthenticationException("The remote certificate is invalid according to the validation procedure.");
-                }
-
+                CaptureRemoteCertificate(ctx);
                 int protoBits = NativeGetProtocol(ctx);
                 _sslProtocol = MapProtocol(protoBits);
                 _targetHostName = targetHost;
                 _checkCertRevocationStatus = checkCertificateRevocation;
+                if (enabledSslProtocols != SslProtocols.None && _sslProtocol != SslProtocols.None &&
+                    (_sslProtocol & enabledSslProtocols) == 0)
+                {
+                    throw new AuthenticationException("The negotiated TLS protocol is not in the enabled protocol set.");
+                }
+
+                if (hasCustomCallback)
+                {
+                    X509Chain chain = null;
+                    SslPolicyErrors errors = SslPolicyErrors.None;
+                    if (_remoteCertificate == null)
+                    {
+                        errors |= SslPolicyErrors.RemoteCertificateNotAvailable;
+                    }
+                    else
+                    {
+                        chain = new X509Chain();
+                        if (chainPolicy != null) chain.ChainPolicy = chainPolicy;
+                        if (!chain.Build(_remoteCertificate))
+                        {
+                            errors |= SslPolicyErrors.RemoteCertificateChainErrors;
+                        }
+                        if (!CertificateMatchesHost(_remoteCertificate, targetHost))
+                        {
+                            errors |= SslPolicyErrors.RemoteCertificateNameMismatch;
+                        }
+                    }
+                    bool accepted;
+                    try
+                    {
+                        accepted = validationCallback(this, _remoteCertificate, chain, errors);
+                    }
+                    finally
+                    {
+                        chain?.Dispose();
+                    }
+                    if (!accepted)
+                        throw new AuthenticationException("The remote certificate is invalid according to the validation procedure.");
+                }
+
                 if (appProtocols != null && appProtocols.Count > 0)
                 {
                     _negotiatedApplicationProtocol = appProtocols[0];
@@ -668,6 +730,111 @@ namespace System.Net.Security
                 _sslProtocol = SslProtocols.None;
                 throw;
             }
+            finally
+            {
+                keepAliveCerts.Clear();
+            }
+        }
+
+        private long[] BuildClientCertificateHandles(
+            string targetHost,
+            X509CertificateCollection clientCertificates,
+            LocalCertificateSelectionCallback selectionCallback,
+            System.Collections.Generic.List<X509Certificate2> keepAlive)
+        {
+            var selected = new System.Collections.Generic.List<X509Certificate2>();
+            if (selectionCallback != null)
+            {
+                X509CertificateCollection candidates = clientCertificates ?? new X509CertificateCollection();
+                X509Certificate chosen = selectionCallback(this, targetHost, candidates, _remoteCertificate, Array.Empty<string>());
+                if (chosen != null)
+                {
+                    X509Certificate2 chosen2 = chosen as X509Certificate2 ?? new X509Certificate2(chosen);
+                    keepAlive.Add(chosen2);
+                    selected.Add(chosen2);
+                }
+            }
+            if (selected.Count == 0 && clientCertificates != null)
+            {
+                for (int i = 0; i < clientCertificates.Count; i++)
+                {
+                    X509Certificate c = clientCertificates[i];
+                    if (c == null) continue;
+                    X509Certificate2 c2 = c as X509Certificate2 ?? new X509Certificate2(c);
+                    if (!(c is X509Certificate2)) keepAlive.Add(c2);
+                    selected.Add(c2);
+                }
+            }
+            if (selected.Count == 0) return Array.Empty<long>();
+            long[] handles = new long[selected.Count];
+            for (int i = 0; i < selected.Count; i++)
+            {
+                handles[i] = selected[i].NativeContext;
+            }
+            return handles;
+        }
+
+        private void CaptureRemoteCertificate(long ctx)
+        {
+            _remoteCertificate = null;
+            int size = NativeRemoteCertSize(ctx);
+            if (size <= 0) return;
+            byte[] der = new byte[size];
+            int written = NativeExportRemoteCert(ctx, der);
+            if (written <= 0) return;
+            byte[] exact = written == size ? der : CopyPrefix(der, written);
+            try
+            {
+                _remoteCertificate = new X509Certificate2(exact);
+            }
+            catch
+            {
+                _remoteCertificate = null;
+            }
+        }
+
+        private static byte[] CopyPrefix(byte[] src, int length)
+        {
+            byte[] dst = new byte[length];
+            for (int i = 0; i < length; i++) dst[i] = src[i];
+            return dst;
+        }
+
+        private static bool CertificateMatchesHost(X509Certificate2 cert, string host)
+        {
+            if (cert == null || string.IsNullOrEmpty(host)) return false;
+            string subject = cert.Subject ?? string.Empty;
+            string cn = ExtractCommonName(subject);
+            if (string.IsNullOrEmpty(cn)) return true;
+            return HostNameMatches(host, cn);
+        }
+
+        private static string ExtractCommonName(string subject)
+        {
+            int idx = subject.IndexOf("CN=", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return string.Empty;
+            int start = idx + 3;
+            int end = start;
+            while (end < subject.Length && subject[end] != ',' && subject[end] != ';') end++;
+            string value = subject.Substring(start, end - start).Trim();
+            if (value.Length >= 2 && value[0] == '"' && value[value.Length - 1] == '"')
+                value = value.Substring(1, value.Length - 2);
+            return value;
+        }
+
+        private static bool HostNameMatches(string host, string pattern)
+        {
+            if (string.Equals(host, pattern, StringComparison.OrdinalIgnoreCase)) return true;
+            if (pattern.StartsWith("*.", StringComparison.Ordinal))
+            {
+                string suffix = pattern.Substring(1);
+                if (host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    int dot = host.IndexOf('.');
+                    return dot > 0 && dot == host.Length - suffix.Length;
+                }
+            }
+            return false;
         }
 
         public override int Read(byte[] buffer, int offset, int count)
@@ -956,10 +1123,10 @@ namespace System.Net.Security
 
         private static SslProtocols MapProtocol(int spProtBits)
         {
-            if ((spProtBits & SpProtTls13Client) != 0) return SslProtocols.Tls13;
-            if ((spProtBits & SpProtTls12Client) != 0) return SslProtocols.Tls12;
-            if ((spProtBits & SpProtTls11Client) != 0) return SslProtocols.Tls11;
-            if ((spProtBits & SpProtTls10Client) != 0) return SslProtocols.Tls;
+            if ((spProtBits & (SpProtTls13Client | 0x00001000)) != 0) return SslProtocols.Tls13;
+            if ((spProtBits & (SpProtTls12Client | 0x00000400)) != 0) return SslProtocols.Tls12;
+            if ((spProtBits & (SpProtTls11Client | 0x00000100)) != 0) return SslProtocols.Tls11;
+            if ((spProtBits & (SpProtTls10Client | 0x00000040)) != 0) return SslProtocols.Tls;
             return SslProtocols.None;
         }
     }

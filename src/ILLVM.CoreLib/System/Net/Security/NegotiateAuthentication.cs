@@ -704,11 +704,16 @@ namespace System.Net.Security
                         _contextAttributes = contextAttr;
                         if (HandleNonZero((IntPtr)newCtx))
                         {
-                            if (_hasContext)
+                            CtxtHandle current = * (CtxtHandle*)_ctxHandlePtr;
+                            bool sameContext = _hasContext && current.dwLower == newCtx->dwLower && current.dwUpper == newCtx->dwUpper;
+                            if (_hasContext && !sameContext)
                             {
                                 DeleteSecurityContext((CtxtHandle*)_ctxHandlePtr);
                             }
-                            *(CtxtHandle*)_ctxHandlePtr = *newCtx;
+                            if (!sameContext)
+                            {
+                                *(CtxtHandle*)_ctxHandlePtr = *newCtx;
+                            }
                             *(CtxtHandle*)_newCtxHandlePtr = default;
                             _hasContext = true;
                         }
