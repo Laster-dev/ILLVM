@@ -246,6 +246,16 @@ public sealed class IrModuleContext
         foreach (var (sf, declType, fieldType) in staticFields)
         {
             var sym = LlvmTypeMapper.MangleStaticFieldName(declType, sf);
+            if (sf.HasFieldRVA && sf.InitialValue is { Length: > 0 } initBytes)
+            {
+                var sb = new StringBuilder(initBytes.Length * 3 + 64);
+                sb.Append($"{sym} = internal unnamed_addr constant [{initBytes.Length} x i8] c\"");
+                for (int i = 0; i < initBytes.Length; i++)
+                    sb.Append('\\').Append(initBytes[i].ToString("X2"));
+                sb.Append("\", align 8");
+                Globals.AppendLine(sb.ToString());
+                continue;
+            }
             var lt = Types.MapType(fieldType);
             Globals.AppendLine($"{sym} = internal global {lt} zeroinitializer");
         }

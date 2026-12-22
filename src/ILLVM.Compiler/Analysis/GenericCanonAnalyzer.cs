@@ -46,7 +46,7 @@ public static class GenericCanonAnalyzer
 
         foreach (var (sym, spec) in methodBySym)
         {
-            if (!HasRefTypeGenericArg(spec)) continue;
+            if (!HasCanonicalizableGenericArg(spec)) continue;
             if (delegateTargets.Contains(sym)) continue;
 
             var def = spec.Definition;
@@ -94,8 +94,8 @@ public static class GenericCanonAnalyzer
                     continue;
                 }
 
-                // 任何依赖泛型形参运行期类型标识的操作均不可共享
-                if (code is Code.Ldtoken or Code.Isinst or Code.Castclass or Code.Unbox or Code.Unbox_Any or Code.Sizeof)
+                // 任何依赖泛型形参运行期类型标识（含装箱 VTable）的操作均不可共享
+                if (code is Code.Box or Code.Ldtoken or Code.Isinst or Code.Castclass or Code.Unbox or Code.Unbox_Any or Code.Sizeof)
                 {
                     if (instr.Operand is TypeReference tr && MentionsGenericParam(tr))
                     {
@@ -134,10 +134,12 @@ public static class GenericCanonAnalyzer
                     continue;
                 }
 
-                // 数组元素操作：若元素为泛型值类型则保守不共享
+                // 数组元素操作：若元素为泛型值类型（或枚举 newarr）则保守不共享
                 if (code is Code.Ldelem_Any or Code.Stelem_Any or Code.Ldelema or Code.Newarr)
                 {
-                    if (instr.Operand is TypeReference tr && ContainsGenericValueType(tr, ctx))
+                    if (instr.Operand is TypeReference tr &&
+                        (ContainsGenericValueType(tr, ctx) ||
+                         (code == Code.Newarr && MentionsGenericParam(tr) && ctx.Substitute(tr).IsValueType)))
                     {
                         safe = false; break;
                     }
@@ -204,7 +206,7 @@ public static class GenericCanonAnalyzer
                     var mArgs = mr is GenericInstanceMethod g1 ? g1.GenericArguments.Select(ctx.Substitute).ToArray() : [];
                     var calleeSpec = new SpecializedMethod(resolved, tArgs, mArgs);
                     var calleeSym = CodeGen.LlvmTypeMapper.MangleMethodName(calleeSpec);
-                    if (HasRefTypeGenericArg(calleeSpec))
+                    if (HasCanonicalizableGenericArg(calleeSpec))
                         deps.Add(calleeSym);
                     continue;
                 }
@@ -264,13 +266,34 @@ public static class GenericCanonAnalyzer
         return redirectMap;
     }
 
-    private static bool HasRefTypeGenericArg(SpecializedMethod spec)
+    private static bool HasCanonicalizableGenericArg(SpecializedMethod spec)
     {
         foreach (var t in spec.TypeArgs)
-            if (!t.IsValueType) return true;
+            if (!t.IsValueType || TryGetEnumUnderlyingType(t) != null) return true;
         foreach (var t in spec.MethodArgs)
-            if (!t.IsValueType) return true;
+            if (!t.IsValueType || TryGetEnumUnderlyingType(t) != null) return true;
         return false;
+    }
+
+    private static string? TryGetEnumUnderlyingType(TypeReference tr)
+    {
+        if (!tr.IsValueType) return null;
+        var def = tr.Resolve();
+        if (def == null || !def.IsEnum) return null;
+        foreach (var f in def.Fields)
+        {
+            if (!f.IsStatic && f.Name == "value__")
+                return f.FieldType.FullName;
+        }
+        return "System.Int32";
+    }
+
+    private static string FormatCanonArg(TypeReference t)
+    {
+        if (!t.IsValueType) return "__Canon";
+        var enumUnderlying = TryGetEnumUnderlyingType(t);
+        if (enumUnderlying != null) return "__Enum_" + enumUnderlying;
+        return GenericContext.FormatTypeKey(t);
     }
 
     private static string BuildCanonKey(SpecializedMethod spec)
@@ -287,15 +310,13 @@ public static class GenericCanonAnalyzer
         for (int i = 0; i < spec.TypeArgs.Length; i++)
         {
             if (i > 0) sb.Append(',');
-            var t = spec.TypeArgs[i];
-            sb.Append(!t.IsValueType ? "__Canon" : GenericContext.FormatTypeKey(t));
+            sb.Append(FormatCanonArg(spec.TypeArgs[i]));
         }
         sb.Append("|M:");
         for (int i = 0; i < spec.MethodArgs.Length; i++)
         {
             if (i > 0) sb.Append(',');
-            var t = spec.MethodArgs[i];
-            sb.Append(!t.IsValueType ? "__Canon" : GenericContext.FormatTypeKey(t));
+            sb.Append(FormatCanonArg(spec.MethodArgs[i]));
         }
         sb.Append(']');
         return sb.ToString();
