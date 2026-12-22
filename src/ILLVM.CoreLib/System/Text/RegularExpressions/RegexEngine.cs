@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.Serialization;
 using System.Text;
 
 namespace System.Text.RegularExpressions
@@ -16,7 +17,8 @@ namespace System.Text.RegularExpressions
         RightToLeft = 64,
         ECMAScript = 256,
         CultureInvariant = 512,
-        NonBacktracking = 1024
+        NonBacktracking = 1024,
+        AnyNewLine = 2048
     }
 
     public delegate string MatchEvaluator(Match match);
@@ -29,6 +31,7 @@ namespace System.Text.RegularExpressions
 
         public RegexMatchTimeoutException() : base("The RegEx engine has timed out while trying to match a pattern to an input string.") { }
         public RegexMatchTimeoutException(string message) : base(message) { }
+        public RegexMatchTimeoutException(string message, Exception inner) : base(message) { }
         public RegexMatchTimeoutException(string regexInput, string regexPattern, TimeSpan matchTimeout)
             : base("The RegEx engine has timed out.")
         {
@@ -38,10 +41,55 @@ namespace System.Text.RegularExpressions
         }
     }
 
+    public enum RegexParseError
+    {
+        Unknown = 0,
+        AlternationHasTooManyConditions = 1,
+        AlternationHasMalformedCondition = 2,
+        InvalidUnicodePropertyEscape = 3,
+        MalformedUnicodePropertyEscape = 4,
+        UnrecognizedEscape = 5,
+        UnrecognizedControlCharacter = 6,
+        MissingControlCharacter = 7,
+        InsufficientOrInvalidHexDigits = 8,
+        QuantifierOrCaptureGroupOutOfRange = 9,
+        UndefinedNamedReference = 10,
+        UndefinedNumberedReference = 11,
+        MalformedNamedReference = 12,
+        UnescapedEndingBackslash = 13,
+        UnterminatedComment = 14,
+        InvalidGroupingConstruct = 15,
+        AlternationHasNamedCapture = 16,
+        AlternationHasComment = 17,
+        AlternationHasMalformedReference = 18,
+        AlternationHasUndefinedReference = 19,
+        CaptureGroupNameInvalid = 20,
+        CaptureGroupOfZero = 21,
+        UnterminatedBracket = 22,
+        ExclusionGroupNotLast = 23,
+        ReversedCharacterRange = 24,
+        ShorthandClassInCharacterRange = 25,
+        InsufficientClosingParentheses = 26,
+        ReversedQuantifierRange = 27,
+        NestedQuantifiersNotParenthesized = 28,
+        QuantifierAfterNothing = 29,
+        InsufficientOpeningParentheses = 30,
+        UnrecognizedUnicodeProperty = 31
+    }
+
     public class RegexParseException : ArgumentException
     {
+        public RegexParseError Error { get; }
         public int Offset { get; }
         public RegexParseException(string message, int offset) : base(message) { Offset = offset; }
+        internal RegexParseException(RegexParseError error, int offset, string message) : base(message) { Error = error; Offset = offset; }
+
+        public void GetObjectData(SerializationInfo info, StreamingContext context)
+        {
+            if (info == null) throw new ArgumentNullException("info");
+            info.AddValue("Error", (int)Error);
+            info.AddValue("Offset", Offset);
+        }
     }
 
     public readonly ref struct ValueMatch

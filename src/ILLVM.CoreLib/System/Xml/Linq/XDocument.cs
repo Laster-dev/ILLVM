@@ -1,9 +1,36 @@
+using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Xml.Linq
 {
+    [Flags]
+    public enum LoadOptions
+    {
+        None = 0,
+        PreserveWhitespace = 1,
+        SetBaseUri = 2,
+        SetLineInfo = 4
+    }
+
+    [Flags]
+    public enum SaveOptions
+    {
+        None = 0,
+        DisableFormatting = 1,
+        OmitDuplicateNamespaces = 2
+    }
+
+    [Flags]
+    public enum ReaderOptions
+    {
+        None = 0,
+        OmitDuplicateNamespaces = 1
+    }
     public sealed class XNamespace : IEquatable<XNamespace>
     {
         private static XNamespace s_none;
@@ -40,6 +67,9 @@ namespace System.Xml.Linq
 
         public bool Equals(XNamespace other)
             => (object)other != null && NamespaceName == other.NamespaceName;
+
+        public override bool Equals(object obj)
+            => obj is XNamespace ns && Equals(ns);
 
         public static bool operator ==(XNamespace left, XNamespace right)
             => ((object)left == (object)right) || ((object)left != null && left.Equals(right));
@@ -86,6 +116,9 @@ namespace System.Xml.Linq
         public bool Equals(XName other)
             => (object)other != null && LocalName == other.LocalName && Namespace == other.Namespace;
 
+        public override bool Equals(object obj)
+            => obj is XName n && Equals(n);
+
         public static bool operator ==(XName left, XName right)
             => ((object)left == (object)right) || ((object)left != null && left.Equals(right));
 
@@ -96,8 +129,12 @@ namespace System.Xml.Linq
 
     public sealed class XAttribute
     {
+        private static readonly XAttribute[] s_emptySequence = new XAttribute[0];
+        public static IEnumerable<XAttribute> EmptySequence => s_emptySequence;
+
         public XName Name { get; }
         public string Value { get; set; }
+        public XmlNodeType NodeType => XmlNodeType.Attribute;
 
         public bool IsNamespaceDeclaration
             => (Name.Namespace == XNamespace.None && Name.LocalName == "xmlns") || Name.Namespace == XNamespace.Xmlns;
@@ -108,10 +145,117 @@ namespace System.Xml.Linq
             Value = value ?? string.Empty;
         }
 
+        public XAttribute(XName name, object value)
+        {
+            Name = name ?? throw new ArgumentNullException("name");
+            if (value == null) throw new ArgumentNullException("value");
+            Value = XmlCodec.GetStringValue(value);
+        }
+
+        public XAttribute(XAttribute other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            Name = other.Name;
+            Value = other.Value;
+        }
+
+        public void SetValue(object value)
+        {
+            if (value == null) throw new ArgumentNullException("value");
+            Value = XmlCodec.GetStringValue(value);
+        }
+
         public override string ToString()
         {
             string attrName = Name.Namespace == XNamespace.Xmlns ? ("xmlns:" + Name.LocalName) : Name.LocalName;
             return attrName + "=\"" + XmlCodec.EscapeAttr(Value) + "\"";
+        }
+
+        public static explicit operator string(XAttribute attribute) => attribute?.Value;
+        public static explicit operator bool(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : XmlCodec.ParseBool(attribute.Value);
+        public static explicit operator bool?(XAttribute attribute) => attribute == null ? (bool?)null : XmlCodec.ParseBool(attribute.Value);
+        public static explicit operator int(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : int.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator int?(XAttribute attribute) => attribute == null ? (int?)null : int.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator uint(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : uint.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator uint?(XAttribute attribute) => attribute == null ? (uint?)null : uint.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator long(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : long.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator long?(XAttribute attribute) => attribute == null ? (long?)null : long.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator ulong(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : ulong.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator ulong?(XAttribute attribute) => attribute == null ? (ulong?)null : ulong.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator float(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : float.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator float?(XAttribute attribute) => attribute == null ? (float?)null : float.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator double(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : double.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator double?(XAttribute attribute) => attribute == null ? (double?)null : double.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator decimal(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : decimal.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator decimal?(XAttribute attribute) => attribute == null ? (decimal?)null : decimal.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator DateTime(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : DateTime.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator DateTime?(XAttribute attribute) => attribute == null ? (DateTime?)null : DateTime.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator DateTimeOffset(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : XmlCodec.ParseDateTimeOffset(attribute.Value);
+        public static explicit operator DateTimeOffset?(XAttribute attribute) => attribute == null ? (DateTimeOffset?)null : XmlCodec.ParseDateTimeOffset(attribute.Value);
+        public static explicit operator TimeSpan(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : TimeSpan.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator TimeSpan?(XAttribute attribute) => attribute == null ? (TimeSpan?)null : TimeSpan.Parse(attribute.Value, CultureInfo.InvariantCulture);
+        public static explicit operator Guid(XAttribute attribute) => attribute == null ? throw new ArgumentNullException("attribute") : Guid.Parse(attribute.Value);
+        public static explicit operator Guid?(XAttribute attribute) => attribute == null ? (Guid?)null : Guid.Parse(attribute.Value);
+    }
+
+    public sealed class XDeclaration
+    {
+        public string Version { get; set; }
+        public string Encoding { get; set; }
+        public string Standalone { get; set; }
+
+        public XDeclaration(string version, string encoding, string standalone)
+        {
+            Version = version;
+            Encoding = encoding;
+            Standalone = standalone;
+        }
+
+        public XDeclaration(XDeclaration other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            Version = other.Version;
+            Encoding = other.Encoding;
+            Standalone = other.Standalone;
+        }
+
+        public override string ToString()
+        {
+            var sb = new StringBuilder();
+            sb.Append("<?xml");
+            if (Version != null)
+            {
+                sb.Append(" version=\"");
+                sb.Append(Version);
+                sb.Append('"');
+            }
+            if (Encoding != null)
+            {
+                sb.Append(" encoding=\"");
+                sb.Append(Encoding);
+                sb.Append('"');
+            }
+            if (Standalone != null)
+            {
+                sb.Append(" standalone=\"");
+                sb.Append(Standalone);
+                sb.Append('"');
+            }
+            sb.Append("?>");
+            return sb.ToString();
+        }
+    }
+
+    public sealed class XNodeEqualityComparer : IEqualityComparer<XNode>
+    {
+        public XNodeEqualityComparer() { }
+
+        public bool Equals(XNode x, XNode y) => XNode.DeepEquals(x, y);
+
+        public int GetHashCode(XNode obj)
+        {
+            if (obj == null) return 0;
+            return XmlCodec.ComputeNodeHashCode(obj);
         }
     }
 
@@ -129,28 +273,157 @@ namespace System.Xml.Linq
 
     public abstract class XNode
     {
+        private static XNodeEqualityComparer s_equalityComparer;
+        public static XNodeEqualityComparer EqualityComparer => s_equalityComparer ?? (s_equalityComparer = new XNodeEqualityComparer());
+
         internal abstract void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope);
+        internal abstract XNode CloneNode();
+
+        public abstract void WriteTo(XmlWriter writer);
+
+        public virtual Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteTo(writer);
+            return Task.CompletedTask;
+        }
+
+        public string ToString(SaveOptions options)
+        {
+            var sb = new StringBuilder();
+            bool indented = (options & SaveOptions.DisableFormatting) == 0;
+            WriteTo(sb, 0, indented, new List<XmlNsBinding>());
+            return sb.ToString();
+        }
 
         public override string ToString()
         {
-            var sb = new StringBuilder();
-            WriteTo(sb, 0, true, new List<XmlNsBinding>());
-            return sb.ToString();
+            return ToString(SaveOptions.None);
+        }
+
+        public XmlReader CreateReader() => CreateReader(ReaderOptions.None);
+
+        public XmlReader CreateReader(ReaderOptions readerOptions)
+        {
+            return XmlReader.Create(new StringReader(ToString(SaveOptions.DisableFormatting)));
+        }
+
+        public static XNode ReadFrom(XmlReader reader)
+        {
+            if (reader == null) throw new ArgumentNullException("reader");
+            return XmlCodec.ReadNode(reader);
+        }
+
+        public static Task<XNode> ReadFromAsync(XmlReader reader, CancellationToken cancellationToken)
+        {
+            if (reader == null) throw new ArgumentNullException("reader");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<XNode>(cancellationToken);
+            return Task.FromResult(ReadFrom(reader));
+        }
+
+        public static bool DeepEquals(XNode n1, XNode n2)
+        {
+            if (ReferenceEquals(n1, n2)) return true;
+            if (n1 == null || n2 == null) return false;
+            return XmlCodec.NodesDeepEqual(n1, n2);
         }
     }
 
-    public sealed class XText : XNode
+    public class XText : XNode
     {
         public string Value { get; set; }
+        public virtual XmlNodeType NodeType => XmlNodeType.Text;
+
         public XText(string value) { Value = value ?? string.Empty; }
+
+        public XText(XText other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            Value = other.Value;
+        }
+
+        public override void WriteTo(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            writer.WriteString(Value);
+        }
+
+        public override Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteTo(writer);
+            return Task.CompletedTask;
+        }
+
+        internal override XNode CloneNode() => new XText(this);
+
         internal override void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope)
             => sb.Append(XmlCodec.EscapeText(Value));
+    }
+
+    public class XCData : XText
+    {
+        public override XmlNodeType NodeType => XmlNodeType.CDATA;
+
+        public XCData(string value) : base(value) { }
+
+        public XCData(XCData other) : base(other) { }
+
+        public override void WriteTo(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            writer.WriteCData(Value);
+        }
+
+        public override Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteTo(writer);
+            return Task.CompletedTask;
+        }
+
+        internal override XNode CloneNode() => new XCData(this);
+
+        internal override void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope)
+        {
+            sb.Append("<![CDATA[");
+            sb.Append(Value);
+            sb.Append("]]>");
+        }
     }
 
     public sealed class XComment : XNode
     {
         public string Value { get; set; }
+        public XmlNodeType NodeType => XmlNodeType.Comment;
+
         public XComment(string value) { Value = value ?? string.Empty; }
+
+        public XComment(XComment other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            Value = other.Value;
+        }
+
+        public override void WriteTo(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            writer.WriteComment(Value);
+        }
+
+        public override Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteTo(writer);
+            return Task.CompletedTask;
+        }
+
+        internal override XNode CloneNode() => new XComment(this);
+
         internal override void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope)
         {
             sb.Append("<!--");
@@ -159,15 +432,148 @@ namespace System.Xml.Linq
         }
     }
 
+    public sealed class XProcessingInstruction : XNode
+    {
+        public string Target { get; set; }
+        public string Data { get; set; }
+        public XmlNodeType NodeType => XmlNodeType.ProcessingInstruction;
+
+        public XProcessingInstruction(string target, string data)
+        {
+            if (target == null) throw new ArgumentNullException("target");
+            if (data == null) throw new ArgumentNullException("data");
+            Target = target;
+            Data = data;
+        }
+
+        public XProcessingInstruction(XProcessingInstruction other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            Target = other.Target;
+            Data = other.Data;
+        }
+
+        public override void WriteTo(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            writer.WriteProcessingInstruction(Target, Data);
+        }
+
+        public override Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteTo(writer);
+            return Task.CompletedTask;
+        }
+
+        internal override XNode CloneNode() => new XProcessingInstruction(this);
+
+        internal override void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope)
+        {
+            sb.Append("<?");
+            sb.Append(Target);
+            if (!string.IsNullOrEmpty(Data))
+            {
+                sb.Append(' ');
+                sb.Append(Data);
+            }
+            sb.Append("?>");
+        }
+    }
+
+    public sealed class XDocumentType : XNode
+    {
+        public string Name { get; set; }
+        public string PublicId { get; set; }
+        public string SystemId { get; set; }
+        public string InternalSubset { get; set; }
+        public XmlNodeType NodeType => XmlNodeType.DocumentType;
+
+        public XDocumentType(string name, string publicId, string systemId, string internalSubset)
+        {
+            Name = name ?? throw new ArgumentNullException("name");
+            PublicId = publicId;
+            SystemId = systemId;
+            InternalSubset = internalSubset;
+        }
+
+        public XDocumentType(XDocumentType other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            Name = other.Name;
+            PublicId = other.PublicId;
+            SystemId = other.SystemId;
+            InternalSubset = other.InternalSubset;
+        }
+
+        public override void WriteTo(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            writer.WriteDocType(Name, PublicId, SystemId, InternalSubset);
+        }
+
+        public override Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteTo(writer);
+            return Task.CompletedTask;
+        }
+
+        internal override XNode CloneNode() => new XDocumentType(this);
+
+        internal override void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope)
+        {
+            sb.Append("<!DOCTYPE ");
+            sb.Append(Name);
+            if (PublicId != null)
+            {
+                sb.Append(" PUBLIC \"");
+                sb.Append(PublicId);
+                sb.Append('"');
+                if (SystemId != null)
+                {
+                    sb.Append(" \"");
+                    sb.Append(SystemId);
+                    sb.Append('"');
+                }
+            }
+            else if (SystemId != null)
+            {
+                sb.Append(" SYSTEM \"");
+                sb.Append(SystemId);
+                sb.Append('"');
+            }
+            if (!string.IsNullOrEmpty(InternalSubset))
+            {
+                sb.Append(" [");
+                sb.Append(InternalSubset);
+                sb.Append(']');
+            }
+            sb.Append('>');
+        }
+    }
+
     /// <summary>
     /// 标准 XML 元素 DOM 节点（对齐 System.Xml.Linq.XElement，零反射、零 GC、无父指针 ARC 循环引用）。
     /// </summary>
     public sealed class XElement : XNode
     {
+        private static readonly XElement[] s_emptySequence = new XElement[0];
+        public static IEnumerable<XElement> EmptySequence => s_emptySequence;
+
         private readonly List<XAttribute> _attributes = new List<XAttribute>();
         private readonly List<XNode> _nodes = new List<XNode>();
 
+        internal List<XAttribute> RawAttributes => _attributes;
+        internal List<XNode> RawNodes => _nodes;
+
         public XName Name { get; set; }
+        public XmlNodeType NodeType => XmlNodeType.Element;
+
+        public XAttribute FirstAttribute => _attributes.Count > 0 ? _attributes[0] : null;
+        public XAttribute LastAttribute => _attributes.Count > 0 ? _attributes[_attributes.Count - 1] : null;
 
         public XElement(XName name) { Name = name ?? throw new ArgumentNullException("name"); }
 
@@ -179,6 +585,74 @@ namespace System.Xml.Linq
         public XElement(XName name, XNode child) : this(name)
         {
             if (child != null) _nodes.Add(child);
+        }
+
+        public XElement(XName name, object content) : this(name)
+        {
+            AddContentObject(content);
+        }
+
+        public XElement(XName name, params object[] content) : this(name)
+        {
+            if (content != null)
+            {
+                for (int i = 0; i < content.Length; i++)
+                    AddContentObject(content[i]);
+            }
+        }
+
+        public XElement(XElement other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            Name = other.Name;
+            for (int i = 0; i < other._attributes.Count; i++)
+                _attributes.Add(new XAttribute(other._attributes[i]));
+            for (int i = 0; i < other._nodes.Count; i++)
+                _nodes.Add(other._nodes[i].CloneNode());
+        }
+
+        private void AddContentObject(object content)
+        {
+            if (content == null) return;
+            if (content is XNode node)
+            {
+                _nodes.Add(node);
+            }
+            else if (content is XAttribute attr)
+            {
+                SetAttributeValue(attr.Name, attr.Value);
+            }
+            else if (content is string s)
+            {
+                _nodes.Add(new XText(s));
+            }
+            else if (content is IEnumerable seq)
+            {
+                foreach (object item in seq)
+                    AddContentObject(item);
+            }
+            else
+            {
+                _nodes.Add(new XText(XmlCodec.GetStringValue(content)));
+            }
+        }
+
+        private void AddAttributeObject(object content)
+        {
+            if (content == null) return;
+            if (content is XAttribute attr)
+            {
+                SetAttributeValue(attr.Name, attr.Value);
+            }
+            else if (content is IEnumerable seq && !(content is string))
+            {
+                foreach (object item in seq)
+                    AddAttributeObject(item);
+            }
+            else
+            {
+                throw new ArgumentException("Non-attribute content cannot be added as an attribute.");
+            }
         }
 
         public bool HasAttributes => _attributes.Count > 0;
@@ -234,6 +708,82 @@ namespace System.Xml.Linq
             if (value != null) _attributes.Add(new XAttribute(name, value));
         }
 
+        public void SetAttributeValue(XName name, object value)
+        {
+            if (name == null) throw new ArgumentNullException("name");
+            SetAttributeValue(name, value == null ? null : XmlCodec.GetStringValue(value));
+        }
+
+        public void SetElementValue(XName name, object value)
+        {
+            if (name == null) throw new ArgumentNullException("name");
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                if (_nodes[i] is XElement el && el.Name == name)
+                {
+                    if (value == null) _nodes.RemoveAt(i);
+                    else el.SetValue(value);
+                    return;
+                }
+            }
+            if (value != null) _nodes.Add(new XElement(name, XmlCodec.GetStringValue(value)));
+        }
+
+        public void SetValue(object value)
+        {
+            if (value == null) throw new ArgumentNullException("value");
+            if (value is XNode || value is XAttribute)
+                throw new ArgumentException("SetValue cannot accept an XNode or XAttribute.");
+            _nodes.Clear();
+            string s = XmlCodec.GetStringValue(value);
+            if (!string.IsNullOrEmpty(s)) _nodes.Add(new XText(s));
+        }
+
+        public void RemoveAttributes()
+        {
+            _attributes.Clear();
+        }
+
+        public void RemoveAll()
+        {
+            _attributes.Clear();
+            _nodes.Clear();
+        }
+
+        public void ReplaceAttributes(object content)
+        {
+            _attributes.Clear();
+            AddAttributeObject(content);
+        }
+
+        public void ReplaceAttributes(params object[] content)
+        {
+            _attributes.Clear();
+            if (content != null)
+            {
+                for (int i = 0; i < content.Length; i++)
+                    AddAttributeObject(content[i]);
+            }
+        }
+
+        public void ReplaceAll(object content)
+        {
+            _attributes.Clear();
+            _nodes.Clear();
+            AddContentObject(content);
+        }
+
+        public void ReplaceAll(params object[] content)
+        {
+            _attributes.Clear();
+            _nodes.Clear();
+            if (content != null)
+            {
+                for (int i = 0; i < content.Length; i++)
+                    AddContentObject(content[i]);
+            }
+        }
+
         public XAttribute Attribute(XName name)
         {
             for (int i = 0; i < _attributes.Count; i++)
@@ -245,6 +795,15 @@ namespace System.Xml.Linq
         {
             var res = new List<XAttribute>(_attributes.Count);
             for (int i = 0; i < _attributes.Count; i++) res.Add(_attributes[i]);
+            return res;
+        }
+
+        public IEnumerable<XAttribute> Attributes(XName name)
+        {
+            var res = new List<XAttribute>();
+            if (name == null) return res;
+            for (int i = 0; i < _attributes.Count; i++)
+                if (_attributes[i].Name == name) res.Add(_attributes[i]);
             return res;
         }
 
@@ -290,6 +849,40 @@ namespace System.Xml.Linq
             }
         }
 
+        public IEnumerable<XElement> DescendantsAndSelf()
+        {
+            var res = new List<XElement>();
+            res.Add(this);
+            CollectDescendants(null, res);
+            return res;
+        }
+
+        public IEnumerable<XElement> DescendantsAndSelf(XName name)
+        {
+            var res = new List<XElement>();
+            if (name == null) return res;
+            if (Name == name) res.Add(this);
+            CollectDescendants(name, res);
+            return res;
+        }
+
+        public IEnumerable<XNode> DescendantNodesAndSelf()
+        {
+            var res = new List<XNode>();
+            CollectDescendantNodesAndSelf(res);
+            return res;
+        }
+
+        private void CollectDescendantNodesAndSelf(List<XNode> acc)
+        {
+            acc.Add(this);
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                if (_nodes[i] is XElement el) el.CollectDescendantNodesAndSelf(acc);
+                else acc.Add(_nodes[i]);
+            }
+        }
+
         public XNamespace GetDefaultNamespace()
         {
             for (int i = 0; i < _attributes.Count; i++)
@@ -329,9 +922,165 @@ namespace System.Xml.Linq
             return null;
         }
 
-        public static XElement Parse(string text) => XmlCodec.ParseElement(text);
+        public static XElement Parse(string text) => XmlCodec.ParseElement(text, false);
+        public static XElement Parse(string text, LoadOptions options) => XmlCodec.ParseElement(text, (options & LoadOptions.PreserveWhitespace) != 0);
+
         public static XElement Load(string uri) => Parse(File.ReadAllText(uri));
+        public static XElement Load(string uri, LoadOptions options) => Parse(File.ReadAllText(uri), options);
+
+        public static XElement Load(Stream stream) => Load(stream, LoadOptions.None);
+        public static XElement Load(Stream stream, LoadOptions options)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            using (var sr = new StreamReader(stream, Encoding.UTF8, true, 1024, true))
+                return Parse(sr.ReadToEnd(), options);
+        }
+
+        public static XElement Load(TextReader textReader) => Load(textReader, LoadOptions.None);
+        public static XElement Load(TextReader textReader, LoadOptions options)
+        {
+            if (textReader == null) throw new ArgumentNullException("textReader");
+            return Parse(textReader.ReadToEnd(), options);
+        }
+
+        public static XElement Load(XmlReader reader) => Load(reader, LoadOptions.None);
+        public static XElement Load(XmlReader reader, LoadOptions options)
+        {
+            if (reader == null) throw new ArgumentNullException("reader");
+            if (reader.MoveToContent() != XmlNodeType.Element)
+                throw new InvalidOperationException("The XmlReader must be positioned on an element.");
+            return (XElement)XmlCodec.ReadNode(reader);
+        }
+
+        public static Task<XElement> LoadAsync(Stream stream, LoadOptions options, CancellationToken cancellationToken)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<XElement>(cancellationToken);
+            return Task.FromResult(Load(stream, options));
+        }
+
+        public static Task<XElement> LoadAsync(TextReader textReader, LoadOptions options, CancellationToken cancellationToken)
+        {
+            if (textReader == null) throw new ArgumentNullException("textReader");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<XElement>(cancellationToken);
+            return Task.FromResult(Load(textReader, options));
+        }
+
+        public static Task<XElement> LoadAsync(XmlReader reader, LoadOptions options, CancellationToken cancellationToken)
+        {
+            if (reader == null) throw new ArgumentNullException("reader");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<XElement>(cancellationToken);
+            return Task.FromResult(Load(reader, options));
+        }
+
         public void Save(string fileName) => File.WriteAllText(fileName, ToString());
+        public void Save(string fileName, SaveOptions options) => File.WriteAllText(fileName, ToString(options));
+
+        public void Save(Stream stream) => Save(stream, SaveOptions.None);
+        public void Save(Stream stream, SaveOptions options)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            using (var sw = new StreamWriter(stream, Encoding.UTF8, 1024, true))
+            {
+                sw.Write(ToString(options));
+                sw.Flush();
+            }
+        }
+
+        public void Save(TextWriter textWriter) => Save(textWriter, SaveOptions.None);
+        public void Save(TextWriter textWriter, SaveOptions options)
+        {
+            if (textWriter == null) throw new ArgumentNullException("textWriter");
+            textWriter.Write(ToString(options));
+        }
+
+        public void Save(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            WriteTo(writer);
+        }
+
+        public Task SaveAsync(Stream stream, SaveOptions options, CancellationToken cancellationToken)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Save(stream, options);
+            return Task.CompletedTask;
+        }
+
+        public Task SaveAsync(TextWriter textWriter, SaveOptions options, CancellationToken cancellationToken)
+        {
+            if (textWriter == null) throw new ArgumentNullException("textWriter");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Save(textWriter, options);
+            return Task.CompletedTask;
+        }
+
+        public Task SaveAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Save(writer);
+            return Task.CompletedTask;
+        }
+
+        public override void WriteTo(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            string elemNs = Name.NamespaceName;
+            writer.WriteStartElement(null, Name.LocalName, elemNs.Length > 0 ? elemNs : null);
+            for (int i = 0; i < _attributes.Count; i++)
+            {
+                var a = _attributes[i];
+                if (a.Name.Namespace == XNamespace.None && a.Name.LocalName == "xmlns")
+                    writer.WriteAttributeString(null, "xmlns", null, a.Value);
+                else if (a.Name.Namespace == XNamespace.Xmlns)
+                    writer.WriteAttributeString("xmlns", a.Name.LocalName, null, a.Value);
+                else if (a.Name.Namespace == XNamespace.None)
+                    writer.WriteAttributeString(null, a.Name.LocalName, null, a.Value);
+                else
+                    writer.WriteAttributeString(null, a.Name.LocalName, a.Name.NamespaceName, a.Value);
+            }
+            for (int i = 0; i < _nodes.Count; i++)
+                _nodes[i].WriteTo(writer);
+            writer.WriteEndElement();
+        }
+
+        public override Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteTo(writer);
+            return Task.CompletedTask;
+        }
+
+        internal override XNode CloneNode() => new XElement(this);
+
+        public static explicit operator string(XElement element) => element?.Value;
+        public static explicit operator bool(XElement element) => element == null ? throw new ArgumentNullException("element") : XmlCodec.ParseBool(element.Value);
+        public static explicit operator bool?(XElement element) => element == null ? (bool?)null : XmlCodec.ParseBool(element.Value);
+        public static explicit operator int(XElement element) => element == null ? throw new ArgumentNullException("element") : int.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator int?(XElement element) => element == null ? (int?)null : int.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator uint(XElement element) => element == null ? throw new ArgumentNullException("element") : uint.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator uint?(XElement element) => element == null ? (uint?)null : uint.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator long(XElement element) => element == null ? throw new ArgumentNullException("element") : long.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator long?(XElement element) => element == null ? (long?)null : long.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator ulong(XElement element) => element == null ? throw new ArgumentNullException("element") : ulong.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator ulong?(XElement element) => element == null ? (ulong?)null : ulong.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator float(XElement element) => element == null ? throw new ArgumentNullException("element") : float.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator float?(XElement element) => element == null ? (float?)null : float.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator double(XElement element) => element == null ? throw new ArgumentNullException("element") : double.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator double?(XElement element) => element == null ? (double?)null : double.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator decimal(XElement element) => element == null ? throw new ArgumentNullException("element") : decimal.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator decimal?(XElement element) => element == null ? (decimal?)null : decimal.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator DateTime(XElement element) => element == null ? throw new ArgumentNullException("element") : DateTime.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator DateTime?(XElement element) => element == null ? (DateTime?)null : DateTime.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator DateTimeOffset(XElement element) => element == null ? throw new ArgumentNullException("element") : XmlCodec.ParseDateTimeOffset(element.Value);
+        public static explicit operator DateTimeOffset?(XElement element) => element == null ? (DateTimeOffset?)null : XmlCodec.ParseDateTimeOffset(element.Value);
+        public static explicit operator TimeSpan(XElement element) => element == null ? throw new ArgumentNullException("element") : TimeSpan.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator TimeSpan?(XElement element) => element == null ? (TimeSpan?)null : TimeSpan.Parse(element.Value, CultureInfo.InvariantCulture);
+        public static explicit operator Guid(XElement element) => element == null ? throw new ArgumentNullException("element") : Guid.Parse(element.Value);
+        public static explicit operator Guid?(XElement element) => element == null ? (Guid?)null : Guid.Parse(element.Value);
 
         internal override void WriteTo(StringBuilder sb, int indent, bool indented, List<XmlNsBinding> nsScope)
         {
@@ -462,14 +1211,221 @@ namespace System.Xml.Linq
 
     public sealed class XDocument
     {
+        private XDocumentType _documentType;
+
+        public XDeclaration Declaration { get; set; }
+        public XDocumentType DocumentType => _documentType;
         public XElement Root { get; set; }
+        public XmlNodeType NodeType => XmlNodeType.Document;
 
         public XDocument() { }
         public XDocument(XElement root) { Root = root; }
 
-        public static XDocument Parse(string text) => new XDocument(XmlCodec.ParseElement(text));
+        public XDocument(params object[] content)
+        {
+            if (content != null)
+            {
+                for (int i = 0; i < content.Length; i++)
+                    AddDocumentContent(content[i]);
+            }
+        }
+
+        public XDocument(XDeclaration declaration, params object[] content) : this(content)
+        {
+            Declaration = declaration;
+        }
+
+        public XDocument(XDocument other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            if (other.Declaration != null) Declaration = new XDeclaration(other.Declaration);
+            if (other._documentType != null) _documentType = new XDocumentType(other._documentType);
+            if (other.Root != null) Root = new XElement(other.Root);
+        }
+
+        private void AddDocumentContent(object content)
+        {
+            if (content == null) return;
+            if (content is XElement el)
+            {
+                if (Root != null) throw new InvalidOperationException("This operation would create an incorrectly structured document.");
+                Root = el;
+            }
+            else if (content is XDocumentType dt)
+            {
+                if (_documentType != null) throw new InvalidOperationException("This operation would create an incorrectly structured document.");
+                _documentType = dt;
+            }
+            else if (content is XDeclaration decl)
+            {
+                Declaration = decl;
+            }
+            else if (content is IEnumerable seq && !(content is string))
+            {
+                foreach (object item in seq)
+                    AddDocumentContent(item);
+            }
+        }
+
+        public static XDocument Parse(string text) => new XDocument(XmlCodec.ParseElement(text, false));
+        public static XDocument Parse(string text, LoadOptions options) => new XDocument(XmlCodec.ParseElement(text, (options & LoadOptions.PreserveWhitespace) != 0));
+
         public static XDocument Load(string uri) => Parse(File.ReadAllText(uri));
+        public static XDocument Load(string uri, LoadOptions options) => Parse(File.ReadAllText(uri), options);
+
+        public static XDocument Load(Stream stream) => Load(stream, LoadOptions.None);
+        public static XDocument Load(Stream stream, LoadOptions options)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            using (var sr = new StreamReader(stream, Encoding.UTF8, true, 1024, true))
+                return Parse(sr.ReadToEnd(), options);
+        }
+
+        public static XDocument Load(TextReader textReader) => Load(textReader, LoadOptions.None);
+        public static XDocument Load(TextReader textReader, LoadOptions options)
+        {
+            if (textReader == null) throw new ArgumentNullException("textReader");
+            return Parse(textReader.ReadToEnd(), options);
+        }
+
+        public static XDocument Load(XmlReader reader) => Load(reader, LoadOptions.None);
+        public static XDocument Load(XmlReader reader, LoadOptions options)
+        {
+            if (reader == null) throw new ArgumentNullException("reader");
+            var doc = new XDocument();
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.Element)
+                {
+                    doc.Root = (XElement)XmlCodec.ReadNode(reader);
+                }
+                else if (reader.NodeType == XmlNodeType.DocumentType)
+                {
+                    doc._documentType = new XDocumentType(
+                        reader.Name,
+                        reader.GetAttribute("PUBLIC"),
+                        reader.GetAttribute("SYSTEM"),
+                        reader.Value);
+                }
+                else if (reader.NodeType == XmlNodeType.XmlDeclaration)
+                {
+                    doc.Declaration = new XDeclaration(
+                        reader.GetAttribute("version"),
+                        reader.GetAttribute("encoding"),
+                        reader.GetAttribute("standalone"));
+                }
+            }
+            return doc;
+        }
+
+        public static Task<XDocument> LoadAsync(Stream stream, LoadOptions options, CancellationToken cancellationToken)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<XDocument>(cancellationToken);
+            return Task.FromResult(Load(stream, options));
+        }
+
+        public static Task<XDocument> LoadAsync(TextReader textReader, LoadOptions options, CancellationToken cancellationToken)
+        {
+            if (textReader == null) throw new ArgumentNullException("textReader");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<XDocument>(cancellationToken);
+            return Task.FromResult(Load(textReader, options));
+        }
+
+        public static Task<XDocument> LoadAsync(XmlReader reader, LoadOptions options, CancellationToken cancellationToken)
+        {
+            if (reader == null) throw new ArgumentNullException("reader");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<XDocument>(cancellationToken);
+            return Task.FromResult(Load(reader, options));
+        }
+
         public void Save(string fileName) => File.WriteAllText(fileName, ToString());
+        public void Save(string fileName, SaveOptions options) => File.WriteAllText(fileName, ToStringInternal(options));
+
+        public void Save(Stream stream) => Save(stream, SaveOptions.None);
+        public void Save(Stream stream, SaveOptions options)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            using (var sw = new StreamWriter(stream, Encoding.UTF8, 1024, true))
+            {
+                sw.Write(ToStringInternal(options));
+                sw.Flush();
+            }
+        }
+
+        public void Save(TextWriter textWriter) => Save(textWriter, SaveOptions.None);
+        public void Save(TextWriter textWriter, SaveOptions options)
+        {
+            if (textWriter == null) throw new ArgumentNullException("textWriter");
+            textWriter.Write(ToStringInternal(options));
+        }
+
+        public void Save(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            WriteTo(writer);
+        }
+
+        public Task SaveAsync(Stream stream, SaveOptions options, CancellationToken cancellationToken)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Save(stream, options);
+            return Task.CompletedTask;
+        }
+
+        public Task SaveAsync(TextWriter textWriter, SaveOptions options, CancellationToken cancellationToken)
+        {
+            if (textWriter == null) throw new ArgumentNullException("textWriter");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Save(textWriter, options);
+            return Task.CompletedTask;
+        }
+
+        public Task SaveAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Save(writer);
+            return Task.CompletedTask;
+        }
+
+        public void WriteTo(XmlWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (_documentType != null) _documentType.WriteTo(writer);
+            if (Root != null) Root.WriteTo(writer);
+        }
+
+        public Task WriteToAsync(XmlWriter writer, CancellationToken cancellationToken)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteTo(writer);
+            return Task.CompletedTask;
+        }
+
+        private string ToStringInternal(SaveOptions options)
+        {
+            var sb = new StringBuilder();
+            bool indented = (options & SaveOptions.DisableFormatting) == 0;
+            if (Declaration != null)
+            {
+                sb.Append(Declaration.ToString());
+                if (indented && (_documentType != null || Root != null)) sb.Append('\n');
+            }
+            if (_documentType != null)
+            {
+                _documentType.WriteTo(sb, 0, indented, new List<XmlNsBinding>());
+                if (indented && Root != null) sb.Append('\n');
+            }
+            if (Root != null)
+            {
+                sb.Append(Root.ToString(options));
+            }
+            return sb.ToString();
+        }
+
         public override string ToString() => Root != null ? Root.ToString() : string.Empty;
     }
 
@@ -584,13 +1540,213 @@ namespace System.Xml.Linq
             return sb.ToString();
         }
 
-        public static XElement ParseElement(string xml)
+        public static string GetStringValue(object value)
+        {
+            if (value == null) return string.Empty;
+            if (value is string s) return s;
+            if (value is bool b) return b ? "true" : "false";
+            if (value is float f) return f.ToString("R", CultureInfo.InvariantCulture);
+            if (value is double d) return d.ToString("R", CultureInfo.InvariantCulture);
+            if (value is decimal m) return m.ToString(CultureInfo.InvariantCulture);
+            if (value is int i) return i.ToString(CultureInfo.InvariantCulture);
+            if (value is uint ui) return ui.ToString(CultureInfo.InvariantCulture);
+            if (value is long l) return l.ToString(CultureInfo.InvariantCulture);
+            if (value is ulong ul) return ul.ToString(CultureInfo.InvariantCulture);
+            if (value is short sh) return sh.ToString(CultureInfo.InvariantCulture);
+            if (value is ushort ush) return ush.ToString(CultureInfo.InvariantCulture);
+            if (value is sbyte sb) return sb.ToString(CultureInfo.InvariantCulture);
+            if (value is byte bt) return bt.ToString(CultureInfo.InvariantCulture);
+            if (value is DateTime dt) return dt.ToString("O", CultureInfo.InvariantCulture);
+            if (value is DateTimeOffset dto) return dto.ToString();
+            if (value is TimeSpan ts) return ts.ToString();
+            if (value is Guid g) return g.ToString();
+            return value.ToString();
+        }
+
+        public static bool ParseBool(string s)
+        {
+            if (s == null) throw new FormatException("String was not recognized as a valid Boolean.");
+            string trimmed = s.Trim();
+            if (trimmed == "true" || trimmed == "1") return true;
+            if (trimmed == "false" || trimmed == "0") return false;
+            return bool.Parse(trimmed);
+        }
+
+        public static DateTimeOffset ParseDateTimeOffset(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) throw new FormatException("String was not recognized as a valid DateTimeOffset.");
+            string trimmed = s.Trim();
+            if (trimmed.EndsWith("Z") || trimmed.EndsWith("z"))
+            {
+                DateTime dt = DateTime.Parse(trimmed.Substring(0, trimmed.Length - 1), CultureInfo.InvariantCulture);
+                return new DateTimeOffset(dt, TimeSpan.Zero);
+            }
+            int tIdx = trimmed.IndexOf('T');
+            if (tIdx < 0) tIdx = trimmed.IndexOf(' ');
+            if (tIdx >= 0)
+            {
+                int signIdx = trimmed.LastIndexOfAny(new[] { '+', '-' });
+                if (signIdx > tIdx)
+                {
+                    string datePart = trimmed.Substring(0, signIdx);
+                    string offsetPart = trimmed.Substring(signIdx);
+                    int sign = offsetPart[0] == '-' ? -1 : 1;
+                    string[] hm = offsetPart.Substring(1).Split(':');
+                    int hours = int.Parse(hm[0], CultureInfo.InvariantCulture);
+                    int mins = hm.Length > 1 ? int.Parse(hm[1], CultureInfo.InvariantCulture) : 0;
+                    var offset = new TimeSpan(sign * hours, sign * mins, 0);
+                    DateTime dt = DateTime.Parse(datePart, CultureInfo.InvariantCulture);
+                    return new DateTimeOffset(dt, offset);
+                }
+            }
+            return new DateTimeOffset(DateTime.Parse(trimmed, CultureInfo.InvariantCulture), TimeSpan.Zero);
+        }
+
+        public static bool NodesDeepEqual(XNode n1, XNode n2)
+        {
+            if (n1.GetType() != n2.GetType()) return false;
+            if (n1 is XElement e1 && n2 is XElement e2)
+            {
+                if (e1.Name != e2.Name) return false;
+                var a1 = e1.RawAttributes;
+                var a2 = e2.RawAttributes;
+                if (a1.Count != a2.Count) return false;
+                for (int i = 0; i < a1.Count; i++)
+                {
+                    if (a1[i].Name != a2[i].Name || a1[i].Value != a2[i].Value) return false;
+                }
+                var c1 = e1.RawNodes;
+                var c2 = e2.RawNodes;
+                if (c1.Count != c2.Count) return false;
+                for (int i = 0; i < c1.Count; i++)
+                {
+                    if (!NodesDeepEqual(c1[i], c2[i])) return false;
+                }
+                return true;
+            }
+            if (n1 is XText t1 && n2 is XText t2) return t1.Value == t2.Value;
+            if (n1 is XComment cm1 && n2 is XComment cm2) return cm1.Value == cm2.Value;
+            if (n1 is XProcessingInstruction pi1 && n2 is XProcessingInstruction pi2)
+                return pi1.Target == pi2.Target && pi1.Data == pi2.Data;
+            if (n1 is XDocumentType dt1 && n2 is XDocumentType dt2)
+                return dt1.Name == dt2.Name && dt1.PublicId == dt2.PublicId && dt1.SystemId == dt2.SystemId && dt1.InternalSubset == dt2.InternalSubset;
+            return false;
+        }
+
+        public static int ComputeNodeHashCode(XNode node)
+        {
+            if (node is XElement el)
+            {
+                int h = el.Name.GetHashCode();
+                var attrs = el.RawAttributes;
+                for (int i = 0; i < attrs.Count; i++)
+                    h = (h * 397) ^ attrs[i].Name.GetHashCode() ^ attrs[i].Value.GetHashCode();
+                var nodes = el.RawNodes;
+                for (int i = 0; i < nodes.Count; i++)
+                    h = (h * 397) ^ ComputeNodeHashCode(nodes[i]);
+                return h;
+            }
+            if (node is XText t) return t.Value.GetHashCode();
+            if (node is XComment cm) return cm.Value.GetHashCode();
+            if (node is XProcessingInstruction pi) return pi.Target.GetHashCode() ^ pi.Data.GetHashCode();
+            if (node is XDocumentType dt) return dt.Name.GetHashCode();
+            return 0;
+        }
+
+        public static XNode ReadNode(XmlReader reader)
+        {
+            switch (reader.NodeType)
+            {
+                case XmlNodeType.Element:
+                    return ReadElementFromReader(reader);
+                case XmlNodeType.Text:
+                case XmlNodeType.Whitespace:
+                case XmlNodeType.SignificantWhitespace:
+                    string tv = reader.Value;
+                    reader.Read();
+                    return new XText(tv);
+                case XmlNodeType.CDATA:
+                    string cv = reader.Value;
+                    reader.Read();
+                    return new XCData(cv);
+                case XmlNodeType.Comment:
+                    string cmv = reader.Value;
+                    reader.Read();
+                    return new XComment(cmv);
+                case XmlNodeType.ProcessingInstruction:
+                    string target = reader.Name;
+                    string data = reader.Value;
+                    reader.Read();
+                    return new XProcessingInstruction(target, data);
+                case XmlNodeType.DocumentType:
+                    var dt = new XDocumentType(
+                        reader.Name,
+                        reader.GetAttribute("PUBLIC"),
+                        reader.GetAttribute("SYSTEM"),
+                        reader.Value);
+                    reader.Read();
+                    return dt;
+                default:
+                    throw new InvalidOperationException("Cannot read XNode from XmlNodeType: " + reader.NodeType.ToString());
+            }
+        }
+
+        private static XElement ReadElementFromReader(XmlReader reader)
+        {
+            XName elemName = XName.Get(reader.LocalName, reader.NamespaceURI ?? string.Empty);
+            var elem = new XElement(elemName);
+            bool isEmpty = reader.IsEmptyElement;
+
+            if (reader.MoveToFirstAttribute())
+            {
+                do
+                {
+                    if (reader.Name == "xmlns")
+                        elem.SetAttributeValue(XName.Get("xmlns", string.Empty), reader.Value);
+                    else if (reader.Prefix == "xmlns")
+                        elem.SetAttributeValue(XNamespace.Xmlns + reader.LocalName, reader.Value);
+                    else
+                        elem.SetAttributeValue(XName.Get(reader.LocalName, reader.NamespaceURI ?? string.Empty), reader.Value);
+                } while (reader.MoveToNextAttribute());
+                reader.MoveToElement();
+            }
+
+            if (isEmpty)
+            {
+                reader.Read();
+                return elem;
+            }
+
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.EndElement)
+                {
+                    reader.Read();
+                    return elem;
+                }
+                if (reader.NodeType == XmlNodeType.Element)
+                    elem.Add(ReadElementFromReader(reader));
+                else if (reader.NodeType == XmlNodeType.Text || reader.NodeType == XmlNodeType.SignificantWhitespace)
+                    elem.Add(new XText(reader.Value));
+                else if (reader.NodeType == XmlNodeType.CDATA)
+                    elem.Add(new XCData(reader.Value));
+                else if (reader.NodeType == XmlNodeType.Comment)
+                    elem.Add(new XComment(reader.Value));
+                else if (reader.NodeType == XmlNodeType.ProcessingInstruction)
+                    elem.Add(new XProcessingInstruction(reader.Name, reader.Value));
+            }
+            return elem;
+        }
+
+        public static XElement ParseElement(string xml) => ParseElement(xml, false);
+
+        public static XElement ParseElement(string xml, bool preserveWhitespace)
         {
             if (string.IsNullOrWhiteSpace(xml)) throw new FormatException("Empty XML.");
             int pos = 0;
             SkipProlog(xml, ref pos);
             var nsScope = new List<XmlNsBinding>();
-            return ReadElement(xml, ref pos, nsScope);
+            return ReadElement(xml, ref pos, nsScope, preserveWhitespace);
         }
 
         private static void SkipWs(string s, ref int pos)
@@ -666,7 +1822,7 @@ namespace System.Xml.Linq
             return XName.Get(rawName, string.Empty);
         }
 
-        private static XElement ReadElement(string s, ref int pos, List<XmlNsBinding> nsScope)
+        private static XElement ReadElement(string s, ref int pos, List<XmlNsBinding> nsScope, bool preserveWhitespace)
         {
             SkipWs(s, ref pos);
             if (pos >= s.Length || s[pos] != '<') throw new FormatException("Expected '<'.");
@@ -757,18 +1913,18 @@ namespace System.Xml.Linq
                     {
                         int end = s.IndexOf("]]>", pos + 9);
                         if (end < 0) throw new FormatException("Unterminated CDATA.");
-                        elem.Add(new XText(s.Substring(pos + 9, end - (pos + 9))));
+                        elem.Add(new XCData(s.Substring(pos + 9, end - (pos + 9))));
                         pos = end + 3;
                         continue;
                     }
-                    elem.Add(ReadElement(s, ref pos, nsScope));
+                    elem.Add(ReadElement(s, ref pos, nsScope, preserveWhitespace));
                 }
                 else
                 {
                     int textStart = pos;
                     while (pos < s.Length && s[pos] != '<') pos++;
                     string raw = s.Substring(textStart, pos - textStart);
-                    if (!string.IsNullOrWhiteSpace(raw)) elem.Add(new XText(Unescape(raw)));
+                    if (preserveWhitespace || !string.IsNullOrWhiteSpace(raw)) elem.Add(new XText(Unescape(raw)));
                 }
             }
             while (nsScope.Count > savedScope) nsScope.RemoveAt(nsScope.Count - 1);
@@ -1208,6 +2364,62 @@ namespace System.Xml
             _writer.Write("<![CDATA[");
             _writer.Write(t);
             _writer.Write("]]>");
+            _hasOutput = true;
+        }
+
+        public void WriteProcessingInstruction(string name, string text)
+        {
+            CheckDisposed();
+            if (string.IsNullOrEmpty(name)) throw new ArgumentException("name cannot be null or empty.");
+            string t = text ?? string.Empty;
+            if (t.IndexOf("?>") >= 0)
+                throw new ArgumentException("Processing instruction cannot contain '?>'.");
+            CloseStartTagIfNeeded(isChildElement: true);
+            WriteIndent(_stack.Count);
+            _writer.Write("<?");
+            _writer.Write(name);
+            if (t.Length > 0)
+            {
+                _writer.Write(' ');
+                _writer.Write(t);
+            }
+            _writer.Write("?>");
+            _hasOutput = true;
+        }
+
+        public void WriteDocType(string name, string pubid, string sysid, string subset)
+        {
+            CheckDisposed();
+            if (string.IsNullOrEmpty(name)) throw new ArgumentException("name cannot be null or empty.");
+            CloseStartTagIfNeeded(isChildElement: true);
+            WriteIndent(_stack.Count);
+            _writer.Write("<!DOCTYPE ");
+            _writer.Write(name);
+            if (pubid != null)
+            {
+                _writer.Write(" PUBLIC \"");
+                _writer.Write(pubid);
+                _writer.Write('"');
+                if (sysid != null)
+                {
+                    _writer.Write(" \"");
+                    _writer.Write(sysid);
+                    _writer.Write('"');
+                }
+            }
+            else if (sysid != null)
+            {
+                _writer.Write(" SYSTEM \"");
+                _writer.Write(sysid);
+                _writer.Write('"');
+            }
+            if (!string.IsNullOrEmpty(subset))
+            {
+                _writer.Write(" [");
+                _writer.Write(subset);
+                _writer.Write(']');
+            }
+            _writer.Write('>');
             _hasOutput = true;
         }
 

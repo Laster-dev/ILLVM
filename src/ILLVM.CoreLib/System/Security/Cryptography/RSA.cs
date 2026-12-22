@@ -29,6 +29,9 @@ namespace System.Security.Cryptography
         private static readonly RSAEncryptionPadding s_oaepSHA256 = new RSAEncryptionPadding(RSAEncryptionPaddingMode.Oaep, HashAlgorithmName.SHA256);
         private static readonly RSAEncryptionPadding s_oaepSHA384 = new RSAEncryptionPadding(RSAEncryptionPaddingMode.Oaep, HashAlgorithmName.SHA384);
         private static readonly RSAEncryptionPadding s_oaepSHA512 = new RSAEncryptionPadding(RSAEncryptionPaddingMode.Oaep, HashAlgorithmName.SHA512);
+        private static readonly RSAEncryptionPadding s_oaepSHA3_256 = new RSAEncryptionPadding(RSAEncryptionPaddingMode.Oaep, HashAlgorithmName.SHA3_256);
+        private static readonly RSAEncryptionPadding s_oaepSHA3_384 = new RSAEncryptionPadding(RSAEncryptionPaddingMode.Oaep, HashAlgorithmName.SHA3_384);
+        private static readonly RSAEncryptionPadding s_oaepSHA3_512 = new RSAEncryptionPadding(RSAEncryptionPaddingMode.Oaep, HashAlgorithmName.SHA3_512);
 
         private readonly RSAEncryptionPaddingMode _mode;
         private readonly HashAlgorithmName _oaepHashAlgorithm;
@@ -44,6 +47,9 @@ namespace System.Security.Cryptography
         public static RSAEncryptionPadding OaepSHA256 => s_oaepSHA256;
         public static RSAEncryptionPadding OaepSHA384 => s_oaepSHA384;
         public static RSAEncryptionPadding OaepSHA512 => s_oaepSHA512;
+        public static RSAEncryptionPadding OaepSHA3_256 => s_oaepSHA3_256;
+        public static RSAEncryptionPadding OaepSHA3_384 => s_oaepSHA3_384;
+        public static RSAEncryptionPadding OaepSHA3_512 => s_oaepSHA3_512;
 
         public static RSAEncryptionPadding CreateOaep(HashAlgorithmName hashAlgorithm)
         {
@@ -53,17 +59,24 @@ namespace System.Security.Cryptography
             if (hashAlgorithm == HashAlgorithmName.SHA256) return s_oaepSHA256;
             if (hashAlgorithm == HashAlgorithmName.SHA384) return s_oaepSHA384;
             if (hashAlgorithm == HashAlgorithmName.SHA512) return s_oaepSHA512;
+            if (hashAlgorithm == HashAlgorithmName.SHA3_256) return s_oaepSHA3_256;
+            if (hashAlgorithm == HashAlgorithmName.SHA3_384) return s_oaepSHA3_384;
+            if (hashAlgorithm == HashAlgorithmName.SHA3_512) return s_oaepSHA3_512;
             return new RSAEncryptionPadding(RSAEncryptionPaddingMode.Oaep, hashAlgorithm);
         }
 
         public RSAEncryptionPaddingMode Mode => _mode;
         public HashAlgorithmName OaepHashAlgorithm => _oaepHashAlgorithm;
 
+        public override bool Equals(object obj) => Equals(obj as RSAEncryptionPadding);
+
         public bool Equals(RSAEncryptionPadding other)
         {
             if (other is null) return false;
             return _mode == other._mode && _oaepHashAlgorithm == other._oaepHashAlgorithm;
         }
+
+        public override int GetHashCode() => ((int)_mode * 397) ^ _oaepHashAlgorithm.GetHashCode();
 
         public static bool operator ==(RSAEncryptionPadding left, RSAEncryptionPadding right)
         {
@@ -103,11 +116,15 @@ namespace System.Security.Cryptography
 
         public RSASignaturePaddingMode Mode => _mode;
 
+        public override bool Equals(object obj) => Equals(obj as RSASignaturePadding);
+
         public bool Equals(RSASignaturePadding other)
         {
             if (other is null) return false;
             return _mode == other._mode;
         }
+
+        public override int GetHashCode() => (int)_mode;
 
         public static bool operator ==(RSASignaturePadding left, RSASignaturePadding right)
         {
@@ -139,6 +156,8 @@ namespace System.Security.Cryptography
 
         public static RSA Create(int keySizeInBits) => new RsaCngImpl(keySizeInBits);
 
+        public static RSA Create(string algName) => new RsaCngImpl(2048);
+
         public static RSA Create(RSAParameters parameters)
         {
             var rsa = new RsaCngImpl(2048);
@@ -146,12 +165,105 @@ namespace System.Security.Cryptography
             return rsa;
         }
 
+        public virtual string KeyExchangeAlgorithm => "RSA";
+        public virtual string SignatureAlgorithm => "RSA";
+        public int GetMaxOutputSize() => (KeySize + 7) / 8;
+
         public abstract byte[] Encrypt(byte[] data, RSAEncryptionPadding padding);
         public abstract byte[] Decrypt(byte[] data, RSAEncryptionPadding padding);
         public abstract byte[] SignHash(byte[] hash, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding);
         public abstract bool VerifyHash(byte[] hash, byte[] signature, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding);
         public abstract RSAParameters ExportParameters(bool includePrivateParameters);
         public abstract void ImportParameters(RSAParameters parameters);
+
+        public virtual byte[] Encrypt(ReadOnlySpan<byte> data, RSAEncryptionPadding padding) => Encrypt(data.ToArray(), padding);
+
+        public virtual int Encrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding)
+        {
+            if (!TryEncrypt(data, destination, padding, out int written))
+                throw new ArgumentException("Destination is too short.", "destination");
+            return written;
+        }
+
+        public virtual bool TryEncrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding, out int bytesWritten)
+        {
+            byte[] enc = Encrypt(data.ToArray(), padding);
+            if (destination.Length < enc.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < enc.Length; i++) destination[i] = enc[i];
+            bytesWritten = enc.Length;
+            return true;
+        }
+
+        public virtual byte[] Decrypt(ReadOnlySpan<byte> data, RSAEncryptionPadding padding) => Decrypt(data.ToArray(), padding);
+
+        public virtual int Decrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding)
+        {
+            if (!TryDecrypt(data, destination, padding, out int written))
+                throw new ArgumentException("Destination is too short.", "destination");
+            return written;
+        }
+
+        public virtual bool TryDecrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding, out int bytesWritten)
+        {
+            byte[] dec = Decrypt(data.ToArray(), padding);
+            if (destination.Length < dec.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < dec.Length; i++) destination[i] = dec[i];
+            bytesWritten = dec.Length;
+            return true;
+        }
+
+        public virtual byte[] SignHash(ReadOnlySpan<byte> hash, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
+            => SignHash(hash.ToArray(), hashAlgorithm, padding);
+
+        public virtual int SignHash(ReadOnlySpan<byte> hash, Span<byte> destination, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
+        {
+            if (!TrySignHash(hash, destination, hashAlgorithm, padding, out int written))
+                throw new ArgumentException("Destination is too short.", "destination");
+            return written;
+        }
+
+        public virtual bool TrySignHash(ReadOnlySpan<byte> hash, Span<byte> destination, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding, out int bytesWritten)
+        {
+            byte[] sig = SignHash(hash.ToArray(), hashAlgorithm, padding);
+            if (destination.Length < sig.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < sig.Length; i++) destination[i] = sig[i];
+            bytesWritten = sig.Length;
+            return true;
+        }
+
+        public virtual bool VerifyHash(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> signature, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
+            => VerifyHash(hash.ToArray(), signature.ToArray(), hashAlgorithm, padding);
+
+        public virtual byte[] SignData(ReadOnlySpan<byte> data, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
+        {
+            if (padding == null) throw new ArgumentNullException("padding");
+            if (string.IsNullOrEmpty(hashAlgorithm.Name)) throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return SignHash(hash, hashAlgorithm, padding);
+        }
+
+        public virtual int SignData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
+        {
+            if (!TrySignData(data, destination, hashAlgorithm, padding, out int written))
+                throw new ArgumentException("Destination is too short.", "destination");
+            return written;
+        }
+
+        public virtual bool TrySignData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding, out int bytesWritten)
+        {
+            if (padding == null) throw new ArgumentNullException("padding");
+            if (string.IsNullOrEmpty(hashAlgorithm.Name)) throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return TrySignHash(hash, destination, hashAlgorithm, padding, out bytesWritten);
+        }
+
+        public virtual bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
+        {
+            if (padding == null) throw new ArgumentNullException("padding");
+            if (string.IsNullOrEmpty(hashAlgorithm.Name)) throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return VerifyHash(hash, signature.ToArray(), hashAlgorithm, padding);
+        }
 
         public virtual byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
         {

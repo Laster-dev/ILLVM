@@ -1,5 +1,7 @@
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Security.Cryptography
 {
@@ -7,15 +9,19 @@ namespace System.Security.Cryptography
     {
         None = 1,
         PKCS7 = 2,
-        Zeros = 3
+        Zeros = 3,
+        ANSIX923 = 4,
+        ISO10126 = 5
     }
 
     public enum CipherMode
     {
         CBC = 1,
         ECB = 2,
+        OFB = 3,
         CFB = 4,
-        CTR = 5
+        CTR = 5,
+        CTS = 5
     }
 
     /// <summary>
@@ -28,7 +34,8 @@ namespace System.Security.Cryptography
 
         protected SHA384() { HashSizeValue = HashSizeInBits; }
 
-        public static SHA384 Create() => new Sha384Impl();
+        public static new SHA384 Create() => new Sha384Impl();
+        public static new SHA384 Create(string hashName) => new Sha384Impl();
         public static byte[] HashData(byte[] source) => HashData((ReadOnlySpan<byte>)(source ?? throw new ArgumentNullException("source")));
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
@@ -51,6 +58,32 @@ namespace System.Security.Cryptography
             ComputeCore(source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
+        }
+
+        public static byte[] HashData(Stream source)
+        {
+            byte[] data = ReadAllStreamBytes(source);
+            return HashData((ReadOnlySpan<byte>)data);
+        }
+
+        public static int HashData(Stream source, Span<byte> destination)
+        {
+            if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
+            byte[] data = ReadAllStreamBytes(source);
+            ComputeCore(data, destination);
+            return HashSizeInBytes;
+        }
+
+        public static ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<byte[]>(cancellationToken);
+            return new ValueTask<byte[]>(HashData(source));
+        }
+
+        public static ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return new ValueTask<int>(HashData(source, destination.Span));
         }
 
         private static readonly ulong[] K = new ulong[]
@@ -152,14 +185,30 @@ namespace System.Security.Cryptography
         public const int HashSizeInBits = 512;
         public const int HashSizeInBytes = 64;
         private byte[] _key;
+        private bool _useLegacyHmac;
 
         public HMACSHA512() : this(RandomNumberGenerator.GetBytes(128)) { }
         public HMACSHA512(byte[] key) { HashSizeValue = HashSizeInBits; _key = key ?? throw new ArgumentNullException("key"); }
         public byte[] Key { get => _key; set => _key = value ?? throw new ArgumentNullException("value"); }
+        public bool ProduceLegacyHmacValues { get => _useLegacyHmac; set => _useLegacyHmac = value; }
+        public override void Initialize() { HashValue = null; }
         protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(_key, source);
         public static byte[] HashData(byte[] key, byte[] source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source);
         public static byte[] HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source);
+        public static int HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source, destination);
+        public static bool TryHashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten) => CryptographicOperations.TryHmacData(HashAlgorithmName.SHA512, key, source, destination, out bytesWritten);
+        public static byte[] HashData(byte[] key, Stream source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source);
+        public static byte[] HashData(ReadOnlySpan<byte> key, Stream source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source);
+        public static int HashData(ReadOnlySpan<byte> key, Stream source, Span<byte> destination) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source, destination);
+        public static bool Verify(byte[] key, byte[] source, byte[] hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA512, key, source, hash);
         public static bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, ReadOnlySpan<byte> hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA512, key, source, hash);
+        public static bool Verify(byte[] key, Stream source, byte[] hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA512, key, source, hash);
+        public static bool Verify(ReadOnlySpan<byte> key, Stream source, ReadOnlySpan<byte> hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA512, key, source, hash);
+        public static ValueTask<byte[]> HashDataAsync(byte[] key, Stream source, CancellationToken cancellationToken = default) => CryptographicOperations.HmacDataAsync(HashAlgorithmName.SHA512, key, source, cancellationToken);
+        public static ValueTask<byte[]> HashDataAsync(ReadOnlyMemory<byte> key, Stream source, CancellationToken cancellationToken = default) => CryptographicOperations.HmacDataAsync(HashAlgorithmName.SHA512, key, source, cancellationToken);
+        public static ValueTask<int> HashDataAsync(ReadOnlyMemory<byte> key, Stream source, Memory<byte> destination, CancellationToken cancellationToken = default) => CryptographicOperations.HmacDataAsync(HashAlgorithmName.SHA512, key, source, destination, cancellationToken);
+        public static ValueTask<bool> VerifyAsync(byte[] key, Stream source, byte[] hash, CancellationToken cancellationToken = default) => CryptographicOperations.VerifyHmacAsync(HashAlgorithmName.SHA512, key, source, hash, cancellationToken);
+        public static ValueTask<bool> VerifyAsync(ReadOnlyMemory<byte> key, Stream source, ReadOnlyMemory<byte> hash, CancellationToken cancellationToken = default) => CryptographicOperations.VerifyHmacAsync(HashAlgorithmName.SHA512, key, source, hash, cancellationToken);
     }
 
     public class HMACSHA1 : HashAlgorithm
@@ -169,24 +218,148 @@ namespace System.Security.Cryptography
         private byte[] _key;
 
         public HMACSHA1() : this(RandomNumberGenerator.GetBytes(64)) { }
-        public HMACSHA1(byte[] key) { HashSizeValue = HashSizeInBits; _key = key ?? throw new ArgumentNullException("key"); }
+        public HMACSHA1(byte[] key) : this(key, false) { }
+        public HMACSHA1(byte[] key, bool useManagedSha1) { HashSizeValue = HashSizeInBits; _key = key ?? throw new ArgumentNullException("key"); }
         public byte[] Key { get => _key; set => _key = value ?? throw new ArgumentNullException("value"); }
+        public override void Initialize() { HashValue = null; }
         protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(_key, source);
         public static byte[] HashData(byte[] key, byte[] source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source);
         public static byte[] HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source);
+        public static int HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source, destination);
+        public static bool TryHashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten) => CryptographicOperations.TryHmacData(HashAlgorithmName.SHA1, key, source, destination, out bytesWritten);
+        public static byte[] HashData(byte[] key, Stream source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source);
+        public static byte[] HashData(ReadOnlySpan<byte> key, Stream source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source);
+        public static int HashData(ReadOnlySpan<byte> key, Stream source, Span<byte> destination) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source, destination);
+        public static bool Verify(byte[] key, byte[] source, byte[] hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA1, key, source, hash);
         public static bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, ReadOnlySpan<byte> hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA1, key, source, hash);
+        public static bool Verify(byte[] key, Stream source, byte[] hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA1, key, source, hash);
+        public static bool Verify(ReadOnlySpan<byte> key, Stream source, ReadOnlySpan<byte> hash) => CryptographicOperations.VerifyHmac(HashAlgorithmName.SHA1, key, source, hash);
+        public static ValueTask<byte[]> HashDataAsync(byte[] key, Stream source, CancellationToken cancellationToken = default) => CryptographicOperations.HmacDataAsync(HashAlgorithmName.SHA1, key, source, cancellationToken);
+        public static ValueTask<byte[]> HashDataAsync(ReadOnlyMemory<byte> key, Stream source, CancellationToken cancellationToken = default) => CryptographicOperations.HmacDataAsync(HashAlgorithmName.SHA1, key, source, cancellationToken);
+        public static ValueTask<int> HashDataAsync(ReadOnlyMemory<byte> key, Stream source, Memory<byte> destination, CancellationToken cancellationToken = default) => CryptographicOperations.HmacDataAsync(HashAlgorithmName.SHA1, key, source, destination, cancellationToken);
+        public static ValueTask<bool> VerifyAsync(byte[] key, Stream source, byte[] hash, CancellationToken cancellationToken = default) => CryptographicOperations.VerifyHmacAsync(HashAlgorithmName.SHA1, key, source, hash, cancellationToken);
+        public static ValueTask<bool> VerifyAsync(ReadOnlyMemory<byte> key, Stream source, ReadOnlyMemory<byte> hash, CancellationToken cancellationToken = default) => CryptographicOperations.VerifyHmacAsync(HashAlgorithmName.SHA1, key, source, hash, cancellationToken);
     }
 
     /// <summary>
     /// 标准 PBKDF2 密钥派生函数（RFC 2898，支持 SHA1/SHA256/SHA384/SHA512，纯 C# 零 CRT）。
     /// </summary>
-    public static class Rfc2898DeriveBytes
+    public class Rfc2898DeriveBytes : IDisposable
     {
+        private readonly byte[] _password;
+        private byte[] _salt;
+        private int _iterations;
+        private readonly HashAlgorithmName _hashAlgorithm;
+        private int _bytesReturned;
+
+        public Rfc2898DeriveBytes(byte[] password, byte[] salt, int iterations)
+            : this(password, salt, iterations, HashAlgorithmName.SHA1) { }
+
+        public Rfc2898DeriveBytes(byte[] password, byte[] salt, int iterations, HashAlgorithmName hashAlgorithm)
+        {
+            if (password == null) throw new ArgumentNullException("password");
+            if (salt == null) throw new ArgumentNullException("salt");
+            if (iterations <= 0) throw new ArgumentOutOfRangeException("iterations");
+            _password = new byte[password.Length];
+            for (int i = 0; i < password.Length; i++) _password[i] = password[i];
+            _salt = new byte[salt.Length];
+            for (int i = 0; i < salt.Length; i++) _salt[i] = salt[i];
+            _iterations = iterations;
+            _hashAlgorithm = hashAlgorithm;
+        }
+
+        public Rfc2898DeriveBytes(string password, byte[] salt)
+            : this(password, salt, 1000, HashAlgorithmName.SHA1) { }
+
+        public Rfc2898DeriveBytes(string password, byte[] salt, int iterations)
+            : this(password, salt, iterations, HashAlgorithmName.SHA1) { }
+
+        public Rfc2898DeriveBytes(string password, byte[] salt, int iterations, HashAlgorithmName hashAlgorithm)
+            : this(Encoding.UTF8.GetBytes(password ?? throw new ArgumentNullException("password")), salt, iterations, hashAlgorithm) { }
+
+        public Rfc2898DeriveBytes(string password, int saltSize)
+            : this(password, saltSize, 1000, HashAlgorithmName.SHA1) { }
+
+        public Rfc2898DeriveBytes(string password, int saltSize, int iterations)
+            : this(password, saltSize, iterations, HashAlgorithmName.SHA1) { }
+
+        public Rfc2898DeriveBytes(string password, int saltSize, int iterations, HashAlgorithmName hashAlgorithm)
+        {
+            if (password == null) throw new ArgumentNullException("password");
+            if (saltSize < 0) throw new ArgumentOutOfRangeException("saltSize");
+            if (iterations <= 0) throw new ArgumentOutOfRangeException("iterations");
+            _password = Encoding.UTF8.GetBytes(password);
+            _salt = RandomNumberGenerator.GetBytes(saltSize);
+            _iterations = iterations;
+            _hashAlgorithm = hashAlgorithm;
+        }
+
+        public HashAlgorithmName HashAlgorithm => _hashAlgorithm;
+
+        public int IterationCount
+        {
+            get => _iterations;
+            set
+            {
+                if (value <= 0) throw new ArgumentOutOfRangeException("value");
+                _iterations = value;
+                Reset();
+            }
+        }
+
+        public byte[] Salt
+        {
+            get
+            {
+                byte[] copy = new byte[_salt.Length];
+                for (int i = 0; i < _salt.Length; i++) copy[i] = _salt[i];
+                return copy;
+            }
+            set
+            {
+                if (value == null) throw new ArgumentNullException("value");
+                _salt = new byte[value.Length];
+                for (int i = 0; i < value.Length; i++) _salt[i] = value[i];
+                Reset();
+            }
+        }
+
+        public byte[] GetBytes(int cb)
+        {
+            if (cb < 0) throw new ArgumentOutOfRangeException("cb");
+            if (cb == 0) return Array.Empty<byte>();
+            int total = _bytesReturned + cb;
+            byte[] all = Pbkdf2((ReadOnlySpan<byte>)_password, (ReadOnlySpan<byte>)_salt, _iterations, _hashAlgorithm, total);
+            byte[] res = new byte[cb];
+            for (int i = 0; i < cb; i++) res[i] = all[_bytesReturned + i];
+            _bytesReturned = total;
+            return res;
+        }
+
+        public void Reset() => _bytesReturned = 0;
+
+        public void Dispose()
+        {
+            CryptographicOperations.ZeroMemory(_password);
+        }
+
         public static byte[] Pbkdf2(byte[] password, byte[] salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
             => Pbkdf2((ReadOnlySpan<byte>)(password ?? throw new ArgumentNullException("password")), (ReadOnlySpan<byte>)(salt ?? throw new ArgumentNullException("salt")), iterations, hashAlgorithm, outputLength);
 
         public static byte[] Pbkdf2(string password, byte[] salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
             => Pbkdf2(Encoding.UTF8.GetBytes(password ?? throw new ArgumentNullException("password")), salt, iterations, hashAlgorithm, outputLength);
+
+        public static byte[] Pbkdf2(ReadOnlySpan<char> password, ReadOnlySpan<byte> salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
+            => Pbkdf2((ReadOnlySpan<byte>)Encoding.UTF8.GetBytes(new string(password)), salt, iterations, hashAlgorithm, outputLength);
+
+        public static void Pbkdf2(ReadOnlySpan<byte> password, ReadOnlySpan<byte> salt, Span<byte> destination, int iterations, HashAlgorithmName hashAlgorithm)
+        {
+            byte[] res = Pbkdf2(password, salt, iterations, hashAlgorithm, destination.Length);
+            for (int i = 0; i < res.Length; i++) destination[i] = res[i];
+        }
+
+        public static void Pbkdf2(ReadOnlySpan<char> password, ReadOnlySpan<byte> salt, Span<byte> destination, int iterations, HashAlgorithmName hashAlgorithm)
+            => Pbkdf2((ReadOnlySpan<byte>)Encoding.UTF8.GetBytes(new string(password)), salt, destination, iterations, hashAlgorithm);
 
         public static byte[] Pbkdf2(ReadOnlySpan<byte> password, ReadOnlySpan<byte> salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
         {
@@ -239,11 +412,19 @@ namespace System.Security.Cryptography
         {
             if (salt.Length == 0)
             {
-                int hashLen = hashAlgorithmName == HashAlgorithmName.SHA512 ? 64 : (hashAlgorithmName == HashAlgorithmName.SHA1 ? 20 : 32);
+                int hashLen = hashAlgorithmName == HashAlgorithmName.SHA512 ? 64 : (hashAlgorithmName == HashAlgorithmName.SHA384 ? 48 : (hashAlgorithmName == HashAlgorithmName.SHA1 ? 20 : 32));
                 byte[] zeroSalt = new byte[hashLen];
                 return CryptographicOperations.HmacData(hashAlgorithmName, (ReadOnlySpan<byte>)zeroSalt, ikm);
             }
             return CryptographicOperations.HmacData(hashAlgorithmName, salt, ikm);
+        }
+
+        public static int Extract(HashAlgorithmName hashAlgorithmName, ReadOnlySpan<byte> ikm, ReadOnlySpan<byte> salt, Span<byte> prk)
+        {
+            byte[] res = Extract(hashAlgorithmName, ikm, salt);
+            if (prk.Length < res.Length) throw new ArgumentException("Destination is too short.", "prk");
+            for (int i = 0; i < res.Length; i++) prk[i] = res[i];
+            return res.Length;
         }
 
         public static byte[] Expand(HashAlgorithmName hashAlgorithmName, byte[] prk, int outputLength, byte[] info = null)
@@ -272,8 +453,20 @@ namespace System.Security.Cryptography
             return okm;
         }
 
+        public static void Expand(HashAlgorithmName hashAlgorithmName, ReadOnlySpan<byte> prk, Span<byte> output, ReadOnlySpan<byte> info = default)
+        {
+            byte[] okm = Expand(hashAlgorithmName, prk, output.Length, info);
+            for (int i = 0; i < okm.Length; i++) output[i] = okm[i];
+        }
+
         public static byte[] DeriveKey(HashAlgorithmName hashAlgorithmName, byte[] ikm, int outputLength, byte[] salt = null, byte[] info = null)
             => Expand(hashAlgorithmName, Extract(hashAlgorithmName, ikm, salt), outputLength, info);
+
+        public static void DeriveKey(HashAlgorithmName hashAlgorithmName, ReadOnlySpan<byte> ikm, Span<byte> output, ReadOnlySpan<byte> salt = default, ReadOnlySpan<byte> info = default)
+        {
+            byte[] prk = Extract(hashAlgorithmName, ikm, salt);
+            Expand(hashAlgorithmName, (ReadOnlySpan<byte>)prk, output, info);
+        }
     }
 
     /// <summary>
@@ -336,8 +529,228 @@ namespace System.Security.Cryptography
         }
 
         public static Aes Create() => new Aes();
+        public static Aes Create(string algorithmName) => new Aes();
         public void GenerateKey() => Key = RandomNumberGenerator.GetBytes(KeySize / 8);
         public void GenerateIV() => IV = RandomNumberGenerator.GetBytes(16);
+
+        // RFC 3394 AES Key Wrap & RFC 5649 AES Key Wrap with Padding
+        public static int GetKeyWrapLength(int plaintextLength)
+        {
+            if (plaintextLength < 16 || (plaintextLength % 8) != 0)
+                throw new ArgumentException("Plaintext length must be at least 16 bytes and a multiple of 8 bytes.", "plaintextLength");
+            return plaintextLength + 8;
+        }
+
+        public static int GetKeyWrapPaddedLength(int plaintextLength)
+        {
+            if (plaintextLength <= 0)
+                throw new ArgumentOutOfRangeException("plaintextLength");
+            int padded = (plaintextLength + 7) & ~7;
+            return padded + 8;
+        }
+
+        public byte[] EncryptKeyWrap(byte[] plaintext)
+        {
+            if (plaintext == null) throw new ArgumentNullException("plaintext");
+            return EncryptKeyWrap((ReadOnlySpan<byte>)plaintext);
+        }
+
+        public byte[] EncryptKeyWrap(ReadOnlySpan<byte> plaintext)
+        {
+            byte[] dst = new byte[GetKeyWrapLength(plaintext.Length)];
+            EncryptKeyWrap(plaintext, dst);
+            return dst;
+        }
+
+        public void EncryptKeyWrap(ReadOnlySpan<byte> plaintext, Span<byte> destination)
+        {
+            int len = GetKeyWrapLength(plaintext.Length);
+            if (destination.Length < len) throw new ArgumentException("Destination is too short.", "destination");
+            byte[] rk = ExpandKey(Key, out int nr);
+            int n = plaintext.Length / 8;
+            byte[] a = new byte[8] { 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6 };
+            byte[] r = new byte[n * 8];
+            for (int i = 0; i < plaintext.Length; i++) r[i] = plaintext[i];
+            byte[] b = new byte[16];
+            for (int j = 0; j < 6; j++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    for (int k = 0; k < 8; k++) { b[k] = a[k]; b[8 + k] = r[i * 8 + k]; }
+                    EncryptBlock(b, rk, nr);
+                    ulong t = (ulong)(n * j + i + 1);
+                    for (int k = 0; k < 8; k++) { a[k] = (byte)(b[k] ^ (byte)(t >> (56 - k * 8))); r[i * 8 + k] = b[8 + k]; }
+                }
+            }
+            for (int k = 0; k < 8; k++) destination[k] = a[k];
+            for (int i = 0; i < r.Length; i++) destination[8 + i] = r[i];
+        }
+
+        public byte[] DecryptKeyWrap(byte[] ciphertext)
+        {
+            if (ciphertext == null) throw new ArgumentNullException("ciphertext");
+            return DecryptKeyWrap((ReadOnlySpan<byte>)ciphertext);
+        }
+
+        public byte[] DecryptKeyWrap(ReadOnlySpan<byte> ciphertext)
+        {
+            if (ciphertext.Length < 24 || (ciphertext.Length % 8) != 0)
+                throw new CryptographicException("Invalid AES key wrap ciphertext length.");
+            byte[] dst = new byte[ciphertext.Length - 8];
+            int written = DecryptKeyWrap(ciphertext, dst);
+            if (written == dst.Length) return dst;
+            byte[] trimmed = new byte[written];
+            for (int i = 0; i < written; i++) trimmed[i] = dst[i];
+            return trimmed;
+        }
+
+        public int DecryptKeyWrap(ReadOnlySpan<byte> ciphertext, Span<byte> destination)
+        {
+            if (!TryDecryptKeyWrap(ciphertext, destination, out int written))
+                throw new CryptographicException("AES key wrap integrity check failed.");
+            return written;
+        }
+
+        public bool TryDecryptKeyWrap(ReadOnlySpan<byte> ciphertext, Span<byte> destination, out int bytesWritten)
+        {
+            bytesWritten = 0;
+            if (ciphertext.Length < 24 || (ciphertext.Length % 8) != 0) return false;
+            int outLen = ciphertext.Length - 8;
+            if (destination.Length < outLen) return false;
+            byte[] rk = ExpandKey(Key, out int nr);
+            int n = outLen / 8;
+            byte[] a = new byte[8];
+            for (int k = 0; k < 8; k++) a[k] = ciphertext[k];
+            byte[] r = new byte[outLen];
+            for (int i = 0; i < outLen; i++) r[i] = ciphertext[8 + i];
+            byte[] b = new byte[16];
+            for (int j = 5; j >= 0; j--)
+            {
+                for (int i = n - 1; i >= 0; i--)
+                {
+                    ulong t = (ulong)(n * j + i + 1);
+                    for (int k = 0; k < 8; k++) { b[k] = (byte)(a[k] ^ (byte)(t >> (56 - k * 8))); b[8 + k] = r[i * 8 + k]; }
+                    DecryptBlock(b, rk, nr);
+                    for (int k = 0; k < 8; k++) { a[k] = b[k]; r[i * 8 + k] = b[8 + k]; }
+                }
+            }
+            for (int k = 0; k < 8; k++) if (a[k] != 0xA6) return false;
+            for (int i = 0; i < outLen; i++) destination[i] = r[i];
+            bytesWritten = outLen;
+            return true;
+        }
+
+        public byte[] EncryptKeyWrapPadded(byte[] plaintext)
+        {
+            if (plaintext == null) throw new ArgumentNullException("plaintext");
+            return EncryptKeyWrapPadded((ReadOnlySpan<byte>)plaintext);
+        }
+
+        public byte[] EncryptKeyWrapPadded(ReadOnlySpan<byte> plaintext)
+        {
+            byte[] dst = new byte[GetKeyWrapPaddedLength(plaintext.Length)];
+            EncryptKeyWrapPadded(plaintext, dst);
+            return dst;
+        }
+
+        public void EncryptKeyWrapPadded(ReadOnlySpan<byte> plaintext, Span<byte> destination)
+        {
+            int outLen = GetKeyWrapPaddedLength(plaintext.Length);
+            if (destination.Length < outLen) throw new ArgumentException("Destination is too short.", "destination");
+            int mli = plaintext.Length;
+            int paddedLen = (mli + 7) & ~7;
+            byte[] padded = new byte[paddedLen];
+            for (int i = 0; i < mli; i++) padded[i] = plaintext[i];
+            byte[] a = new byte[8] { 0xA6, 0x59, 0x59, 0xA6, (byte)(mli >> 24), (byte)(mli >> 16), (byte)(mli >> 8), (byte)mli };
+            byte[] rk = ExpandKey(Key, out int nr);
+            if (paddedLen == 8)
+            {
+                byte[] block = new byte[16];
+                for (int k = 0; k < 8; k++) { block[k] = a[k]; block[8 + k] = padded[k]; }
+                EncryptBlock(block, rk, nr);
+                for (int k = 0; k < 16; k++) destination[k] = block[k];
+                return;
+            }
+            int n = paddedLen / 8;
+            byte[] b = new byte[16];
+            for (int j = 0; j < 6; j++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    for (int k = 0; k < 8; k++) { b[k] = a[k]; b[8 + k] = padded[i * 8 + k]; }
+                    EncryptBlock(b, rk, nr);
+                    ulong t = (ulong)(n * j + i + 1);
+                    for (int k = 0; k < 8; k++) { a[k] = (byte)(b[k] ^ (byte)(t >> (56 - k * 8))); padded[i * 8 + k] = b[8 + k]; }
+                }
+            }
+            for (int k = 0; k < 8; k++) destination[k] = a[k];
+            for (int i = 0; i < paddedLen; i++) destination[8 + i] = padded[i];
+        }
+
+        public byte[] DecryptKeyWrapPadded(byte[] ciphertext)
+        {
+            if (ciphertext == null) throw new ArgumentNullException("ciphertext");
+            return DecryptKeyWrapPadded((ReadOnlySpan<byte>)ciphertext);
+        }
+
+        public byte[] DecryptKeyWrapPadded(ReadOnlySpan<byte> ciphertext)
+        {
+            if (ciphertext.Length < 16 || (ciphertext.Length % 8) != 0)
+                throw new CryptographicException("Invalid AES padded key wrap ciphertext length.");
+            byte[] tmp = new byte[ciphertext.Length - 8];
+            int written = DecryptKeyWrapPadded(ciphertext, tmp);
+            byte[] res = new byte[written];
+            for (int i = 0; i < written; i++) res[i] = tmp[i];
+            return res;
+        }
+
+        public int DecryptKeyWrapPadded(ReadOnlySpan<byte> ciphertext, Span<byte> destination)
+        {
+            if (!TryDecryptKeyWrapPadded(ciphertext, destination, out int written))
+                throw new CryptographicException("AES padded key wrap integrity check failed.");
+            return written;
+        }
+
+        public bool TryDecryptKeyWrapPadded(ReadOnlySpan<byte> ciphertext, Span<byte> destination, out int bytesWritten)
+        {
+            bytesWritten = 0;
+            if (ciphertext.Length < 16 || (ciphertext.Length % 8) != 0) return false;
+            byte[] rk = ExpandKey(Key, out int nr);
+            byte[] a = new byte[8];
+            byte[] r = new byte[ciphertext.Length - 8];
+            if (ciphertext.Length == 16)
+            {
+                byte[] block = new byte[16];
+                for (int k = 0; k < 16; k++) block[k] = ciphertext[k];
+                DecryptBlock(block, rk, nr);
+                for (int k = 0; k < 8; k++) { a[k] = block[k]; r[k] = block[8 + k]; }
+            }
+            else
+            {
+                int n = r.Length / 8;
+                for (int k = 0; k < 8; k++) a[k] = ciphertext[k];
+                for (int i = 0; i < r.Length; i++) r[i] = ciphertext[8 + i];
+                byte[] b = new byte[16];
+                for (int j = 5; j >= 0; j--)
+                {
+                    for (int i = n - 1; i >= 0; i--)
+                    {
+                        ulong t = (ulong)(n * j + i + 1);
+                        for (int k = 0; k < 8; k++) { b[k] = (byte)(a[k] ^ (byte)(t >> (56 - k * 8))); b[8 + k] = r[i * 8 + k]; }
+                        DecryptBlock(b, rk, nr);
+                        for (int k = 0; k < 8; k++) { a[k] = b[k]; r[i * 8 + k] = b[8 + k]; }
+                    }
+                }
+            }
+            if (a[0] != 0xA6 || a[1] != 0x59 || a[2] != 0x59 || a[3] != 0xA6) return false;
+            int mli = (a[4] << 24) | (a[5] << 16) | (a[6] << 8) | a[7];
+            if (mli <= 0 || mli > r.Length || r.Length - mli > 7) return false;
+            for (int i = mli; i < r.Length; i++) if (r[i] != 0) return false;
+            if (destination.Length < mli) return false;
+            for (int i = 0; i < mli; i++) destination[i] = r[i];
+            bytesWritten = mli;
+            return true;
+        }
 
         public byte[] EncryptCbc(byte[] plaintext, byte[] iv, PaddingMode paddingMode = PaddingMode.PKCS7)
         {

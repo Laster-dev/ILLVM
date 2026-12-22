@@ -1,4 +1,6 @@
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Security.Cryptography
 {
@@ -146,6 +148,85 @@ namespace System.Security.Cryptography
 
         public override void SetLength(long value)
             => throw new NotSupportedException("CryptoStream does not support seeking.");
+
+        public override int ReadByte()
+        {
+            byte[] buf = new byte[1];
+            return Read(buf, 0, 1) == 0 ? -1 : buf[0];
+        }
+
+        public override void WriteByte(byte value)
+        {
+            byte[] buf = new byte[1] { value };
+            Write(buf, 0, 1);
+        }
+
+        public override void CopyTo(Stream destination, int bufferSize)
+        {
+            if (destination == null) throw new ArgumentNullException("destination");
+            if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
+            byte[] buffer = new byte[bufferSize];
+            int read;
+            while ((read = Read(buffer, 0, buffer.Length)) != 0)
+                destination.Write(buffer, 0, read);
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Flush();
+            return Task.CompletedTask;
+        }
+
+        public ValueTask FlushFinalBlockAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            FlushFinalBlock();
+            return ValueTask.CompletedTask;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
+            return Task.FromResult(Read(buffer, offset, count));
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            byte[] tmp = new byte[buffer.Length];
+            int n = Read(tmp, 0, tmp.Length);
+            for (int i = 0; i < n; i++) buffer.Span[i] = tmp[i];
+            return new ValueTask<int>(n);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Write(buffer, offset, count);
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            byte[] tmp = buffer.ToArray();
+            Write(tmp, 0, tmp.Length);
+            return ValueTask.CompletedTask;
+        }
+
+        public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            CopyTo(destination, bufferSize);
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
 
         public override int Read(byte[] buffer, int offset, int count)
         {

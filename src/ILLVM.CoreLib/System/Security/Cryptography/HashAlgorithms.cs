@@ -1,4 +1,6 @@
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Security.Cryptography
 {
@@ -6,6 +8,7 @@ namespace System.Security.Cryptography
     {
         public CryptographicException() : base("Error occurred during a cryptographic operation.") { }
         public CryptographicException(string message) : base(message) { }
+        public CryptographicException(string message, Exception inner) : base(message, inner) { }
     }
 
     public readonly struct HashAlgorithmName : IEquatable<HashAlgorithmName>
@@ -18,22 +21,130 @@ namespace System.Security.Cryptography
         public static HashAlgorithmName SHA256 => new HashAlgorithmName("SHA256");
         public static HashAlgorithmName SHA384 => new HashAlgorithmName("SHA384");
         public static HashAlgorithmName SHA512 => new HashAlgorithmName("SHA512");
+        public static HashAlgorithmName SHA3_256 => new HashAlgorithmName("SHA3-256");
+        public static HashAlgorithmName SHA3_384 => new HashAlgorithmName("SHA3-384");
+        public static HashAlgorithmName SHA3_512 => new HashAlgorithmName("SHA3-512");
 
         public string Name => _name;
 
+        public override bool Equals(object obj) => obj is HashAlgorithmName other && Equals(other);
         public bool Equals(HashAlgorithmName other) => _name == other._name;
+        public override int GetHashCode() => _name == null ? 0 : _name.GetHashCode();
         public static bool operator ==(HashAlgorithmName left, HashAlgorithmName right) => left.Equals(right);
         public static bool operator !=(HashAlgorithmName left, HashAlgorithmName right) => !left.Equals(right);
         public override string ToString() => _name ?? string.Empty;
+
+        public static HashAlgorithmName FromOid(string oidValue)
+        {
+            if (TryFromOid(oidValue, out HashAlgorithmName value))
+                return value;
+            throw new CryptographicException("The specified OID value is not recognized as a known hash algorithm.");
+        }
+
+        public static bool TryFromOid(string oidValue, out HashAlgorithmName value)
+        {
+            if (oidValue == null) throw new ArgumentNullException("oidValue");
+            switch (oidValue)
+            {
+                case "1.2.840.113549.2.5": value = MD5; return true;
+                case "1.3.14.3.2.26": value = SHA1; return true;
+                case "2.16.840.1.101.3.4.2.1": value = SHA256; return true;
+                case "2.16.840.1.101.3.4.2.2": value = SHA384; return true;
+                case "2.16.840.1.101.3.4.2.3": value = SHA512; return true;
+                case "2.16.840.1.101.3.4.2.8": value = SHA3_256; return true;
+                case "2.16.840.1.101.3.4.2.9": value = SHA3_384; return true;
+                case "2.16.840.1.101.3.4.2.10": value = SHA3_512; return true;
+                default: value = default; return false;
+            }
+        }
     }
 
-    public abstract class HashAlgorithm : IDisposable
+    public abstract class HashAlgorithm : IDisposable, ICryptoTransform
     {
         protected byte[] HashValue;
         protected int HashSizeValue;
+        private MemoryStream _transformBuffer;
 
         public virtual int HashSize => HashSizeValue;
         public virtual byte[] Hash => HashValue;
+        public virtual int InputBlockSize => 1;
+        public virtual int OutputBlockSize => 1;
+        public virtual bool CanTransformMultipleBlocks => true;
+        public virtual bool CanReuseTransform => true;
+
+        public static HashAlgorithm Create() => SHA1.Create();
+
+        public static HashAlgorithm Create(string hashName)
+        {
+            if (hashName == null) throw new ArgumentNullException("hashName");
+            switch (hashName)
+            {
+                case "SHA256":
+                case "SHA-256":
+                case "System.Security.Cryptography.SHA256":
+                    return SHA256.Create();
+                case "SHA384":
+                case "SHA-384":
+                case "System.Security.Cryptography.SHA384":
+                    return SHA384.Create();
+                case "SHA512":
+                case "SHA-512":
+                case "System.Security.Cryptography.SHA512":
+                    return SHA512.Create();
+                case "SHA1":
+                case "SHA-1":
+                case "SHA":
+                case "System.Security.Cryptography.SHA1":
+                    return SHA1.Create();
+                case "MD5":
+                case "System.Security.Cryptography.MD5":
+                    return MD5.Create();
+                default:
+                    return null;
+            }
+        }
+
+        public int TransformBlock(byte[] inputBuffer, int inputOffset, int inputCount, byte[] outputBuffer, int outputOffset)
+        {
+            if (inputBuffer == null) throw new ArgumentNullException("inputBuffer");
+            if (inputOffset < 0 || inputOffset > inputBuffer.Length) throw new ArgumentOutOfRangeException("inputOffset");
+            if (inputCount < 0 || inputOffset + inputCount > inputBuffer.Length) throw new ArgumentOutOfRangeException("inputCount");
+            if (_transformBuffer == null) _transformBuffer = new MemoryStream();
+            if (inputCount > 0) _transformBuffer.Write(inputBuffer, inputOffset, inputCount);
+            if (outputBuffer != null && (inputBuffer != outputBuffer || inputOffset != outputOffset))
+            {
+                for (int i = 0; i < inputCount; i++) outputBuffer[outputOffset + i] = inputBuffer[inputOffset + i];
+            }
+            return inputCount;
+        }
+
+        public byte[] TransformFinalBlock(byte[] inputBuffer, int inputOffset, int inputCount)
+        {
+            if (inputBuffer == null) throw new ArgumentNullException("inputBuffer");
+            if (inputOffset < 0 || inputOffset > inputBuffer.Length) throw new ArgumentOutOfRangeException("inputOffset");
+            if (inputCount < 0 || inputOffset + inputCount > inputBuffer.Length) throw new ArgumentOutOfRangeException("inputCount");
+            byte[] finalCopy = new byte[inputCount];
+            for (int i = 0; i < inputCount; i++) finalCopy[i] = inputBuffer[inputOffset + i];
+            if (_transformBuffer != null && _transformBuffer.Length > 0)
+            {
+                if (inputCount > 0) _transformBuffer.Write(inputBuffer, inputOffset, inputCount);
+                HashValue = ComputeHashCore(_transformBuffer.ToArray());
+                _transformBuffer.SetLength(0);
+            }
+            else
+            {
+                HashValue = ComputeHashCore(finalCopy);
+            }
+            return finalCopy;
+        }
+
+        public Task<byte[]> ComputeHashAsync(Stream inputStream, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<byte[]>(cancellationToken);
+            return Task.FromResult(ComputeHash(inputStream));
+        }
+
+        public void Clear() => Dispose();
 
         public byte[] ComputeHash(byte[] buffer)
         {
@@ -105,8 +216,8 @@ namespace System.Security.Cryptography
 
         protected SHA256() { HashSizeValue = HashSizeInBits; }
 
-        public static SHA256 Create() => new Sha256Impl();
-        public static SHA256 Create(string hashName) => new Sha256Impl();
+        public static new SHA256 Create() => new Sha256Impl();
+        public static new SHA256 Create(string hashName) => new Sha256Impl();
 
         public static byte[] HashData(byte[] source)
         {
@@ -148,6 +259,18 @@ namespace System.Security.Cryptography
             byte[] data = ReadAllStreamBytes(source);
             ComputeCore(data, destination);
             return HashSizeInBytes;
+        }
+
+        public static ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<byte[]>(cancellationToken);
+            return new ValueTask<byte[]>(HashData(source));
+        }
+
+        public static ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return new ValueTask<int>(HashData(source, destination.Span));
         }
 
         private static readonly uint[] K = new uint[]
@@ -246,8 +369,8 @@ namespace System.Security.Cryptography
 
         protected SHA512() { HashSizeValue = HashSizeInBits; }
 
-        public static SHA512 Create() => new Sha512Impl();
-        public static SHA512 Create(string hashName) => new Sha512Impl();
+        public static new SHA512 Create() => new Sha512Impl();
+        public static new SHA512 Create(string hashName) => new Sha512Impl();
 
         public static byte[] HashData(byte[] source)
         {
@@ -289,6 +412,18 @@ namespace System.Security.Cryptography
             byte[] data = ReadAllStreamBytes(source);
             ComputeCore(data, destination);
             return HashSizeInBytes;
+        }
+
+        public static ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<byte[]>(cancellationToken);
+            return new ValueTask<byte[]>(HashData(source));
+        }
+
+        public static ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return new ValueTask<int>(HashData(source, destination.Span));
         }
 
         private static readonly ulong[] K = new ulong[]
@@ -400,8 +535,8 @@ namespace System.Security.Cryptography
 
         protected SHA1() { HashSizeValue = HashSizeInBits; }
 
-        public static SHA1 Create() => new Sha1Impl();
-        public static SHA1 Create(string hashName) => new Sha1Impl();
+        public static new SHA1 Create() => new Sha1Impl();
+        public static new SHA1 Create(string hashName) => new Sha1Impl();
 
         public static byte[] HashData(byte[] source)
         {
@@ -443,6 +578,18 @@ namespace System.Security.Cryptography
             byte[] data = ReadAllStreamBytes(source);
             ComputeCore(data, destination);
             return HashSizeInBytes;
+        }
+
+        public static ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<byte[]>(cancellationToken);
+            return new ValueTask<byte[]>(HashData(source));
+        }
+
+        public static ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return new ValueTask<int>(HashData(source, destination.Span));
         }
 
         private static uint RotL(uint x, int n) => (x << n) | (x >> (32 - n));
@@ -514,8 +661,8 @@ namespace System.Security.Cryptography
 
         protected MD5() { HashSizeValue = HashSizeInBits; }
 
-        public static MD5 Create() => new Md5Impl();
-        public static MD5 Create(string hashName) => new Md5Impl();
+        public static new MD5 Create() => new Md5Impl();
+        public static new MD5 Create(string hashName) => new Md5Impl();
 
         public static byte[] HashData(byte[] source)
         {
@@ -557,6 +704,18 @@ namespace System.Security.Cryptography
             byte[] data = ReadAllStreamBytes(source);
             ComputeCore(data, destination);
             return HashSizeInBytes;
+        }
+
+        public static ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<byte[]>(cancellationToken);
+            return new ValueTask<byte[]>(HashData(source));
+        }
+
+        public static ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return new ValueTask<int>(HashData(source, destination.Span));
         }
 
         private static readonly int[] S = new int[]

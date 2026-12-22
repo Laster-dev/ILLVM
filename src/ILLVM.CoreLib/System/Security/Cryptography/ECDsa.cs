@@ -4,6 +4,27 @@ using System.Threading;
 
 namespace System.Security.Cryptography
 {
+    public enum OidGroup
+    {
+        All = 0,
+        HashAlgorithm = 1,
+        EncryptionAlgorithm = 2,
+        PublicKeyAlgorithm = 3,
+        SignatureAlgorithm = 4,
+        Attribute = 5,
+        ExtensionOrAttribute = 6,
+        EnhancedKeyUsage = 7,
+        Policy = 8,
+        Template = 9,
+        KeyDerivationFunction = 10
+    }
+
+    public enum DSASignatureFormat
+    {
+        IeeeP1363FixedFieldConcatenation = 0,
+        Rfc3279DerSequence = 1
+    }
+
     public sealed class Oid
     {
         public string Value { get; set; }
@@ -28,6 +49,45 @@ namespace System.Security.Cryptography
             Value = oid.Value;
             FriendlyName = oid.FriendlyName;
         }
+
+        public static Oid FromFriendlyName(string friendlyName, OidGroup group)
+        {
+            if (friendlyName == null) throw new ArgumentNullException("friendlyName");
+            switch (friendlyName)
+            {
+                case "MD5": return new Oid("1.2.840.113549.2.5", friendlyName);
+                case "SHA1": return new Oid("1.3.14.3.2.26", friendlyName);
+                case "SHA256": return new Oid("2.16.840.1.101.3.4.2.1", friendlyName);
+                case "SHA384": return new Oid("2.16.840.1.101.3.4.2.2", friendlyName);
+                case "SHA512": return new Oid("2.16.840.1.101.3.4.2.3", friendlyName);
+                case "nistP256":
+                case "ECDSA_P256": return new Oid("1.2.840.10045.3.1.7", friendlyName);
+                case "nistP384":
+                case "ECDSA_P384": return new Oid("1.3.132.0.34", friendlyName);
+                case "nistP521":
+                case "ECDSA_P521": return new Oid("1.3.132.0.35", friendlyName);
+                case "RSA": return new Oid("1.2.840.113549.1.1.1", friendlyName);
+                default: return new Oid(null, friendlyName);
+            }
+        }
+
+        public static Oid FromOidValue(string oidValue, OidGroup group)
+        {
+            if (oidValue == null) throw new ArgumentNullException("oidValue");
+            switch (oidValue)
+            {
+                case "1.2.840.113549.2.5": return new Oid(oidValue, "MD5");
+                case "1.3.14.3.2.26": return new Oid(oidValue, "SHA1");
+                case "2.16.840.1.101.3.4.2.1": return new Oid(oidValue, "SHA256");
+                case "2.16.840.1.101.3.4.2.2": return new Oid(oidValue, "SHA384");
+                case "2.16.840.1.101.3.4.2.3": return new Oid(oidValue, "SHA512");
+                case "1.2.840.10045.3.1.7": return new Oid(oidValue, "nistP256");
+                case "1.3.132.0.34": return new Oid(oidValue, "nistP384");
+                case "1.3.132.0.35": return new Oid(oidValue, "nistP521");
+                case "1.2.840.113549.1.1.1": return new Oid(oidValue, "RSA");
+                default: return new Oid(oidValue, null);
+            }
+        }
     }
 
     public struct ECPoint
@@ -48,9 +108,21 @@ namespace System.Security.Cryptography
 
     public struct ECCurve
     {
+        public byte[] A;
+        public byte[] B;
+        public ECPoint G;
+        public byte[] Order;
+        public byte[] Cofactor;
+        public byte[] Seed;
         public ECCurveType CurveType;
+        public HashAlgorithmName? Hash;
+        public byte[] Polynomial;
+        public byte[] Prime;
         public Oid Oid { get; private set; }
 
+        public bool IsPrime => CurveType == ECCurveType.PrimeShortWeierstrass || CurveType == ECCurveType.PrimeTwistedEdwards || CurveType == ECCurveType.PrimeMontgomery;
+        public bool IsCharacteristic2 => CurveType == ECCurveType.Characteristic2;
+        public bool IsExplicit => IsPrime || IsCharacteristic2;
         public bool IsNamed => CurveType == ECCurveType.Named;
 
         public static ECCurve CreateFromOid(Oid curveOid)
@@ -385,6 +457,8 @@ namespace System.Security.Cryptography
 
         public static ECDsa Create() => new EcdsaCngImpl(ECCurve.NamedCurves.nistP256);
 
+        public static ECDsa Create(string algorithm) => new EcdsaCngImpl(ECCurve.NamedCurves.nistP256);
+
         public static ECDsa Create(ECCurve curve) => new EcdsaCngImpl(curve);
 
         public static ECDsa Create(ECParameters parameters)
@@ -394,10 +468,72 @@ namespace System.Security.Cryptography
             return ecdsa;
         }
 
+        public virtual string KeyExchangeAlgorithm => null;
+        public virtual string SignatureAlgorithm => "ECDsa";
+
+        public int GetMaxSignatureSize(DSASignatureFormat signatureFormat)
+        {
+            int coordSize = (KeySize + 7) / 8;
+            int ieee = 2 * coordSize;
+            return signatureFormat == DSASignatureFormat.IeeeP1363FixedFieldConcatenation ? ieee : (ieee + 9);
+        }
+
         public abstract byte[] SignHash(byte[] hash);
         public abstract bool VerifyHash(byte[] hash, byte[] signature);
         public abstract ECParameters ExportParameters(bool includePrivateParameters);
         public abstract void ImportParameters(ECParameters parameters);
+
+        public virtual byte[] SignHash(ReadOnlySpan<byte> hash) => SignHash(hash.ToArray());
+
+        public virtual int SignHash(ReadOnlySpan<byte> hash, Span<byte> destination)
+        {
+            if (!TrySignHash(hash, destination, out int written))
+                throw new ArgumentException("Destination is too short.", "destination");
+            return written;
+        }
+
+        public virtual bool TrySignHash(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
+        {
+            byte[] sig = SignHash(hash.ToArray());
+            if (destination.Length < sig.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < sig.Length; i++) destination[i] = sig[i];
+            bytesWritten = sig.Length;
+            return true;
+        }
+
+        public virtual bool VerifyHash(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> signature)
+            => VerifyHash(hash.ToArray(), signature.ToArray());
+
+        public virtual byte[] SignData(ReadOnlySpan<byte> data, HashAlgorithmName hashAlgorithm)
+        {
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return SignHash(hash);
+        }
+
+        public virtual int SignData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm)
+        {
+            if (!TrySignData(data, destination, hashAlgorithm, out int written))
+                throw new ArgumentException("Destination is too short.", "destination");
+            return written;
+        }
+
+        public virtual bool TrySignData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm, out int bytesWritten)
+        {
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return TrySignHash(hash, destination, out bytesWritten);
+        }
+
+        public virtual bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, HashAlgorithmName hashAlgorithm)
+        {
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return VerifyHash(hash, signature.ToArray());
+        }
 
         public virtual void GenerateKey(ECCurve curve)
         {
@@ -662,6 +798,8 @@ namespace System.Security.Cryptography
 
         public static ECDiffieHellman Create() => new EcdhCngImpl(ECCurve.NamedCurves.nistP256);
 
+        public static ECDiffieHellman Create(string algorithm) => new EcdhCngImpl(ECCurve.NamedCurves.nistP256);
+
         public static ECDiffieHellman Create(ECCurve curve) => new EcdhCngImpl(curve);
 
         public static ECDiffieHellman Create(ECParameters parameters)
@@ -670,6 +808,9 @@ namespace System.Security.Cryptography
             ecdh.ImportParameters(parameters);
             return ecdh;
         }
+
+        public virtual string KeyExchangeAlgorithm => "ECDiffieHellman";
+        public virtual string SignatureAlgorithm => null;
 
         public abstract ECDiffieHellmanPublicKey PublicKey { get; }
         public abstract ECParameters ExportParameters(bool includePrivateParameters);

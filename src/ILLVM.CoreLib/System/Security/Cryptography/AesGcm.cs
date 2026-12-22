@@ -1,9 +1,24 @@
 namespace System.Security.Cryptography
 {
+    public sealed class KeySizes
+    {
+        public KeySizes(int minSize, int maxSize, int skipSize)
+        {
+            MinSize = minSize;
+            MaxSize = maxSize;
+            SkipSize = skipSize;
+        }
+
+        public int MinSize { get; }
+        public int MaxSize { get; }
+        public int SkipSize { get; }
+    }
+
     public class AuthenticationTagMismatchException : CryptographicException
     {
         public AuthenticationTagMismatchException() : base("The computed authentication tag did not match the input authentication tag.") { }
         public AuthenticationTagMismatchException(string message) : base(message) { }
+        public AuthenticationTagMismatchException(string message, Exception innerException) : base(message, innerException) { }
     }
 
     /// <summary>
@@ -11,10 +26,22 @@ namespace System.Security.Cryptography
     /// </summary>
     public sealed class AesGcm : IDisposable
     {
+        private static readonly KeySizes s_nonceByteSizes = new KeySizes(12, 12, 1);
+        private static readonly KeySizes s_tagByteSizes = new KeySizes(12, 16, 1);
+
         private readonly byte[] _key;
         private readonly int _tagSize;
 
-        public AesGcm(byte[] key, int tagSizeInBytes = 16)
+        public static KeySizes NonceByteSizes => s_nonceByteSizes;
+        public static KeySizes TagByteSizes => s_tagByteSizes;
+        public static bool IsSupported => true;
+
+        public int? TagSizeInBytes => _tagSize;
+        public int KeySizeInBytes => _key.Length;
+
+        public AesGcm(byte[] key) : this(key, 16) { }
+
+        public AesGcm(byte[] key, int tagSizeInBytes)
         {
             if (key == null) throw new ArgumentNullException("key");
             if (key.Length != 16 && key.Length != 24 && key.Length != 32)
@@ -24,6 +51,42 @@ namespace System.Security.Cryptography
             _key = new byte[key.Length];
             for (int i = 0; i < key.Length; i++) _key[i] = key[i];
             _tagSize = tagSizeInBytes;
+        }
+
+        public AesGcm(ReadOnlySpan<byte> key) : this(key, 16) { }
+
+        public AesGcm(ReadOnlySpan<byte> key, int tagSizeInBytes)
+        {
+            if (key.Length != 16 && key.Length != 24 && key.Length != 32)
+                throw new CryptographicException("AES-GCM key must be 128, 192, or 256 bits.");
+            if (tagSizeInBytes < 12 || tagSizeInBytes > 16)
+                throw new ArgumentOutOfRangeException("tagSizeInBytes");
+            _key = new byte[key.Length];
+            for (int i = 0; i < key.Length; i++) _key[i] = key[i];
+            _tagSize = tagSizeInBytes;
+        }
+
+        public void Encrypt(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, Span<byte> ciphertext, Span<byte> tag, ReadOnlySpan<byte> associatedData = default)
+        {
+            byte[] n = nonce.ToArray();
+            byte[] pt = plaintext.ToArray();
+            byte[] ct = new byte[pt.Length];
+            byte[] t = new byte[tag.Length];
+            byte[] aad = associatedData.Length == 0 ? null : associatedData.ToArray();
+            Encrypt(n, pt, ct, t, aad);
+            for (int i = 0; i < ct.Length; i++) ciphertext[i] = ct[i];
+            for (int i = 0; i < t.Length; i++) tag[i] = t[i];
+        }
+
+        public void Decrypt(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, Span<byte> plaintext, ReadOnlySpan<byte> associatedData = default)
+        {
+            byte[] n = nonce.ToArray();
+            byte[] ct = ciphertext.ToArray();
+            byte[] t = tag.ToArray();
+            byte[] pt = new byte[ct.Length];
+            byte[] aad = associatedData.Length == 0 ? null : associatedData.ToArray();
+            Decrypt(n, ct, t, pt, aad);
+            for (int i = 0; i < pt.Length; i++) plaintext[i] = pt[i];
         }
 
         public void Encrypt(byte[] nonce, byte[] plaintext, byte[] ciphertext, byte[] tag, byte[] associatedData = null)

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Text;
 
@@ -26,14 +27,32 @@ namespace System.Text.RegularExpressions
         private readonly Capture[] _items;
         internal CaptureCollection(Capture[] items) { _items = items ?? Array.Empty<Capture>(); }
         public int Count => _items.Length;
+        public bool IsReadOnly => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
         public Capture this[int i] => _items[i];
-        public IEnumerator<Capture> GetEnumerator() => new ArrayEnum(_items);
+
+        public void CopyTo(Array array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            _items.CopyTo(array, arrayIndex);
+        }
+
+        public void CopyTo(Capture[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            Array.Copy(_items, 0, array, arrayIndex, _items.Length);
+        }
+
+        public IEnumerator GetEnumerator() => new ArrayEnum(_items);
+        IEnumerator<Capture> IEnumerable<Capture>.GetEnumerator() => new ArrayEnum(_items);
 
         private sealed class ArrayEnum : IEnumerator<Capture>
         {
             private readonly Capture[] _a; private int _i = -1;
             public ArrayEnum(Capture[] a) { _a = a; }
             public Capture Current => _a[_i];
+            object IEnumerator.Current => Current;
             public bool MoveNext() { _i++; return _i < _a.Length; }
             public void Reset() => _i = -1;
             public void Dispose() { }
@@ -76,6 +95,9 @@ namespace System.Text.RegularExpressions
         }
 
         public int Count => _groups.Length;
+        public bool IsReadOnly => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
 
         public Group this[int groupnum]
             => (groupnum >= 0 && groupnum < _groups.Length) ? _groups[groupnum] : Group.EmptyGroup;
@@ -90,13 +112,79 @@ namespace System.Text.RegularExpressions
             }
         }
 
-        public IEnumerator<Group> GetEnumerator() => new GroupEnum(_groups);
+        public IEnumerable<string> Keys
+        {
+            get
+            {
+                var keys = new List<string>(_groups.Length);
+                for (int i = 0; i < _groups.Length; i++)
+                    keys.Add(_groups[i].Name);
+                return keys;
+            }
+        }
+
+        public IEnumerable<Group> Values => _groups;
+
+        public bool ContainsKey(string groupname)
+        {
+            if (groupname == null) return false;
+            if (_compiled != null)
+                return _compiled.GroupNumberFromName(groupname) >= 0;
+            for (int i = 0; i < _groups.Length; i++)
+                if (_groups[i].Name == groupname) return true;
+            return false;
+        }
+
+        public bool TryGetValue(string groupname, out Group value)
+        {
+            if (groupname != null)
+            {
+                if (_compiled != null)
+                {
+                    int num = _compiled.GroupNumberFromName(groupname);
+                    if (num >= 0 && num < _groups.Length)
+                    {
+                        value = _groups[num];
+                        return true;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < _groups.Length; i++)
+                    {
+                        if (_groups[i].Name == groupname)
+                        {
+                            value = _groups[i];
+                            return true;
+                        }
+                    }
+                }
+            }
+            value = null;
+            return false;
+        }
+
+        public void CopyTo(Array array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            _groups.CopyTo(array, arrayIndex);
+        }
+
+        public void CopyTo(Group[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            Array.Copy(_groups, 0, array, arrayIndex, _groups.Length);
+        }
+
+        public IEnumerator GetEnumerator() => new GroupEnum(_groups);
+        IEnumerator<Group> IEnumerable<Group>.GetEnumerator() => new GroupEnum(_groups);
 
         private sealed class GroupEnum : IEnumerator<Group>
         {
             private readonly Group[] _g; private int _i = -1;
             public GroupEnum(Group[] g) { _g = g; }
             public Group Current => _g[_i];
+            object IEnumerator.Current => Current;
             public bool MoveNext() { _i++; return _i < _g.Length; }
             public void Reset() => _i = -1;
             public void Dispose() { }
@@ -210,14 +298,32 @@ namespace System.Text.RegularExpressions
         private readonly Match[] _matches;
         internal MatchCollection(Match[] matches) { _matches = matches ?? Array.Empty<Match>(); }
         public int Count => _matches.Length;
+        public bool IsReadOnly => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
         public Match this[int i] => _matches[i];
-        public IEnumerator<Match> GetEnumerator() => new MatchEnum(_matches);
+
+        public void CopyTo(Array array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            _matches.CopyTo(array, arrayIndex);
+        }
+
+        public void CopyTo(Match[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            Array.Copy(_matches, 0, array, arrayIndex, _matches.Length);
+        }
+
+        public IEnumerator GetEnumerator() => new MatchEnum(_matches);
+        IEnumerator<Match> IEnumerable<Match>.GetEnumerator() => new MatchEnum(_matches);
 
         private sealed class MatchEnum : IEnumerator<Match>
         {
             private readonly Match[] _m; private int _i = -1;
             public MatchEnum(Match[] m) { _m = m; }
             public Match Current => _m[_i];
+            object IEnumerator.Current => Current;
             public bool MoveNext() { _i++; return _i < _m.Length; }
             public void Reset() => _i = -1;
             public void Dispose() { }
