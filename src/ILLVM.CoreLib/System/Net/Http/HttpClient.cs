@@ -37,6 +37,179 @@ namespace System.Net
         ServiceUnavailable = 503,
         GatewayTimeout = 504
     }
+
+    public sealed class Cookie
+    {
+        public string Name { get; set; }
+        public string Value { get; set; }
+        public string Path { get; set; } = "/";
+        public string Domain { get; set; } = string.Empty;
+        public bool HttpOnly { get; set; }
+        public bool Secure { get; set; }
+        public bool Expired { get; set; }
+        public DateTime Expires { get; set; } = DateTime.MinValue;
+
+        public Cookie() { }
+        public Cookie(string name, string value) : this(name, value, "/", string.Empty) { }
+        public Cookie(string name, string value, string path) : this(name, value, path, string.Empty) { }
+        public Cookie(string name, string value, string path, string domain)
+        {
+            Name = name ?? string.Empty;
+            Value = value ?? string.Empty;
+            Path = string.IsNullOrEmpty(path) ? "/" : path;
+            Domain = domain ?? string.Empty;
+        }
+
+        public override string ToString() => Name + "=" + Value;
+    }
+
+    public sealed class CookieCollection : IEnumerable<Cookie>
+    {
+        private readonly List<Cookie> _items = new List<Cookie>();
+
+        public int Count => _items.Count;
+        public Cookie this[int index] => _items[index];
+        public Cookie this[string name]
+        {
+            get
+            {
+                for (int i = 0; i < _items.Count; i++)
+                    if (string.Equals(_items[i].Name, name, StringComparison.OrdinalIgnoreCase)) return _items[i];
+                return null;
+            }
+        }
+
+        public void Add(Cookie cookie)
+        {
+            if (cookie == null) throw new ArgumentNullException("cookie");
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (string.Equals(_items[i].Name, cookie.Name, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_items[i].Domain, cookie.Domain, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_items[i].Path, cookie.Path, StringComparison.Ordinal))
+                {
+                    _items[i] = cookie;
+                    return;
+                }
+            }
+            _items.Add(cookie);
+        }
+
+        public void Add(CookieCollection cookies)
+        {
+            if (cookies == null) throw new ArgumentNullException("cookies");
+            for (int i = 0; i < cookies.Count; i++) Add(cookies[i]);
+        }
+
+        public IEnumerator<Cookie> GetEnumerator() => _items.GetEnumerator();
+    }
+
+    public class CookieContainer
+    {
+        private readonly List<Cookie> _cookies = new List<Cookie>();
+        public int Capacity { get; set; } = 300;
+        public int PerDomainCapacity { get; set; } = 20;
+        public int Count => _cookies.Count;
+
+        public void Add(Cookie cookie)
+        {
+            if (cookie == null) throw new ArgumentNullException("cookie");
+            for (int i = 0; i < _cookies.Count; i++)
+            {
+                var c = _cookies[i];
+                if (string.Equals(c.Name, cookie.Name, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(c.Domain, cookie.Domain, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(c.Path, cookie.Path, StringComparison.Ordinal))
+                {
+                    _cookies[i] = cookie;
+                    return;
+                }
+            }
+            _cookies.Add(cookie);
+        }
+
+        public void Add(Uri uri, Cookie cookie)
+        {
+            if (uri == null) throw new ArgumentNullException("uri");
+            if (cookie == null) throw new ArgumentNullException("cookie");
+            if (string.IsNullOrEmpty(cookie.Domain)) cookie.Domain = uri.Host;
+            Add(cookie);
+        }
+
+        public void Add(Uri uri, CookieCollection cookies)
+        {
+            if (uri == null) throw new ArgumentNullException("uri");
+            if (cookies == null) throw new ArgumentNullException("cookies");
+            for (int i = 0; i < cookies.Count; i++) Add(uri, cookies[i]);
+        }
+
+        public void SetCookies(Uri uri, string cookieHeader)
+        {
+            if (uri == null) throw new ArgumentNullException("uri");
+            if (string.IsNullOrEmpty(cookieHeader)) return;
+            string[] parts = cookieHeader.Split(';');
+            if (parts.Length == 0) return;
+            string nameVal = parts[0].Trim();
+            int eq = nameVal.IndexOf('=');
+            if (eq <= 0) return;
+            var cookie = new Cookie(nameVal.Substring(0, eq).Trim(), nameVal.Substring(eq + 1).Trim(), "/", uri.Host);
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string attr = parts[i].Trim();
+                if (string.Equals(attr, "HttpOnly", StringComparison.OrdinalIgnoreCase)) cookie.HttpOnly = true;
+                else if (string.Equals(attr, "Secure", StringComparison.OrdinalIgnoreCase)) cookie.Secure = true;
+                else if (attr.StartsWith("Path=", StringComparison.OrdinalIgnoreCase)) cookie.Path = attr.Substring(5).Trim();
+                else if (attr.StartsWith("Domain=", StringComparison.OrdinalIgnoreCase))
+                {
+                    string d = attr.Substring(7).Trim();
+                    if (d.StartsWith(".")) d = d.Substring(1);
+                    cookie.Domain = d;
+                }
+            }
+            Add(cookie);
+        }
+
+        public CookieCollection GetCookies(Uri uri)
+        {
+            if (uri == null) throw new ArgumentNullException("uri");
+            var result = new CookieCollection();
+            string host = uri.Host;
+            string path = uri.AbsolutePath ?? "/";
+            bool isHttps = string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase);
+            for (int i = 0; i < _cookies.Count; i++)
+            {
+                var c = _cookies[i];
+                if (c.Expired) continue;
+                if (c.Secure && !isHttps) continue;
+                if (!DomainMatches(host, c.Domain)) continue;
+                if (!string.IsNullOrEmpty(c.Path) && !path.StartsWith(c.Path, StringComparison.Ordinal)) continue;
+                result.Add(c);
+            }
+            return result;
+        }
+
+        public string GetCookieHeader(Uri uri)
+        {
+            CookieCollection cc = GetCookies(uri);
+            if (cc.Count == 0) return string.Empty;
+            var sb = new StringBuilder();
+            for (int i = 0; i < cc.Count; i++)
+            {
+                if (i > 0) sb.Append("; ");
+                sb.Append(cc[i].Name);
+                sb.Append('=');
+                sb.Append(cc[i].Value);
+            }
+            return sb.ToString();
+        }
+
+        private static bool DomainMatches(string host, string cookieDomain)
+        {
+            if (string.IsNullOrEmpty(cookieDomain)) return true;
+            if (string.Equals(host, cookieDomain, StringComparison.OrdinalIgnoreCase)) return true;
+            return host.EndsWith("." + cookieDomain, StringComparison.OrdinalIgnoreCase);
+        }
+    }
 }
 
 namespace System.Net.Http
@@ -546,6 +719,8 @@ namespace System.Net.Http
         }
 
         public bool UseProxy { get; set; } = true;
+        public bool UseCookies { get; set; } = true;
+        public CookieContainer CookieContainer { get; set; } = new CookieContainer();
 
         public virtual void Dispose() { }
     }
@@ -613,6 +788,16 @@ namespace System.Net.Http
                 var hdrSb = new StringBuilder();
                 hdrSb.Append(DefaultRequestHeaders.FormatForWinHttp());
                 hdrSb.Append(request.Headers.FormatForWinHttp());
+                if (_handler.UseCookies && _handler.CookieContainer != null)
+                {
+                    string cookieHdr = _handler.CookieContainer.GetCookieHeader(uri);
+                    if (!string.IsNullOrEmpty(cookieHdr))
+                    {
+                        hdrSb.Append("Cookie: ");
+                        hdrSb.Append(cookieHdr);
+                        hdrSb.Append("\r\n");
+                    }
+                }
                 byte[] body = null;
                 if (content != null)
                 {
@@ -668,6 +853,11 @@ namespace System.Net.Http
                             string k = line.Substring(0, colon).Trim();
                             string v = line.Substring(colon + 1).Trim();
                             resp.Headers.TryAddWithoutValidation(k, v);
+                            if (_handler.UseCookies && _handler.CookieContainer != null &&
+                                string.Equals(k, "Set-Cookie", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _handler.CookieContainer.SetCookies(uri, v);
+                            }
                         }
                     }
                 }

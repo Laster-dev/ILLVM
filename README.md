@@ -129,26 +129,17 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 以下明确列出当前**尚未完成**的部分，区分“已有类的深度重载补齐”、“尚未实现的 BCL 子系统”、“编译器与跨平台增强”以及“永久架构红线”。
 
-### 一、尚未逐成员 `--strict` 100% 收口的类型
-以下类型仍存在未实现的冷门重载、辅助属性或边界类型：
-- [ ] `System.Linq.Enumerable`：其余冷门重载与惰性 `IEnumerable<T>` 管道
-- [ ] `System.Net.Http.HttpClient` / `HttpHeaders`：`CookieContainer` 等
-- [ ] `System.Uri`：冷门 RFC 3986 边界重载
-- [ ] `System.Net.Sockets.Socket` & `System.Net.Dns`：全部同步 Socket 选项、多套接字 `Select`、.NET 11 新版 DNS 记录解析（`ResolveMx`/`ResolveTxt`/`ResolveSrv` 等）
-- [ ] `System.Diagnostics.Process` & `System.Threading.Thread`：进程模块/线程列表与高级调度属性
-- [ ] `System.IO.Compression.ZipArchive` / `ZipFile`：文件权限位与 ZIP64 扩展字段
-
-### 二、尚未实现的子系统与标准库
+### 一、尚未实现的子系统与标准库
 - [ ] **TLS 服务端**：`System.Net.Security.SslStream.AuthenticateAsServer`
 - [ ] **SIMD 硬件向量化**：`System.Runtime.Intrinsics`（SSE/AVX/NEON 映射至 LLVM 向量指令）
 - [ ] **国际化进阶**：完整全球区域文化/时区数据表
 - [ ] **诊断进阶**：`StackTrace` 原生符号表回溯
 
-### 三、编译器与跨平台运行时增强
+### 二、编译器与跨平台运行时增强
 - [ ] **跨平台 PAL**：Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）
 - [ ] **泛型虚方法（Generic Virtual Methods）**
 
-### 四、永久架构红线（按设计明确放弃，不计划支持）
+### 三、永久架构红线（按设计明确放弃，不计划支持）
 以下原版 .NET 特性与 ILLVM“零 GC、零 CRT、零反射、零装箱”的核心设计冲突，已记录在 [docs/api_exclusions.json](docs/api_exclusions.json) 中：
 - **运行时反射**：`System.Reflection`、`Type.GetMethod`/`GetProperty`、`Activator.CreateInstance`（非泛型动态重载；泛型 `Activator.CreateInstance<T>()` 与闭世界零反射 `Type` 基础标识已支持）
 - **动态代码生成**：`System.Reflection.Emit`、`Regex.CompileToAssembly`、`Expression.Compile()`

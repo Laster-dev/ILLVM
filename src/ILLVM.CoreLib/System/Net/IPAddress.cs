@@ -291,7 +291,31 @@ namespace System.Net
         public IPAddress[] AddressList { get; set; }
     }
 
-    /// <summary>提供简单的域名解析功能（按需链接 ws2_32.dll）。</summary>
+    public sealed class DnsMxRecord
+    {
+        public int Preference { get; }
+        public string Exchange { get; }
+        public DnsMxRecord(int preference, string exchange) { Preference = preference; Exchange = exchange ?? string.Empty; }
+        public override string ToString() => Preference.ToString() + " " + Exchange;
+    }
+
+    public sealed class DnsSrvRecord
+    {
+        public int Priority { get; }
+        public int Weight { get; }
+        public int Port { get; }
+        public string Target { get; }
+        public DnsSrvRecord(int priority, int weight, int port, string target)
+        {
+            Priority = priority;
+            Weight = weight;
+            Port = port;
+            Target = target ?? string.Empty;
+        }
+        public override string ToString() => Priority.ToString() + " " + Weight.ToString() + " " + Port.ToString() + " " + Target;
+    }
+
+    /// <summary>提供简单的域名解析功能（按需链接 ws2_32.dll / dnsapi.dll）。</summary>
     public static class Dns
     {
         [DllImport("illvm_runtime", EntryPoint = "illvm_dns_resolve_v4")]
@@ -300,7 +324,55 @@ namespace System.Net
         [DllImport("illvm_runtime", EntryPoint = "illvm_dns_get_hostname")]
         private static extern string NativeGetHostName();
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_dns_query_records")]
+        private static extern string NativeQueryRecords(string name, int recordType);
+
         public static string GetHostName() => NativeGetHostName();
+
+        public static string[] ResolveTxt(string hostName)
+        {
+            if (string.IsNullOrEmpty(hostName)) return Array.Empty<string>();
+            string raw = NativeQueryRecords(hostName, 16);
+            if (string.IsNullOrEmpty(raw)) return Array.Empty<string>();
+            return raw.Split('\n');
+        }
+
+        public static DnsMxRecord[] ResolveMx(string hostName)
+        {
+            if (string.IsNullOrEmpty(hostName)) return Array.Empty<DnsMxRecord>();
+            string raw = NativeQueryRecords(hostName, 15);
+            if (string.IsNullOrEmpty(raw)) return Array.Empty<DnsMxRecord>();
+            string[] lines = raw.Split('\n');
+            var list = new Collections.Generic.List<DnsMxRecord>(lines.Length);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string[] parts = lines[i].Split('\t');
+                if (parts.Length >= 2 && int.TryParse(parts[0], out int pref))
+                    list.Add(new DnsMxRecord(pref, parts[1]));
+            }
+            return list.ToArray();
+        }
+
+        public static DnsSrvRecord[] ResolveSrv(string hostName)
+        {
+            if (string.IsNullOrEmpty(hostName)) return Array.Empty<DnsSrvRecord>();
+            string raw = NativeQueryRecords(hostName, 33);
+            if (string.IsNullOrEmpty(raw)) return Array.Empty<DnsSrvRecord>();
+            string[] lines = raw.Split('\n');
+            var list = new Collections.Generic.List<DnsSrvRecord>(lines.Length);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string[] parts = lines[i].Split('\t');
+                if (parts.Length >= 4 &&
+                    int.TryParse(parts[0], out int prio) &&
+                    int.TryParse(parts[1], out int weight) &&
+                    int.TryParse(parts[2], out int port))
+                {
+                    list.Add(new DnsSrvRecord(prio, weight, port, parts[3]));
+                }
+            }
+            return list.ToArray();
+        }
 
         public static IPAddress[] GetHostAddresses(string hostNameOrAddress)
             => GetHostAddresses(hostNameOrAddress, AddressFamily.InterNetwork);

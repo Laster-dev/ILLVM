@@ -1576,5 +1576,481 @@ namespace System.Linq
             foreach (T _ in source) n++;
             return n;
         }
+
+        public static int Count<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            int n = 0;
+            foreach (T item in source) if (predicate(item)) n++;
+            return n;
+        }
+
+        public static long LongCount<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            long n = 0;
+            foreach (T _ in source) n++;
+            return n;
+        }
+
+        public static long LongCount<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            long n = 0;
+            foreach (T item in source) if (predicate(item)) n++;
+            return n;
+        }
+
+        public static bool All<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            foreach (T item in source) if (!predicate(item)) return false;
+            return true;
+        }
+
+        public static T First<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            foreach (T item in source) return item;
+            throw new InvalidOperationException("Sequence contains no elements.");
+        }
+
+        public static T First<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            foreach (T item in source) if (predicate(item)) return item;
+            throw new InvalidOperationException("Sequence contains no matching element.");
+        }
+
+        public static T FirstOrDefault<T>(this IEnumerable<T> source, T defaultValue)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            foreach (T item in source) return item;
+            return defaultValue;
+        }
+
+        public static T FirstOrDefault<T>(this IEnumerable<T> source, Func<T, bool> predicate, T defaultValue)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            foreach (T item in source) if (predicate(item)) return item;
+            return defaultValue;
+        }
+
+        public static T Last<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            bool found = false;
+            T last = default;
+            foreach (T item in source) { last = item; found = true; }
+            if (!found) throw new InvalidOperationException("Sequence contains no elements.");
+            return last;
+        }
+
+        public static T Last<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            bool found = false;
+            T last = default;
+            foreach (T item in source) { if (predicate(item)) { last = item; found = true; } }
+            if (!found) throw new InvalidOperationException("Sequence contains no matching element.");
+            return last;
+        }
+
+        public static T LastOrDefault<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            T last = default;
+            foreach (T item in source) last = item;
+            return last;
+        }
+
+        public static T LastOrDefault<T>(this IEnumerable<T> source, T defaultValue)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            bool found = false;
+            T last = defaultValue;
+            foreach (T item in source) { last = item; found = true; }
+            return found ? last : defaultValue;
+        }
+
+        public static T LastOrDefault<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            T last = default;
+            foreach (T item in source) { if (predicate(item)) last = item; }
+            return last;
+        }
+
+        public static T Single<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            bool found = false;
+            T val = default;
+            foreach (T item in source)
+            {
+                if (found) throw new InvalidOperationException("Sequence contains more than one element.");
+                val = item;
+                found = true;
+            }
+            if (!found) throw new InvalidOperationException("Sequence contains no elements.");
+            return val;
+        }
+
+        public static T Single<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            bool found = false;
+            T val = default;
+            foreach (T item in source)
+            {
+                if (predicate(item))
+                {
+                    if (found) throw new InvalidOperationException("Sequence contains more than one matching element.");
+                    val = item;
+                    found = true;
+                }
+            }
+            if (!found) throw new InvalidOperationException("Sequence contains no matching element.");
+            return val;
+        }
+
+        public static T SingleOrDefault<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            bool found = false;
+            T val = default;
+            foreach (T item in source)
+            {
+                if (found) throw new InvalidOperationException("Sequence contains more than one element.");
+                val = item;
+                found = true;
+            }
+            return val;
+        }
+
+        public static T SingleOrDefault<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            bool found = false;
+            T val = default;
+            foreach (T item in source)
+            {
+                if (predicate(item))
+                {
+                    if (found) throw new InvalidOperationException("Sequence contains more than one matching element.");
+                    val = item;
+                    found = true;
+                }
+            }
+            return val;
+        }
+
+        public static T ElementAt<T>(this IEnumerable<T> source, int index)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (index < 0) throw new ArgumentOutOfRangeException("index");
+            int i = 0;
+            foreach (T item in source)
+            {
+                if (i == index) return item;
+                i++;
+            }
+            throw new ArgumentOutOfRangeException("index");
+        }
+
+        public static T ElementAtOrDefault<T>(this IEnumerable<T> source, int index)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (index < 0) return default;
+            int i = 0;
+            foreach (T item in source)
+            {
+                if (i == index) return item;
+                i++;
+            }
+            return default;
+        }
+
+        public static IEnumerable<TResult> SelectLazy<TSource, TResult>(this IEnumerable<TSource> source, Func<TSource, TResult> selector)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (selector == null) throw new ArgumentNullException("selector");
+            foreach (TSource item in source) yield return selector(item);
+        }
+
+        public static IEnumerable<T> WhereLazy<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            foreach (T item in source) if (predicate(item)) yield return item;
+        }
+
+        public static IEnumerable<T> SkipWhile<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            bool yielding = false;
+            foreach (T item in source)
+            {
+                if (!yielding && !predicate(item)) yielding = true;
+                if (yielding) yield return item;
+            }
+        }
+
+        public static IEnumerable<T> TakeWhile<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (predicate == null) throw new ArgumentNullException("predicate");
+            foreach (T item in source)
+            {
+                if (!predicate(item)) yield break;
+                yield return item;
+            }
+        }
+
+        public static IEnumerable<T> SkipLast<T>(this IEnumerable<T> source, int count)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (count <= 0)
+            {
+                foreach (T item in source) yield return item;
+                yield break;
+            }
+            var q = new Queue<T>();
+            foreach (T item in source)
+            {
+                if (q.Count == count) yield return q.Dequeue();
+                q.Enqueue(item);
+            }
+        }
+
+        public static IEnumerable<T> TakeLast<T>(this IEnumerable<T> source, int count)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (count <= 0) yield break;
+            var q = new Queue<T>();
+            foreach (T item in source)
+            {
+                if (q.Count == count) q.Dequeue();
+                q.Enqueue(item);
+            }
+            while (q.Count > 0) yield return q.Dequeue();
+        }
+
+        public static IEnumerable<T> Append<T>(this IEnumerable<T> source, T element)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            foreach (T item in source) yield return item;
+            yield return element;
+        }
+
+        public static IEnumerable<T> Prepend<T>(this IEnumerable<T> source, T element)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            yield return element;
+            foreach (T item in source) yield return item;
+        }
+
+        public static IEnumerable<T> DefaultIfEmpty<T>(this IEnumerable<T> source)
+            => DefaultIfEmpty(source, default);
+
+        public static IEnumerable<T> DefaultIfEmpty<T>(this IEnumerable<T> source, T defaultValue)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            bool any = false;
+            foreach (T item in source) { any = true; yield return item; }
+            if (!any) yield return defaultValue;
+        }
+
+        public static IEnumerable<TResult> SelectMany<TSource, TResult>(this IEnumerable<TSource> source, Func<TSource, IEnumerable<TResult>> selector)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (selector == null) throw new ArgumentNullException("selector");
+            foreach (TSource item in source)
+            {
+                IEnumerable<TResult> inner = selector(item);
+                if (inner != null)
+                {
+                    foreach (TResult sub in inner) yield return sub;
+                }
+            }
+        }
+
+        public static IEnumerable<TResult> Cast<TResult>(this Collections.IEnumerable source) where TResult : class
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            foreach (object obj in source)
+            {
+                yield return (TResult)obj;
+            }
+        }
+
+        public static IEnumerable<T[]> Chunk<T>(this IEnumerable<T> source, int size)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (size <= 0) throw new ArgumentOutOfRangeException("size");
+            var buf = new List<T>(size);
+            foreach (T item in source)
+            {
+                buf.Add(item);
+                if (buf.Count == size)
+                {
+                    yield return buf.ToArray();
+                    buf.Clear();
+                }
+            }
+            if (buf.Count > 0) yield return buf.ToArray();
+        }
+
+        public static IEnumerable<T> Reverse<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            List<T> list = ToList(source);
+            for (int i = list.Count - 1; i >= 0; i--) yield return list[i];
+        }
+
+        public static bool SequenceEqual<T>(this IEnumerable<T> first, IEnumerable<T> second)
+            => SequenceEqual(first, second, null);
+
+        public static bool SequenceEqual<T>(this IEnumerable<T> first, IEnumerable<T> second, IEqualityComparer<T> comparer)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            IEqualityComparer<T> cmp = comparer ?? EqualityComparer<T>.Default;
+            using (IEnumerator<T> e1 = first.GetEnumerator())
+            using (IEnumerator<T> e2 = second.GetEnumerator())
+            {
+                while (e1.MoveNext())
+                {
+                    if (!e2.MoveNext() || !cmp.Equals(e1.Current, e2.Current)) return false;
+                }
+                return !e2.MoveNext();
+            }
+        }
+
+        public static TSource Aggregate<TSource>(this IEnumerable<TSource> source, Func<TSource, TSource, TSource> func)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (func == null) throw new ArgumentNullException("func");
+            using (IEnumerator<TSource> e = source.GetEnumerator())
+            {
+                if (!e.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
+                TSource acc = e.Current;
+                while (e.MoveNext()) acc = func(acc, e.Current);
+                return acc;
+            }
+        }
+
+        public static TAccumulate Aggregate<TSource, TAccumulate>(this IEnumerable<TSource> source, TAccumulate seed, Func<TAccumulate, TSource, TAccumulate> func)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (func == null) throw new ArgumentNullException("func");
+            TAccumulate acc = seed;
+            foreach (TSource item in source) acc = func(acc, item);
+            return acc;
+        }
+
+        public static TResult Aggregate<TSource, TAccumulate, TResult>(this IEnumerable<TSource> source, TAccumulate seed, Func<TAccumulate, TSource, TAccumulate> func, Func<TAccumulate, TResult> resultSelector)
+        {
+            if (resultSelector == null) throw new ArgumentNullException("resultSelector");
+            return resultSelector(Aggregate(source, seed, func));
+        }
+
+        public static IEnumerable<(TFirst First, TSecond Second)> Zip<TFirst, TSecond>(this IEnumerable<TFirst> first, IEnumerable<TSecond> second)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            using (IEnumerator<TFirst> e1 = first.GetEnumerator())
+            using (IEnumerator<TSecond> e2 = second.GetEnumerator())
+            {
+                while (e1.MoveNext() && e2.MoveNext())
+                    yield return (e1.Current, e2.Current);
+            }
+        }
+
+        public static IEnumerable<TResult> Zip<TFirst, TSecond, TResult>(this IEnumerable<TFirst> first, IEnumerable<TSecond> second, Func<TFirst, TSecond, TResult> resultSelector)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            if (resultSelector == null) throw new ArgumentNullException("resultSelector");
+            using (IEnumerator<TFirst> e1 = first.GetEnumerator())
+            using (IEnumerator<TSecond> e2 = second.GetEnumerator())
+            {
+                while (e1.MoveNext() && e2.MoveNext())
+                    yield return resultSelector(e1.Current, e2.Current);
+            }
+        }
+
+        public static IEnumerable<(TFirst First, TSecond Second, TThird Third)> Zip<TFirst, TSecond, TThird>(this IEnumerable<TFirst> first, IEnumerable<TSecond> second, IEnumerable<TThird> third)
+        {
+            if (first == null) throw new ArgumentNullException("first");
+            if (second == null) throw new ArgumentNullException("second");
+            if (third == null) throw new ArgumentNullException("third");
+            using (IEnumerator<TFirst> e1 = first.GetEnumerator())
+            using (IEnumerator<TSecond> e2 = second.GetEnumerator())
+            using (IEnumerator<TThird> e3 = third.GetEnumerator())
+            {
+                while (e1.MoveNext() && e2.MoveNext() && e3.MoveNext())
+                    yield return (e1.Current, e2.Current, e3.Current);
+            }
+        }
+
+        public static IEnumerable<(int Index, TSource Item)> Index<TSource>(this IEnumerable<TSource> source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            int i = 0;
+            foreach (TSource item in source) yield return (i++, item);
+        }
+
+        public static HashSet<T> ToHashSet<T>(this IEnumerable<T> source)
+            => ToHashSet(source, null);
+
+        public static HashSet<T> ToHashSet<T>(this IEnumerable<T> source, IEqualityComparer<T> comparer)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            var set = new HashSet<T>(comparer);
+            foreach (T item in source) set.Add(item);
+            return set;
+        }
+
+        public static Dictionary<TKey, TSource> ToDictionary<TSource, TKey>(this IEnumerable<TSource> source, Func<TSource, TKey> keySelector)
+            => ToDictionary(source, keySelector, null);
+
+        public static Dictionary<TKey, TSource> ToDictionary<TSource, TKey>(this IEnumerable<TSource> source, Func<TSource, TKey> keySelector, IEqualityComparer<TKey> comparer)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            var dict = new Dictionary<TKey, TSource>(comparer);
+            foreach (TSource item in source) dict.Add(keySelector(item), item);
+            return dict;
+        }
+
+        public static Dictionary<TKey, TElement> ToDictionary<TSource, TKey, TElement>(this IEnumerable<TSource> source, Func<TSource, TKey> keySelector, Func<TSource, TElement> elementSelector)
+            => ToDictionary(source, keySelector, elementSelector, null);
+
+        public static Dictionary<TKey, TElement> ToDictionary<TSource, TKey, TElement>(this IEnumerable<TSource> source, Func<TSource, TKey> keySelector, Func<TSource, TElement> elementSelector, IEqualityComparer<TKey> comparer)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (keySelector == null) throw new ArgumentNullException("keySelector");
+            if (elementSelector == null) throw new ArgumentNullException("elementSelector");
+            var dict = new Dictionary<TKey, TElement>(comparer);
+            foreach (TSource item in source) dict.Add(keySelector(item), elementSelector(item));
+            return dict;
+        }
+
+        public static List<T> Order<T>(this IEnumerable<T> source, IComparer<T> comparer = null)
+            => Order(ToList(source), comparer);
+
+        public static List<T> OrderDescending<T>(this IEnumerable<T> source, IComparer<T> comparer = null)
+            => OrderDescending(ToList(source), comparer);
     }
 }

@@ -202,6 +202,58 @@ namespace System.Diagnostics
         }
     }
 
+    public enum ProcessPriorityClass
+    {
+        Normal = 0x20,
+        Idle = 0x40,
+        High = 0x80,
+        RealTime = 0x100,
+        BelowNormal = 0x4000,
+        AboveNormal = 0x8000
+    }
+
+    public sealed class ProcessThread
+    {
+        public int Id { get; }
+        public int BasePriority { get; }
+        public int CurrentPriority => BasePriority;
+        internal ProcessThread(int id, int basePriority) { Id = id; BasePriority = basePriority; }
+    }
+
+    public sealed class ProcessThreadCollection : IEnumerable<ProcessThread>
+    {
+        private readonly ProcessThread[] _items;
+        internal ProcessThreadCollection(ProcessThread[] items) { _items = items ?? Array.Empty<ProcessThread>(); }
+        public int Count => _items.Length;
+        public ProcessThread this[int index] => _items[index];
+        public IEnumerator<ProcessThread> GetEnumerator() => ((IEnumerable<ProcessThread>)_items).GetEnumerator();
+    }
+
+    public sealed class ProcessModule
+    {
+        public string ModuleName { get; }
+        public string FileName { get; }
+        public IntPtr BaseAddress { get; }
+        public int ModuleMemorySize { get; }
+        internal ProcessModule(string moduleName, string fileName, IntPtr baseAddress, int moduleMemorySize)
+        {
+            ModuleName = moduleName ?? string.Empty;
+            FileName = fileName ?? string.Empty;
+            BaseAddress = baseAddress;
+            ModuleMemorySize = moduleMemorySize;
+        }
+        public override string ToString() => ModuleName;
+    }
+
+    public sealed class ProcessModuleCollection : IEnumerable<ProcessModule>
+    {
+        private readonly ProcessModule[] _items;
+        internal ProcessModuleCollection(ProcessModule[] items) { _items = items ?? Array.Empty<ProcessModule>(); }
+        public int Count => _items.Length;
+        public ProcessModule this[int index] => _items[index];
+        public IEnumerator<ProcessModule> GetEnumerator() => ((IEnumerable<ProcessModule>)_items).GetEnumerator();
+    }
+
     /// <summary>提供对本地进程的访问并能够启动和停止本地系统进程（纯 Win32 CreateProcess，ARC 自动 RAII 关闭句柄）。</summary>
     public sealed class Process : IDisposable
     {
@@ -232,6 +284,22 @@ namespace System.Diagnostics
         [DllImport("illvm_runtime", EntryPoint = "illvm_proc_enum_free")]     private static extern void NativeEnumFree(long snap);
         [DllImport("illvm_runtime", EntryPoint = "illvm_proc_get_memory")]    private static extern int NativeGetMemory(int pid, out long workingSet, out long privateBytes, out long peakWorkingSet);
         [DllImport("illvm_runtime", EntryPoint = "illvm_proc_get_times")]     private static extern int NativeGetTimes(int pid, out long startTicksUtc, out long totalCpuTicks);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_threads_create")]      private static extern long NativeThreadsCreate(int pid);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_threads_count")]       private static extern int NativeThreadsCount(long snap);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_threads_get_tid")]     private static extern int NativeThreadsGetTid(long snap, int idx);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_threads_get_priority")]private static extern int NativeThreadsGetPriority(long snap, int idx);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_threads_free")]        private static extern void NativeThreadsFree(long snap);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_modules_create")]      private static extern long NativeModulesCreate(int pid);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_modules_count")]       private static extern int NativeModulesCount(long snap);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_modules_get_base")]    private static extern long NativeModulesGetBase(long snap, int idx);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_modules_get_size")]    private static extern int NativeModulesGetSize(long snap, int idx);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_modules_get_name")]    private static extern string NativeModulesGetName(long snap, int idx);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_modules_get_path")]    private static extern string NativeModulesGetPath(long snap, int idx);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_modules_free")]        private static extern void NativeModulesFree(long snap);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_get_priority_class")]  private static extern int NativeGetPriorityClass(int pid);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_set_priority_class")]  private static extern int NativeSetPriorityClass(int pid, int priClass);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_get_affinity")]        private static extern long NativeGetAffinity(int pid);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_proc_set_affinity")]        private static extern int NativeSetAffinity(int pid, long mask);
 
         public Process()
         {
@@ -261,6 +329,58 @@ namespace System.Diagnostics
         public TimeSpan TotalProcessorTime => (NativeGetTimes(_pid, out _, out long totalCpuTicks) != 0 && totalCpuTicks >= 0)
             ? new TimeSpan(totalCpuTicks)
             : TimeSpan.Zero;
+        public ProcessPriorityClass PriorityClass
+        {
+            get => (ProcessPriorityClass)NativeGetPriorityClass(_pid);
+            set => NativeSetPriorityClass(_pid, (int)value);
+        }
+        public IntPtr ProcessorAffinity
+        {
+            get => (IntPtr)(nint)NativeGetAffinity(_pid);
+            set => NativeSetAffinity(_pid, (long)(nint)value);
+        }
+        public ProcessThreadCollection Threads
+        {
+            get
+            {
+                long snap = NativeThreadsCreate(_pid);
+                if (snap == 0) return new ProcessThreadCollection(Array.Empty<ProcessThread>());
+                try
+                {
+                    int count = NativeThreadsCount(snap);
+                    var arr = new ProcessThread[count];
+                    for (int i = 0; i < count; i++)
+                        arr[i] = new ProcessThread(NativeThreadsGetTid(snap, i), NativeThreadsGetPriority(snap, i));
+                    return new ProcessThreadCollection(arr);
+                }
+                finally { NativeThreadsFree(snap); }
+            }
+        }
+        public ProcessModuleCollection Modules
+        {
+            get
+            {
+                long snap = NativeModulesCreate(_pid);
+                if (snap == 0) return new ProcessModuleCollection(Array.Empty<ProcessModule>());
+                try
+                {
+                    int count = NativeModulesCount(snap);
+                    var arr = new ProcessModule[count];
+                    for (int i = 0; i < count; i++)
+                        arr[i] = new ProcessModule(NativeModulesGetName(snap, i), NativeModulesGetPath(snap, i), (IntPtr)(nint)NativeModulesGetBase(snap, i), NativeModulesGetSize(snap, i));
+                    return new ProcessModuleCollection(arr);
+                }
+                finally { NativeModulesFree(snap); }
+            }
+        }
+        public ProcessModule MainModule
+        {
+            get
+            {
+                ProcessModuleCollection mods = Modules;
+                return mods.Count > 0 ? mods[0] : null;
+            }
+        }
         public StreamWriter StandardInput => _standardInput ?? throw new InvalidOperationException("StandardInput has not been redirected.");
         public StreamReader StandardOutput => _standardOutput ?? throw new InvalidOperationException("StandardOutput has not been redirected.");
         public StreamReader StandardError => _standardError ?? throw new InvalidOperationException("StandardError has not been redirected.");

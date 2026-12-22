@@ -26,6 +26,8 @@ namespace System.Net.Sockets
         [DllImport("illvm_runtime", EntryPoint = "illvm_sock_recvfrom_bytes")]  private static extern int NativeRecvFrom(long sock, byte[] buf, int offset, int count, out uint ipNet, out int port);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_shutdown")]    private static extern bool NativeShutdown(long sock, int how);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_set_opt_int")] private static extern bool NativeSetOptInt(long sock, int level, int optname, int val);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_sock_get_opt_int")]     private static extern bool NativeGetOptInt(long sock, int level, int optname, out int val);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_sock_select_multi")]    private static extern int NativeSelectMulti(long[] rH, int rC, int[] rR, long[] wH, int wC, int[] wR, long[] eH, int eC, int[] eR, int microSeconds);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_last_error")]  private static extern int NativeLastError();
         [DllImport("illvm_runtime", EntryPoint = "illvm_sock_poll")]            private static extern int NativePoll(long sock, int microSeconds, int mode);
         [DllImport("illvm_runtime", EntryPoint = "illvm_sock_available")]       private static extern int NativeAvailable(long sock);
@@ -83,6 +85,99 @@ namespace System.Net.Sockets
 
         public void SetSocketOption(SocketOptionLevel optionLevel, SocketOptionName optionName, bool optionValue)
             => SetSocketOption(optionLevel, optionName, optionValue ? 1 : 0);
+
+        public int GetSocketOption(SocketOptionLevel optionLevel, SocketOptionName optionName)
+        {
+            if (_handle < 0) throw new ObjectDisposedException("Socket");
+            if (!NativeGetOptInt(_handle, (int)optionLevel, (int)optionName, out int val))
+                throw new SocketException(NativeLastError());
+            return val;
+        }
+
+        public int SendBufferSize
+        {
+            get => GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.SendBuffer);
+            set => SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.SendBuffer, value);
+        }
+
+        public int ReceiveBufferSize
+        {
+            get => GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveBuffer);
+            set => SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveBuffer, value);
+        }
+
+        public int SendTimeout
+        {
+            get => GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.SendTimeout);
+            set => SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.SendTimeout, value);
+        }
+
+        public int ReceiveTimeout
+        {
+            get => GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveTimeout);
+            set => SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveTimeout, value);
+        }
+
+        public bool NoDelay
+        {
+            get => GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.NoDelay) != 0;
+            set => SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.NoDelay, value);
+        }
+
+        public bool DontFragment
+        {
+            get => GetSocketOption(SocketOptionLevel.IP, SocketOptionName.DontFragment) != 0;
+            set => SetSocketOption(SocketOptionLevel.IP, SocketOptionName.DontFragment, value);
+        }
+
+        public short Ttl
+        {
+            get => (short)GetSocketOption(SocketOptionLevel.IP, SocketOptionName.IPTimeToLive);
+            set => SetSocketOption(SocketOptionLevel.IP, SocketOptionName.IPTimeToLive, value);
+        }
+
+        public static void Select(
+            Collections.Generic.List<Socket> checkRead,
+            Collections.Generic.List<Socket> checkWrite,
+            Collections.Generic.List<Socket> checkError,
+            int microSeconds)
+        {
+            int rC = checkRead != null ? checkRead.Count : 0;
+            int wC = checkWrite != null ? checkWrite.Count : 0;
+            int eC = checkError != null ? checkError.Count : 0;
+            if (rC == 0 && wC == 0 && eC == 0) return;
+
+            long[] rH = rC > 0 ? new long[rC] : null;
+            int[] rR = rC > 0 ? new int[rC] : null;
+            for (int i = 0; i < rC; i++) rH[i] = checkRead[i] != null ? checkRead[i]._handle : -1;
+
+            long[] wH = wC > 0 ? new long[wC] : null;
+            int[] wR = wC > 0 ? new int[wC] : null;
+            for (int i = 0; i < wC; i++) wH[i] = checkWrite[i] != null ? checkWrite[i]._handle : -1;
+
+            long[] eH = eC > 0 ? new long[eC] : null;
+            int[] eR = eC > 0 ? new int[eC] : null;
+            for (int i = 0; i < eC; i++) eH[i] = checkError[i] != null ? checkError[i]._handle : -1;
+
+            int rc = NativeSelectMulti(rH, rC, rR, wH, wC, wR, eH, eC, eR, microSeconds);
+            if (rc < 0) throw new SocketException(NativeLastError());
+
+            if (checkRead != null)
+            {
+                for (int i = rC - 1; i >= 0; i--)
+                    if (rR[i] == 0) checkRead.RemoveAt(i);
+            }
+            if (checkWrite != null)
+            {
+                for (int i = wC - 1; i >= 0; i--)
+                    if (wR[i] == 0) checkWrite.RemoveAt(i);
+            }
+            if (checkError != null)
+            {
+                for (int i = eC - 1; i >= 0; i--)
+                    if (eR[i] == 0) checkError.RemoveAt(i);
+            }
+        }
 
         public void Bind(EndPoint localEP)
         {

@@ -34,18 +34,41 @@ namespace System.Net.Sockets
 
     public enum SocketOptionLevel
     {
-        Socket = 0xFFFF,
+        IP = 0,
         Tcp = 6,
-        Udp = 17
+        Udp = 17,
+        IPv6 = 41,
+        Socket = 0xFFFF
     }
 
     public enum SocketOptionName
     {
+        Debug = 0x0001,
+        AcceptConnection = 0x0002,
         ReuseAddress = 0x0004,
         KeepAlive = 0x0008,
-        NoDelay = 1,
+        DontRoute = 0x0010,
+        Broadcast = 0x0020,
+        UseLoopback = 0x0040,
+        Linger = 0x0080,
+        OutOfBandInline = 0x0100,
+        DontLinger = ~Linger,
+        ExclusiveAddressUse = ~ReuseAddress,
+        SendBuffer = 0x1001,
+        ReceiveBuffer = 0x1002,
+        SendLowWater = 0x1003,
+        ReceiveLowWater = 0x1004,
         SendTimeout = 0x1005,
-        ReceiveTimeout = 0x1006
+        ReceiveTimeout = 0x1006,
+        Error = 0x1007,
+        Type = 0x1008,
+        NoDelay = 1,
+        IPTimeToLive = 4,
+        MulticastTimeToLive = 10,
+        MulticastLoopback = 11,
+        AddMembership = 12,
+        DropMembership = 13,
+        DontFragment = 14
     }
 
     public enum SelectMode

@@ -154,6 +154,7 @@ namespace System.IO.Compression
         public long Length => _uncompressedLen;
         public long CompressedLength => _compressedLen;
         public uint Crc32 => _crc32;
+        public int ExternalAttributes { get; set; }
         public DateTimeOffset LastWriteTime { get; set; } = new DateTimeOffset(DateTime.UtcNow, TimeSpan.Zero);
         public string Comment
         {
@@ -350,23 +351,42 @@ namespace System.IO.Compression
                 ? Encoding.UTF8.GetString(data, eocd + 22, archiveCommentLen)
                 : string.Empty;
 
-            ushort entryCount = ReadU16(data, eocd + 10);
-            int cdOffset = (int)ReadU32(data, eocd + 16);
-            int pos = cdOffset;
+            long entryCount = ReadU16(data, eocd + 10);
+            long cdOffset = ReadU32(data, eocd + 16);
 
-            for (int i = 0; i < entryCount; i++)
+            // Check ZIP64 EOCD Locator immediately before EOCD (signature 0x07064b50)
+            if (eocd >= 20 && ReadU32(data, eocd - 20) == 0x07064B50u)
+            {
+                long z64EocdOffset = (long)ReadU64(data, eocd - 12);
+                if (z64EocdOffset >= 0 && z64EocdOffset + 56 <= data.Length && ReadU32(data, (int)z64EocdOffset) == 0x06064B50u)
+                {
+                    entryCount = (long)ReadU64(data, (int)z64EocdOffset + 32);
+                    cdOffset = (long)ReadU64(data, (int)z64EocdOffset + 48);
+                }
+            }
+
+            int pos = (int)cdOffset;
+
+            for (long i = 0; i < entryCount; i++)
             {
                 if (pos + 46 > data.Length || ReadU32(data, pos) != 0x02014B50u)
                     throw new InvalidDataException("Invalid ZIP Central Directory header.");
 
                 ushort method = ReadU16(data, pos + 10);
                 uint crc32 = ReadU32(data, pos + 16);
-                uint compSize = ReadU32(data, pos + 20);
-                uint uncompSize = ReadU32(data, pos + 24);
+                long compSize = ReadU32(data, pos + 20);
+                long uncompSize = ReadU32(data, pos + 24);
                 ushort nameLen = ReadU16(data, pos + 28);
                 ushort extraLen = ReadU16(data, pos + 30);
                 ushort commentLen = ReadU16(data, pos + 32);
-                int localOff = (int)ReadU32(data, pos + 42);
+                int extAttrs = unchecked((int)ReadU32(data, pos + 38));
+                long localOff = ReadU32(data, pos + 42);
+
+                int extraStart = pos + 46 + nameLen;
+                if (extraLen > 0)
+                {
+                    ParseZip64Extra(data, extraStart, extraLen, ref uncompSize, ref compSize, ref localOff);
+                }
 
                 string name = Encoding.UTF8.GetString(data, pos + 46, nameLen);
                 string entryComment = commentLen > 0
@@ -375,15 +395,18 @@ namespace System.IO.Compression
                 pos += 46 + nameLen + extraLen + commentLen;
 
                 // Read local header to locate payload start
-                if (localOff + 30 > data.Length || ReadU32(data, localOff) != 0x04034B50u)
+                int localOffInt = (int)localOff;
+                if (localOffInt + 30 > data.Length || ReadU32(data, localOffInt) != 0x04034B50u)
                     throw new InvalidDataException("Invalid ZIP local file header.");
-                ushort lNameLen = ReadU16(data, localOff + 26);
-                ushort lExtraLen = ReadU16(data, localOff + 28);
-                int dataOff = localOff + 30 + lNameLen + lExtraLen;
+                ushort lNameLen = ReadU16(data, localOffInt + 26);
+                ushort lExtraLen = ReadU16(data, localOffInt + 28);
+                int dataOff = localOffInt + 30 + lNameLen + lExtraLen;
                 byte[] compBytes = new byte[compSize];
                 for (int k = 0; k < (int)compSize; k++) compBytes[k] = data[dataOff + k];
 
-                _entries.Add(new ZipArchiveEntry(name, method, crc32, compSize, uncompSize, compBytes, _mode, entryComment));
+                var entry = new ZipArchiveEntry(name, method, crc32, compSize, uncompSize, compBytes, _mode, entryComment);
+                entry.ExternalAttributes = extAttrs;
+                _entries.Add(entry);
             }
         }
 
@@ -454,7 +477,7 @@ namespace System.IO.Compression
                 bw.Write((ushort)commentBytes.Length);
                 bw.Write((ushort)0);
                 bw.Write((ushort)0);
-                bw.Write(0u);
+                bw.Write(unchecked((uint)e.ExternalAttributes));
                 bw.Write(offsets[i]);
                 bw.Write(nameBytes);
                 if (commentBytes.Length > 0) bw.Write(commentBytes);
@@ -483,8 +506,31 @@ namespace System.IO.Compression
             bw.Flush();
         }
 
+        private static void ParseZip64Extra(byte[] data, int offset, int length, ref long uncompSize, ref long compSize, ref long localOffset)
+        {
+            int end = offset + length;
+            int p = offset;
+            while (p + 4 <= end)
+            {
+                ushort tag = ReadU16(data, p);
+                ushort size = ReadU16(data, p + 2);
+                p += 4;
+                if (p + size > end) break;
+                if (tag == 0x0001)
+                {
+                    int q = p;
+                    if (uncompSize == 0xFFFFFFFFL && q + 8 <= p + size) { uncompSize = (long)ReadU64(data, q); q += 8; }
+                    if (compSize == 0xFFFFFFFFL && q + 8 <= p + size) { compSize = (long)ReadU64(data, q); q += 8; }
+                    if (localOffset == 0xFFFFFFFFL && q + 8 <= p + size) { localOffset = (long)ReadU64(data, q); }
+                    break;
+                }
+                p += size;
+            }
+        }
+
         private static ushort ReadU16(byte[] b, int o) => (ushort)(b[o] | (b[o + 1] << 8));
         private static uint ReadU32(byte[] b, int o) => b[o] | ((uint)b[o + 1] << 8) | ((uint)b[o + 2] << 16) | ((uint)b[o + 3] << 24);
+        private static ulong ReadU64(byte[] b, int o) => (ulong)ReadU32(b, o) | ((ulong)ReadU32(b, o + 4) << 32);
 
         public void Dispose()
         {

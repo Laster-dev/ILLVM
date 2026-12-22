@@ -52,6 +52,12 @@ namespace System.Threading
         [DllImport("illvm_runtime", EntryPoint = "illvm_thread_start_action")]
         private static extern IntPtr NativeStartThread(ThreadStart start);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_thread_set_priority")]
+        private static extern int NativeSetPriority(IntPtr hThread, int priority);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_thread_get_current_processor_id")]
+        private static extern int NativeGetCurrentProcessorId();
+
         private Thread(int existingThreadId)
         {
             _managedThreadId = existingThreadId;
@@ -78,7 +84,16 @@ namespace System.Threading
         public string Name { get => _name; set => _name = value; }
         public bool IsBackground { get => _isBackground; set => _isBackground = value; }
         public bool IsThreadPoolThread => false;
-        public ThreadPriority Priority { get => _priority; set => _priority = value; }
+        public ThreadPriority Priority
+        {
+            get => _priority;
+            set
+            {
+                _priority = value;
+                if (_started && !_joined && (nint)_handle != (nint)0)
+                    NativeSetPriority(_handle, (int)value);
+            }
+        }
         public ThreadState ThreadState => !_started ? ThreadState.Unstarted : (_joined ? ThreadState.Stopped : ThreadState.Running);
 
         /// <summary>指示当前线程是否处于活动状态。</summary>
@@ -97,7 +112,7 @@ namespace System.Threading
 
         public static void MemoryBarrier() => Interlocked.MemoryBarrier();
         public static void SpinWait(int iterations) { for (int i = 0; i < iterations; i++) Yield(); }
-        public static int GetCurrentProcessorId() => 0;
+        public static int GetCurrentProcessorId() => NativeGetCurrentProcessorId();
         public static void BeginCriticalRegion() { }
         public static void EndCriticalRegion() { }
         public static void BeginThreadAffinity() { }
@@ -135,6 +150,8 @@ namespace System.Threading
             _handle = NativeStartThread(_start);
             _started = true;
             _joined = false;
+            if (_priority != ThreadPriority.Normal && (nint)_handle != (nint)0)
+                NativeSetPriority(_handle, (int)_priority);
         }
 
         /// <summary>阻塞调用线程，直到此线程终止。</summary>

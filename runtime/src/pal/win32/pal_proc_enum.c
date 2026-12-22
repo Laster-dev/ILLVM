@@ -323,3 +323,280 @@ int32_t illvm_proc_get_times(
     }
     return 1;
 }
+
+/* ==== 进程线程与模块枚举（Toolhelp32）及调度属性 ==== */
+#define TH32CS_SNAPTHREAD   0x00000004u
+#define TH32CS_SNAPMODULE   0x00000008u
+#define TH32CS_SNAPMODULE32 0x00000010u
+#define MAX_MODULE_NAME32   255
+
+typedef struct Win32ThreadEntry32 {
+    DWORD   dwSize;
+    DWORD   cntUsage;
+    DWORD   th32ThreadID;
+    DWORD   th32OwnerProcessID;
+    int32_t tpBasePri;
+    int32_t tpDeltaPri;
+    DWORD   dwFlags;
+} Win32ThreadEntry32;
+
+typedef struct Win32ModuleEntry32W {
+    DWORD    dwSize;
+    DWORD    th32ModuleID;
+    DWORD    th32ProcessID;
+    DWORD    GlblcntUsage;
+    DWORD    ProccntUsage;
+    uint8_t* modBaseAddr;
+    DWORD    modBaseSize;
+    HMODULE  hModule;
+    uint16_t szModule[MAX_MODULE_NAME32 + 1];
+    uint16_t szExePath[MAX_PATH_LEN];
+} Win32ModuleEntry32W;
+
+__declspec(dllimport) BOOL  __stdcall Thread32First(HANDLE hSnapshot, Win32ThreadEntry32* lpte);
+__declspec(dllimport) BOOL  __stdcall Thread32Next(HANDLE hSnapshot, Win32ThreadEntry32* lpte);
+__declspec(dllimport) BOOL  __stdcall Module32FirstW(HANDLE hSnapshot, Win32ModuleEntry32W* lpme);
+__declspec(dllimport) BOOL  __stdcall Module32NextW(HANDLE hSnapshot, Win32ModuleEntry32W* lpme);
+__declspec(dllimport) DWORD __stdcall GetPriorityClass(HANDLE hProcess);
+__declspec(dllimport) BOOL  __stdcall SetPriorityClass(HANDLE hProcess, DWORD dwPriorityClass);
+__declspec(dllimport) BOOL  __stdcall GetProcessAffinityMask(HANDLE hProcess, uintptr_t* lpProcessAffinityMask, uintptr_t* lpSystemAffinityMask);
+__declspec(dllimport) BOOL  __stdcall SetProcessAffinityMask(HANDLE hProcess, uintptr_t dwProcessAffinityMask);
+__declspec(dllimport) BOOL  __stdcall SetThreadPriority(HANDLE hThread, int32_t nPriority);
+__declspec(dllimport) DWORD __stdcall GetCurrentProcessorNumber(void);
+
+typedef struct IllvmThreadItem {
+    int32_t tid;
+    int32_t basePriority;
+} IllvmThreadItem;
+
+typedef struct IllvmThreadSnapshot {
+    IllvmThreadItem* items;
+    int32_t          count;
+    int32_t          capacity;
+} IllvmThreadSnapshot;
+
+void illvm_proc_threads_free(int64_t snapHandle) {
+    if (snapHandle == 0) return;
+    IllvmThreadSnapshot* s = (IllvmThreadSnapshot*)(intptr_t)snapHandle;
+    if (s->items) illvm_pal_free(s->items);
+    illvm_pal_free(s);
+}
+
+int64_t illvm_proc_threads_create(int32_t pid) {
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (!hSnap || hSnap == INVALID_HANDLE_VALUE) return 0;
+
+    IllvmThreadSnapshot* s = (IllvmThreadSnapshot*)illvm_pal_alloc_zero(sizeof(IllvmThreadSnapshot));
+    if (!s) { CloseHandle(hSnap); return 0; }
+
+    Win32ThreadEntry32 te;
+    te.dwSize = (DWORD)sizeof(Win32ThreadEntry32);
+    if (Thread32First(hSnap, &te)) {
+        do {
+            if ((int32_t)te.th32OwnerProcessID == pid) {
+                if (s->count >= s->capacity) {
+                    int32_t newCap = s->capacity > 0 ? s->capacity * 2 : 32;
+                    IllvmThreadItem* ni = (IllvmThreadItem*)illvm_pal_alloc((size_t)newCap * sizeof(IllvmThreadItem));
+                    if (!ni) break;
+                    for (int32_t i = 0; i < s->count; i++) ni[i] = s->items[i];
+                    if (s->items) illvm_pal_free(s->items);
+                    s->items = ni;
+                    s->capacity = newCap;
+                }
+                s->items[s->count].tid = (int32_t)te.th32ThreadID;
+                s->items[s->count].basePriority = te.tpBasePri;
+                s->count++;
+            }
+            te.dwSize = (DWORD)sizeof(Win32ThreadEntry32);
+        } while (Thread32Next(hSnap, &te));
+    }
+    CloseHandle(hSnap);
+    return (int64_t)(intptr_t)s;
+}
+
+int32_t illvm_proc_threads_count(int64_t snapHandle) {
+    if (snapHandle == 0) return 0;
+    return ((IllvmThreadSnapshot*)(intptr_t)snapHandle)->count;
+}
+
+int32_t illvm_proc_threads_get_tid(int64_t snapHandle, int32_t idx) {
+    if (snapHandle == 0 || idx < 0) return 0;
+    IllvmThreadSnapshot* s = (IllvmThreadSnapshot*)(intptr_t)snapHandle;
+    return idx < s->count ? s->items[idx].tid : 0;
+}
+
+int32_t illvm_proc_threads_get_priority(int64_t snapHandle, int32_t idx) {
+    if (snapHandle == 0 || idx < 0) return 0;
+    IllvmThreadSnapshot* s = (IllvmThreadSnapshot*)(intptr_t)snapHandle;
+    return idx < s->count ? s->items[idx].basePriority : 0;
+}
+
+typedef struct IllvmModuleItem {
+    int64_t   baseAddr;
+    int32_t   size;
+    int32_t   nameLen;
+    int32_t   pathLen;
+    uint16_t* name;
+    uint16_t* path;
+} IllvmModuleItem;
+
+typedef struct IllvmModuleSnapshot {
+    IllvmModuleItem* items;
+    int32_t          count;
+    int32_t          capacity;
+} IllvmModuleSnapshot;
+
+static int32_t wide_len_bounded(const uint16_t* s, int32_t maxLen) {
+    int32_t n = 0;
+    const volatile uint16_t* p = s;
+    while (n < maxLen && p[n] != 0) n++;
+    return n;
+}
+
+static uint16_t* wide_dup(const uint16_t* s, int32_t len) {
+    if (len <= 0) return (uint16_t*)0;
+    uint16_t* buf = (uint16_t*)illvm_pal_alloc((size_t)(len + 1) * sizeof(uint16_t));
+    if (!buf) return (uint16_t*)0;
+    for (int32_t i = 0; i < len; i++) buf[i] = s[i];
+    buf[len] = 0;
+    return buf;
+}
+
+void illvm_proc_modules_free(int64_t snapHandle) {
+    if (snapHandle == 0) return;
+    IllvmModuleSnapshot* s = (IllvmModuleSnapshot*)(intptr_t)snapHandle;
+    if (s->items) {
+        for (int32_t i = 0; i < s->count; i++) {
+            if (s->items[i].name) illvm_pal_free(s->items[i].name);
+            if (s->items[i].path) illvm_pal_free(s->items[i].path);
+        }
+        illvm_pal_free(s->items);
+    }
+    illvm_pal_free(s);
+}
+
+int64_t illvm_proc_modules_create(int32_t pid) {
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, (DWORD)pid);
+    if (!hSnap || hSnap == INVALID_HANDLE_VALUE) return 0;
+
+    IllvmModuleSnapshot* s = (IllvmModuleSnapshot*)illvm_pal_alloc_zero(sizeof(IllvmModuleSnapshot));
+    if (!s) { CloseHandle(hSnap); return 0; }
+
+    Win32ModuleEntry32W me;
+    me.dwSize = (DWORD)sizeof(Win32ModuleEntry32W);
+    if (Module32FirstW(hSnap, &me)) {
+        do {
+            if (s->count >= s->capacity) {
+                int32_t newCap = s->capacity > 0 ? s->capacity * 2 : 64;
+                IllvmModuleItem* ni = (IllvmModuleItem*)illvm_pal_alloc((size_t)newCap * sizeof(IllvmModuleItem));
+                if (!ni) break;
+                for (int32_t i = 0; i < s->count; i++) ni[i] = s->items[i];
+                if (s->items) illvm_pal_free(s->items);
+                s->items = ni;
+                s->capacity = newCap;
+            }
+            int32_t nlen = wide_len_bounded(me.szModule, MAX_MODULE_NAME32);
+            int32_t plen = wide_len_bounded(me.szExePath, MAX_PATH_LEN);
+            IllvmModuleItem* it = &s->items[s->count++];
+            it->baseAddr = (int64_t)(intptr_t)me.modBaseAddr;
+            it->size = (int32_t)me.modBaseSize;
+            it->nameLen = nlen;
+            it->pathLen = plen;
+            it->name = wide_dup(me.szModule, nlen);
+            it->path = wide_dup(me.szExePath, plen);
+            me.dwSize = (DWORD)sizeof(Win32ModuleEntry32W);
+        } while (Module32NextW(hSnap, &me));
+    }
+    CloseHandle(hSnap);
+    return (int64_t)(intptr_t)s;
+}
+
+int32_t illvm_proc_modules_count(int64_t snapHandle) {
+    if (snapHandle == 0) return 0;
+    return ((IllvmModuleSnapshot*)(intptr_t)snapHandle)->count;
+}
+
+int64_t illvm_proc_modules_get_base(int64_t snapHandle, int32_t idx) {
+    if (snapHandle == 0 || idx < 0) return 0;
+    IllvmModuleSnapshot* s = (IllvmModuleSnapshot*)(intptr_t)snapHandle;
+    return idx < s->count ? s->items[idx].baseAddr : 0;
+}
+
+int32_t illvm_proc_modules_get_size(int64_t snapHandle, int32_t idx) {
+    if (snapHandle == 0 || idx < 0) return 0;
+    IllvmModuleSnapshot* s = (IllvmModuleSnapshot*)(intptr_t)snapHandle;
+    return idx < s->count ? s->items[idx].size : 0;
+}
+
+IllvmString* illvm_proc_modules_get_name(int64_t snapHandle, int32_t idx) {
+    if (snapHandle == 0 || idx < 0) return illvm_string_alloc(0);
+    IllvmModuleSnapshot* s = (IllvmModuleSnapshot*)(intptr_t)snapHandle;
+    if (idx >= s->count || !s->items[idx].name || s->items[idx].nameLen <= 0) return illvm_string_alloc(0);
+    return illvm_string_from_utf16(s->items[idx].name, s->items[idx].nameLen);
+}
+
+IllvmString* illvm_proc_modules_get_path(int64_t snapHandle, int32_t idx) {
+    if (snapHandle == 0 || idx < 0) return illvm_string_alloc(0);
+    IllvmModuleSnapshot* s = (IllvmModuleSnapshot*)(intptr_t)snapHandle;
+    if (idx >= s->count || !s->items[idx].path || s->items[idx].pathLen <= 0) return illvm_string_alloc(0);
+    return illvm_string_from_utf16(s->items[idx].path, s->items[idx].pathLen);
+}
+
+int32_t illvm_proc_get_priority_class(int32_t pid) {
+    BOOL needClose = 0;
+    HANDLE hProc = ((DWORD)pid == GetCurrentProcessId()) ? GetCurrentProcess() : OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, (DWORD)pid);
+    if (!hProc) return 0x20;
+    if ((DWORD)pid != GetCurrentProcessId()) needClose = 1;
+    DWORD pc = GetPriorityClass(hProc);
+    if (needClose) CloseHandle(hProc);
+    return (int32_t)(pc ? pc : 0x20);
+}
+
+int32_t illvm_proc_set_priority_class(int32_t pid, int32_t priClass) {
+    BOOL needClose = 0;
+    HANDLE hProc = ((DWORD)pid == GetCurrentProcessId()) ? GetCurrentProcess() : OpenProcess(0x0200u /* PROCESS_SET_INFORMATION */, 0, (DWORD)pid);
+    if (!hProc) return 0;
+    if ((DWORD)pid != GetCurrentProcessId()) needClose = 1;
+    BOOL ok = SetPriorityClass(hProc, (DWORD)priClass);
+    if (needClose) CloseHandle(hProc);
+    return ok ? 1 : 0;
+}
+
+int64_t illvm_proc_get_affinity(int32_t pid) {
+    BOOL needClose = 0;
+    HANDLE hProc = ((DWORD)pid == GetCurrentProcessId()) ? GetCurrentProcess() : OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, (DWORD)pid);
+    if (!hProc) return 0;
+    if ((DWORD)pid != GetCurrentProcessId()) needClose = 1;
+    uintptr_t procMask = 0, sysMask = 0;
+    BOOL ok = GetProcessAffinityMask(hProc, &procMask, &sysMask);
+    if (needClose) CloseHandle(hProc);
+    return ok ? (int64_t)procMask : 0;
+}
+
+int32_t illvm_proc_set_affinity(int32_t pid, int64_t mask) {
+    BOOL needClose = 0;
+    HANDLE hProc = ((DWORD)pid == GetCurrentProcessId()) ? GetCurrentProcess() : OpenProcess(0x0200u /* PROCESS_SET_INFORMATION */, 0, (DWORD)pid);
+    if (!hProc) return 0;
+    if ((DWORD)pid != GetCurrentProcessId()) needClose = 1;
+    BOOL ok = SetProcessAffinityMask(hProc, (uintptr_t)mask);
+    if (needClose) CloseHandle(hProc);
+    return ok ? 1 : 0;
+}
+
+int32_t illvm_thread_set_priority(HANDLE hThread, int32_t managedPriority) {
+    if (!hThread) return 0;
+    int32_t winPri = 0;
+    switch (managedPriority) {
+        case 0: winPri = -2; break; /* Lowest */
+        case 1: winPri = -1; break; /* BelowNormal */
+        case 2: winPri =  0; break; /* Normal */
+        case 3: winPri =  1; break; /* AboveNormal */
+        case 4: winPri =  2; break; /* Highest */
+        default: return 0;
+    }
+    return SetThreadPriority(hThread, winPri) ? 1 : 0;
+}
+
+int32_t illvm_thread_get_current_processor_id(void) {
+    return (int32_t)GetCurrentProcessorNumber();
+}

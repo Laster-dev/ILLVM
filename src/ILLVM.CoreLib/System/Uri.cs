@@ -53,6 +53,24 @@ namespace System
     /// </summary>
     public class Uri : IEquatable<Uri>
     {
+        public static readonly string UriSchemeFile = "file";
+        public static readonly string UriSchemeFtp = "ftp";
+        public static readonly string UriSchemeFtps = "ftps";
+        public static readonly string UriSchemeGopher = "gopher";
+        public static readonly string UriSchemeHttp = "http";
+        public static readonly string UriSchemeHttps = "https";
+        public static readonly string UriSchemeMailto = "mailto";
+        public static readonly string UriSchemeNews = "news";
+        public static readonly string UriSchemeNntp = "nntp";
+        public static readonly string UriSchemeNetTcp = "net.tcp";
+        public static readonly string UriSchemeNetPipe = "net.pipe";
+        public static readonly string UriSchemeSftp = "sftp";
+        public static readonly string UriSchemeSsh = "ssh";
+        public static readonly string UriSchemeTelnet = "telnet";
+        public static readonly string UriSchemeWs = "ws";
+        public static readonly string UriSchemeWss = "wss";
+        public static readonly string SchemeDelimiter = "://";
+
         public string OriginalString { get; }
         public bool IsAbsoluteUri { get; }
         public string Scheme { get; }
@@ -122,6 +140,9 @@ namespace System
         public string PathAndQuery => string.IsNullOrEmpty(Query) ? AbsolutePath : (AbsolutePath + Query);
         public string AbsoluteUri => IsAbsoluteUri ? OriginalString : throw new InvalidOperationException("URI is relative.");
         public bool IsDefaultPort => IsAbsoluteUri && Port == GetDefaultPort(Scheme);
+        public bool IsFile => IsAbsoluteUri && Scheme == UriSchemeFile;
+        public bool IsUnc => IsFile && !string.IsNullOrEmpty(Host);
+        public bool IsLoopback => IsAbsoluteUri && (Host == "localhost" || Host == "127.0.0.1" || Host == "[::1]" || Host == "::1");
 
         public Uri(string uriString) : this(uriString, UriKind.Absolute) { }
 
@@ -517,6 +538,119 @@ namespace System
         {
             try { result = new Uri(baseUri, relativeUri); return true; }
             catch { result = null; return false; }
+        }
+
+        public static bool TryCreate(Uri baseUri, Uri relativeUri, out Uri result)
+        {
+            try { result = new Uri(baseUri, relativeUri); return true; }
+            catch { result = null; return false; }
+        }
+
+        public static bool CheckSchemeName(string schemeName)
+        {
+            if (string.IsNullOrEmpty(schemeName) || !IsAsciiLetter(schemeName[0])) return false;
+            for (int i = 1; i < schemeName.Length; i++)
+            {
+                char c = schemeName[i];
+                if (!IsAsciiLetter(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.')
+                    return false;
+            }
+            return true;
+        }
+
+        public static UriHostNameType CheckHostName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return UriHostNameType.Unknown;
+            if (name[0] == '[' && name[name.Length - 1] == ']')
+                return IsValidIPv6Literal(name.Substring(1, name.Length - 2)) ? UriHostNameType.IPv6 : UriHostNameType.Unknown;
+            if (IsValidIPv6Literal(name)) return UriHostNameType.IPv6;
+            if (IsIPv4Address(name)) return UriHostNameType.IPv4;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (!IsAsciiLetter(c) && !(c >= '0' && c <= '9') && c != '-' && c != '.' && c != '_')
+                    return UriHostNameType.Unknown;
+            }
+            return UriHostNameType.Dns;
+        }
+
+        public static bool IsWellFormedUriString(string uriString, UriKind uriKind)
+        {
+            if (uriString == null) return false;
+            return TryCreate(uriString, uriKind, out _);
+        }
+
+        public bool IsWellFormedOriginalString() => IsWellFormedUriString(OriginalString, IsAbsoluteUri ? UriKind.Absolute : UriKind.Relative);
+
+        public bool IsBaseOf(Uri uri)
+        {
+            if (uri == null || !IsAbsoluteUri || !uri.IsAbsoluteUri) return false;
+            if (!string.Equals(Scheme, uri.Scheme, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(Host, uri.Host, StringComparison.OrdinalIgnoreCase)) return false;
+            if (Port != uri.Port) return false;
+            string bp = AbsolutePath;
+            int slash = bp.LastIndexOf('/');
+            string prefix = slash >= 0 ? bp.Substring(0, slash + 1) : "/";
+            return uri.AbsolutePath.StartsWith(prefix, StringComparison.Ordinal);
+        }
+
+        public static int Compare(Uri uri1, Uri uri2, UriComponents partsToCompare, UriFormat compareFormat, StringComparison comparisonType)
+        {
+            if ((object)uri1 == (object)uri2) return 0;
+            if ((object)uri1 == null) return -1;
+            if ((object)uri2 == null) return 1;
+            if (!uri1.IsAbsoluteUri && !uri2.IsAbsoluteUri)
+                return string.Compare(uri1.OriginalString, uri2.OriginalString, comparisonType);
+            string s1 = uri1.IsAbsoluteUri ? uri1.GetComponents(partsToCompare, compareFormat) : uri1.OriginalString;
+            string s2 = uri2.IsAbsoluteUri ? uri2.GetComponents(partsToCompare, compareFormat) : uri2.OriginalString;
+            return string.Compare(s1, s2, comparisonType);
+        }
+
+        public static bool IsHexDigit(char character) => HexVal(character) >= 0;
+
+        public static int FromHex(char digit)
+        {
+            int v = HexVal(digit);
+            if (v < 0) throw new ArgumentException("Invalid hex digit.", "digit");
+            return v;
+        }
+
+        public static bool IsHexEncoding(string pattern, int index)
+        {
+            if (pattern == null || index < 0 || index + 2 >= pattern.Length) return false;
+            return pattern[index] == '%' && IsHexDigit(pattern[index + 1]) && IsHexDigit(pattern[index + 2]);
+        }
+
+        public static string HexEscape(char character)
+        {
+            if (character > 0xFF) throw new ArgumentOutOfRangeException("character");
+            const string hex = "0123456789ABCDEF";
+            return "%" + hex[(character >> 4) & 0xF] + hex[character & 0xF];
+        }
+
+        public static char HexUnescape(string pattern, ref int index)
+        {
+            if (pattern == null) throw new ArgumentNullException("pattern");
+            if (index < 0 || index >= pattern.Length) throw new ArgumentOutOfRangeException("index");
+            if (IsHexEncoding(pattern, index))
+            {
+                char c = (char)((HexVal(pattern[index + 1]) << 4) | HexVal(pattern[index + 2]));
+                index += 3;
+                return c;
+            }
+            return pattern[index++];
+        }
+
+        public static string EscapeDataString(ReadOnlySpan<char> stringToEscape) => EscapeDataString(new string(stringToEscape));
+        public static string UnescapeDataString(ReadOnlySpan<char> stringToUnescape) => UnescapeDataString(new string(stringToUnescape));
+
+        public override bool Equals(object comparand)
+        {
+            if (comparand == null) return false;
+            if (comparand is Uri other) return Equals(other);
+            if (comparand is string str && TryCreate(str, IsAbsoluteUri ? UriKind.Absolute : UriKind.Relative, out Uri parsed))
+                return Equals(parsed);
+            return false;
         }
 
         public static string EscapeDataString(string stringToEscape)
