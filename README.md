@@ -131,7 +131,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 23（`gemini-bridge` 并行）完成（`System.Security.Cryptography.dll` 59.6% → **63.4%**，新增 `SlhDsa`/`X25519DiffieHellman`/`CompositeMLDsa`/`CompositeMLKem`、`X509Authority*Extension`/`Pkcs12LoaderLimits`/`SafeNCrypt*Handle`）；总覆盖率达到 **62.3%**（**12,622 / 20,255**，单波 **+109**），累计较初始基线（`6,910`）新增匹配 **+5,712** 个真实签名对齐成员
+> 最近更新：Wave 24（`gemini-bridge` 并行）完成（`System.Security.Cryptography.dll` 63.4% → **64.6%**，新增 `CspParameters`/`CspKeyContainerInfo`/`ICspAsymmetricAlgorithm`/`KeyNumber`/`CspProviderFlags`，并补齐 `SequencePosition`/`ReadOnlySequence<T>` 与 `BrotliStream`/`BrotliEncoder`/`BrotliDecoder`）；总覆盖率达到 **62.5%**（**12,657 / 20,255**，单波 **+35**），累计较初始基线（`6,910`）新增匹配 **+5,747** 个真实签名对齐成员
 
 | 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |
 | :--- | ---: | ---: | ---: | ---: |
@@ -152,9 +152,9 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | `System.IO.Compression.dll` | 231 / 287 | **80.5%** | 56 | 12 |
 | `System.Text.Json.dll` | 953 / 1,017 | **93.7%** | 64 | 2 |
 | `System.Runtime.dll` | 5,039 / 10,959 | **46.0%** | 5,920 | 268 |
-| `System.Security.Cryptography.dll` | 1,850 / 2,919 | **63.4%** | 1,069 | 0 |
+| `System.Security.Cryptography.dll` | 1,885 / 2,919 | **64.6%** | 1,034 | 0 |
 | `System.Linq.dll` | 22 / 244 | **9.0%** | 222 | 0 |
-| **合计（19 个核心程序集）** | **12,622 / 20,255** | **62.3%** | **7,633** | **338** |
+| **合计（19 个核心程序集）** | **12,657 / 20,255** | **62.5%** | **7,598** | **338** |
 
 > 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **338 条**排除：其中 **276 条**为合理架构红线（禁止装箱/非泛型集合、APM/BinaryFormatter/DBNull、运行时反射/Emit、GC 钉住/驻留/原子引用），其余约 **62 条**为可延后语言特性或待审视重载（如 `static abstract` Generic Math、`allows ref struct` 泛型参数、`CompositeFormat` / `ReadOnlySequence<T>` 等）。
 
