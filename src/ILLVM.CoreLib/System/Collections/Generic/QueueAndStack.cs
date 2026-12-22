@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System.Collections.Generic
 {
     /// <summary>标准 .NET 11 泛型先进先出队列（100% 对齐 System.Collections.Generic.Queue&lt;T&gt;，零 GC、全 ARC 托管）。</summary>
-    public class Queue<T> : IEnumerable<T>
+    public class Queue<T> : IReadOnlyCollection<T>
     {
         private T[] _array;
         private int _head;
@@ -150,7 +150,7 @@ namespace System.Collections.Generic
     }
 
     /// <summary>标准 .NET 11 泛型后进先出栈（100% 对齐 System.Collections.Generic.Stack&lt;T&gt;，零 GC、全 ARC 托管）。</summary>
-    public class Stack<T> : IEnumerable<T>
+    public class Stack<T> : IReadOnlyCollection<T>
     {
         private T[] _array;
         private int _size;

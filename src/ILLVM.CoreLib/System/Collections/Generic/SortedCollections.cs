@@ -5,7 +5,7 @@ namespace System.Collections.Generic
     /// <summary>
     /// 按键排序的键值对集合（对齐 System.Collections.Generic.SortedList&lt;TKey, TValue&gt;，二分查找、零 GC、全 ARC 托管）。
     /// </summary>
-    public class SortedList<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
+    public class SortedList<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>
     {
         private readonly List<TKey> _keys;
         private readonly List<TValue> _values;
@@ -26,6 +26,21 @@ namespace System.Collections.Generic
         public IComparer<TKey> Comparer => _comparer ?? Comparer<TKey>.Default;
         public List<TKey> Keys => _keys;
         public List<TValue> Values => _values;
+        ICollection<TKey> IDictionary<TKey, TValue>.Keys => _keys;
+        ICollection<TValue> IDictionary<TKey, TValue>.Values => _values;
+        IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => _keys;
+        IEnumerable<TValue> IReadOnlyDictionary<TKey, TValue>.Values => _values;
+        bool ICollection<KeyValuePair<TKey, TValue>>.IsReadOnly => false;
+        void ICollection<KeyValuePair<TKey, TValue>>.Add(KeyValuePair<TKey, TValue> item) => Add(item.Key, item.Value);
+        bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> item)
+            => TryGetValue(item.Key, out var v) && CompilerIntrinsics.GenericEquals(v, item.Value);
+        void ICollection<KeyValuePair<TKey, TValue>>.CopyTo(KeyValuePair<TKey, TValue>[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            for (int i = 0; i < _keys.Count; i++) array[arrayIndex + i] = new KeyValuePair<TKey, TValue>(_keys[i], _values[i]);
+        }
+        bool ICollection<KeyValuePair<TKey, TValue>>.Remove(KeyValuePair<TKey, TValue> item)
+            => TryGetValue(item.Key, out var v) && CompilerIntrinsics.GenericEquals(v, item.Value) && Remove(item.Key);
 
         private int CompareKeys(TKey a, TKey b)
             => _comparer != null ? _comparer.Compare(a, b) : CompilerIntrinsics.GenericCompare(a, b);
@@ -117,7 +132,7 @@ namespace System.Collections.Generic
     /// <summary>
     /// 按键排序的泛型字典（对齐 System.Collections.Generic.SortedDictionary&lt;TKey, TValue&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class SortedDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
+    public class SortedDictionary<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>
     {
         private readonly SortedList<TKey, TValue> _inner;
 
@@ -128,6 +143,15 @@ namespace System.Collections.Generic
         public IComparer<TKey> Comparer => _inner.Comparer;
         public List<TKey> Keys => _inner.Keys;
         public List<TValue> Values => _inner.Values;
+        ICollection<TKey> IDictionary<TKey, TValue>.Keys => _inner.Keys;
+        ICollection<TValue> IDictionary<TKey, TValue>.Values => _inner.Values;
+        IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => _inner.Keys;
+        IEnumerable<TValue> IReadOnlyDictionary<TKey, TValue>.Values => _inner.Values;
+        bool ICollection<KeyValuePair<TKey, TValue>>.IsReadOnly => false;
+        void ICollection<KeyValuePair<TKey, TValue>>.Add(KeyValuePair<TKey, TValue> item) => _inner.Add(item.Key, item.Value);
+        bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> item) => ((ICollection<KeyValuePair<TKey, TValue>>)_inner).Contains(item);
+        void ICollection<KeyValuePair<TKey, TValue>>.CopyTo(KeyValuePair<TKey, TValue>[] array, int arrayIndex) => ((ICollection<KeyValuePair<TKey, TValue>>)_inner).CopyTo(array, arrayIndex);
+        bool ICollection<KeyValuePair<TKey, TValue>>.Remove(KeyValuePair<TKey, TValue> item) => ((ICollection<KeyValuePair<TKey, TValue>>)_inner).Remove(item);
         public TValue this[TKey key] { get => _inner[key]; set => _inner[key] = value; }
 
         public void Add(TKey key, TValue value) => _inner.Add(key, value);
@@ -143,7 +167,7 @@ namespace System.Collections.Generic
     /// <summary>
     /// 按序维护的不重复元素集合（对齐 System.Collections.Generic.SortedSet&lt;T&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class SortedSet<T> : IEnumerable<T>
+    public class SortedSet<T> : ICollection<T>, IReadOnlyCollection<T>, IReadOnlySet<T>, ISet<T>
     {
         private readonly List<T> _items = new List<T>();
         private readonly IComparer<T> _comparer;
@@ -159,6 +183,8 @@ namespace System.Collections.Generic
 
         public int Count => _items.Count;
         public IComparer<T> Comparer => _comparer ?? Comparer<T>.Default;
+        bool ICollection<T>.IsReadOnly => false;
+        void ICollection<T>.Add(T item) => Add(item);
         public T Min => _items.Count > 0 ? _items[0] : default(T);
         public T Max => _items.Count > 0 ? _items[_items.Count - 1] : default(T);
 
@@ -213,7 +239,7 @@ namespace System.Collections.Generic
     /// <summary>
     /// 保持插入顺序的泛型字典（对齐 .NET 9/11 System.Collections.Generic.OrderedDictionary&lt;TKey, TValue&gt;）。
     /// </summary>
-    public class OrderedDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
+    public class OrderedDictionary<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>
     {
         private readonly List<TKey> _keys;
         private readonly List<TValue> _values;
@@ -233,6 +259,21 @@ namespace System.Collections.Generic
         public List<TKey> Keys => _keys;
         public List<TValue> Values => _values;
         public IEqualityComparer<TKey> Comparer => _comparer ?? EqualityComparer<TKey>.Default;
+        ICollection<TKey> IDictionary<TKey, TValue>.Keys => _keys;
+        ICollection<TValue> IDictionary<TKey, TValue>.Values => _values;
+        IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => _keys;
+        IEnumerable<TValue> IReadOnlyDictionary<TKey, TValue>.Values => _values;
+        bool ICollection<KeyValuePair<TKey, TValue>>.IsReadOnly => false;
+        void ICollection<KeyValuePair<TKey, TValue>>.Add(KeyValuePair<TKey, TValue> item) => Add(item.Key, item.Value);
+        bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> item)
+            => TryGetValue(item.Key, out var v) && CompilerIntrinsics.GenericEquals(v, item.Value);
+        void ICollection<KeyValuePair<TKey, TValue>>.CopyTo(KeyValuePair<TKey, TValue>[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            for (int i = 0; i < _keys.Count; i++) array[arrayIndex + i] = new KeyValuePair<TKey, TValue>(_keys[i], _values[i]);
+        }
+        bool ICollection<KeyValuePair<TKey, TValue>>.Remove(KeyValuePair<TKey, TValue> item)
+            => TryGetValue(item.Key, out var v) && CompilerIntrinsics.GenericEquals(v, item.Value) && Remove(item.Key);
 
         private bool KeyEquals(TKey a, TKey b)
             => _comparer != null ? _comparer.Equals(a, b) : CompilerIntrinsics.GenericEquals(a, b);

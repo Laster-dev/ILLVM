@@ -6,7 +6,7 @@ namespace System.Collections.Generic
     /// <summary>
     /// 标准 .NET 11 泛型哈希集合（100% 对齐 System.Collections.Generic.HashSet&lt;T&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class HashSet<T> : IEnumerable<T>
+    public class HashSet<T> : ICollection<T>, IReadOnlyCollection<T>, IReadOnlySet<T>, ISet<T>
     {
         private T[] _items;
         private byte[] _states; // 0 = 空, 1 = 已占用, 2 = 墓碑
@@ -49,6 +49,8 @@ namespace System.Collections.Generic
         public int Count => _count;
         public int Capacity => _items.Length;
         public IEqualityComparer<T> Comparer => _comparer;
+        bool ICollection<T>.IsReadOnly => false;
+        void ICollection<T>.Add(T item) => Add(item);
 
         public int EnsureCapacity(int capacity)
         {

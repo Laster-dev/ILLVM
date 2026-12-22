@@ -80,6 +80,25 @@ void illvm_eh_report_unhandled(void* ex) {
         IllvmString* ex_msg = *(IllvmString**)((uint8_t*)ex + sizeof(IllvmObjectHeader));
         if (ex_msg && ex_msg->length > 0) {
             illvm_console_write_stream((int32_t)ILLVM_STD_ERR, ex_msg);
+        } else {
+            IllvmObjectHeader* hdr = (IllvmObjectHeader*)ex;
+            int32_t tid = hdr->vtable ? hdr->vtable->type_id : 0;
+            char tid_buf[48];
+            int p = 0;
+            tid_buf[p++] = '('; tid_buf[p++] = 't'; tid_buf[p++] = 'i'; tid_buf[p++] = 'd'; tid_buf[p++] = '=';
+            if (tid < 0) { tid_buf[p++] = '-'; tid = -tid; }
+            char digits[12]; int dn = 0;
+            do { digits[dn++] = (char)('0' + (tid % 10)); tid /= 10; } while (tid > 0);
+            while (dn > 0) tid_buf[p++] = digits[--dn];
+            tid_buf[p++] = ' '; tid_buf[p++] = 'm'; tid_buf[p++] = '=';
+            tid_buf[p++] = ex_msg ? '1' : '0';
+            tid_buf[p++] = ')';
+            illvm_pal_stream_write(ILLVM_STD_ERR, tid_buf, (uint32_t)p);
+            IllvmString* ex_param = *(IllvmString**)((uint8_t*)ex + sizeof(IllvmObjectHeader) + 16);
+            if (ex_param && ex_param->length > 0 && ex_param->length < 256) {
+                illvm_pal_stream_write(ILLVM_STD_ERR, " param=", 7);
+                illvm_console_write_stream((int32_t)ILLVM_STD_ERR, ex_param);
+            }
         }
         illvm_pal_stream_write(ILLVM_STD_ERR, "\r\n", 2);
         illvm_arc_release(ex);

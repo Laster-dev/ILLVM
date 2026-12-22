@@ -28,7 +28,7 @@ namespace System.Collections.Generic
     }
 
     /// <summary>表示双向链表（ARC 零循环引用泄漏实现，100% 对齐 .NET 11 LinkedList&lt;T&gt;）。</summary>
-    public class LinkedList<T> : IEnumerable<T>
+    public class LinkedList<T> : ICollection<T>, IReadOnlyCollection<T>
     {
         private LinkedListNode<T> _head;
         private LinkedListNode<T> _tail;
@@ -45,6 +45,8 @@ namespace System.Collections.Generic
         public int Count => _count;
         public LinkedListNode<T> First => _head;
         public LinkedListNode<T> Last => _tail;
+        bool ICollection<T>.IsReadOnly => false;
+        void ICollection<T>.Add(T item) => AddLast(item);
 
         public LinkedListNode<T> AddFirst(T value)
         {
@@ -490,7 +492,7 @@ namespace System.Collections.Generic
             TPriority tp = _priorities[a]; _priorities[a] = _priorities[b]; _priorities[b] = tp;
         }
 
-        public sealed class UnorderedItemsCollection : IEnumerable<(TElement Element, TPriority Priority)>
+        public sealed class UnorderedItemsCollection : IReadOnlyCollection<(TElement Element, TPriority Priority)>
         {
             private readonly PriorityQueue<TElement, TPriority> _pq;
             internal UnorderedItemsCollection(PriorityQueue<TElement, TPriority> pq) { _pq = pq; }

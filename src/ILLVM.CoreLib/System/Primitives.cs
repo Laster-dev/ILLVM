@@ -29,6 +29,7 @@ namespace System
         public bool HasFlag(Enum flag) => false; // 编译器零装箱内建
         public static TEnum[] GetValues<TEnum>() where TEnum : struct, Enum => Array.Empty<TEnum>();
         public static string[] GetNames<TEnum>() where TEnum : struct, Enum => Array.Empty<string>();
+        public static bool IsDefined<TEnum>(TEnum value) where TEnum : struct, Enum => false;
         public static bool TryParse<TEnum>(string value, out TEnum result) where TEnum : struct, Enum { result = default; return false; }
         public static bool TryParse<TEnum>(string value, bool ignoreCase, out TEnum result) where TEnum : struct, Enum { result = default; return false; }
         public static bool TryParse<TEnum>(ReadOnlySpan<char> value, out TEnum result) where TEnum : struct, Enum { result = default; return false; }
@@ -102,10 +103,29 @@ namespace System
 
     public abstract class Delegate : Object
     {
-        public object Target => null;
+        [Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_delegate_get_target")]
+        private static extern object NativeGetTarget(Delegate d);
+
+        [Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_delegate_combine")]
+        private static extern Delegate NativeCombine(Delegate a, Delegate b);
+
+        [Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_delegate_remove")]
+        private static extern Delegate NativeRemove(Delegate source, Delegate value);
+
+        [Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_delegate_equals")]
+        private static extern int NativeEquals(Delegate a, Delegate b);
+
+        [Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_delegate_hash")]
+        private static extern int NativeHash(Delegate d);
+
+        public object Target => NativeGetTarget(this);
         public Reflection.MethodInfo Method => null;
-        public static Delegate Combine(Delegate a, Delegate b) => b ?? a;
-        public static Delegate Remove(Delegate source, Delegate value) => ReferenceEquals(source, value) ? null : source;
+        public static Delegate Combine(Delegate a, Delegate b) => NativeCombine(a, b);
+        public static Delegate Remove(Delegate source, Delegate value) => NativeRemove(source, value);
+        public override bool Equals(object obj) => obj is Delegate d && NativeEquals(this, d) != 0;
+        public override int GetHashCode() => NativeHash(this);
+        public static bool operator ==(Delegate d1, Delegate d2) => NativeEquals(d1, d2) != 0;
+        public static bool operator !=(Delegate d1, Delegate d2) => NativeEquals(d1, d2) == 0;
     }
     public abstract class MulticastDelegate : Delegate { }
     public abstract class Attribute : Object { }
@@ -203,7 +223,14 @@ namespace System
 
         public bool IsAssignableTo(Type targetType) => targetType != null && targetType.IsAssignableFrom(this);
         public virtual bool IsInstanceOfType(object o) => o != null && IsAssignableFrom(o.GetType());
-        public virtual bool IsDefined(Type attributeType, bool inherit) => false;
+        public virtual bool IsDefined(Type attributeType, bool inherit)
+        {
+            if (attributeType == typeof(Runtime.CompilerServices.CompilerGeneratedAttribute))
+                return (_flags & 128) != 0;
+            if (attributeType == typeof(FlagsAttribute))
+                return (_flags & 256) != 0;
+            return false;
+        }
 
         public static Type GetTypeFromHandle(RuntimeTypeHandle handle) => null; // 编译器内建
 

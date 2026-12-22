@@ -2001,6 +2001,7 @@ public sealed class MethodCompiler
             var dlg = NextTemp();
             var tp = NextTemp();
             var fp = NextTemp();
+            var np = NextTemp();
             _funcs.AppendLine($"  {szPtr} = getelementptr %IllvmDelegate, ptr null, i32 1");
             _funcs.AppendLine($"  {sz} = ptrtoint ptr {szPtr} to i64");
             _funcs.AppendLine($"  {dlg} = call ptr @illvm_arc_alloc(i64 {sz}, ptr @illvm_vtable_delegate)");
@@ -2008,6 +2009,8 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  store ptr {targetVal}, ptr {tp}");
             _funcs.AppendLine($"  {fp} = getelementptr inbounds %IllvmDelegate, ptr {dlg}, i32 0, i32 2");
             _funcs.AppendLine($"  store ptr {fnPtrVal}, ptr {fp}");
+            _funcs.AppendLine($"  {np} = getelementptr inbounds %IllvmDelegate, ptr {dlg}, i32 0, i32 3");
+            _funcs.AppendLine($"  store ptr null, ptr {np}");
             Push(stack, new StackSlot("ptr", true), dlg);
             return;
         }
@@ -2886,10 +2889,10 @@ public sealed class MethodCompiler
             return false;
         }
 
-        // 零反射编译期展开 Enum.GetValues<TEnum>() / Enum.GetNames<TEnum>()
-        if (resolved.DeclaringType.FullName == "System.Enum" && methodArgs.Length == 1 && resolved.Parameters.Count == 0)
+        // 零反射编译期展开 Enum.GetValues<TEnum>() / Enum.GetNames<TEnum>() / IsDefined<TEnum>() / TryParse<TEnum>()
+        if (resolved.DeclaringType.FullName == "System.Enum" && methodArgs.Length == 1)
         {
-            if (resolved.Name == "GetValues")
+            if (resolved.Name == "GetValues" && resolved.Parameters.Count == 0)
             {
                 var enumType = methodArgs[0];
                 var enumDef = enumType.Resolve();
@@ -2905,7 +2908,7 @@ public sealed class MethodCompiler
                     for (int i = 0; i < fields.Count; i++)
                     {
                         var ep = NextTemp();
-                        long cv = Convert.ToInt64(fields[i].Constant);
+                        long cv = fields[i].Constant is ulong ul ? unchecked((long)ul) : Convert.ToInt64(fields[i].Constant);
                         _funcs.AppendLine($"  {ep} = getelementptr inbounds {enumLlvm}, ptr {basePtr}, i64 {i}");
                         _funcs.AppendLine($"  store {enumLlvm} {cv}, ptr {ep}");
                     }
@@ -2913,7 +2916,7 @@ public sealed class MethodCompiler
                 Push(stack, new StackSlot("ptr", true), arrPtr);
                 return false;
             }
-            if (resolved.Name == "GetNames")
+            if (resolved.Name == "GetNames" && resolved.Parameters.Count == 0)
             {
                 var enumType = methodArgs[0];
                 var enumDef = enumType.Resolve();
@@ -2933,6 +2936,106 @@ public sealed class MethodCompiler
                     }
                 }
                 Push(stack, new StackSlot("ptr", true), arrPtr);
+                return false;
+            }
+            if (resolved.Name == "IsDefined" && resolved.Parameters.Count == 1)
+            {
+                var enumType = methodArgs[0];
+                var enumDef = enumType.Resolve();
+                var (valRaw, valSlot) = Pop(stack);
+                if (enumDef != null && enumDef.IsEnum)
+                {
+                    bool isUnsigned = enumDef.Fields.FirstOrDefault(f => !f.IsStatic)?.FieldType.MetadataType is
+                        MetadataType.Byte or MetadataType.UInt16 or MetadataType.UInt32 or MetadataType.UInt64;
+                    var i64Val = CoerceValue(valRaw, valSlot.LlvmType, "i64", unsigned: isUnsigned);
+                    var helper = _mod.GetOrEmitEnumIsDefinedHelper(enumDef);
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {res} = call i32 @{helper}(i64 {i64Val})");
+                    Push(stack, new StackSlot("i32", false), res);
+                }
+                else
+                {
+                    Push(stack, new StackSlot("i32", false), "0");
+                }
+                return false;
+            }
+            if (resolved.Name == "TryParse" && resolved.Parameters.Count is 2 or 3)
+            {
+                var enumType = methodArgs[0];
+                var enumDef = enumType.Resolve();
+                var enumLlvm = _types.MapType(enumType);
+                var (outPtr, _) = Pop(stack);
+                string ignoreCaseVal = "0";
+                if (resolved.Parameters.Count == 3)
+                {
+                    var (icRaw, icSlot) = Pop(stack);
+                    ignoreCaseVal = CoerceValue(icRaw, icSlot.LlvmType, "i32", unsigned: true);
+                }
+                var (inputVal, inputSlot) = Pop(stack);
+                bool isSpan = resolved.Parameters[0].ParameterType.Name.StartsWith("ReadOnlySpan", StringComparison.Ordinal);
+
+                var outI64Slot = NextTemp();
+                _funcs.AppendLine($"  {outI64Slot} = alloca i64");
+                _funcs.AppendLine($"  store i64 0, ptr {outI64Slot}");
+
+                string charsPtr, charLen;
+                string? spanOwnerToRelease = null;
+                if (isSpan)
+                {
+                    var owner = NextTemp();
+                    charsPtr = NextTemp();
+                    charLen = NextTemp();
+                    _funcs.AppendLine($"  {owner} = extractvalue {inputSlot.LlvmType} {inputVal}, 0");
+                    _funcs.AppendLine($"  {charsPtr} = extractvalue {inputSlot.LlvmType} {inputVal}, 1");
+                    _funcs.AppendLine($"  {charLen} = extractvalue {inputSlot.LlvmType} {inputVal}, 2");
+                    spanOwnerToRelease = owner;
+                }
+                else
+                {
+                    int eid = _nextLabelId++;
+                    var isNull = NextTemp();
+                    var lenSlot = NextTemp();
+                    var ptrSlot = NextTemp();
+                    _funcs.AppendLine($"  {lenSlot} = alloca i32");
+                    _funcs.AppendLine($"  {ptrSlot} = alloca ptr");
+                    _funcs.AppendLine($"  store i32 0, ptr {lenSlot}");
+                    _funcs.AppendLine($"  store ptr null, ptr {ptrSlot}");
+                    _funcs.AppendLine($"  {isNull} = icmp eq ptr {inputVal}, null");
+                    _funcs.AppendLine($"  br i1 {isNull}, label %bb_ep_done_{eid}, label %bb_ep_nonnull_{eid}");
+                    _funcs.AppendLine($"bb_ep_nonnull_{eid}:");
+                    var lp = NextTemp();
+                    var lv = NextTemp();
+                    var cp = NextTemp();
+                    _funcs.AppendLine($"  {lp} = getelementptr inbounds i8, ptr {inputVal}, i64 16");
+                    _funcs.AppendLine($"  {lv} = load i32, ptr {lp}");
+                    _funcs.AppendLine($"  {cp} = getelementptr inbounds i8, ptr {inputVal}, i64 20");
+                    _funcs.AppendLine($"  store i32 {lv}, ptr {lenSlot}");
+                    _funcs.AppendLine($"  store ptr {cp}, ptr {ptrSlot}");
+                    _funcs.AppendLine($"  br label %bb_ep_done_{eid}");
+                    _funcs.AppendLine($"bb_ep_done_{eid}:");
+                    charsPtr = NextTemp();
+                    charLen = NextTemp();
+                    _funcs.AppendLine($"  {charsPtr} = load ptr, ptr {ptrSlot}");
+                    _funcs.AppendLine($"  {charLen} = load i32, ptr {lenSlot}");
+                }
+
+                string okVal = "0";
+                if (enumDef != null && enumDef.IsEnum)
+                {
+                    var (tblSym, tblCount) = _mod.GetOrEmitEnumParseTable(enumDef);
+                    okVal = NextTemp();
+                    _funcs.AppendLine($"  {okVal} = call i32 @illvm_enum_try_parse_utf16(ptr {charsPtr}, i32 {charLen}, i32 {ignoreCaseVal}, ptr {tblSym}, i32 {tblCount}, ptr {outI64Slot})");
+                }
+                if (spanOwnerToRelease != null)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {spanOwnerToRelease})");
+                else if (inputSlot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {inputVal})");
+
+                var parsedI64 = NextTemp();
+                _funcs.AppendLine($"  {parsedI64} = load i64, ptr {outI64Slot}");
+                var coerced = CoerceValue(parsedI64, "i64", enumLlvm, unsigned: false);
+                _funcs.AppendLine($"  store {enumLlvm} {coerced}, ptr {outPtr}");
+                Push(stack, new StackSlot("i32", false), okVal);
                 return false;
             }
         }
@@ -3251,11 +3354,14 @@ public sealed class MethodCompiler
                 var delObj = NextTemp();
                 var tgtField = NextTemp();
                 var fnField = NextTemp();
-                _funcs.AppendLine($"  {delObj} = call ptr @illvm_arc_alloc(i64 32, ptr @illvm_vtable_delegate)");
+                var nextField = NextTemp();
+                _funcs.AppendLine($"  {delObj} = call ptr @illvm_arc_alloc(i64 40, ptr @illvm_vtable_delegate)");
                 _funcs.AppendLine($"  {tgtField} = getelementptr inbounds %IllvmDelegate, ptr {delObj}, i32 0, i32 1");
                 _funcs.AppendLine($"  store ptr null, ptr {tgtField}");
                 _funcs.AppendLine($"  {fnField} = getelementptr inbounds %IllvmDelegate, ptr {delObj}, i32 0, i32 2");
                 _funcs.AppendLine($"  store ptr {fnPtr}, ptr {fnField}");
+                _funcs.AppendLine($"  {nextField} = getelementptr inbounds %IllvmDelegate, ptr {delObj}, i32 0, i32 3");
+                _funcs.AppendLine($"  store ptr null, ptr {nextField}");
                 Push(stack, new StackSlot("ptr", true), delObj);
                 return false;
             }
@@ -3947,67 +4053,31 @@ public sealed class MethodCompiler
 
         var (dlgVal, dlgSlot) = Pop(stack);
 
-        var formattedArgs = new List<string>(paramCount);
+        var argLlvmTypes = new string[paramCount];
+        var callArgs = new List<string>(paramCount + 2) { $"ptr {dlgVal}" };
         for (int i = 0; i < paramCount; i++)
         {
             var pt = invokeMethod.Context.Substitute(resolved.Parameters[i].ParameterType);
             var expected = _types.MapType(pt);
+            argLlvmTypes[i] = expected;
             var coerced = CoerceValue(poppedArgs[i].Val, poppedArgs[i].Slot.LlvmType, expected, LlvmTypeMapper.IsUnsigned(pt));
-            formattedArgs.Add($"{expected} {coerced}");
+            callArgs.Add($"{expected} {coerced}");
         }
+        callArgs.Add("ptr swifterror %eh.err");
 
         var concreteRet = invokeMethod.Context.Substitute(resolved.ReturnType);
         var retLlvm = _types.MapType(concreteRet);
         bool retIsArc = TypeLayoutEngine.IsArcManaged(concreteRet);
 
-        var tp = NextTemp();
-        var targetVal = NextTemp();
-        var fp = NextTemp();
-        var fnPtr = NextTemp();
-        var isStatic = NextTemp();
-        int id = _nextLabelId++;
-
-        _funcs.AppendLine($"  {tp} = getelementptr inbounds %IllvmDelegate, ptr {dlgVal}, i32 0, i32 1");
-        _funcs.AppendLine($"  {targetVal} = load ptr, ptr {tp}");
-        _funcs.AppendLine($"  {fp} = getelementptr inbounds %IllvmDelegate, ptr {dlgVal}, i32 0, i32 2");
-        _funcs.AppendLine($"  {fnPtr} = load ptr, ptr {fp}");
-        _funcs.AppendLine($"  {isStatic} = icmp eq ptr {targetVal}, null");
-
-        string? resSlot = null;
-        if (retLlvm != "void")
-        {
-            resSlot = NextTemp();
-            _funcs.AppendLine($"  {resSlot} = alloca {retLlvm}");
-        }
-
-        var instanceArgs = new List<string>(paramCount + 2) { $"ptr {targetVal}" };
-        instanceArgs.AddRange(formattedArgs);
-        formattedArgs.Add("ptr swifterror %eh.err");
-        instanceArgs.Add("ptr swifterror %eh.err");
-
-        _funcs.AppendLine($"  br i1 {isStatic}, label %bb_dlg_static_{id}, label %bb_dlg_inst_{id}");
-        _funcs.AppendLine($"bb_dlg_static_{id}:");
+        var helper = _mod.GetOrEmitDelegateInvokeHelper(retLlvm, retIsArc, argLlvmTypes);
+        string? resVal = null;
         if (retLlvm == "void")
-            _funcs.AppendLine($"  call void {fnPtr}({string.Join(", ", formattedArgs)})");
+            _funcs.AppendLine($"  call void @{helper}({string.Join(", ", callArgs)})");
         else
         {
-            var r0 = NextTemp();
-            _funcs.AppendLine($"  {r0} = call {retLlvm} {fnPtr}({string.Join(", ", formattedArgs)})");
-            _funcs.AppendLine($"  store {retLlvm} {r0}, ptr {resSlot}");
+            resVal = NextTemp();
+            _funcs.AppendLine($"  {resVal} = call {retLlvm} @{helper}({string.Join(", ", callArgs)})");
         }
-        _funcs.AppendLine($"  br label %bb_dlg_end_{id}");
-
-        _funcs.AppendLine($"bb_dlg_inst_{id}:");
-        if (retLlvm == "void")
-            _funcs.AppendLine($"  call void {fnPtr}({string.Join(", ", instanceArgs)})");
-        else
-        {
-            var r1 = NextTemp();
-            _funcs.AppendLine($"  {r1} = call {retLlvm} {fnPtr}({string.Join(", ", instanceArgs)})");
-            _funcs.AppendLine($"  store {retLlvm} {r1}, ptr {resSlot}");
-        }
-        _funcs.AppendLine($"  br label %bb_dlg_end_{id}");
-        _funcs.AppendLine($"bb_dlg_end_{id}:");
 
         if (dlgSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {dlgVal})");
         for (int i = 0; i < paramCount; i++)
@@ -4022,12 +4092,10 @@ public sealed class MethodCompiler
             }
         }
 
-        if (resSlot != null)
+        if (resVal != null)
         {
-            var loaded = NextTemp();
-            _funcs.AppendLine($"  {loaded} = load {retLlvm}, ptr {resSlot}");
             var stackType = WidenToStackType(retLlvm);
-            Push(stack, new StackSlot(stackType, retIsArc), CoerceValue(loaded, retLlvm, stackType, LlvmTypeMapper.IsUnsigned(concreteRet)));
+            Push(stack, new StackSlot(stackType, retIsArc), CoerceValue(resVal, retLlvm, stackType, LlvmTypeMapper.IsUnsigned(concreteRet)));
         }
     }
 

@@ -44,6 +44,9 @@ public sealed class IrModuleContext
     private readonly HashSet<string> _declaredSymbols = new();
     private readonly Dictionary<string, string> _isInstanceHelpers = new();
     private readonly Dictionary<string, string> _enumToStringHelpers = new();
+    private readonly Dictionary<string, (string TableSym, int Count)> _enumParseTables = new();
+    private readonly Dictionary<string, string> _enumIsDefinedHelpers = new();
+    private readonly Dictionary<string, string> _delegateInvokeHelpers = new();
     private readonly Dictionary<string, string> _cctorEnsureHelpers = new();
     private readonly Dictionary<string, (string GlobalName, int TypeId, TypeReference TypeRef)> _typeGlobals = new();
     private readonly Dictionary<string, BoxedTypeInfo> _boxedTypes = new();
@@ -117,13 +120,15 @@ public sealed class IrModuleContext
         {
             DeclareRaw("llvm.dbg.declare", "declare void @llvm.dbg.declare(metadata, metadata, metadata)");
         }
-        TypeDefs.AppendLine("%IllvmDelegate = type { %IllvmObjectHeader, ptr, ptr }");
+        TypeDefs.AppendLine("%IllvmDelegate = type { %IllvmObjectHeader, ptr, ptr, ptr }");
         Globals.AppendLine("@illvm_vtable_delegate = internal unnamed_addr constant %IllvmVTable { ptr @__destroy_illvm_delegate, i32 -20, i32 0 }");
         Funcs.AppendLine($"define internal void @__destroy_illvm_delegate(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
         Funcs.AppendLine("entry:");
         Funcs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %obj, i32 0, i32 1");
         Funcs.AppendLine("  %tv = load ptr, ptr %tp");
-        Funcs.AppendLine("  call void @illvm_arc_release(ptr %tv)");
+        Funcs.AppendLine("  %np = getelementptr inbounds %IllvmDelegate, ptr %obj, i32 0, i32 3");
+        Funcs.AppendLine("  %nv = load ptr, ptr %np");
+        Funcs.AppendLine("  call void @illvm_arc_release_2(ptr %tv, ptr %nv)");
         Funcs.AppendLine("  ret void");
         Funcs.AppendLine("}");
         Funcs.AppendLine();
@@ -496,6 +501,10 @@ public sealed class IrModuleContext
                 {
                     boxCases.Add((box, new SpecializedMethod(objOverride, vtArgs, []), "override"));
                 }
+                else if (def.Name == "ToString" && totalArgs == 1 && vtDef.IsEnum)
+                {
+                    boxCases.Add((box, null, "enum_tostring"));
+                }
                 else if (def.Name == "Equals" && totalArgs == 2)
                 {
                     if (!LlvmTypeMapper.IsAggregate(box.PayloadLlvmType))
@@ -507,7 +516,7 @@ public sealed class IrModuleContext
                         var eqT = vtDef.Methods.FirstOrDefault(m =>
                             !m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody &&
                             m.Name == "Equals" && m.Parameters.Count == 1 &&
-                            m.Parameters[0].ParameterType.FullName == vtDef.FullName);
+                            m.Parameters[0].ParameterType.Resolve()?.FullName == vtDef.FullName);
                         if (eqT != null)
                             boxCases.Add((box, new SpecializedMethod(eqT, vtArgs, []), "equatable_equals"));
                     }
@@ -552,7 +561,19 @@ public sealed class IrModuleContext
         {
             Funcs.AppendLine($"  switch i32 %tid, label %{defaultLabel} [");
             if (isObjectVirtual)
+            {
                 Funcs.AppendLine("    i32 -10, label %bb_string");
+                if (def.Name == "Equals" && totalArgs == 2)
+                {
+                    DeclareRaw("illvm_delegate_equals", "declare i32 @illvm_delegate_equals(ptr, ptr)");
+                    Funcs.AppendLine("    i32 -20, label %bb_delegate");
+                }
+                else if (def.Name == "GetHashCode" && totalArgs == 1)
+                {
+                    DeclareRaw("illvm_delegate_hash", "declare i32 @illvm_delegate_hash(ptr)");
+                    Funcs.AppendLine("    i32 -20, label %bb_delegate_hash");
+                }
+            }
             if (arrayHelper != null)
             {
                 Funcs.AppendLine("    i32 -11, label %bb_array");
@@ -617,14 +638,33 @@ public sealed class IrModuleContext
             }
             else if (def.Name == "Equals" && totalArgs == 2)
             {
+                Funcs.AppendLine("  %sn = icmp eq ptr %arg.1, null");
+                Funcs.AppendLine("  br i1 %sn, label %bb_str_eq_f, label %bb_str_eq_t");
+                Funcs.AppendLine("bb_str_eq_t:");
+                Funcs.AppendLine("  %svt1a = getelementptr inbounds %IllvmObjectHeader, ptr %arg.1, i32 0, i32 0");
+                Funcs.AppendLine("  %svt1 = load ptr, ptr %svt1a");
+                Funcs.AppendLine("  %stid1a = getelementptr inbounds %IllvmVTable, ptr %svt1, i32 0, i32 1");
+                Funcs.AppendLine("  %stid1 = load i32, ptr %stid1a");
+                Funcs.AppendLine("  %stok = icmp eq i32 %stid1, -10");
+                Funcs.AppendLine("  br i1 %stok, label %bb_str_eq_c, label %bb_str_eq_f");
+                Funcs.AppendLine("bb_str_eq_c:");
                 Funcs.AppendLine("  %seq = call i32 @illvm_string_equals(ptr %arg.0, ptr %arg.1)");
                 Funcs.AppendLine("  %seq1 = icmp ne i32 %seq, 0");
                 Funcs.AppendLine("  ret i1 %seq1");
+                Funcs.AppendLine("bb_str_eq_f:");
+                Funcs.AppendLine("  ret i1 false");
+                Funcs.AppendLine("bb_delegate:");
+                Funcs.AppendLine("  %deq = call i32 @illvm_delegate_equals(ptr %arg.0, ptr %arg.1)");
+                Funcs.AppendLine("  %deq1 = icmp ne i32 %deq, 0");
+                Funcs.AppendLine("  ret i1 %deq1");
             }
             else if (def.Name == "GetHashCode" && totalArgs == 1)
             {
                 Funcs.AppendLine("  %sh = call i32 @illvm_string_hash(ptr %arg.0)");
                 Funcs.AppendLine("  ret i32 %sh");
+                Funcs.AppendLine("bb_delegate_hash:");
+                Funcs.AppendLine("  %dh = call i32 @illvm_delegate_hash(ptr %arg.0)");
+                Funcs.AppendLine("  ret i32 %dh");
             }
             else
             {
@@ -670,6 +710,23 @@ public sealed class IrModuleContext
                     Funcs.AppendLine($"  %br.{i} = call {retLlvm} @{callee}({string.Join(", ", bArgs)})");
                     Funcs.AppendLine($"  ret {retLlvm} %br.{i}");
                 }
+            }
+            else if (kind == "enum_tostring")
+            {
+                var vtDef = box.ValueType.Resolve()!;
+                var helper = GetOrEmitEnumToStringHelper(vtDef);
+                Funcs.AppendLine($"  %ep.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
+                Funcs.AppendLine($"  %ev.{i} = load {box.PayloadLlvmType}, ptr %ep.{i}");
+                string i64Expr = $"%ev.{i}";
+                if (box.PayloadLlvmType != "i64")
+                {
+                    bool isUnsigned = vtDef.Fields.FirstOrDefault(f => !f.IsStatic)?.FieldType.MetadataType is
+                        MetadataType.Byte or MetadataType.UInt16 or MetadataType.UInt32 or MetadataType.UInt64;
+                    Funcs.AppendLine($"  %ev64.{i} = {(isUnsigned ? "zext" : "sext")} {box.PayloadLlvmType} %ev.{i} to i64");
+                    i64Expr = $"%ev64.{i}";
+                }
+                Funcs.AppendLine($"  %es.{i} = call ptr @{helper}(i64 {i64Expr})");
+                Funcs.AppendLine($"  ret ptr %es.{i}");
             }
             else if (kind == "scalar_equals")
             {
@@ -1038,6 +1095,158 @@ public sealed class IrModuleContext
     }
 
     /// <summary>
+    /// 按需生成编译期枚举名称-值常量表（供 Enum.TryParse&lt;TEnum&gt; 零反射调用）。
+    /// </summary>
+    public (string TableSym, int Count) GetOrEmitEnumParseTable(TypeDefinition enumDef)
+    {
+        var key = enumDef.FullName;
+        if (_enumParseTables.TryGetValue(key, out var existing))
+            return existing;
+
+        DeclareRaw("illvm_enum_try_parse_utf16", "declare i32 @illvm_enum_try_parse_utf16(ptr, i32, i32, ptr, i32, ptr)");
+
+        var entries = new List<string>();
+        foreach (var f in enumDef.Fields)
+        {
+            if (!f.IsStatic || !f.HasConstant || f.Constant == null) continue;
+            long v = f.Constant is ulong ul ? unchecked((long)ul) : Convert.ToInt64(f.Constant);
+            entries.Add($"{{ ptr, i64 }} {{ ptr {InternString(f.Name)}, i64 {v} }}");
+        }
+
+        var sym = "@__illvm_enum_tbl_" + LlvmTypeMapper.SanitizeIdentifier(key);
+        if (entries.Count > 0)
+            Globals.AppendLine($"{sym} = internal constant [{entries.Count} x {{ ptr, i64 }}] [{string.Join(", ", entries)}]");
+        else
+            sym = "null";
+
+        var res = (sym, entries.Count);
+        _enumParseTables[key] = res;
+        return res;
+    }
+
+    /// <summary>
+    /// 按需生成编译期零反射 Enum.IsDefined&lt;TEnum&gt;(i64 %val) -> i32。
+    /// </summary>
+    public string GetOrEmitEnumIsDefinedHelper(TypeDefinition enumDef)
+    {
+        var key = enumDef.FullName;
+        if (_enumIsDefinedHelpers.TryGetValue(key, out var existing))
+            return existing;
+
+        var fnName = "illvm_enum_is_defined_" + LlvmTypeMapper.SanitizeIdentifier(key);
+        _enumIsDefinedHelpers[key] = fnName;
+
+        var vals = new HashSet<long>();
+        foreach (var f in enumDef.Fields)
+        {
+            if (!f.IsStatic || !f.HasConstant || f.Constant == null) continue;
+            vals.Add(f.Constant is ulong ul ? unchecked((long)ul) : Convert.ToInt64(f.Constant));
+        }
+
+        _helperFuncs.AppendLine($"define internal i32 @{fnName}(i64 %val) unnamed_addr {HelperFnAttrs} {{");
+        _helperFuncs.AppendLine("entry:");
+        if (vals.Count > 0)
+        {
+            _helperFuncs.AppendLine("  switch i64 %val, label %bb_no [");
+            foreach (var v in vals)
+                _helperFuncs.AppendLine($"    i64 {v}, label %bb_yes");
+            _helperFuncs.AppendLine("  ]");
+            _helperFuncs.AppendLine("bb_yes:");
+            _helperFuncs.AppendLine("  ret i32 1");
+        }
+        else
+        {
+            _helperFuncs.AppendLine("  br label %bb_no");
+        }
+        _helperFuncs.AppendLine("bb_no:");
+        _helperFuncs.AppendLine("  ret i32 0");
+        _helperFuncs.AppendLine("}");
+        _helperFuncs.AppendLine();
+        return fnName;
+    }
+
+    /// <summary>
+    /// 按需生成按签名复用的多播委托调用辅助函数 @illvm_dlg_invoke_&lt;sig&gt;(ptr %dlg, args..., ptr swifterror %eh.err)。
+    /// 使用无循环递归链式调用，既避免 LLVM swifterror 在循环回边上的寄存器传播缺陷，又大幅压缩调用点代码体积。
+    /// </summary>
+    public string GetOrEmitDelegateInvokeHelper(string retLlvm, bool retIsArc, string[] argLlvmTypes)
+    {
+        var sigKey = $"{retLlvm}_{(retIsArc ? "a" : "v")}_{string.Join("_", argLlvmTypes)}";
+        if (_delegateInvokeHelpers.TryGetValue(sigKey, out var existing))
+            return existing;
+
+        var fnName = "illvm_dlg_invoke_" + LlvmTypeMapper.SanitizeIdentifier(sigKey);
+        _delegateInvokeHelpers[sigKey] = fnName;
+
+        var paramDefs = new List<string>(argLlvmTypes.Length + 2) { "ptr %dlg" };
+        var staticArgs = new List<string>(argLlvmTypes.Length + 1);
+        var instArgs = new List<string>(argLlvmTypes.Length + 2) { "ptr %tgt" };
+        var recArgs = new List<string>(argLlvmTypes.Length + 2) { "ptr %nxt" };
+        for (int i = 0; i < argLlvmTypes.Length; i++)
+        {
+            var a = $"{argLlvmTypes[i]} %a{i}";
+            paramDefs.Add(a);
+            staticArgs.Add(a);
+            instArgs.Add(a);
+            recArgs.Add(a);
+        }
+        paramDefs.Add("ptr swifterror %eh.err");
+        staticArgs.Add("ptr swifterror %eh.err");
+        instArgs.Add("ptr swifterror %eh.err");
+        recArgs.Add("ptr swifterror %eh.err");
+
+        _helperFuncs.AppendLine($"define internal {retLlvm} @{fnName}({string.Join(", ", paramDefs)}) unnamed_addr {HelperFnAttrs} {{");
+        _helperFuncs.AppendLine("entry:");
+        _helperFuncs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %dlg, i32 0, i32 1");
+        _helperFuncs.AppendLine("  %tgt = load ptr, ptr %tp");
+        _helperFuncs.AppendLine("  %fp = getelementptr inbounds %IllvmDelegate, ptr %dlg, i32 0, i32 2");
+        _helperFuncs.AppendLine("  %fn = load ptr, ptr %fp");
+        _helperFuncs.AppendLine("  %is_st = icmp eq ptr %tgt, null");
+        _helperFuncs.AppendLine("  br i1 %is_st, label %st, label %inst");
+        _helperFuncs.AppendLine("st:");
+        if (retLlvm == "void")
+            _helperFuncs.AppendLine($"  call void %fn({string.Join(", ", staticArgs)})");
+        else
+            _helperFuncs.AppendLine($"  %r0 = call {retLlvm} %fn({string.Join(", ", staticArgs)})");
+        _helperFuncs.AppendLine("  br label %after");
+        _helperFuncs.AppendLine("inst:");
+        if (retLlvm == "void")
+            _helperFuncs.AppendLine($"  call void %fn({string.Join(", ", instArgs)})");
+        else
+            _helperFuncs.AppendLine($"  %r1 = call {retLlvm} %fn({string.Join(", ", instArgs)})");
+        _helperFuncs.AppendLine("  br label %after");
+        _helperFuncs.AppendLine("after:");
+        if (retLlvm != "void")
+            _helperFuncs.AppendLine($"  %r = phi {retLlvm} [ %r0, %st ], [ %r1, %inst ]");
+        _helperFuncs.AppendLine("  %np = getelementptr inbounds %IllvmDelegate, ptr %dlg, i32 0, i32 3");
+        _helperFuncs.AppendLine("  %nxt = load ptr, ptr %np");
+        _helperFuncs.AppendLine("  %has_nxt = icmp ne ptr %nxt, null");
+        _helperFuncs.AppendLine("  br i1 %has_nxt, label %check_eh, label %done");
+        _helperFuncs.AppendLine("check_eh:");
+        _helperFuncs.AppendLine("  %eh = load ptr, ptr %eh.err");
+        _helperFuncs.AppendLine("  %eh_hit = icmp ne ptr %eh, null");
+        _helperFuncs.AppendLine("  br i1 %eh_hit, label %done, label %call_nxt");
+        _helperFuncs.AppendLine("call_nxt:");
+        if (retIsArc)
+            _helperFuncs.AppendLine("  call preserve_mostcc void @illvm_arc_release(ptr %r)");
+        if (retLlvm == "void")
+        {
+            _helperFuncs.AppendLine($"  call void @{fnName}({string.Join(", ", recArgs)})");
+            _helperFuncs.AppendLine("  ret void");
+        }
+        else
+        {
+            _helperFuncs.AppendLine($"  %rn = call {retLlvm} @{fnName}({string.Join(", ", recArgs)})");
+            _helperFuncs.AppendLine($"  ret {retLlvm} %rn");
+        }
+        _helperFuncs.AppendLine("done:");
+        _helperFuncs.AppendLine(retLlvm == "void" ? "  ret void" : $"  ret {retLlvm} %r");
+        _helperFuncs.AppendLine("}");
+        _helperFuncs.AppendLine();
+        return fnName;
+    }
+
+    /// <summary>
     /// 按需生成 O(1) 闭世界子类型检查函数 @illvm_isinst_&lt;Type&gt;(ptr %obj) -> i1，
     /// 同时服务于 catch (SpecificException) 异常匹配与 is / as (isinst) 类型检查，零反射开销。
     /// </summary>
@@ -1078,6 +1287,10 @@ public sealed class IrModuleContext
         {
             matchingTypeIds.Add(-11);
             matchingTypeIds.Add(-12);
+        }
+        else if (effectiveTarget.FullName is "System.Delegate" or "System.MulticastDelegate")
+        {
+            matchingTypeIds.Add(-20);
         }
 
         foreach (var layout in Types.OrderedLayouts)
@@ -1190,6 +1403,15 @@ public sealed class IrModuleContext
         if (def != null && def.IsSealed) flags |= 16;
         if (typeRef is ArrayType) flags |= 32;
         if (typeRef.IsPrimitive) flags |= 64;
+        if (def != null && def.HasCustomAttributes)
+        {
+            foreach (var ca in def.CustomAttributes)
+            {
+                var at = ca.AttributeType.FullName;
+                if (at == "System.Runtime.CompilerServices.CompilerGeneratedAttribute") flags |= 128;
+                else if (at == "System.FlagsAttribute") flags |= 256;
+            }
+        }
 
         var sysTypeLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Type");
         var typeVTableSym = sysTypeLayout != null ? sysTypeLayout.VTableGlobalName : "@illvm_vtable_system_type";
