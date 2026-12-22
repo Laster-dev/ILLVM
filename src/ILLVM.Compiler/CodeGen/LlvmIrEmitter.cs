@@ -31,6 +31,9 @@ public sealed class LlvmIrEmitter
         foreach (var specType in reachability.ReachableTypes)
             mod.Types.GetOrCreateLayout(specType);
 
+        // 1.5 闭世界引用类型泛型 __Canon 代码共享分析
+        mod.CanonMethodRedirects = GenericCanonAnalyzer.Analyze(reachability);
+
         // 2. 生成类型定义、VTable 全局常量与静态字段
         mod.EmitTypeDefinitions();
         mod.EmitVTableGlobals();
@@ -56,10 +59,15 @@ public sealed class LlvmIrEmitter
         var escapeAnalysis = EscapeAnalyzer.Analyze(reachability, mod.Types);
         var noThrowMethods = NoThrowAnalyzer.Analyze(reachability);
 
-        // 5. 编译所有可达的特化托管方法
+        // 5. 编译所有可达的特化托管方法（跳过已合并到 __Canon 规范代表的重复泛型方法）
         var methodCompiler = new MethodCompiler(mod, escapeAnalysis, noThrowMethods, _optLevel);
         foreach (var method in reachability.ManagedMethods)
+        {
+            if (mod.CanonMethodRedirects != null &&
+                mod.CanonMethodRedirects.ContainsKey(LlvmTypeMapper.MangleMethodName(method)))
+                continue;
             methodCompiler.EmitMethod(method);
+        }
 
         // 6. 生成原生入口包装函数 @illvm_user_main 与按需类型辅助函数
         mod.EmitNativeMain(reachability.EntryPoint, reachability.StaticConstructors, reachability.StaticFields);

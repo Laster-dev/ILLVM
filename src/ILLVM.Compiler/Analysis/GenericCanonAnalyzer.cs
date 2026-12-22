@@ -1,0 +1,335 @@
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace ILLVM.Compiler.Analysis;
+
+/// <summary>
+/// 闭世界引用类型泛型 __Canon 代码共享分析器：
+/// 将所有结构与运行时语义完全等价的引用类型泛型特化（例如 List&lt;Button&gt;.Add 与 List&lt;TextBlock&gt;.Add、
+/// ControlExtensions.Margin&lt;Button&gt; 与 ControlExtensions.Margin&lt;Grid&gt; 等）合并到同一个规范代表函数，
+/// 直接消除数千份重复的 LLVM IR 与原生机器码副本，且 0 运行时开销。
+/// </summary>
+public static class GenericCanonAnalyzer
+{
+    /// <summary>
+    /// 分析所有可达托管方法，返回映射表：原特化方法符号名 -> 规范代表方法符号名（仅包含被重定向的重复方法）。
+    /// </summary>
+    public static Dictionary<string, string> Analyze(ReachabilityResult reachability)
+    {
+        var methodBySym = new Dictionary<string, SpecializedMethod>(StringComparer.Ordinal);
+        foreach (var m in reachability.ManagedMethods)
+            methodBySym[CodeGen.LlvmTypeMapper.MangleMethodName(m)] = m;
+
+        // 收集所有作为 ldftn/ldvirtftn 委托目标的方法（保持 Delegate.Method.DeclaringType 精确性）
+        var delegateTargets = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var m in reachability.ManagedMethods)
+        {
+            if (!m.Definition.HasBody) continue;
+            var ctx = m.Context;
+            foreach (var instr in m.Definition.Body.Instructions)
+            {
+                if (instr.OpCode.Code is Code.Ldftn or Code.Ldvirtftn && instr.Operand is MethodReference mr)
+                {
+                    var res = mr.Resolve();
+                    if (res == null) continue;
+                    var decl = ctx.Substitute(mr.DeclaringType);
+                    var tArgs = GenericContext.ExtractTypeArgs(decl);
+                    var mArgs = mr is GenericInstanceMethod gim ? gim.GenericArguments.Select(ctx.Substitute).ToArray() : [];
+                    delegateTargets.Add(CodeGen.LlvmTypeMapper.MangleMethodName(new SpecializedMethod(res, tArgs, mArgs)));
+                }
+            }
+        }
+
+        // 第一阶段：筛选满足本地安全条件的候选方法，并记录其跨泛型调用依赖
+        var eligible = new HashSet<string>(StringComparer.Ordinal);
+        var genericCalleeDeps = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var (sym, spec) in methodBySym)
+        {
+            if (!HasRefTypeGenericArg(spec)) continue;
+            if (delegateTargets.Contains(sym)) continue;
+
+            var def = spec.Definition;
+            if (!def.HasBody || def.IsPInvokeImpl || ReachabilityAnalyzer.HasDllImportAttribute(def)) continue;
+            if (def.Name == ".cctor") continue;
+            if (def.CustomAttributes.Any(a => a.AttributeType.Name == "UnmanagedCallersOnlyAttribute")) continue;
+
+            // 返回类型、参数类型、局部变量中均不得出现依赖泛型形参的泛型值类型（防止 LLVM 命名 struct 类型失配）
+            if (ContainsGenericValueType(def.ReturnType, spec.Context)) continue;
+            bool badSigOrLocal = false;
+            foreach (var p in def.Parameters)
+            {
+                if (ContainsGenericValueType(p.ParameterType, spec.Context)) { badSigOrLocal = true; break; }
+            }
+            if (badSigOrLocal) continue;
+            foreach (var v in def.Body.Variables)
+            {
+                if (ContainsGenericValueType(v.VariableType, spec.Context)) { badSigOrLocal = true; break; }
+            }
+            if (badSigOrLocal) continue;
+
+            // 异常捕获块中不得有依赖泛型形参的 CatchType
+            if (def.Body.HasExceptionHandlers)
+            {
+                bool badEh = false;
+                foreach (var eh in def.Body.ExceptionHandlers)
+                {
+                    if (eh.CatchType != null && MentionsGenericParam(eh.CatchType)) { badEh = true; break; }
+                }
+                if (badEh) continue;
+            }
+
+            // 扫描方法体指令
+            bool safe = true;
+            var deps = new List<string>();
+            var ctx = spec.Context;
+            TypeReference? constrained = null;
+
+            foreach (var instr in def.Body.Instructions)
+            {
+                var code = instr.OpCode.Code;
+                if (code == Code.Constrained)
+                {
+                    constrained = (TypeReference)instr.Operand;
+                    continue;
+                }
+
+                // 任何依赖泛型形参运行期类型标识的操作均不可共享
+                if (code is Code.Ldtoken or Code.Isinst or Code.Castclass or Code.Unbox or Code.Unbox_Any or Code.Sizeof)
+                {
+                    if (instr.Operand is TypeReference tr && MentionsGenericParam(tr))
+                    {
+                        safe = false; break;
+                    }
+                    if (instr.Operand is MemberReference mem && MentionsGenericParam(mem.DeclaringType))
+                    {
+                        safe = false; break;
+                    }
+                    constrained = null;
+                    continue;
+                }
+
+                // 静态字段：泛型类型的静态字段每个实参独立存储
+                if (code is Code.Ldsfld or Code.Stsfld or Code.Ldsflda)
+                {
+                    if (instr.Operand is FieldReference fr && MentionsGenericParam(fr.DeclaringType))
+                    {
+                        safe = false; break;
+                    }
+                    constrained = null;
+                    continue;
+                }
+
+                // 实例字段：若字段所属类型或字段类型含泛型值类型则保守不共享
+                if (code is Code.Ldfld or Code.Stfld or Code.Ldflda)
+                {
+                    if (instr.Operand is FieldReference fr)
+                    {
+                        if (ContainsGenericValueType(fr.DeclaringType, ctx) || ContainsGenericValueType(fr.FieldType, ctx))
+                        {
+                            safe = false; break;
+                        }
+                    }
+                    constrained = null;
+                    continue;
+                }
+
+                // 数组元素操作：若元素为泛型值类型则保守不共享
+                if (code is Code.Ldelem_Any or Code.Stelem_Any or Code.Ldelema or Code.Newarr)
+                {
+                    if (instr.Operand is TypeReference tr && ContainsGenericValueType(tr, ctx))
+                    {
+                        safe = false; break;
+                    }
+                    constrained = null;
+                    continue;
+                }
+
+                // 委托构造/取函数指针依赖泛型目标时保守不共享
+                if (code is Code.Ldftn or Code.Ldvirtftn)
+                {
+                    if (instr.Operand is MethodReference mr &&
+                        (MentionsGenericParam(mr.DeclaringType) || (mr is GenericInstanceMethod gim && gim.GenericArguments.Any(MentionsGenericParam))))
+                    {
+                        safe = false; break;
+                    }
+                    constrained = null;
+                    continue;
+                }
+
+                if (code == Code.Newobj)
+                {
+                    var mr = (MethodReference)instr.Operand;
+                    // newobj 泛型类会分配特定 VTable，不可共享；泛型值类型会引入命名 struct，也保守不共享
+                    if (MentionsGenericParam(mr.DeclaringType))
+                    {
+                        safe = false; break;
+                    }
+                    constrained = null;
+                    continue;
+                }
+
+                if (code is Code.Call or Code.Callvirt)
+                {
+                    var mr = (MethodReference)instr.Operand;
+                    var activeConstrained = constrained;
+                    constrained = null;
+
+                    if (activeConstrained != null && MentionsGenericParam(activeConstrained))
+                    {
+                        // 若 constrained. T 中的 T 被实例化为值类型，或目标在泛型接口上，保守排除
+                        var subConstrained = ctx.Substitute(activeConstrained);
+                        if (subConstrained.IsValueType || MentionsGenericParam(mr.DeclaringType))
+                        {
+                            safe = false; break;
+                        }
+                        continue;
+                    }
+
+                    bool mrMentionsGeneric = MentionsGenericParam(mr.DeclaringType) ||
+                        (mr is GenericInstanceMethod g0 && g0.GenericArguments.Any(MentionsGenericParam));
+                    if (!mrMentionsGeneric) continue;
+
+                    // 调用依赖泛型形参的方法：若目标本身也是可共享的直接调用，则记录依赖；接口/虚调用保守排除
+                    var resolved = mr.Resolve();
+                    if (resolved == null) { safe = false; break; }
+                    if (ContainsGenericValueType(mr.DeclaringType, ctx)) { safe = false; break; }
+                    if (code == Code.Callvirt && resolved.IsVirtual && !resolved.IsFinal && !resolved.DeclaringType.IsSealed)
+                    {
+                        safe = false; break;
+                    }
+
+                    var concreteDecl = ctx.Substitute(mr.DeclaringType);
+                    var tArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+                    var mArgs = mr is GenericInstanceMethod g1 ? g1.GenericArguments.Select(ctx.Substitute).ToArray() : [];
+                    var calleeSpec = new SpecializedMethod(resolved, tArgs, mArgs);
+                    var calleeSym = CodeGen.LlvmTypeMapper.MangleMethodName(calleeSpec);
+                    if (HasRefTypeGenericArg(calleeSpec))
+                        deps.Add(calleeSym);
+                    continue;
+                }
+
+                constrained = null;
+            }
+
+            if (safe)
+            {
+                eligible.Add(sym);
+                if (deps.Count > 0)
+                    genericCalleeDeps[sym] = deps;
+            }
+        }
+
+        // 第二阶段：不动点收缩——若候选方法调用了不可共享的泛型方法，则移除之
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var (sym, deps) in genericCalleeDeps)
+            {
+                if (!eligible.Contains(sym)) continue;
+                for (int i = 0; i < deps.Count; i++)
+                {
+                    if (!eligible.Contains(deps[i]))
+                    {
+                        eligible.Remove(sym);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 第三阶段：按规范键 (MethodDef, CanonTypeArgs, CanonMethodArgs) 分组，将同组所有重复特化重定向到首个代表方法
+        var repByCanonKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        var redirectMap = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var m in reachability.ManagedMethods)
+        {
+            var sym = CodeGen.LlvmTypeMapper.MangleMethodName(m);
+            if (!eligible.Contains(sym)) continue;
+
+            var canonKey = BuildCanonKey(m);
+            if (repByCanonKey.TryGetValue(canonKey, out var repSym))
+            {
+                if (repSym != sym)
+                    redirectMap[sym] = repSym;
+            }
+            else
+            {
+                repByCanonKey[canonKey] = sym;
+            }
+        }
+
+        return redirectMap;
+    }
+
+    private static bool HasRefTypeGenericArg(SpecializedMethod spec)
+    {
+        foreach (var t in spec.TypeArgs)
+            if (!t.IsValueType) return true;
+        foreach (var t in spec.MethodArgs)
+            if (!t.IsValueType) return true;
+        return false;
+    }
+
+    private static string BuildCanonKey(SpecializedMethod spec)
+    {
+        var def = spec.Definition;
+        var sb = new System.Text.StringBuilder();
+        sb.Append(def.DeclaringType.FullName).Append("::").Append(def.Name).Append('(');
+        for (int i = 0; i < def.Parameters.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append(def.Parameters[i].ParameterType.FullName);
+        }
+        sb.Append(")[T:");
+        for (int i = 0; i < spec.TypeArgs.Length; i++)
+        {
+            if (i > 0) sb.Append(',');
+            var t = spec.TypeArgs[i];
+            sb.Append(!t.IsValueType ? "__Canon" : GenericContext.FormatTypeKey(t));
+        }
+        sb.Append("|M:");
+        for (int i = 0; i < spec.MethodArgs.Length; i++)
+        {
+            if (i > 0) sb.Append(',');
+            var t = spec.MethodArgs[i];
+            sb.Append(!t.IsValueType ? "__Canon" : GenericContext.FormatTypeKey(t));
+        }
+        sb.Append(']');
+        return sb.ToString();
+    }
+
+    private static bool MentionsGenericParam(TypeReference? tr)
+    {
+        if (tr == null) return false;
+        if (tr is GenericParameter) return true;
+        if (tr is GenericInstanceType git)
+        {
+            foreach (var a in git.GenericArguments)
+                if (MentionsGenericParam(a)) return true;
+            return false;
+        }
+        if (tr is TypeSpecification ts)
+            return MentionsGenericParam(ts.ElementType);
+        return false;
+    }
+
+    private static bool ContainsGenericValueType(TypeReference? rawType, GenericContext ctx)
+    {
+        if (rawType == null) return false;
+        if (rawType is GenericInstanceType git)
+        {
+            var sub = ctx.Substitute(git);
+            if (sub.IsValueType && MentionsGenericParam(git))
+                return true;
+            foreach (var a in git.GenericArguments)
+                if (ContainsGenericValueType(a, ctx)) return true;
+            return false;
+        }
+        if (rawType is TypeSpecification ts)
+            return ContainsGenericValueType(ts.ElementType, ctx);
+        return false;
+    }
+}

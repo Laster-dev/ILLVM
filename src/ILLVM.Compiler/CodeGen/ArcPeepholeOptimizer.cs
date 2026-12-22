@@ -18,6 +18,36 @@ internal static class ArcPeepholeOptimizer
     {
         var lines = irText.Split('\n');
         var deleted = new bool[lines.Length];
+        var hoistedAllocas = new List<string>();
+
+        // 0. 将非 entry 基本块中的定长临时 alloca 提升到 entry 块顶部（排除 localloc 动态 stackalloc），
+        //    彻底杜绝循环内栈增长（0xC00000FD）并让 LLVM mem2reg/SROA 将其提升至寄存器。
+        int entryLineIdx = -1;
+        bool inEntry = false;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var raw = lines[i].TrimEnd('\r');
+            if (raw == "entry:")
+            {
+                entryLineIdx = i;
+                inEntry = true;
+                continue;
+            }
+            if (IsBasicBlockHeader(raw))
+            {
+                inEntry = false;
+                continue;
+            }
+            if (!inEntry &&
+                raw.Contains(" = alloca ", StringComparison.Ordinal) &&
+                !raw.Contains(", i64 ", StringComparison.Ordinal))
+            {
+                // 去除行尾 !dbg !N（entry 块顶部不依赖循环内调试位置）
+                int dbgIdx = raw.IndexOf(", !dbg !", StringComparison.Ordinal);
+                hoistedAllocas.Add(dbgIdx >= 0 ? raw.Substring(0, dbgIdx) : raw);
+                deleted[i] = true;
+            }
+        }
 
         // 按基本块边界逐块扫描
         int bbStart = 0;
@@ -37,6 +67,14 @@ internal static class ArcPeepholeOptimizer
             if (deleted[i]) continue;
             sb.Append(lines[i]);
             if (i + 1 < lines.Length) sb.Append('\n');
+            if (i == entryLineIdx && hoistedAllocas.Count > 0)
+            {
+                for (int h = 0; h < hoistedAllocas.Count; h++)
+                {
+                    sb.Append(hoistedAllocas[h]);
+                    sb.Append('\n');
+                }
+            }
         }
         return sb.ToString();
     }

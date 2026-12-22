@@ -62,7 +62,7 @@ public sealed class MethodCompiler
     {
         _mod = moduleContext;
         _types = moduleContext.Types;
-        _funcs = moduleContext.Funcs;
+        _funcs = new StringBuilder(8192);
         _escapeAnalysis = escapeAnalysis;
         _noThrowMethods = noThrowMethods;
         _optLevel = optLevel;
@@ -157,7 +157,7 @@ public sealed class MethodCompiler
             }
         }
 
-        int fnStartOffset = _funcs.Length;
+        _funcs.Clear();
         string dbgHeader = subprogramId >= 0 ? $" !dbg !{subprogramId}" : "";
         bool isExported = def.CustomAttributes.Any(a => a.AttributeType.Name == "UnmanagedCallersOnlyAttribute");
         string linkage = isExported ? "" : "internal ";
@@ -337,10 +337,9 @@ public sealed class MethodCompiler
         _funcs.AppendLine();
 
         // 函数级 ARC 窥孔优化：消除冗余配对 retain/release 及永生全局常量/null 的无效 ARC 调用
-        var rawFnIr = _funcs.ToString(fnStartOffset, _funcs.Length - fnStartOffset);
+        var rawFnIr = _funcs.ToString();
         var optFnIr = ArcPeepholeOptimizer.OptimizeFunction(rawFnIr, borrowedArcArgNames);
-        _funcs.Length = fnStartOffset;
-        _funcs.Append(optFnIr);
+        _mod.Funcs.Append(optFnIr);
     }
 
     private static Dictionary<int, string> CollectLocalVariableNames(MethodDefinition def)
@@ -1031,7 +1030,7 @@ public sealed class MethodCompiler
                     ? gim.GenericArguments.Select(ctx.Substitute).ToArray()
                     : [];
                 var specTarget = new SpecializedMethod(resolved, tArgs, mArgs);
-                var fnSym = "@" + LlvmTypeMapper.MangleMethodName(specTarget);
+                var fnSym = "@" + _mod.ResolveMethodSymbol(specTarget);
                 _mod.RecordDelegateTarget(fnSym, concreteDecl);
                 Push(stack, new StackSlot("ptr", false), fnSym);
                 return false;
@@ -1072,7 +1071,7 @@ public sealed class MethodCompiler
                                     foreach (var ta in impl.TypeArgs) git.GenericArguments.Add(ta);
                                     implDecl = git;
                                 }
-                                _mod.RecordDelegateTarget("@" + LlvmTypeMapper.MangleMethodName(impl), implDecl);
+                                _mod.RecordDelegateTarget("@" + _mod.ResolveMethodSymbol(impl), implDecl);
                             }
                         }
                     }
@@ -1088,7 +1087,7 @@ public sealed class MethodCompiler
                 }
                 else
                 {
-                    fnResult = "@" + LlvmTypeMapper.MangleMethodName(specTarget);
+                    fnResult = "@" + _mod.ResolveMethodSymbol(specTarget);
                 }
 
                 if (objSlot.IsArc)
@@ -1908,7 +1907,7 @@ public sealed class MethodCompiler
                 formattedArgs.Add($"{expected} {coerced}");
             }
 
-            _funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(specCtor)}({string.Join(", ", formattedArgs)})");
+            _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(specCtor)}({string.Join(", ", formattedArgs)})");
             for (int i = 0; i < argCount; i++)
             {
                 if (popped[i].Slot.IsArc)
@@ -1977,7 +1976,7 @@ public sealed class MethodCompiler
                 formattedArgs.Add($"{expected} {coerced}");
             }
 
-            _funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(specCtor)}({string.Join(", ", formattedArgs)})");
+            _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(specCtor)}({string.Join(", ", formattedArgs)})");
             for (int i = 0; i < argCount; i++)
             {
                 if (popped[i].Slot.IsArc)
@@ -2465,7 +2464,7 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  {szVal} = ptrtoint ptr {szPtr} to i64");
                 _funcs.AppendLine($"  {objPtr} = call ptr @illvm_arc_alloc(i64 {szVal}, ptr {layout.VTableGlobalName})");
                 var specCtor = new SpecializedMethod(ctor, GenericContext.ExtractTypeArgs(targetT), []);
-                _funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(specCtor)}(ptr {objPtr})");
+                _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(specCtor)}(ptr {objPtr})");
                 Push(stack, new StackSlot("ptr", true), objPtr);
                 return false;
             }
@@ -2919,7 +2918,7 @@ public sealed class MethodCompiler
             }
             string sym = isPInvoke
                 ? ReachabilityAnalyzer.GetPInvokeEntryPoint(resolved)
-                : LlvmTypeMapper.MangleMethodName(specCallee);
+                : _mod.ResolveMethodSymbol(specCallee);
             calleeExpr = "@" + sym;
         }
 

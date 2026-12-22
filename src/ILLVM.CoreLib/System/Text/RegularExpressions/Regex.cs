@@ -239,6 +239,7 @@ namespace System.Text.RegularExpressions
         protected internal int capsize;
 
         internal CompiledRegex _compiled;
+        private RegexRunner _cachedRunner;
         private readonly TimeSpan _timeout;
 
         protected Regex()
@@ -264,18 +265,33 @@ namespace System.Text.RegularExpressions
             _timeout = matchTimeout;
         }
 
-        public RegexOptions Options => EnsureCompiled().Options;
+        public RegexOptions Options => factory != null ? roptions : EnsureCompiled().Options;
         public TimeSpan MatchTimeout => _timeout;
-        public bool RightToLeft => (EnsureCompiled().Options & RegexOptions.RightToLeft) != 0;
-        public override string ToString() => EnsureCompiled().Pattern;
+        public bool RightToLeft => (Options & RegexOptions.RightToLeft) != 0;
+        public override string ToString() => pattern ?? EnsureCompiled().Pattern;
 
         public string[] GetGroupNames() => EnsureCompiled().GroupNames;
         public int[] GetGroupNumbers() => EnsureCompiled().GroupNumbers;
-        public string GroupNameFromNumber(int i) => EnsureCompiled().GroupNameFromNumber(i);
+        public string GroupNameFromNumber(int i) => _compiled != null ? _compiled.GroupNameFromNumber(i) : i.ToString();
         public int GroupNumberFromName(string name) => EnsureCompiled().GroupNumberFromName(name);
 
         internal Match MatchInternal(string input, int startBound, int endBound, int startAt)
         {
+            if (factory != null)
+            {
+                var runner = _cachedRunner ?? (_cachedRunner = factory.CreateInstance());
+                int capCount = capsize > 0 ? capsize : 1;
+                runner.ResetForScan(input, startBound, endBound, startAt, capCount);
+                runner.InvokeScan(input.AsSpan(startBound, endBound - startBound));
+                if (runner.HasMatch0())
+                {
+                    int mIdx = startBound + runner.GetStart(0);
+                    int mLen = runner.GetLength(0);
+                    runner.CopyCaptures(startBound, out int[] rgs, out int[] rgl);
+                    return new Match(this, input, startBound, endBound, mIdx, mLen, true, rgs, rgl);
+                }
+                return RegularExpressions.Match.Empty;
+            }
             var c = EnsureCompiled();
             if (c.FindMatch(input, startBound, endBound, startAt, out int matchStart, out int matchEnd, out int[] gs, out int[] gl))
                 return new Match(this, input, startBound, endBound, matchStart, matchEnd - matchStart, true, gs, gl);
@@ -334,8 +350,34 @@ namespace System.Text.RegularExpressions
             if (input == null) throw new ArgumentNullException("input");
             if (replacement == null) throw new ArgumentNullException("replacement");
             if (count == 0) return input;
-            var c = EnsureCompiled();
-            if (replacement.IndexOf('$') < 0 && c.TryFastReplace(input, replacement, count, startat, out string fastResult))
+            if (factory != null && replacement.IndexOf('$') < 0)
+            {
+                var runner = _cachedRunner ?? (_cachedRunner = factory.CreateInstance());
+                int capCount = capsize > 0 ? capsize : 1;
+                ReadOnlySpan<char> span = input.AsSpan();
+                StringBuilder fastSb = null;
+                int fastLastEnd = 0;
+                int fastReplaced = 0;
+                int pos = startat;
+                while (pos <= input.Length && (count < 0 || fastReplaced < count))
+                {
+                    runner.ResetForScan(input, 0, input.Length, pos, capCount);
+                    runner.InvokeScan(span);
+                    if (!runner.HasMatch0()) break;
+                    int mIdx = runner.GetStart(0);
+                    int mLen = runner.GetLength(0);
+                    if (fastSb == null) fastSb = new StringBuilder(input.Length);
+                    if (mIdx > fastLastEnd) fastSb.Append(input, fastLastEnd, mIdx - fastLastEnd);
+                    fastSb.Append(replacement);
+                    fastLastEnd = mIdx + mLen;
+                    fastReplaced++;
+                    pos = mLen == 0 ? mIdx + 1 : fastLastEnd;
+                }
+                if (fastSb == null) return input;
+                if (fastLastEnd < input.Length) fastSb.Append(input, fastLastEnd, input.Length - fastLastEnd);
+                return fastSb.ToString();
+            }
+            if (factory == null && replacement.IndexOf('$') < 0 && EnsureCompiled().TryFastReplace(input, replacement, count, startat, out string fastResult))
                 return fastResult;
             var sb = new StringBuilder(input.Length);
             int lastEnd = 0;
@@ -546,17 +588,118 @@ namespace System.Text.RegularExpressions
         protected internal int runcrawlpos;
         protected internal int runtrackcount;
 
+        private int[] _capStarts;
+        private int[] _capLengths;
+        private int[] _crawlCap;
+        private int[] _crawlPrevStart;
+        private int[] _crawlPrevLen;
+        private int _crawlCount;
+
+        internal void ResetForScan(string input, int startBound, int endBound, int startAt, int capCount)
+        {
+            runtext = input;
+            runtextbeg = 0;
+            runtextend = endBound - startBound;
+            runtextstart = startAt - startBound;
+            runtextpos = startAt - startBound;
+            if (_capStarts == null || _capStarts.Length < capCount)
+            {
+                _capStarts = new int[capCount];
+                _capLengths = new int[capCount];
+            }
+            for (int i = 0; i < capCount; i++)
+            {
+                _capStarts[i] = -1;
+                _capLengths[i] = -1;
+            }
+            if (_crawlCap == null)
+            {
+                _crawlCap = new int[32];
+                _crawlPrevStart = new int[32];
+                _crawlPrevLen = new int[32];
+            }
+            _crawlCount = 0;
+        }
+
+        internal void InvokeScan(ReadOnlySpan<char> text) => Scan(text);
+        internal bool HasMatch0() => _capStarts != null && _capStarts.Length > 0 && _capStarts[0] >= 0;
+        internal int GetStart(int cap) => _capStarts[cap];
+        internal int GetLength(int cap) => _capLengths[cap];
+
+        internal void CopyCaptures(int offset, out int[] starts, out int[] lengths)
+        {
+            int n = _capStarts.Length;
+            starts = new int[n];
+            lengths = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                if (_capStarts[i] >= 0)
+                {
+                    starts[i] = _capStarts[i] + offset;
+                    lengths[i] = _capLengths[i];
+                }
+                else
+                {
+                    starts[i] = -1;
+                    lengths[i] = -1;
+                }
+            }
+        }
+
         protected virtual void Scan(ReadOnlySpan<char> text) { }
         protected void CheckTimeout() { }
-        protected void Capture(int capnum, int start, int end) { }
-        protected void TransferCapture(int capnum, int uncapnum, int start, int end) { }
-        protected void Uncapture() { }
-        protected int Crawlpos() => 0;
-        protected bool IsMatched(int cap) => false;
-        protected int MatchIndex(int cap) => 0;
-        protected int MatchLength(int cap) => 0;
-        protected bool IsBoundary(int index, int startpos, int endpos) => false;
-        protected bool IsECMABoundary(int index, int startpos, int endpos) => false;
+
+        protected void Capture(int capnum, int start, int end)
+        {
+            if (end < start) { int t = start; start = end; end = t; }
+            if (_crawlCount >= _crawlCap.Length)
+            {
+                int newCap = _crawlCap.Length * 2;
+                Array.Resize(ref _crawlCap, newCap);
+                Array.Resize(ref _crawlPrevStart, newCap);
+                Array.Resize(ref _crawlPrevLen, newCap);
+            }
+            _crawlCap[_crawlCount] = capnum;
+            _crawlPrevStart[_crawlCount] = _capStarts[capnum];
+            _crawlPrevLen[_crawlCount] = _capLengths[capnum];
+            _crawlCount++;
+            _capStarts[capnum] = start;
+            _capLengths[capnum] = end - start;
+        }
+
+        protected void TransferCapture(int capnum, int uncapnum, int start, int end)
+        {
+            Capture(capnum, start, end);
+            if (uncapnum >= 0 && uncapnum < _capStarts.Length)
+            {
+                _capStarts[uncapnum] = -1;
+                _capLengths[uncapnum] = -1;
+            }
+        }
+
+        protected void Uncapture()
+        {
+            if (_crawlCount <= 0) return;
+            _crawlCount--;
+            int cap = _crawlCap[_crawlCount];
+            _capStarts[cap] = _crawlPrevStart[_crawlCount];
+            _capLengths[cap] = _crawlPrevLen[_crawlCount];
+        }
+
+        protected int Crawlpos() => _crawlCount;
+        protected bool IsMatched(int cap) => _capStarts != null && cap >= 0 && cap < _capStarts.Length && _capStarts[cap] >= 0;
+        protected int MatchIndex(int cap) => IsMatched(cap) ? _capStarts[cap] : 0;
+        protected int MatchLength(int cap) => IsMatched(cap) ? _capLengths[cap] : 0;
+        protected bool IsBoundary(int index, int startpos, int endpos)
+        {
+            bool leftWord = index > startpos && IsWordChar(runtext[index - 1]);
+            bool rightWord = index < endpos && IsWordChar(runtext[index]);
+            return leftWord != rightWord;
+        }
+        protected bool IsECMABoundary(int index, int startpos, int endpos) => IsBoundary(index, startpos, endpos);
+
+        private static bool IsWordChar(char c)
+            => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
     }
 
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Property, AllowMultiple = false, Inherited = false)]

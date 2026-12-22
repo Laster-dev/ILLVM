@@ -27,6 +27,15 @@ public sealed class IrModuleContext
     public StringBuilder Decls { get; } = new();
     public StringBuilder Funcs { get; } = new();
 
+    /// <summary>闭世界引用类型泛型 __Canon 方法重定向表：原特化符号 -> 规范代表符号。</summary>
+    public Dictionary<string, string>? CanonMethodRedirects { get; set; }
+
+    public string ResolveMethodSymbol(SpecializedMethod method)
+    {
+        var sym = LlvmTypeMapper.MangleMethodName(method);
+        return CanonMethodRedirects != null && CanonMethodRedirects.TryGetValue(sym, out var canon) ? canon : sym;
+    }
+
     private readonly Dictionary<string, string> _stringLiterals = new();
     private readonly HashSet<string> _declaredSymbols = new();
     private readonly Dictionary<string, string> _isInstanceHelpers = new();
@@ -226,7 +235,7 @@ public sealed class IrModuleContext
                 if (slot.Implementation.Definition.IsAbstract || !slot.Implementation.Definition.HasBody)
                     entries.Add("ptr null");
                 else
-                    entries.Add($"ptr @{LlvmTypeMapper.MangleMethodName(slot.Implementation)}");
+                    entries.Add($"ptr @{ResolveMethodSymbol(slot.Implementation)}");
             }
             Globals.AppendLine($"{layout.VTableGlobalName} = internal constant {layout.VTableTypeName} {{ {string.Join(", ", entries)} }}");
         }
@@ -296,7 +305,7 @@ public sealed class IrModuleContext
             var specDispose = InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType);
             if (specDispose != null)
             {
-                Funcs.AppendLine($"  call void @{LlvmTypeMapper.MangleMethodName(specDispose)}(ptr %obj)");
+                Funcs.AppendLine($"  call void @{ResolveMethodSymbol(specDispose)}(ptr %obj)");
             }
         }
 
@@ -455,7 +464,7 @@ public sealed class IrModuleContext
         if (arrayHelper != null)
         {
             Funcs.AppendLine("bb_array:");
-            var arrCallee = LlvmTypeMapper.MangleMethodName(arrayHelper);
+            var arrCallee = ResolveMethodSymbol(arrayHelper);
             if (retLlvm == "void")
             {
                 Funcs.AppendLine($"  call void @{arrCallee}({string.Join(", ", passArgs)})");
@@ -496,7 +505,7 @@ public sealed class IrModuleContext
         for (int i = 0; i < cases.Count; i++)
         {
             Funcs.AppendLine($"bb_case_{i}:");
-            var callee = LlvmTypeMapper.MangleMethodName(cases[i].Impl);
+            var callee = ResolveMethodSymbol(cases[i].Impl);
             if (retLlvm == "void")
             {
                 Funcs.AppendLine($"  call void @{callee}({string.Join(", ", passArgs)})");
@@ -515,7 +524,7 @@ public sealed class IrModuleContext
             Funcs.AppendLine($"bb_box_{i}:");
             if (kind == "override")
             {
-                var callee = LlvmTypeMapper.MangleMethodName(bImpl!);
+                var callee = ResolveMethodSymbol(bImpl!);
                 Funcs.AppendLine($"  %ub.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
                 var bArgs = new List<string>(passArgs) { [0] = $"ptr %ub.{i}" };
                 if (retLlvm == "void")
@@ -553,7 +562,7 @@ public sealed class IrModuleContext
             }
             else if (kind == "equatable_equals")
             {
-                var callee = LlvmTypeMapper.MangleMethodName(bImpl!);
+                var callee = ResolveMethodSymbol(bImpl!);
                 Funcs.AppendLine($"  %bn.{i} = icmp eq ptr %arg.1, null");
                 Funcs.AppendLine($"  br i1 %bn.{i}, label %bb_box_eq_f_{i}, label %bb_box_eq_t_{i}");
                 Funcs.AppendLine($"bb_box_eq_t_{i}:");

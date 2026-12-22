@@ -383,14 +383,17 @@ public static class ClangDriver
             "-ffreestanding",
             "-fno-builtin",
             "-mno-stack-arg-probe",
-            "-ffunction-sections",
-            "-fdata-sections",
             "-Wno-override-module"
         };
         if (debugInfo)
         {
             irFlags.Add("-g");
             irFlags.Add("-gcodeview");
+        }
+        else
+        {
+            irFlags.Add("-ffunction-sections");
+            irFlags.Add("-fdata-sections");
         }
         if (thinLto)
         {
