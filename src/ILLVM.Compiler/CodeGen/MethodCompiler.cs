@@ -40,6 +40,8 @@ public sealed class MethodCompiler
     private int _nextTempId;
     private int _nextLabelId;
     private bool _needsEhUnwind;
+    private readonly Dictionary<string, string> _ehDispBlocks = new(StringComparer.Ordinal);
+    private readonly List<(string Label, int Offset, List<StackSlot> ActiveStack)> _ehDispBlockList = new();
     private bool _useSharedEpilogue;
     private bool _emittedSharedEpilogueJump;
     private bool _hasCatchHandlers;
@@ -75,6 +77,8 @@ public sealed class MethodCompiler
         _nextTempId = 0;
         _nextLabelId = 0;
         _needsEhUnwind = false;
+        _ehDispBlocks.Clear();
+        _ehDispBlockList.Clear();
         _useSharedEpilogue = false;
         _emittedSharedEpilogueJump = false;
         _constrainedType = null;
@@ -335,7 +339,7 @@ public sealed class MethodCompiler
             }
 
             int instrStart = _funcs.Length;
-            blockTerminated = EmitInstruction(method, instr, currentStack, handlers);
+            blockTerminated = EmitInstruction(method, instr, idx, instructions, currentStack, handlers);
             if (currentDbgLoc >= 0)
                 DebugInfoEmitter.AttachDbgToRange(_funcs, instrStart, currentDbgLoc);
         }
@@ -357,6 +361,17 @@ public sealed class MethodCompiler
             }
             if (entryDbgLoc >= 0)
                 DebugInfoEmitter.AttachDbgToRange(_funcs, epiStart, entryDbgLoc);
+        }
+
+        // 发射去重并下沉到函数尾部的冷异常分发块（减少重复代码并改善热路径 I-cache 局部性）
+        for (int i = 0; i < _ehDispBlockList.Count; i++)
+        {
+            var (dispLabel, dispOffset, dispStack) = _ehDispBlockList[i];
+            _funcs.AppendLine($"{dispLabel}:");
+            int dispStart = _funcs.Length;
+            EmitExceptionDispatch(method, dispOffset, dispStack, handlers, excludeHandler: null);
+            if (entryDbgLoc >= 0)
+                DebugInfoEmitter.AttachDbgToRange(_funcs, dispStart, entryDbgLoc);
         }
 
         if (_needsEhUnwind)
@@ -692,7 +707,13 @@ public sealed class MethodCompiler
         return eq;
     }
 
-    private bool EmitInstruction(SpecializedMethod method, Instruction instr, List<StackSlot> stack, List<ExceptionHandler> handlers)
+    private bool EmitInstruction(
+        SpecializedMethod method,
+        Instruction instr,
+        int instrIndex,
+        Mono.Collections.Generic.Collection<Instruction> instructions,
+        List<StackSlot> stack,
+        List<ExceptionHandler> handlers)
     {
         var def = method.Definition;
         var ctx = method.Context;
@@ -1529,7 +1550,7 @@ public sealed class MethodCompiler
             {
                 var ctorRef = (MethodReference)instr.Operand;
                 EmitNewobj(instr.Offset, ctorRef, ctx, stack);
-                if (!IsNewobjNoThrow(ctorRef, ctx))
+                if (!IsNewobjNoThrow(ctorRef, ctx) && !CanElideTailExceptionCheck(instructions, instrIndex, stack, handlers, _types.MapType(ctx.Substitute(def.ReturnType))))
                     EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
             }
@@ -1701,16 +1722,19 @@ public sealed class MethodCompiler
                 _constrainedType = ctx.Substitute((TypeReference)instr.Operand);
                 return false;
             case Code.Call:
-                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: false))
+                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: false) &&
+                    !CanElideTailExceptionCheck(instructions, instrIndex, stack, handlers, _types.MapType(ctx.Substitute(def.ReturnType))))
                     EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
             case Code.Callvirt:
-                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: true))
+                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: true) &&
+                    !CanElideTailExceptionCheck(instructions, instrIndex, stack, handlers, _types.MapType(ctx.Substitute(def.ReturnType))))
                     EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
             case Code.Calli:
                 EmitCalli((CallSite)instr.Operand, ctx, stack);
-                EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
+                if (!CanElideTailExceptionCheck(instructions, instrIndex, stack, handlers, _types.MapType(ctx.Substitute(def.ReturnType))))
+                    EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
             case Code.Ret:
             {
@@ -2372,6 +2396,69 @@ public sealed class MethodCompiler
         return false;
     }
 
+    private bool CanElideTailExceptionCheck(
+        Mono.Collections.Generic.Collection<Instruction> instructions,
+        int callIndex,
+        List<StackSlot> stackAfterCall,
+        List<ExceptionHandler> handlers,
+        string methodRetType)
+    {
+        if (HasEnclosingHandler(instructions[callIndex].Offset, handlers))
+            return false;
+
+        int next = callIndex + 1;
+        while (next < instructions.Count && instructions[next].OpCode.Code == Code.Nop)
+            next++;
+        if (next >= instructions.Count)
+            return false;
+
+        var nextCode = instructions[next].OpCode.Code;
+        if (nextCode == Code.Ret)
+        {
+            if (methodRetType == "void")
+                return !HasLiveArcStackSlots(stackAfterCall);
+            // 若栈上仅有本次调用的返回值（深度 1），异常时被调已返回零值，紧随其后的 ret 与 bb_eh_unwind 语义完全一致
+            return stackAfterCall.Count == 1;
+        }
+        if (nextCode == Code.Pop && methodRetType == "void" && stackAfterCall.Count == 1)
+        {
+            int afterPop = next + 1;
+            while (afterPop < instructions.Count && instructions[afterPop].OpCode.Code == Code.Nop)
+                afterPop++;
+            if (afterPop < instructions.Count && instructions[afterPop].OpCode.Code == Code.Ret)
+                return true;
+        }
+        return false;
+    }
+
+    private string BuildEnclosingHandlersKey(int offset, List<ExceptionHandler> handlers)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < handlers.Count; i++)
+        {
+            if (IsInsideTry(handlers[i], offset))
+            {
+                if (sb.Length > 0) sb.Append(',');
+                sb.Append(i);
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static string BuildLiveArcStackKey(List<StackSlot> stack)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < stack.Count; i++)
+        {
+            if (stack[i].IsArc)
+            {
+                if (sb.Length > 0) sb.Append(',');
+                sb.Append(i);
+            }
+        }
+        return sb.ToString();
+    }
+
     private void EmitCheckExceptionAfterCall(
         SpecializedMethod method, int instrOffset, List<StackSlot> stack, List<ExceptionHandler> handlers)
     {
@@ -2379,8 +2466,22 @@ public sealed class MethodCompiler
         var hasEh = NextTemp();
         int id = _nextLabelId++;
         bool directToUnwind = !HasEnclosingHandler(instrOffset, handlers) && !HasLiveArcStackSlots(stack);
-        string ehTarget = directToUnwind ? "bb_eh_unwind" : $"bb_eh_disp_{id}";
-        if (directToUnwind) _needsEhUnwind = true;
+        string ehTarget;
+        if (directToUnwind)
+        {
+            _needsEhUnwind = true;
+            ehTarget = "bb_eh_unwind";
+        }
+        else
+        {
+            string dispKey = BuildEnclosingHandlersKey(instrOffset, handlers) + "|" + BuildLiveArcStackKey(stack);
+            if (!_ehDispBlocks.TryGetValue(dispKey, out ehTarget!))
+            {
+                ehTarget = $"bb_eh_disp_{id}";
+                _ehDispBlocks[dispKey] = ehTarget;
+                _ehDispBlockList.Add((ehTarget, instrOffset, new List<StackSlot>(stack)));
+            }
+        }
 
         if (_optLevel is "-Oz" or "-Os")
         {
@@ -2403,11 +2504,6 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
             _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
             _funcs.AppendLine($"  br i1 {hasEh}, label %{ehTarget}, label %bb_eh_ok_{id}");
-        }
-        if (!directToUnwind)
-        {
-            _funcs.AppendLine($"bb_eh_disp_{id}:");
-            EmitExceptionDispatch(method, instrOffset, stack, handlers, excludeHandler: null);
         }
         _funcs.AppendLine($"bb_eh_ok_{id}:");
     }

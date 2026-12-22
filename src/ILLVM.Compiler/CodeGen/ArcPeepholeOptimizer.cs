@@ -52,7 +52,8 @@ internal static class ArcPeepholeOptimizer
         // 0.5 扫描被取地址的局部变量 %l.<k>（如 ldloca 传给 ref/out 参数）；未被取地址的 %l.<k> 在同块内被覆盖前绝对存活
         var addressTakenLocals = FindAddressTakenLocals(lines);
 
-        // 按基本块边界逐块扫描
+        // 按基本块边界逐块扫描；对于单前驱直落块 bb_eh_ok_*，跨块继承永生常量（@.str.*/null/@__illvm_type_*）栈槽映射
+        var carriedImmortals = new Dictionary<string, string>(StringComparer.Ordinal);
         int bbStart = 0;
         while (bbStart < lines.Length)
         {
@@ -60,7 +61,9 @@ internal static class ArcPeepholeOptimizer
             while (bbEnd < lines.Length && !IsBasicBlockHeader(lines[bbEnd]))
                 bbEnd++;
 
-            OptimizeBasicBlock(lines, bbStart, bbEnd, borrowedArgNames, addressTakenLocals, deleted);
+            var hdr = lines[bbStart].TrimEnd('\r');
+            bool isSinglePredEhOk = hdr.StartsWith("bb_eh_ok_", StringComparison.Ordinal);
+            OptimizeBasicBlock(lines, bbStart, bbEnd, borrowedArgNames, addressTakenLocals, deleted, isSinglePredEhOk ? carriedImmortals : null, out carriedImmortals);
             bbStart = bbEnd;
         }
 
@@ -180,10 +183,14 @@ internal static class ArcPeepholeOptimizer
         int end,
         HashSet<string> borrowedArgNames,
         HashSet<string> addressTakenLocals,
-        bool[] deleted)
+        bool[] deleted,
+        Dictionary<string, string>? incomingImmortals,
+        out Dictionary<string, string> outgoingImmortals)
     {
         // %s_* 栈槽 -> 当前存入的规范 SSA 值
-        var slotValues = new Dictionary<string, string>(StringComparer.Ordinal);
+        var slotValues = incomingImmortals != null
+            ? new Dictionary<string, string>(incomingImmortals, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
         // %tN -> 规范 SSA 值（通过 %s_* 栈槽 load 还原）
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         // %tN -> 来源局部变量 %l.k（仅记录未被取地址的 ptr 局部变量的直接 load）
@@ -314,6 +321,13 @@ internal static class ArcPeepholeOptimizer
             {
                 ClearNonBorrowedPending(pendingRetains);
             }
+        }
+
+        outgoingImmortals = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var kv in slotValues)
+        {
+            if (IsImmortalOrNull(kv.Value))
+                outgoingImmortals[kv.Key] = kv.Value;
         }
     }
 

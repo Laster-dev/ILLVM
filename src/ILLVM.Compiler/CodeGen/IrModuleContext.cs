@@ -732,7 +732,8 @@ public sealed class IrModuleContext
     public void EmitNativeMain(
         SpecializedMethod entryPoint,
         List<SpecializedMethod> staticConstructors,
-        List<(FieldDefinition Field, TypeReference ConcreteDeclType, TypeReference ConcreteFieldType)> staticFields)
+        List<(FieldDefinition Field, TypeReference ConcreteDeclType, TypeReference ConcreteFieldType)> staticFields,
+        bool releaseStaticsOnExit = true)
     {
         var entryName = LlvmTypeMapper.MangleMethodName(entryPoint);
         var retType = Types.MapType(entryPoint.Definition.ReturnType);
@@ -776,20 +777,23 @@ public sealed class IrModuleContext
             Funcs.AppendLine("  call void @illvm_arc_release(ptr %cli_args)");
         }
 
-        int sfIdx = 0;
-        foreach (var (sf, declType, fieldType) in staticFields)
+        if (releaseStaticsOnExit)
         {
-            var sym = LlvmTypeMapper.MangleStaticFieldName(declType, sf);
-            if (TypeLayoutEngine.IsArcManaged(fieldType))
+            int sfIdx = 0;
+            foreach (var (sf, declType, fieldType) in staticFields)
             {
-                Funcs.AppendLine($"  %sf.{sfIdx} = load ptr, ptr {sym}");
-                Funcs.AppendLine($"  call void @illvm_arc_release(ptr %sf.{sfIdx})");
-                Funcs.AppendLine($"  store ptr null, ptr {sym}");
-                sfIdx++;
-            }
-            else if (fieldType.IsValueType && LlvmTypeMapper.IsAggregate(Types.MapType(fieldType)))
-            {
-                EmitReleaseStructFields(fieldType, sym, ref sfIdx, clearFields: true);
+                var sym = LlvmTypeMapper.MangleStaticFieldName(declType, sf);
+                if (TypeLayoutEngine.IsArcManaged(fieldType))
+                {
+                    Funcs.AppendLine($"  %sf.{sfIdx} = load ptr, ptr {sym}");
+                    Funcs.AppendLine($"  call void @illvm_arc_release(ptr %sf.{sfIdx})");
+                    Funcs.AppendLine($"  store ptr null, ptr {sym}");
+                    sfIdx++;
+                }
+                else if (fieldType.IsValueType && LlvmTypeMapper.IsAggregate(Types.MapType(fieldType)))
+                {
+                    EmitReleaseStructFields(fieldType, sym, ref sfIdx, clearFields: true);
+                }
             }
         }
 

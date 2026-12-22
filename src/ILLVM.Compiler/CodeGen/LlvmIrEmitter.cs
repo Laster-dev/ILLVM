@@ -12,11 +12,13 @@ public sealed class LlvmIrEmitter
 {
     private readonly bool _emitDebugInfo;
     private readonly string _optLevel;
+    private readonly bool _debugArc;
 
-    public LlvmIrEmitter(bool emitDebugInfo = false, string optLevel = "-O2")
+    public LlvmIrEmitter(bool emitDebugInfo = false, string optLevel = "-O2", bool debugArc = true)
     {
         _emitDebugInfo = emitDebugInfo;
         _optLevel = optLevel;
+        _debugArc = debugArc;
     }
 
     public string Emit(ReachabilityResult reachability)
@@ -80,7 +82,7 @@ public sealed class LlvmIrEmitter
         }
 
         // 6. 生成原生入口包装函数 @illvm_user_main 与按需类型辅助函数
-        mod.EmitNativeMain(reachability.EntryPoint, reachability.StaticConstructors, reachability.StaticFields);
+        mod.EmitNativeMain(reachability.EntryPoint, reachability.StaticConstructors, reachability.StaticFields, releaseStaticsOnExit: _debugArc);
         mod.FinalizeTypeHelpers();
 
         // 7. 拼接最终 LLVM IR 文本
