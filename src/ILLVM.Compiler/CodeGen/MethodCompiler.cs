@@ -18,11 +18,13 @@ public sealed class MethodCompiler
         public string LlvmType { get; }
         public bool IsArc { get; }
         public TypeReference? KnownTypeRef { get; }
-        public StackSlot(string llvmType, bool isArc, TypeReference? knownTypeRef = null)
+        public bool IsBorrowed { get; }
+        public StackSlot(string llvmType, bool isArc, TypeReference? knownTypeRef = null, bool isBorrowed = false)
         {
             LlvmType = llvmType;
             IsArc = isArc;
             KnownTypeRef = knownTypeRef;
+            IsBorrowed = isBorrowed;
         }
         public bool Equals(StackSlot other) => LlvmType == other.LlvmType && IsArc == other.IsArc;
         public override bool Equals(object? obj) => obj is StackSlot other && Equals(other);
@@ -325,6 +327,7 @@ public sealed class MethodCompiler
                 if (!blockTerminated)
                 {
                     int brStart = _funcs.Length;
+                    MaterializeBorrowedStack(currentStack);
                     _funcs.AppendLine($"  br label %bb_{instr.Offset:X}");
                     if (currentDbgLoc >= 0)
                         DebugInfoEmitter.AttachDbgToRange(_funcs, brStart, currentDbgLoc);
@@ -904,7 +907,7 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  br i1 {ok}, label %bb_is_ok_{id}, label %bb_is_no_{id}");
                 _funcs.AppendLine($"bb_is_ok_{id}:");
                 int depth = stack.Count;
-                stack.Add(new StackSlot("ptr", true));
+                stack.Add(new StackSlot("ptr", objSlot.IsArc, isBorrowed: objSlot.IsBorrowed));
                 _funcs.AppendLine($"  store ptr {objVal}, ptr {StackSlotName(depth, "ptr")}");
                 _funcs.AppendLine($"  br label %bb_is_end_{id}");
                 _funcs.AppendLine($"bb_is_no_{id}:");
@@ -917,7 +920,8 @@ public sealed class MethodCompiler
 
             case Code.Throw:
             {
-                var (exVal, _) = Pop(stack);
+                var (exVal, exSlot) = Pop(stack);
+                EnsureOwned(exVal, exSlot);
                 _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {exVal})");
                 EmitExceptionDispatch(method, instr.Offset, stack, handlers, excludeHandler: null);
                 return true;
@@ -1091,11 +1095,11 @@ public sealed class MethodCompiler
             case Code.Ldc_I8: Push(stack, new StackSlot("i64", false), ((long)instr.Operand).ToString(CultureInfo.InvariantCulture)); return false;
             case Code.Ldc_R4: Push(stack, new StackSlot("float", false), FormatDouble((float)instr.Operand)); return false;
             case Code.Ldc_R8: Push(stack, new StackSlot("double", false), FormatDouble((double)instr.Operand)); return false;
-            case Code.Ldnull: Push(stack, new StackSlot("ptr", true), "null"); return false;
+            case Code.Ldnull: Push(stack, new StackSlot("ptr", false), "null"); return false;
             case Code.Ldstr:
             {
                 var sym = _mod.InternString((string)instr.Operand);
-                Push(stack, new StackSlot("ptr", true), sym);
+                Push(stack, new StackSlot("ptr", false), sym);
                 return false;
             }
             case Code.Ldftn:
@@ -1276,8 +1280,9 @@ public sealed class MethodCompiler
             {
                 bool isVol = ConsumeVolatile();
                 int? align = ConsumeUnaligned();
-                var (val, _) = Pop(stack);
+                var (val, valSlot) = Pop(stack);
                 var (addr, addrSlot) = Pop(stack);
+                EnsureOwned(val, valSlot);
                 var volStr = isVol ? "volatile " : "";
                 var alignStr = align.HasValue ? $", align {align.Value}" : "";
                 var old = NextTemp();
@@ -1300,6 +1305,7 @@ public sealed class MethodCompiler
                 var alignStr = align.HasValue ? $", align {align.Value}" : "";
                 if (isArc)
                 {
+                    EnsureOwned(val, valSlot);
                     var old = NextTemp();
                     _funcs.AppendLine($"  {old} = load ptr, ptr {addr}{alignStr}");
                     _funcs.AppendLine($"  store {volStr}ptr {val}, ptr {addr}{alignStr}");
@@ -1678,6 +1684,7 @@ public sealed class MethodCompiler
             // Branches & Switch
             case Code.Br:
             case Code.Br_S:
+                MaterializeBorrowedStack(stack);
                 _funcs.AppendLine($"  br label %bb_{((Instruction)instr.Operand).Offset:X}");
                 return true;
             case Code.Brtrue:
@@ -1710,6 +1717,7 @@ public sealed class MethodCompiler
                 var nextOffset = instr.Next.Offset;
                 var (val, valSlot) = Pop(stack);
                 var idx32 = CoerceValue(val, valSlot.LlvmType, "i32", unsigned: true);
+                MaterializeBorrowedStack(stack);
                 _funcs.AppendLine($"  switch i32 {idx32}, label %bb_{nextOffset:X} [");
                 for (int i = 0; i < targets.Length; i++)
                     _funcs.AppendLine($"    i32 {i}, label %bb_{targets[i].Offset:X}");
@@ -1746,6 +1754,8 @@ public sealed class MethodCompiler
                     if (retType != "void")
                     {
                         var (val, valSlot) = Pop(stack);
+                        if (TypeLayoutEngine.IsArcManaged(concreteRet))
+                            EnsureOwned(val, valSlot);
                         var coerced = CoerceValue(val, valSlot.LlvmType, retType, LlvmTypeMapper.IsUnsigned(concreteRet));
                         _funcs.AppendLine($"  store {retType} {coerced}, ptr %ret.slot");
                     }
@@ -1759,6 +1769,8 @@ public sealed class MethodCompiler
                 else
                 {
                     var (val, valSlot) = Pop(stack);
+                    if (TypeLayoutEngine.IsArcManaged(concreteRet))
+                        EnsureOwned(val, valSlot);
                     var coerced = CoerceValue(val, valSlot.LlvmType, retType, LlvmTypeMapper.IsUnsigned(concreteRet));
                     EmitReleaseAllSlots(method);
                     _funcs.AppendLine($"  ret {retType} {coerced}");
@@ -1824,6 +1836,7 @@ public sealed class MethodCompiler
 
         if (isArc)
         {
+            EnsureOwned(val, valSlot);
             var old = NextTemp();
             _funcs.AppendLine($"  {old} = load ptr, ptr {elemPtr}");
             _funcs.AppendLine($"  store ptr {val}, ptr {elemPtr}");
@@ -1957,7 +1970,8 @@ public sealed class MethodCompiler
         if (TypeLayoutEngine.IsDelegateType(ctorDef.DeclaringType))
         {
             var (fnPtrVal, _) = Pop(stack);
-            var (targetVal, _) = Pop(stack); // 若非 null，已是栈上 +1 ARC 引用，直接转移所有权进委托
+            var (targetVal, targetSlot) = Pop(stack); // 若为借用引用则先 retain 转为 +1 所有权再转入委托
+            EnsureOwned(targetVal, targetSlot);
             var szPtr = NextTemp();
             var sz = NextTemp();
             var dlg = NextTemp();
@@ -2156,6 +2170,7 @@ public sealed class MethodCompiler
 
         if (fieldInfo.IsArcManaged)
         {
+            EnsureOwned(newVal, newSlot);
             var oldVal = NextTemp();
             _funcs.AppendLine($"  {oldVal} = load ptr, ptr {fp}{alignStr}");
             _funcs.AppendLine($"  store {volStr}ptr {newVal}, ptr {fp}{alignStr}");
@@ -2235,6 +2250,7 @@ public sealed class MethodCompiler
         var (newVal, newSlot) = Pop(stack);
         if (isArc)
         {
+            EnsureOwned(newVal, newSlot);
             var oldVal = NextTemp();
             _funcs.AppendLine($"  {oldVal} = load ptr, ptr {sym}");
             _funcs.AppendLine($"  store {volStr}ptr {newVal}, ptr {sym}");
@@ -2770,6 +2786,7 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  {fPtr} = getelementptr inbounds {declLayout.LlvmTypeName}, ptr {objPtr}, i32 0, i32 {fieldInfo.LlvmFieldIndex}");
                 if (fieldInfo.IsArcManaged)
                 {
+                    EnsureOwned(coercedVal, valSlot);
                     var oldVal = NextTemp();
                     _funcs.AppendLine($"  {oldVal} = load ptr, ptr {fPtr}");
                     _funcs.AppendLine($"  store ptr {coercedVal}, ptr {fPtr}");
@@ -3074,7 +3091,7 @@ public sealed class MethodCompiler
             if (resolved.Name == "As")
             {
                 var (oVal, oSlot) = Pop(stack);
-                Push(stack, new StackSlot("ptr", oSlot.IsArc), oVal);
+                Push(stack, new StackSlot("ptr", oSlot.IsArc, oSlot.KnownTypeRef, oSlot.IsBorrowed), oVal);
                 return false;
             }
             if (resolved.Name == "SizeOf")
@@ -3109,6 +3126,8 @@ public sealed class MethodCompiler
                 var (dstVal, dstSlot) = Pop(stack);
                 var dstPtr = CoerceValue(dstVal, dstSlot.LlvmType, "ptr", unsigned: true);
                 var coerced = CoerceValue(val, valSlot.LlvmType, elemLlvm, LlvmTypeMapper.IsUnsigned(elemType));
+                if (TypeLayoutEngine.IsArcManaged(elemType))
+                    EnsureOwned(coerced, valSlot);
                 _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {dstPtr}");
                 return false;
             }
@@ -3691,6 +3710,7 @@ public sealed class MethodCompiler
 
         if (isArc)
         {
+            EnsureOwned(val, valSlot);
             var old = NextTemp();
             _funcs.AppendLine($"  {old} = load ptr, ptr {elemPtr}");
             _funcs.AppendLine($"  store ptr {val}, ptr {elemPtr}");
@@ -3946,10 +3966,31 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {tmp} = load {lt}, ptr %p.{index}");
             valExpr = tmp;
         }
-        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {valExpr})");
-        else if (LlvmTypeMapper.IsAggregate(lt) && HasStructArcFields(cecilType)) EmitRetainStructArcFields(cecilType, $"%p.{index}");
+        bool isBorrowedArg = isArc && index < _borrowedArgs.Length && _borrowedArgs[index];
+        if (isArc && !isBorrowedArg) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {valExpr})");
+        else if (!isArc && LlvmTypeMapper.IsAggregate(lt) && HasStructArcFields(cecilType)) EmitRetainStructArcFields(cecilType, $"%p.{index}");
         var st = WidenToStackType(lt);
-        Push(stack, new StackSlot(st, isArc), CoerceValue(valExpr, lt, st, LlvmTypeMapper.IsUnsigned(cecilType)));
+        Push(stack, new StackSlot(st, isArc && !isBorrowedArg, isBorrowed: isBorrowedArg), CoerceValue(valExpr, lt, st, LlvmTypeMapper.IsUnsigned(cecilType)));
+    }
+
+    private void EnsureOwned(string valExpr, StackSlot slot)
+    {
+        if (slot.IsBorrowed)
+            _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {valExpr})");
+    }
+
+    private void MaterializeBorrowedStack(List<StackSlot> stack)
+    {
+        for (int i = 0; i < stack.Count; i++)
+        {
+            if (stack[i].IsBorrowed)
+            {
+                var tmp = NextTemp();
+                _funcs.AppendLine($"  {tmp} = load ptr, ptr {StackSlotName(i, stack[i].LlvmType)}");
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+                stack[i] = new StackSlot(stack[i].LlvmType, true, stack[i].KnownTypeRef, isBorrowed: false);
+            }
+        }
     }
 
     private void EmitStoreArg(SpecializedMethod method, int index, List<StackSlot> stack)
@@ -3958,6 +3999,7 @@ public sealed class MethodCompiler
         var (val, valSlot) = Pop(stack);
         if (isArc)
         {
+            EnsureOwned(val, valSlot);
             var old = NextTemp();
             _funcs.AppendLine($"  {old} = load ptr, ptr %p.{index}");
             _funcs.AppendLine($"  store ptr {val}, ptr %p.{index}");
@@ -3998,6 +4040,7 @@ public sealed class MethodCompiler
         var (val, valSlot) = Pop(stack);
         if (isArc)
         {
+            EnsureOwned(val, valSlot);
             var old = NextTemp();
             _funcs.AppendLine($"  {old} = load ptr, ptr %l.{index}");
             _funcs.AppendLine($"  store ptr {val}, ptr %l.{index}");
@@ -4173,6 +4216,7 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {cond} = icmp {(branchIfTrue ? "ne" : "eq")} {slot.LlvmType} {val}, 0");
 
         if (slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
+        MaterializeBorrowedStack(stack);
         _funcs.AppendLine($"  br i1 {cond}, label %bb_{target.Offset:X}, label %bb_{nextOffset:X}");
         return true;
     }
@@ -4193,6 +4237,7 @@ public sealed class MethodCompiler
 
         if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
         if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+        MaterializeBorrowedStack(stack);
         _funcs.AppendLine($"  br i1 {cond}, label %bb_{target.Offset:X}, label %bb_{nextOffset:X}");
         return true;
     }
