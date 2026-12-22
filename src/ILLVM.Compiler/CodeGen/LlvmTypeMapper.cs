@@ -12,6 +12,12 @@ public static class LlvmTypeMapper
         type = TypeLayoutEngine.UnwrapModifiers(type);
         if (type.IsPointer || type is FunctionPointerType)
             return true;
+        if (type.MetadataType == MetadataType.ValueType && type.Resolve() is { IsEnum: true } enumDef)
+        {
+            var valField = enumDef.Fields.FirstOrDefault(f => !f.IsStatic);
+            if (valField != null)
+                type = valField.FieldType;
+        }
         return type.MetadataType is MetadataType.Boolean or MetadataType.Byte or MetadataType.UInt16
             or MetadataType.Char or MetadataType.UInt32 or MetadataType.UInt64 or MetadataType.UIntPtr;
     }

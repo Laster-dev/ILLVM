@@ -526,7 +526,7 @@ public sealed class IrModuleContext
                     }
                 }
                 else if (def.Name == "GetHashCode" && totalArgs == 1 &&
-                         box.PayloadLlvmType is "i1" or "i8" or "i16" or "i32" or "i64")
+                         box.PayloadLlvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "float" or "double")
                 {
                     boxCases.Add((box, null, "scalar_hash"));
                 }
@@ -748,9 +748,20 @@ public sealed class IrModuleContext
                 Funcs.AppendLine($"  %bp1.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.1, i32 0, i32 1");
                 Funcs.AppendLine($"  %bv0.{i} = load {box.PayloadLlvmType}, ptr %bp0.{i}");
                 Funcs.AppendLine($"  %bv1.{i} = load {box.PayloadLlvmType}, ptr %bp1.{i}");
-                string cmpOp = box.PayloadLlvmType is "float" or "double" ? "fcmp oeq" : "icmp eq";
-                Funcs.AppendLine($"  %beq.{i} = {cmpOp} {box.PayloadLlvmType} %bv0.{i}, %bv1.{i}");
-                Funcs.AppendLine($"  ret i1 %beq.{i}");
+                if (box.PayloadLlvmType is "float" or "double")
+                {
+                    Funcs.AppendLine($"  %beq0.{i} = fcmp oeq {box.PayloadLlvmType} %bv0.{i}, %bv1.{i}");
+                    Funcs.AppendLine($"  %bnan0.{i} = fcmp uno {box.PayloadLlvmType} %bv0.{i}, %bv0.{i}");
+                    Funcs.AppendLine($"  %bnan1.{i} = fcmp uno {box.PayloadLlvmType} %bv1.{i}, %bv1.{i}");
+                    Funcs.AppendLine($"  %bbnan.{i} = and i1 %bnan0.{i}, %bnan1.{i}");
+                    Funcs.AppendLine($"  %beq.{i} = or i1 %beq0.{i}, %bbnan.{i}");
+                    Funcs.AppendLine($"  ret i1 %beq.{i}");
+                }
+                else
+                {
+                    Funcs.AppendLine($"  %beq.{i} = icmp eq {box.PayloadLlvmType} %bv0.{i}, %bv1.{i}");
+                    Funcs.AppendLine($"  ret i1 %beq.{i}");
+                }
                 Funcs.AppendLine($"bb_box_eq_f_{i}:");
                 Funcs.AppendLine("  ret i1 false");
             }
@@ -781,9 +792,24 @@ public sealed class IrModuleContext
                 Funcs.AppendLine($"  %bv0.{i} = load {box.PayloadLlvmType}, ptr %bp0.{i}");
                 if (box.PayloadLlvmType == "i32")
                     Funcs.AppendLine($"  ret i32 %bv0.{i}");
+                else if (box.PayloadLlvmType == "float")
+                {
+                    Funcs.AppendLine($"  %bh.{i} = bitcast float %bv0.{i} to i32");
+                    Funcs.AppendLine($"  ret i32 %bh.{i}");
+                }
+                else if (box.PayloadLlvmType == "double")
+                {
+                    Funcs.AppendLine($"  %bd.{i} = bitcast double %bv0.{i} to i64");
+                    Funcs.AppendLine($"  %bhi.{i} = lshr i64 %bd.{i}, 32");
+                    Funcs.AppendLine($"  %bx.{i} = xor i64 %bd.{i}, %bhi.{i}");
+                    Funcs.AppendLine($"  %bh.{i} = trunc i64 %bx.{i} to i32");
+                    Funcs.AppendLine($"  ret i32 %bh.{i}");
+                }
                 else if (box.PayloadLlvmType == "i64")
                 {
-                    Funcs.AppendLine($"  %bh.{i} = trunc i64 %bv0.{i} to i32");
+                    Funcs.AppendLine($"  %bhi.{i} = lshr i64 %bv0.{i}, 32");
+                    Funcs.AppendLine($"  %bx.{i} = xor i64 %bv0.{i}, %bhi.{i}");
+                    Funcs.AppendLine($"  %bh.{i} = trunc i64 %bx.{i} to i32");
                     Funcs.AppendLine($"  ret i32 %bh.{i}");
                 }
                 else

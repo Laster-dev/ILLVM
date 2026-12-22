@@ -395,4 +395,68 @@ public static class InterfaceDispatchResolver
         }
         return FindInstanceMethod(valueTypeDef, targetMethod.Name, targetMethod.Parameters.Count);
     }
+
+    /// <summary>查找非基元结构体自定义的 override GetHashCode() 方法（供零装箱 GenericGetHashCode 直接调用）。</summary>
+    public static SpecializedMethod? FindDirectStructHashCode(TypeReference typeRef)
+    {
+        if (!typeRef.IsValueType || typeRef.IsPrimitive) return null;
+        var def = typeRef.Resolve();
+        if (def == null || def.IsEnum || def.IsPrimitive) return null;
+        var m = def.Methods.FirstOrDefault(x =>
+            !x.IsStatic && !x.IsAbstract && !x.HasGenericParameters && x.HasBody &&
+            x.Name == "GetHashCode" && x.Parameters.Count == 0 &&
+            x.ReturnType.MetadataType == MetadataType.Int32);
+        return m != null ? new SpecializedMethod(m, GenericContext.ExtractTypeArgs(typeRef), []) : null;
+    }
+
+    /// <summary>查找结构体或密封类实现的强类型 Equals(T) 方法（供零装箱 GenericEquals 直接调用）。</summary>
+    public static SpecializedMethod? FindDirectEquatableEquals(TypeReference typeRef)
+    {
+        if (typeRef.IsPrimitive || typeRef.MetadataType == MetadataType.String) return null;
+        var def = typeRef.Resolve();
+        if (def == null || def.IsEnum || def.IsPrimitive || def.IsInterface) return null;
+        if (!def.IsValueType && !def.IsSealed) return null;
+        var tArgs = GenericContext.ExtractTypeArgs(typeRef);
+        var tCtx = new GenericContext(tArgs, []);
+        var targetKey = GenericContext.FormatTypeKey(typeRef);
+        foreach (var m in def.Methods)
+        {
+            if (m.IsStatic || m.IsAbstract || m.HasGenericParameters || !m.HasBody) continue;
+            if (m.Name != "Equals" || m.Parameters.Count != 1 || m.ReturnType.MetadataType != MetadataType.Boolean) continue;
+            var pt = tCtx.Substitute(m.Parameters[0].ParameterType);
+            if (GenericContext.FormatTypeKey(pt) == targetKey)
+                return new SpecializedMethod(m, tArgs, []);
+        }
+        return null;
+    }
+
+    /// <summary>查找结构体或具体类实现的强类型 CompareTo(T) 方法（供零装箱 GenericCompare 直接调用）。</summary>
+    public static SpecializedMethod? FindDirectComparableCompareTo(TypeReference typeRef)
+    {
+        if (typeRef.IsPrimitive || typeRef.MetadataType == MetadataType.String) return null;
+        var def = typeRef.Resolve();
+        if (def == null || def.IsEnum || def.IsPrimitive || def.IsInterface) return null;
+        var tArgs = GenericContext.ExtractTypeArgs(typeRef);
+        var tCtx = new GenericContext(tArgs, []);
+        var targetKey = GenericContext.FormatTypeKey(typeRef);
+        var curDef = def;
+        var curArgs = tArgs;
+        while (curDef != null && curDef.FullName != "System.Object")
+        {
+            var curCtx = new GenericContext(curArgs, []);
+            foreach (var m in curDef.Methods)
+            {
+                if (m.IsStatic || m.IsAbstract || m.HasGenericParameters || !m.HasBody) continue;
+                if (m.Name != "CompareTo" || m.Parameters.Count != 1 || m.ReturnType.MetadataType != MetadataType.Int32) continue;
+                var pt = curCtx.Substitute(m.Parameters[0].ParameterType);
+                if (GenericContext.FormatTypeKey(pt) == targetKey)
+                    return new SpecializedMethod(m, curArgs, []);
+            }
+            if (curDef.BaseType == null) break;
+            var concreteBase = curCtx.Substitute(curDef.BaseType);
+            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
+            curDef = concreteBase.Resolve();
+        }
+        return null;
+    }
 }

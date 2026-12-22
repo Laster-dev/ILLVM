@@ -366,6 +366,66 @@ public static class ReachabilityAnalyzer
                             continue;
                         }
 
+                        if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.CompilerIntrinsics" &&
+                            methodArgs.Length == 1)
+                        {
+                            var keyT = methodArgs[0];
+                            if (resolved.Name == "GenericGetHashCode")
+                            {
+                                var structHash = InterfaceDispatchResolver.FindDirectStructHashCode(keyT);
+                                if (structHash != null)
+                                    EnqueueMethod(structHash);
+                                else if (!keyT.IsValueType && keyT.MetadataType != MetadataType.String)
+                                {
+                                    var objDef = resolved.Module.TypeSystem.Object.Resolve();
+                                    var objHash = objDef?.Methods.FirstOrDefault(m => !m.IsStatic && m.Name == "GetHashCode" && m.Parameters.Count == 0);
+                                    if (objHash != null)
+                                    {
+                                        var ifaceCall = new SpecializedMethod(objHash, [], []);
+                                        if (visitedIfaceCalls.Add(ifaceCall.Key))
+                                        {
+                                            result.InterfaceCalls.Add(ifaceCall);
+                                            var objSigKey = TypeLayoutEngine.GetVirtualSignatureKey(objHash, GenericContext.Empty);
+                                            result.CalledVirtualSignatureKeys.Add(objSigKey);
+                                            for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
+                                                EnqueueObjectVirtualOverride(concreteClasses[cIdx], ifaceCall);
+                                        }
+                                        EnqueueMethod(ifaceCall);
+                                    }
+                                }
+                            }
+                            else if (resolved.Name == "GenericEquals")
+                            {
+                                var directEq = InterfaceDispatchResolver.FindDirectEquatableEquals(keyT);
+                                if (directEq != null)
+                                    EnqueueMethod(directEq);
+                                else if (!keyT.IsValueType && keyT.MetadataType != MetadataType.String)
+                                {
+                                    var objDef = resolved.Module.TypeSystem.Object.Resolve();
+                                    var objEq = objDef?.Methods.FirstOrDefault(m => !m.IsStatic && m.Name == "Equals" && m.Parameters.Count == 1);
+                                    if (objEq != null)
+                                    {
+                                        var ifaceCall = new SpecializedMethod(objEq, [], []);
+                                        if (visitedIfaceCalls.Add(ifaceCall.Key))
+                                        {
+                                            result.InterfaceCalls.Add(ifaceCall);
+                                            var objSigKey = TypeLayoutEngine.GetVirtualSignatureKey(objEq, GenericContext.Empty);
+                                            result.CalledVirtualSignatureKeys.Add(objSigKey);
+                                            for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
+                                                EnqueueObjectVirtualOverride(concreteClasses[cIdx], ifaceCall);
+                                        }
+                                        EnqueueMethod(ifaceCall);
+                                    }
+                                }
+                            }
+                            else if (resolved.Name == "GenericCompare")
+                            {
+                                var directCmp = InterfaceDispatchResolver.FindDirectComparableCompareTo(keyT);
+                                if (directCmp != null)
+                                    EnqueueMethod(directCmp);
+                            }
+                        }
+
                         if (instr.OpCode.Code == Code.Newobj &&
                             resolved.DeclaringType.FullName == "System.String" &&
                             resolved.Parameters.Count == 4)

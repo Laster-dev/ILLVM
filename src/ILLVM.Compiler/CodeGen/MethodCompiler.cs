@@ -814,7 +814,7 @@ public sealed class MethodCompiler
                 if (objSlot.IsArc)
                     _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
                 var widenedType = WidenToStackType(bInfo.PayloadLlvmType);
-                bool unsigned = target.MetadataType is MetadataType.Byte or MetadataType.UInt16 or MetadataType.UInt32 or MetadataType.UInt64 or MetadataType.Char or MetadataType.Boolean;
+                bool unsigned = LlvmTypeMapper.IsUnsigned(target);
                 var coerced = CoerceValue(rawVal, bInfo.PayloadLlvmType, widenedType, unsigned);
                 Push(stack, new StackSlot(widenedType, false), coerced);
                 return false;
@@ -3080,18 +3080,15 @@ public sealed class MethodCompiler
         {
             if (resolved.Name == "GenericGetHashCode" && methodArgs.Length == 1)
             {
-                EmitIntrinsicHashCode(methodArgs[0], stack);
-                return false;
+                return EmitIntrinsicHashCode(methodArgs[0], stack);
             }
             if (resolved.Name == "GenericEquals" && methodArgs.Length == 1)
             {
-                EmitIntrinsicEquals(methodArgs[0], stack);
-                return false;
+                return EmitIntrinsicEquals(methodArgs[0], stack);
             }
             if (resolved.Name == "GenericCompare" && methodArgs.Length == 1)
             {
-                EmitIntrinsicCompare(methodArgs[0], stack);
-                return false;
+                return EmitIntrinsicCompare(methodArgs[0], stack);
             }
             if (resolved.Name == "GetArrayDataPointer" && methodArgs.Length == 1)
             {
@@ -3795,44 +3792,148 @@ public sealed class MethodCompiler
         return !isUnmanagedCalli;
     }
 
-    private void EmitIntrinsicHashCode(TypeReference keyType, List<StackSlot> stack)
+    private string EmitFieldHashI32(TypeReference valType, string llvmType, string val)
+    {
+        if (valType.MetadataType == MetadataType.String)
+        {
+            var r = NextTemp();
+            _funcs.AppendLine($"  {r} = call i32 @illvm_string_hash(ptr {val})");
+            return r;
+        }
+        if (llvmType == "i32") return val;
+        if (llvmType is "i1" or "i8" or "i16")
+        {
+            var z = NextTemp();
+            _funcs.AppendLine($"  {z} = zext {llvmType} {val} to i32");
+            return z;
+        }
+        if (llvmType == "float")
+        {
+            var bc = NextTemp();
+            _funcs.AppendLine($"  {bc} = bitcast float {val} to i32");
+            return bc;
+        }
+        if (llvmType == "double")
+        {
+            var bc = NextTemp();
+            var hi = NextTemp();
+            var xr = NextTemp();
+            var tr = NextTemp();
+            _funcs.AppendLine($"  {bc} = bitcast double {val} to i64");
+            _funcs.AppendLine($"  {hi} = lshr i64 {bc}, 32");
+            _funcs.AppendLine($"  {xr} = xor i64 {bc}, {hi}");
+            _funcs.AppendLine($"  {tr} = trunc i64 {xr} to i32");
+            return tr;
+        }
+        if (llvmType == "i64")
+        {
+            var hi = NextTemp();
+            var xr = NextTemp();
+            var tr = NextTemp();
+            _funcs.AppendLine($"  {hi} = lshr i64 {val}, 32");
+            _funcs.AppendLine($"  {xr} = xor i64 {val}, {hi}");
+            _funcs.AppendLine($"  {tr} = trunc i64 {xr} to i32");
+            return tr;
+        }
+        if (llvmType == "ptr")
+        {
+            var asInt = NextTemp();
+            var sh = NextTemp();
+            var tr = NextTemp();
+            _funcs.AppendLine($"  {asInt} = ptrtoint ptr {val} to i64");
+            _funcs.AppendLine($"  {sh} = lshr i64 {asInt}, 4");
+            _funcs.AppendLine($"  {tr} = trunc i64 {sh} to i32");
+            return tr;
+        }
+        if (LlvmTypeMapper.IsAggregate(llvmType))
+        {
+            var layout = _types.GetOrCreateLayout(valType);
+            if (layout == null || layout.InstanceFields.Count == 0) return "0";
+            string acc = "2166136261";
+            foreach (var f in layout.InstanceFields)
+            {
+                var fv = NextTemp();
+                _funcs.AppendLine($"  {fv} = extractvalue {llvmType} {val}, {f.LlvmFieldIndex}");
+                var fh = EmitFieldHashI32(f.ConcreteFieldType, f.LlvmType, fv);
+                var mul = NextTemp();
+                var nxt = NextTemp();
+                _funcs.AppendLine($"  {mul} = mul i32 {acc}, 16777619");
+                _funcs.AppendLine($"  {nxt} = xor i32 {mul}, {fh}");
+                acc = nxt;
+            }
+            return acc;
+        }
+        return "0";
+    }
+
+    private bool EmitIntrinsicHashCode(TypeReference keyType, List<StackSlot> stack)
     {
         var (val, slot) = Pop(stack);
         string hashRes;
+        bool mayThrow = false;
         if (keyType.MetadataType == MetadataType.String)
         {
             hashRes = NextTemp();
             _funcs.AppendLine($"  {hashRes} = call i32 @illvm_string_hash(ptr {val})");
         }
-        else if (slot.LlvmType == "i32")
+        else if (keyType.IsValueType)
         {
-            hashRes = val;
-        }
-        else if (slot.LlvmType == "i64")
-        {
-            var hi = NextTemp();
-            var xored = NextTemp();
-            hashRes = NextTemp();
-            _funcs.AppendLine($"  {hi} = lshr i64 {val}, 32");
-            _funcs.AppendLine($"  {xored} = xor i64 {val}, {hi}");
-            _funcs.AppendLine($"  {hashRes} = trunc i64 {xored} to i32");
+            var structHash = InterfaceDispatchResolver.FindDirectStructHashCode(keyType);
+            if (structHash != null)
+            {
+                var callee = _mod.ResolveMethodSymbol(structHash);
+                var tmp = NextTemp();
+                var keyLlvm = _types.MapType(keyType);
+                var coerced = CoerceValue(val, slot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+                _funcs.AppendLine($"  {tmp} = alloca {keyLlvm}");
+                _funcs.AppendLine($"  store {keyLlvm} {coerced}, ptr {tmp}");
+                hashRes = NextTemp();
+                _funcs.AppendLine($"  {hashRes} = call i32 @{callee}(ptr {tmp}, ptr swifterror %eh.err)");
+                mayThrow = true;
+            }
+            else
+            {
+                hashRes = EmitFieldHashI32(keyType, slot.LlvmType, val);
+            }
         }
         else if (slot.LlvmType == "ptr")
         {
-            var asInt = NextTemp();
-            var shifted = NextTemp();
-            hashRes = NextTemp();
-            _funcs.AppendLine($"  {asInt} = ptrtoint ptr {val} to i64");
-            _funcs.AppendLine($"  {shifted} = lshr i64 {asInt}, 4");
-            _funcs.AppendLine($"  {hashRes} = trunc i64 {shifted} to i32");
+            var objDef = keyType.Module.TypeSystem.Object.Resolve();
+            var objHash = objDef?.Methods.FirstOrDefault(m => !m.IsStatic && m.Name == "GetHashCode" && m.Parameters.Count == 0);
+            if (objHash != null)
+            {
+                var thunk = IrModuleContext.MangleInterfaceDispatchName(new SpecializedMethod(objHash, [], []));
+                int hid = _nextLabelId++;
+                var isNull = NextTemp();
+                var rSlot = NextTemp();
+                _funcs.AppendLine($"  {rSlot} = alloca i32");
+                _funcs.AppendLine($"  store i32 0, ptr {rSlot}");
+                _funcs.AppendLine($"  {isNull} = icmp eq ptr {val}, null");
+                _funcs.AppendLine($"  br i1 {isNull}, label %bb_gh_end_{hid}, label %bb_gh_call_{hid}");
+                _funcs.AppendLine($"bb_gh_call_{hid}:");
+                var hv = NextTemp();
+                _funcs.AppendLine($"  {hv} = call i32 @{thunk}(ptr {val}, ptr swifterror %eh.err)");
+                _funcs.AppendLine($"  store i32 {hv}, ptr {rSlot}");
+                _funcs.AppendLine($"  br label %bb_gh_end_{hid}");
+                _funcs.AppendLine($"bb_gh_end_{hid}:");
+                hashRes = NextTemp();
+                _funcs.AppendLine($"  {hashRes} = load i32, ptr {rSlot}");
+                mayThrow = true;
+            }
+            else
+            {
+                hashRes = EmitFieldHashI32(keyType, slot.LlvmType, val);
+            }
         }
         else
         {
-            hashRes = "0";
+            hashRes = EmitFieldHashI32(keyType, slot.LlvmType, val);
         }
 
         if (slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, val);
         Push(stack, new StackSlot("i32", false), hashRes);
+        return mayThrow;
     }
 
     private void EmitIntrinsicDataPointer(List<StackSlot> stack, int byteOffset)
@@ -3944,8 +4045,16 @@ public sealed class MethodCompiler
         }
         if (LlvmTypeMapper.IsFloatingPoint(llvmType))
         {
+            var cmp0 = NextTemp();
+            var nan0 = NextTemp();
+            var nan1 = NextTemp();
+            var bothNan = NextTemp();
             var cmp = NextTemp();
-            _funcs.AppendLine($"  {cmp} = fcmp oeq {llvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {cmp0} = fcmp oeq {llvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {nan0} = fcmp uno {llvmType} {lhs}, {lhs}");
+            _funcs.AppendLine($"  {nan1} = fcmp uno {llvmType} {rhs}, {rhs}");
+            _funcs.AppendLine($"  {bothNan} = and i1 {nan0}, {nan1}");
+            _funcs.AppendLine($"  {cmp} = or i1 {cmp0}, {bothNan}");
             return cmp;
         }
         if (LlvmTypeMapper.IsAggregate(llvmType))
@@ -3978,11 +4087,82 @@ public sealed class MethodCompiler
         }
     }
 
-    private void EmitIntrinsicEquals(TypeReference keyType, List<StackSlot> stack)
+    private bool EmitIntrinsicEquals(TypeReference keyType, List<StackSlot> stack)
     {
         var (rhs, rhsSlot) = Pop(stack);
         var (lhs, lhsSlot) = Pop(stack);
-        var cmpI1 = EmitValueEqualsI1(keyType, lhsSlot.LlvmType, lhs, rhs);
+        string cmpI1;
+        bool mayThrow = false;
+
+        var directEq = InterfaceDispatchResolver.FindDirectEquatableEquals(keyType);
+        if (directEq != null && keyType.IsValueType)
+        {
+            var callee = _mod.ResolveMethodSymbol(directEq);
+            var keyLlvm = _types.MapType(keyType);
+            var lCoerced = CoerceValue(lhs, lhsSlot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+            var rCoerced = CoerceValue(rhs, rhsSlot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+            var tmp = NextTemp();
+            _funcs.AppendLine($"  {tmp} = alloca {keyLlvm}");
+            _funcs.AppendLine($"  store {keyLlvm} {lCoerced}, ptr {tmp}");
+            cmpI1 = NextTemp();
+            _funcs.AppendLine($"  {cmpI1} = call i1 @{callee}(ptr {tmp}, {keyLlvm} {rCoerced}, ptr swifterror %eh.err)");
+            mayThrow = true;
+        }
+        else if (!keyType.IsValueType && keyType.MetadataType != MetadataType.String && lhsSlot.LlvmType == "ptr")
+        {
+            string? eqFn = null;
+            if (directEq != null)
+                eqFn = _mod.ResolveMethodSymbol(directEq);
+            else
+            {
+                var objDef = keyType.Module.TypeSystem.Object.Resolve();
+                var objEq = objDef?.Methods.FirstOrDefault(m => !m.IsStatic && m.Name == "Equals" && m.Parameters.Count == 1);
+                if (objEq != null)
+                    eqFn = IrModuleContext.MangleInterfaceDispatchName(new SpecializedMethod(objEq, [], []));
+            }
+
+            if (eqFn != null)
+            {
+                int eid = _nextLabelId++;
+                var rSlot = NextTemp();
+                var sameRef = NextTemp();
+                _funcs.AppendLine($"  {rSlot} = alloca i1");
+                _funcs.AppendLine($"  {sameRef} = icmp eq ptr {lhs}, {rhs}");
+                _funcs.AppendLine($"  br i1 {sameRef}, label %bb_geq_t_{eid}, label %bb_geq_n_{eid}");
+                _funcs.AppendLine($"bb_geq_t_{eid}:");
+                _funcs.AppendLine($"  store i1 true, ptr {rSlot}");
+                _funcs.AppendLine($"  br label %bb_geq_end_{eid}");
+                _funcs.AppendLine($"bb_geq_n_{eid}:");
+                var lNull = NextTemp();
+                var rNull = NextTemp();
+                var anyNull = NextTemp();
+                _funcs.AppendLine($"  {lNull} = icmp eq ptr {lhs}, null");
+                _funcs.AppendLine($"  {rNull} = icmp eq ptr {rhs}, null");
+                _funcs.AppendLine($"  {anyNull} = or i1 {lNull}, {rNull}");
+                _funcs.AppendLine($"  br i1 {anyNull}, label %bb_geq_f_{eid}, label %bb_geq_c_{eid}");
+                _funcs.AppendLine($"bb_geq_f_{eid}:");
+                _funcs.AppendLine($"  store i1 false, ptr {rSlot}");
+                _funcs.AppendLine($"  br label %bb_geq_end_{eid}");
+                _funcs.AppendLine($"bb_geq_c_{eid}:");
+                var cv = NextTemp();
+                _funcs.AppendLine($"  {cv} = call i1 @{eqFn}(ptr {lhs}, ptr {rhs}, ptr swifterror %eh.err)");
+                _funcs.AppendLine($"  store i1 {cv}, ptr {rSlot}");
+                _funcs.AppendLine($"  br label %bb_geq_end_{eid}");
+                _funcs.AppendLine($"bb_geq_end_{eid}:");
+                cmpI1 = NextTemp();
+                _funcs.AppendLine($"  {cmpI1} = load i1, ptr {rSlot}");
+                mayThrow = true;
+            }
+            else
+            {
+                cmpI1 = EmitValueEqualsI1(keyType, lhsSlot.LlvmType, lhs, rhs);
+            }
+        }
+        else
+        {
+            cmpI1 = EmitValueEqualsI1(keyType, lhsSlot.LlvmType, lhs, rhs);
+        }
+
         var eqRes = NextTemp();
         _funcs.AppendLine($"  {eqRes} = zext i1 {cmpI1} to i32");
 
@@ -3991,28 +4171,92 @@ public sealed class MethodCompiler
         if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
         else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, rhs);
         Push(stack, new StackSlot("i32", false), eqRes);
+        return mayThrow;
     }
 
-    private void EmitIntrinsicCompare(TypeReference keyType, List<StackSlot> stack)
+    private bool EmitIntrinsicCompare(TypeReference keyType, List<StackSlot> stack)
     {
         var (rhs, rhsSlot) = Pop(stack);
         var (lhs, lhsSlot) = Pop(stack);
         string cmpRes;
+        bool mayThrow = false;
+        var directCmp = InterfaceDispatchResolver.FindDirectComparableCompareTo(keyType);
         if (keyType.MetadataType == MetadataType.String)
         {
             cmpRes = NextTemp();
             _funcs.AppendLine($"  {cmpRes} = call i32 @illvm_string_compare(ptr {lhs}, ptr {rhs})");
         }
+        else if (directCmp != null && keyType.IsValueType)
+        {
+            var callee = _mod.ResolveMethodSymbol(directCmp);
+            var keyLlvm = _types.MapType(keyType);
+            var lCoerced = CoerceValue(lhs, lhsSlot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+            var rCoerced = CoerceValue(rhs, rhsSlot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+            var tmp = NextTemp();
+            _funcs.AppendLine($"  {tmp} = alloca {keyLlvm}");
+            _funcs.AppendLine($"  store {keyLlvm} {lCoerced}, ptr {tmp}");
+            cmpRes = NextTemp();
+            _funcs.AppendLine($"  {cmpRes} = call i32 @{callee}(ptr {tmp}, {keyLlvm} {rCoerced}, ptr swifterror %eh.err)");
+            mayThrow = true;
+        }
+        else if (directCmp != null && !keyType.IsValueType && lhsSlot.LlvmType == "ptr")
+        {
+            var callee = _mod.ResolveMethodSymbol(directCmp);
+            int cid = _nextLabelId++;
+            var rSlot = NextTemp();
+            var sameRef = NextTemp();
+            _funcs.AppendLine($"  {rSlot} = alloca i32");
+            _funcs.AppendLine($"  {sameRef} = icmp eq ptr {lhs}, {rhs}");
+            _funcs.AppendLine($"  br i1 {sameRef}, label %bb_gcmp_eq_{cid}, label %bb_gcmp_ln_{cid}");
+            _funcs.AppendLine($"bb_gcmp_eq_{cid}:");
+            _funcs.AppendLine($"  store i32 0, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_gcmp_end_{cid}");
+            _funcs.AppendLine($"bb_gcmp_ln_{cid}:");
+            var lNull = NextTemp();
+            _funcs.AppendLine($"  {lNull} = icmp eq ptr {lhs}, null");
+            _funcs.AppendLine($"  br i1 {lNull}, label %bb_gcmp_lt_{cid}, label %bb_gcmp_rn_{cid}");
+            _funcs.AppendLine($"bb_gcmp_lt_{cid}:");
+            _funcs.AppendLine($"  store i32 -1, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_gcmp_end_{cid}");
+            _funcs.AppendLine($"bb_gcmp_rn_{cid}:");
+            var rNull = NextTemp();
+            _funcs.AppendLine($"  {rNull} = icmp eq ptr {rhs}, null");
+            _funcs.AppendLine($"  br i1 {rNull}, label %bb_gcmp_gt_{cid}, label %bb_gcmp_c_{cid}");
+            _funcs.AppendLine($"bb_gcmp_gt_{cid}:");
+            _funcs.AppendLine($"  store i32 1, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_gcmp_end_{cid}");
+            _funcs.AppendLine($"bb_gcmp_c_{cid}:");
+            var cv = NextTemp();
+            _funcs.AppendLine($"  {cv} = call i32 @{callee}(ptr {lhs}, ptr {rhs}, ptr swifterror %eh.err)");
+            _funcs.AppendLine($"  store i32 {cv}, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_gcmp_end_{cid}");
+            _funcs.AppendLine($"bb_gcmp_end_{cid}:");
+            cmpRes = NextTemp();
+            _funcs.AppendLine($"  {cmpRes} = load i32, ptr {rSlot}");
+            mayThrow = true;
+        }
         else if (LlvmTypeMapper.IsFloatingPoint(lhsSlot.LlvmType))
         {
             var lt = NextTemp();
             var gt = NextTemp();
+            var lNan = NextTemp();
+            var rNan = NextTemp();
             var selGt = NextTemp();
+            var selLt = NextTemp();
+            var selRNan = NextTemp();
             cmpRes = NextTemp();
             _funcs.AppendLine($"  {lt} = fcmp olt {lhsSlot.LlvmType} {lhs}, {rhs}");
             _funcs.AppendLine($"  {gt} = fcmp ogt {lhsSlot.LlvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {lNan} = fcmp uno {lhsSlot.LlvmType} {lhs}, {lhs}");
+            _funcs.AppendLine($"  {rNan} = fcmp uno {lhsSlot.LlvmType} {rhs}, {rhs}");
             _funcs.AppendLine($"  {selGt} = select i1 {gt}, i32 1, i32 0");
-            _funcs.AppendLine($"  {cmpRes} = select i1 {lt}, i32 -1, i32 {selGt}");
+            _funcs.AppendLine($"  {selLt} = select i1 {lt}, i32 -1, i32 {selGt}");
+            _funcs.AppendLine($"  {selRNan} = select i1 {rNan}, i32 1, i32 {selLt}");
+            var bothNan = NextTemp();
+            var lOnlyNan = NextTemp();
+            _funcs.AppendLine($"  {bothNan} = and i1 {lNan}, {rNan}");
+            _funcs.AppendLine($"  {lOnlyNan} = select i1 {lNan}, i32 -1, i32 {selRNan}");
+            _funcs.AppendLine($"  {cmpRes} = select i1 {bothNan}, i32 0, i32 {lOnlyNan}");
         }
         else if (lhsSlot.LlvmType == "ptr")
         {
@@ -4039,8 +4283,11 @@ public sealed class MethodCompiler
         }
 
         if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, lhs);
         if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, rhs);
         Push(stack, new StackSlot("i32", false), cmpRes);
+        return mayThrow;
     }
 
     private void EmitDelegateInvoke(SpecializedMethod invokeMethod, List<StackSlot> stack)
