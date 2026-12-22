@@ -216,6 +216,20 @@ namespace System.Threading
             return true;
         }
 
+        public System.Threading.Tasks.Task WaitAsync() => WaitAsync(-1, CancellationToken.None);
+        public System.Threading.Tasks.Task WaitAsync(CancellationToken cancellationToken) => WaitAsync(-1, cancellationToken);
+        public System.Threading.Tasks.Task<bool> WaitAsync(TimeSpan timeout) => WaitAsync((int)timeout.TotalMilliseconds, CancellationToken.None);
+        public System.Threading.Tasks.Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken) => WaitAsync((int)timeout.TotalMilliseconds, cancellationToken);
+        public System.Threading.Tasks.Task<bool> WaitAsync(int millisecondsTimeout) => WaitAsync(millisecondsTimeout, CancellationToken.None);
+        public System.Threading.Tasks.Task<bool> WaitAsync(int millisecondsTimeout, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return System.Threading.Tasks.Task.FromCanceled<bool>(cancellationToken);
+            if (Wait(0))
+                return System.Threading.Tasks.Task.FromResult(true);
+            return System.Threading.Tasks.Task.Run(() => Wait(millisecondsTimeout, cancellationToken), cancellationToken);
+        }
+
         public int Release() => Release(1);
 
         public int Release(int releaseCount)

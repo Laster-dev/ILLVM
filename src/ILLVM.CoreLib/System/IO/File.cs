@@ -159,6 +159,96 @@ namespace System.IO
             byte[] data = Encoding.UTF8.GetBytes(contents ?? "");
             return WriteAllBytesAsync(path, data, cancellationToken);
         }
+
+        public static Task WriteAllTextAsync(string path, string contents, Encoding encoding, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            byte[] data = (encoding ?? Encoding.UTF8).GetBytes(contents ?? "");
+            return WriteAllBytesAsync(path, data, cancellationToken);
+        }
+
+        public static Task WriteAllTextAsync(string path, ReadOnlyMemory<char> contents, CancellationToken cancellationToken = default)
+            => WriteAllTextAsync(path, new string(contents.Span), Encoding.UTF8, cancellationToken);
+
+        public static Task WriteAllTextAsync(string path, ReadOnlyMemory<char> contents, Encoding encoding, CancellationToken cancellationToken = default)
+            => WriteAllTextAsync(path, new string(contents.Span), encoding, cancellationToken);
+
+        public static async Task<string> ReadAllTextAsync(string path, Encoding encoding, CancellationToken cancellationToken = default)
+        {
+            byte[] data = await ReadAllBytesAsync(path, cancellationToken);
+            return (encoding ?? Encoding.UTF8).GetString(data, 0, data.Length);
+        }
+
+        public static Task AppendAllTextAsync(string path, string contents, CancellationToken cancellationToken = default)
+            => AppendAllTextAsync(path, contents, Encoding.UTF8, cancellationToken);
+
+        public static Task AppendAllTextAsync(string path, string contents, Encoding encoding, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            AppendAllText(path, contents, encoding);
+            return Task.CompletedTask;
+        }
+
+        public static Task AppendAllTextAsync(string path, ReadOnlyMemory<char> contents, CancellationToken cancellationToken = default)
+            => AppendAllTextAsync(path, new string(contents.Span), Encoding.UTF8, cancellationToken);
+
+        public static Task AppendAllTextAsync(string path, ReadOnlyMemory<char> contents, Encoding encoding, CancellationToken cancellationToken = default)
+            => AppendAllTextAsync(path, new string(contents.Span), encoding, cancellationToken);
+
+        public static Task WriteAllBytesAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default)
+            => WriteAllBytesAsync(path, bytes.ToArray(), cancellationToken);
+
+        public static Task AppendAllBytesAsync(string path, byte[] bytes, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            AppendAllBytes(path, bytes);
+            return Task.CompletedTask;
+        }
+
+        public static Task AppendAllBytesAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default)
+            => AppendAllBytesAsync(path, bytes.ToArray(), cancellationToken);
+
+        public static Task<string[]> ReadAllLinesAsync(string path, CancellationToken cancellationToken = default)
+            => ReadAllLinesAsync(path, Encoding.UTF8, cancellationToken);
+
+        public static Task<string[]> ReadAllLinesAsync(string path, Encoding encoding, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<string[]>(cancellationToken);
+            return Task.FromResult(ReadAllLines(path, encoding));
+        }
+
+        public static Task WriteAllLinesAsync(string path, IEnumerable<string> contents, CancellationToken cancellationToken = default)
+            => WriteAllLinesAsync(path, contents, Encoding.UTF8, cancellationToken);
+
+        public static Task WriteAllLinesAsync(string path, IEnumerable<string> contents, Encoding encoding, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteAllLines(path, contents, encoding);
+            return Task.CompletedTask;
+        }
+
+        public static Task AppendAllLinesAsync(string path, IEnumerable<string> contents, CancellationToken cancellationToken = default)
+            => AppendAllLinesAsync(path, contents, Encoding.UTF8, cancellationToken);
+
+        public static Task AppendAllLinesAsync(string path, IEnumerable<string> contents, Encoding encoding, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            AppendAllLines(path, contents, encoding);
+            return Task.CompletedTask;
+        }
+
+        public static IAsyncEnumerable<string> ReadLinesAsync(string path, CancellationToken cancellationToken = default)
+            => ReadLinesAsync(path, Encoding.UTF8, cancellationToken);
+
+        public static async IAsyncEnumerable<string> ReadLinesAsync(string path, Encoding encoding, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            string[] lines = await ReadAllLinesAsync(path, encoding, cancellationToken);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return lines[i];
+            }
+        }
         public static string ReadAllText(string path, Encoding encoding)
         {
             byte[] bytes = ReadAllBytes(path);

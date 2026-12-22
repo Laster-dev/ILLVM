@@ -60,6 +60,9 @@ namespace System.Threading.Tasks
         }
 
         public static ValueTask CompletedTask => default;
+        public static ValueTask FromCanceled(CancellationToken cancellationToken) => new ValueTask(Task.FromCanceled(cancellationToken));
+        public static ValueTask<TResult> FromCanceled<TResult>(CancellationToken cancellationToken) => new ValueTask<TResult>(Task.FromCanceled<TResult>(cancellationToken));
+        public static ValueTask<TResult> FromResult<TResult>(TResult result) => new ValueTask<TResult>(result);
 
         public bool IsCompleted => _source != null ? _source.GetStatus(_token) != ValueTaskSourceStatus.Pending : (_task == null || _task.IsCompleted);
         public bool IsCompletedSuccessfully => _source != null ? _source.GetStatus(_token) == ValueTaskSourceStatus.Succeeded : (_task == null || _task.IsCompletedSuccessfully);

@@ -145,6 +145,47 @@ namespace System.IO
             }
         }
 
+        public Task CopyToAsync(Stream destination, CancellationToken cancellationToken)
+            => CopyToAsync(destination, 81920, cancellationToken);
+
+        public virtual ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            byte[] tmp = new byte[buffer.Length];
+            int n = Read(tmp, 0, tmp.Length);
+            new ReadOnlySpan<byte>(tmp, 0, n).CopyTo(buffer.Span);
+            return new ValueTask<int>(n);
+        }
+
+        public virtual ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            byte[] tmp = buffer.ToArray();
+            Write(tmp, 0, tmp.Length);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask ReadExactlyAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            ReadExactly(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask ReadExactlyAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            ReadExactly(buffer, offset, count);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<int> ReadAtLeastAsync(Memory<byte> buffer, int minimumBytes, bool throwOnEndOfStream = true, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            int n = ReadAtLeast(buffer.Span, minimumBytes, throwOnEndOfStream);
+            return new ValueTask<int>(n);
+        }
+
         public virtual ValueTask DisposeAsync()
         {
             Dispose();

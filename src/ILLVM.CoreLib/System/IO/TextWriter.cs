@@ -109,6 +109,7 @@ namespace System.IO
         public virtual Task WriteLineAsync(StringBuilder value, CancellationToken cancellationToken = default) { WriteLine(value); return Task.CompletedTask; }
 
         public virtual Task FlushAsync() { Flush(); return Task.CompletedTask; }
+        public virtual Task FlushAsync(CancellationToken cancellationToken) { if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken); Flush(); return Task.CompletedTask; }
         public virtual ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
     }
 }

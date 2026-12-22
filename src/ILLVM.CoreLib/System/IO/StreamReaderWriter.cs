@@ -88,7 +88,29 @@ namespace System.IO
         public override string ReadLine() => base.ReadLine();
         public override string ReadToEnd() => base.ReadToEnd();
         public virtual Task<string> ReadLineAsync() => Task.Run(() => ReadLine());
+        public virtual ValueTask<string> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<string>(cancellationToken);
+            return new ValueTask<string>(ReadLine());
+        }
         public virtual Task<string> ReadToEndAsync() => Task.Run(() => ReadToEnd());
+        public virtual Task<string> ReadToEndAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<string>(cancellationToken);
+            return Task.FromResult(ReadToEnd());
+        }
+        public virtual Task<int> ReadAsync(char[] buffer, int index, int count) => Task.FromResult(Read(buffer, index, count));
+        public virtual ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return new ValueTask<int>(Read(buffer.Span));
+        }
+        public virtual Task<int> ReadBlockAsync(char[] buffer, int index, int count) => Task.FromResult(ReadBlock(buffer, index, count));
+        public virtual ValueTask<int> ReadBlockAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return new ValueTask<int>(ReadBlock(buffer.Span));
+        }
         public override void Close() => Dispose();
 
         public override void Dispose()
@@ -190,6 +212,50 @@ namespace System.IO
             return Task.CompletedTask;
         }
 
+        public override Task WriteAsync(char value)
+        {
+            Write(value);
+            return Task.CompletedTask;
+        }
+
+        public override Task WriteAsync(char[] buffer, int index, int count)
+        {
+            Write(buffer, index, count);
+            return Task.CompletedTask;
+        }
+
+        public override Task WriteAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Write(buffer.Span);
+            return Task.CompletedTask;
+        }
+
+        public override Task WriteLineAsync()
+        {
+            WriteLine();
+            return Task.CompletedTask;
+        }
+
+        public override Task WriteLineAsync(char value)
+        {
+            WriteLine(value);
+            return Task.CompletedTask;
+        }
+
+        public override Task WriteLineAsync(char[] buffer, int index, int count)
+        {
+            WriteLine(buffer, index, count);
+            return Task.CompletedTask;
+        }
+
+        public override Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            WriteLine(buffer.Span);
+            return Task.CompletedTask;
+        }
+
         public override Task WriteLineAsync(string value)
         {
             WriteLine(value);
@@ -200,6 +266,19 @@ namespace System.IO
         {
             Flush();
             return Task.CompletedTask;
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Flush();
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
         }
 
         public override void Close() => Dispose();
