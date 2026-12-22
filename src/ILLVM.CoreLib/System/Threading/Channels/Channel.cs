@@ -35,6 +35,8 @@ namespace System.Threading.Channels
     {
         public ChannelClosedException() : base("The channel has been closed.") { }
         public ChannelClosedException(string message) : base(message) { }
+        public ChannelClosedException(Exception innerException) : base("The channel has been closed.") { _ = innerException; }
+        public ChannelClosedException(string message, Exception innerException) : base(message) { _ = innerException; }
     }
 
     internal sealed class ChannelState<T>
@@ -55,6 +57,9 @@ namespace System.Threading.Channels
     public abstract class ChannelReader<T>
     {
         public abstract int Count { get; }
+        public virtual bool CanCount => true;
+        public virtual bool CanPeek => true;
+        public virtual Task Completion => Task.CompletedTask;
         public abstract bool TryRead(out T item);
         public abstract bool TryPeek(out T item);
         public abstract bool WaitToRead(CancellationToken cancellationToken = default);
@@ -97,7 +102,9 @@ namespace System.Threading.Channels
             throw new ChannelClosedException();
         }
         public abstract bool TryComplete();
+        public virtual bool TryComplete(Exception error) => TryComplete();
         public void Complete() { if (!TryComplete()) throw new ChannelClosedException(); }
+        public void Complete(Exception error) { if (!TryComplete(error)) throw new ChannelClosedException(); }
     }
 
     public abstract class Channel<T>

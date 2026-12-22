@@ -367,6 +367,25 @@ namespace System.Net.Sockets
         }
     }
 
+    public readonly struct UdpReceiveResult : IEquatable<UdpReceiveResult>
+    {
+        public byte[] Buffer { get; }
+        public IPEndPoint RemoteEndPoint { get; }
+
+        public UdpReceiveResult(byte[] buffer, IPEndPoint remoteEndPoint)
+        {
+            Buffer = buffer ?? throw new ArgumentNullException("buffer");
+            RemoteEndPoint = remoteEndPoint ?? throw new ArgumentNullException("remoteEndPoint");
+        }
+
+        public bool Equals(UdpReceiveResult other)
+            => ReferenceEquals(Buffer, other.Buffer) && Equals(RemoteEndPoint, other.RemoteEndPoint);
+        public override bool Equals(object obj) => obj is UdpReceiveResult other && Equals(other);
+        public override int GetHashCode() => (Buffer != null ? Buffer.GetHashCode() : 0) ^ (RemoteEndPoint != null ? RemoteEndPoint.GetHashCode() : 0);
+        public static bool operator ==(UdpReceiveResult left, UdpReceiveResult right) => left.Equals(right);
+        public static bool operator !=(UdpReceiveResult left, UdpReceiveResult right) => !left.Equals(right);
+    }
+
     /// <summary>提供用户数据报协议 (UDP) 网络服务（100% 对齐同步 UdpClient，按需链接 ws2_32，ARC 自动 RAII 关闭）。</summary>
     public sealed class UdpClient : IDisposable
     {
@@ -442,6 +461,26 @@ namespace System.Net.Sockets
             for (int i = 0; i < n; i++) trimmed[i] = buf[i];
             return trimmed;
         }
+
+        public Task<int> SendAsync(byte[] datagram, int bytes) => Task.Run(() => Send(datagram, bytes));
+        public Task<int> SendAsync(byte[] datagram, int bytes, IPEndPoint endPoint) => Task.Run(() => Send(datagram, bytes, endPoint));
+        public Task<int> SendAsync(byte[] datagram, int bytes, string hostname, int port) => Task.Run(() => Send(datagram, bytes, hostname, port));
+        public ValueTask<int> SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken = default)
+            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<int>(cancellationToken) : new ValueTask<int>(Task.Run(() => Send(datagram.Span)));
+        public ValueTask<int> SendAsync(ReadOnlyMemory<byte> datagram, IPEndPoint endPoint, CancellationToken cancellationToken = default)
+            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<int>(cancellationToken) : new ValueTask<int>(Task.Run(() => Send(datagram.Span, endPoint)));
+        public ValueTask<int> SendAsync(ReadOnlyMemory<byte> datagram, string hostname, int port, CancellationToken cancellationToken = default)
+            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<int>(cancellationToken) : new ValueTask<int>(Task.Run(() => Send(datagram.Span, hostname, port)));
+
+        public Task<UdpReceiveResult> ReceiveAsync() => Task.Run(() =>
+        {
+            IPEndPoint ep = new IPEndPoint(IPAddress.Any, 0);
+            byte[] buf = Receive(ref ep);
+            return new UdpReceiveResult(buf, ep);
+        });
+
+        public ValueTask<UdpReceiveResult> ReceiveAsync(CancellationToken cancellationToken)
+            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<UdpReceiveResult>(cancellationToken) : new ValueTask<UdpReceiveResult>(ReceiveAsync());
 
         public void Close()
         {
