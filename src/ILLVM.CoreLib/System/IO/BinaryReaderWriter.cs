@@ -158,6 +158,12 @@ namespace System.IO
 
         public virtual void Close() => Dispose();
 
+        public virtual Threading.Tasks.ValueTask DisposeAsync()
+        {
+            Dispose();
+            return Threading.Tasks.ValueTask.CompletedTask;
+        }
+
         public virtual void Dispose()
         {
             if (_stream != null)
@@ -255,6 +261,12 @@ namespace System.IO
         }
 
         public virtual void Close() => Dispose();
+
+        public virtual Threading.Tasks.ValueTask DisposeAsync()
+        {
+            Dispose();
+            return Threading.Tasks.ValueTask.CompletedTask;
+        }
 
         public virtual void Dispose()
         {

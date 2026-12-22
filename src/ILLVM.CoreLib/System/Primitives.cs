@@ -154,7 +154,8 @@ namespace System
     [AttributeUsage(AttributeTargets.Class)]
     public sealed class AttributeUsageAttribute : Attribute
     {
-        public AttributeUsageAttribute(AttributeTargets validOn) { }
+        public AttributeTargets ValidOn { get; }
+        public AttributeUsageAttribute(AttributeTargets validOn) { ValidOn = validOn; }
         public bool AllowMultiple { get; set; }
         public bool Inherited { get; set; }
     }

@@ -84,5 +84,8 @@ namespace System
             hc.Add(value1); hc.Add(value2); hc.Add(value3); hc.Add(value4); hc.Add(value5); hc.Add(value6); hc.Add(value7); hc.Add(value8);
             return hc.ToHashCode();
         }
+
+        public override int GetHashCode() => throw new NotSupportedException("HashCode is a mutable struct and should not be compared with other HashCodes. Use ToHashCode to retrieve the computed hash code.");
+        public override bool Equals(object obj) => throw new NotSupportedException("HashCode is a mutable struct and should not be compared with other HashCodes.");
     }
 }

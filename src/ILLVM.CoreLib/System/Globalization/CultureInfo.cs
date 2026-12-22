@@ -944,6 +944,8 @@ namespace System.Globalization
         InstalledWin32Cultures = 4,
         AllCultures = 7,
         UserCustomCulture = 8,
-        ReplacementCultures = 16
+        ReplacementCultures = 16,
+        WindowsOnlyCultures = 32,
+        FrameworkCultures = 64
     }
 }

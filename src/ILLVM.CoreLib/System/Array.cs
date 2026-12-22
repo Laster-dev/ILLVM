@@ -475,43 +475,39 @@ namespace System.Collections.ObjectModel
     /// <summary>提供泛型只读集合的包装器（对齐 .NET 11 ReadOnlyCollection&lt;T&gt;）。</summary>
     public class ReadOnlyCollection<T> : IReadOnlyList<T>, IList<T>
     {
-        private readonly T[] _items;
+        public static ReadOnlyCollection<T> Empty { get; } = new ReadOnlyCollection<T>(Array.Empty<T>());
+        private readonly IList<T> _list;
 
         public ReadOnlyCollection(T[] list)
         {
             if (list == null) throw new ArgumentNullException("list");
-            _items = list;
+            _list = list;
         }
 
-        public int Count => _items.Length;
+        public ReadOnlyCollection(IList<T> list)
+        {
+            if (list == null) throw new ArgumentNullException("list");
+            _list = list;
+        }
+
+        public int Count => _list.Count;
         public bool IsReadOnly => true;
-        public T this[int index] => _items[index];
+        public T this[int index] => _list[index];
         T IList<T>.this[int index]
         {
-            get => _items[index];
+            get => _list[index];
             set => throw new NotSupportedException("Collection is read-only.");
         }
 
-        public bool Contains(T value) => Array.IndexOf(_items, value) >= 0;
-        public int IndexOf(T value) => Array.IndexOf(_items, value);
-        public void CopyTo(T[] array, int index) => Array.Copy(_items, 0, array, index, _items.Length);
+        public bool Contains(T value) => _list.Contains(value);
+        public int IndexOf(T value) => _list.IndexOf(value);
+        public void CopyTo(T[] array, int index) => _list.CopyTo(array, index);
         void ICollection<T>.Add(T item) => throw new NotSupportedException("Collection is read-only.");
         void ICollection<T>.Clear() => throw new NotSupportedException("Collection is read-only.");
         bool ICollection<T>.Remove(T item) => throw new NotSupportedException("Collection is read-only.");
         void IList<T>.Insert(int index, T item) => throw new NotSupportedException("Collection is read-only.");
         void IList<T>.RemoveAt(int index) => throw new NotSupportedException("Collection is read-only.");
 
-        public IEnumerator<T> GetEnumerator() => new Enumerator(_items);
-
-        private sealed class Enumerator : IEnumerator<T>
-        {
-            private readonly T[] _arr;
-            private int _idx;
-            public Enumerator(T[] arr) { _arr = arr; _idx = -1; }
-            public T Current => _arr[_idx];
-            public bool MoveNext() { _idx++; return _idx < _arr.Length; }
-            public void Reset() => _idx = -1;
-            public void Dispose() { }
-        }
+        public IEnumerator<T> GetEnumerator() => _list.GetEnumerator();
     }
 }
