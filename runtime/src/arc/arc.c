@@ -6,8 +6,15 @@
 #include "illvm/arc.h"
 #include "illvm/pal.h"
 
-/** 全局存活堆对象计数（不含常驻字面量，原子维护） */
+/** 全局存活堆对象计数（不含常驻字面量） */
 static int64_t g_live_objects = 0;
+
+/** 多线程模式标志：首个子线程创建前为 0（纯非原子 1 周期递增/递减），创建任何线程前原子置 1 */
+static int32_t g_arc_multithreaded = 0;
+
+void illvm_arc_enter_multithreaded(void) {
+    __atomic_store_n(&g_arc_multithreaded, 1, __ATOMIC_RELEASE);
+}
 
 void* illvm_arc_alloc(size_t total_size, const IllvmVTable* vtable) {
     if (total_size < sizeof(IllvmObjectHeader)) {
@@ -21,26 +28,35 @@ void* illvm_arc_alloc(size_t total_size, const IllvmVTable* vtable) {
     }
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)mem;
     hdr->vtable = vtable;
-    __atomic_store_n(&hdr->ref_count, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&hdr->weak_count, 1, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&g_live_objects, 1, __ATOMIC_RELAXED);
+    hdr->ref_count = 1;
+    hdr->weak_count = 1;
+    if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
+        g_live_objects++;
+    } else {
+        __atomic_fetch_add(&g_live_objects, 1, __ATOMIC_RELAXED);
+    }
     return mem;
 }
 
 void illvm_arc_retain(void* obj) {
     if (!obj) return;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;
-    int32_t cur = __atomic_load_n(&hdr->ref_count, __ATOMIC_RELAXED);
-    while (cur > 0) {
-        if (__atomic_compare_exchange_n(&hdr->ref_count, &cur, cur + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-            return;
+    if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
+        if (hdr->ref_count > 0) hdr->ref_count++;
+        return;
     }
-    /* cur < 0 为常驻对象(-1)或正在析构(-2)，直接忽略 */
+    if (__atomic_load_n(&hdr->ref_count, __ATOMIC_RELAXED) > 0) {
+        __atomic_fetch_add(&hdr->ref_count, 1, __ATOMIC_RELAXED);
+    }
 }
 
 void illvm_arc_weak_retain(void* obj) {
     if (!obj) return;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;
+    if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
+        if (hdr->ref_count != ILLVM_REFCOUNT_IMMORTAL) hdr->weak_count++;
+        return;
+    }
     if (__atomic_load_n(&hdr->ref_count, __ATOMIC_RELAXED) == ILLVM_REFCOUNT_IMMORTAL)
         return;
     __atomic_fetch_add(&hdr->weak_count, 1, __ATOMIC_RELAXED);
@@ -54,6 +70,11 @@ void* illvm_arc_weak_retain_ptr(void* obj) {
 void illvm_arc_weak_release(void* obj) {
     if (!obj) return;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;
+    if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
+        if (hdr->ref_count == ILLVM_REFCOUNT_IMMORTAL) return;
+        if (--hdr->weak_count == 0) illvm_pal_free(obj);
+        return;
+    }
     if (__atomic_load_n(&hdr->ref_count, __ATOMIC_RELAXED) == ILLVM_REFCOUNT_IMMORTAL)
         return;
     if (__atomic_fetch_sub(&hdr->weak_count, 1, __ATOMIC_ACQ_REL) == 1) {
@@ -64,6 +85,11 @@ void illvm_arc_weak_release(void* obj) {
 void* illvm_arc_weak_load(void* obj) {
     if (!obj) return (void*)0;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;
+    if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
+        if (hdr->ref_count == ILLVM_REFCOUNT_IMMORTAL) return obj;
+        if (hdr->ref_count > 0) { hdr->ref_count++; return obj; }
+        return (void*)0;
+    }
     int32_t cur = __atomic_load_n(&hdr->ref_count, __ATOMIC_ACQUIRE);
     if (cur == ILLVM_REFCOUNT_IMMORTAL)
         return obj;
@@ -77,20 +103,31 @@ void* illvm_arc_weak_load(void* obj) {
 void illvm_arc_release(void* obj) {
     if (!obj) return;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;
-    int32_t cur = __atomic_load_n(&hdr->ref_count, __ATOMIC_ACQUIRE);
-    while (cur > 0) {
-        /* 强计数从 1 原子跃迁为 DEINITING(-2)，确保多线程下只有一个线程执行析构 */
-        int32_t next = (cur == 1) ? ILLVM_REFCOUNT_DEINITING : (cur - 1);
-        if (__atomic_compare_exchange_n(&hdr->ref_count, &cur, next, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            if (cur == 1) {
-                if (hdr->vtable && hdr->vtable->dtor) {
-                    hdr->vtable->dtor(obj);
-                }
-                __atomic_fetch_sub(&g_live_objects, 1, __ATOMIC_RELAXED);
-                illvm_arc_weak_release(obj);
+    if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
+        int32_t cur = hdr->ref_count;
+        if (cur <= 0) return;
+        if (cur == 1) {
+            hdr->ref_count = ILLVM_REFCOUNT_DEINITING;
+            if (hdr->vtable && hdr->vtable->dtor) {
+                hdr->vtable->dtor(obj);
             }
-            return;
+            g_live_objects--;
+            if (--hdr->weak_count == 0) {
+                illvm_pal_free(obj);
+            }
+        } else {
+            hdr->ref_count = cur - 1;
         }
+        return;
+    }
+    if (__atomic_load_n(&hdr->ref_count, __ATOMIC_RELAXED) <= 0) return;
+    if (__atomic_fetch_sub(&hdr->ref_count, 1, __ATOMIC_ACQ_REL) == 1) {
+        __atomic_store_n(&hdr->ref_count, ILLVM_REFCOUNT_DEINITING, __ATOMIC_RELEASE);
+        if (hdr->vtable && hdr->vtable->dtor) {
+            hdr->vtable->dtor(obj);
+        }
+        __atomic_fetch_sub(&g_live_objects, 1, __ATOMIC_RELAXED);
+        illvm_arc_weak_release(obj);
     }
 }
 

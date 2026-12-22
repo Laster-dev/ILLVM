@@ -413,12 +413,25 @@ namespace System.Buffers
 
             public override bool Contains(char value) => ContainsCore(value);
 
-            internal override int IndexOfAny(ReadOnlySpan<char> span)
+            internal override unsafe int IndexOfAny(ReadOnlySpan<char> span)
             {
-                for (int i = 0; i < span.Length; i++)
+                char* p = (char*)span._ptr;
+                int len = span._length;
+                ulong b0 = _b0, b1 = _b1, b2 = _b2, b3 = _b3;
+                char[] extra = _nonLatin1;
+                for (int i = 0; i < len; i++)
                 {
-                    if (ContainsCore(span[i]))
+                    char c = p[i];
+                    if (c < 256)
+                    {
+                        ulong word = (c >> 6) switch { 0 => b0, 1 => b1, 2 => b2, _ => b3 };
+                        if ((word & (1UL << (c & 63))) != 0)
+                            return i;
+                    }
+                    else if (extra != null && c >= _minNonLatin1 && c <= _maxNonLatin1 && ContainsCore(c))
+                    {
                         return i;
+                    }
                 }
                 return -1;
             }

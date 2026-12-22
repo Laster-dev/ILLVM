@@ -441,6 +441,17 @@ namespace System
         public static bool SequenceEqual<T>(this Span<T> span, ReadOnlySpan<T> other)
             => SequenceEqual((ReadOnlySpan<T>)span, other);
 
+        public static unsafe bool StartsWith(this ReadOnlySpan<char> span, ReadOnlySpan<char> value)
+        {
+            int vLen = value._length;
+            if (vLen > span._length) return false;
+            char* sp = (char*)span._ptr;
+            char* vp = (char*)value._ptr;
+            for (int i = 0; i < vLen; i++)
+                if (sp[i] != vp[i]) return false;
+            return true;
+        }
+
         public static bool StartsWith<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> value) where T : IEquatable<T>
         {
             if (value.Length > span.Length) return false;
@@ -497,14 +508,30 @@ namespace System
             return -1;
         }
 
-        public static int IndexOf(this ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
+        public static unsafe int IndexOf(this ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
         {
-            if (value.Length == 0) return 0;
-            if (value.Length > span.Length) return -1;
-            int limit = span.Length - value.Length;
+            int vLen = value._length;
+            if (vLen == 0) return 0;
+            int sLen = span._length;
+            if (vLen > sLen) return -1;
+            int limit = sLen - vLen;
+            if (comparisonType == StringComparison.Ordinal)
+            {
+                char* sp = (char*)span._ptr;
+                char* vp = (char*)value._ptr;
+                char first = vp[0];
+                for (int i = 0; i <= limit; i++)
+                {
+                    if (sp[i] != first) continue;
+                    int j = 1;
+                    while (j < vLen && sp[i + j] == vp[j]) j++;
+                    if (j == vLen) return i;
+                }
+                return -1;
+            }
             for (int i = 0; i <= limit; i++)
             {
-                if (Equals(span.Slice(i, value.Length), value, comparisonType)) return i;
+                if (Equals(span.Slice(i, vLen), value, comparisonType)) return i;
             }
             return -1;
         }

@@ -2,6 +2,7 @@
  * Win32 平台抽象层 - 原生线程（CreateThread）与轻量读写锁（SRWLOCK）
  */
 #include "illvm/pal.h"
+#include "illvm/arc.h"
 
 typedef void* HANDLE;
 typedef uint32_t DWORD;
@@ -49,6 +50,7 @@ void* illvm_pal_thread_create(IllvmThreadEntry entry, void* arg) {
     if (!pack) return (void*)0;
     pack->entry = entry;
     pack->arg = arg;
+    illvm_arc_enter_multithreaded();
     HANDLE h = CreateThread((void*)0, 0, win32_thread_trampoline, pack, 0, (DWORD*)0);
     if (!h) {
         illvm_pal_free(pack);

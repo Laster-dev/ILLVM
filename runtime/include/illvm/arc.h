@@ -16,6 +16,7 @@ void*   illvm_arc_weak_retain_ptr(void* obj);
 void    illvm_arc_weak_release(void* obj);
 void*   illvm_arc_weak_load(void* obj);
 int64_t illvm_arc_live_count(void);
+void    illvm_arc_enter_multithreaded(void);
 
 #ifdef __cplusplus
 }
