@@ -10,6 +10,8 @@ namespace System.Security.Authentication
     public enum SslProtocols
     {
         None = 0,
+        Ssl2 = 12,
+        Ssl3 = 48,
         Tls = 192,
         Default = 240,
         Tls11 = 768,
