@@ -17,6 +17,8 @@ public sealed class ReachabilityResult
     public HashSet<string> NativeLibraries { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<(string Name, byte[] Data)> EmbeddedResources { get; } = new();
     public bool NeedsTypeNames { get; set; }
+    public HashSet<string> ReachableMethodKeys { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> CalledVirtualSignatureKeys { get; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -46,6 +48,8 @@ public static class ReachabilityAnalyzer
         var visitedStaticFields = new HashSet<string>();
         var visitedCctors = new HashSet<string>();
         var visitedIfaceCalls = new HashSet<string>();
+        var visitedVirtualCalls = new HashSet<string>();
+        var calledVirtuals = new List<(string BaseDeclFullName, string SigKey)>();
         var visitedBoxedTypes = new HashSet<string>();
         var concreteClasses = new List<SpecializedType>();
         var boxedValueSpecs = new List<SpecializedType>();
@@ -54,7 +58,52 @@ public static class ReachabilityAnalyzer
         void EnqueueMethod(SpecializedMethod m)
         {
             if (visitedMethods.Add(m.Key))
+            {
+                result.ReachableMethodKeys.Add(m.Key);
                 queue.Enqueue(m);
+            }
+        }
+
+        static bool DerivesFrom(TypeDefinition? sub, string baseFullName)
+        {
+            var c = sub;
+            while (c != null)
+            {
+                if (c.FullName == baseFullName) return true;
+                c = c.BaseType?.Resolve();
+            }
+            return false;
+        }
+
+        void EnqueueVirtualOverride(SpecializedType concreteType, string baseDeclFullName, string sigKey)
+        {
+            if (!DerivesFrom(concreteType.Definition, baseDeclFullName))
+                return;
+            var cur = concreteType;
+            while (cur != null)
+            {
+                foreach (var m in cur.Definition.Methods)
+                {
+                    if (m.IsVirtual && !m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody
+                        && !InterfaceDispatchResolver.IsPrivateExplicitInterfaceImpl(m)
+                        && TypeLayoutEngine.GetVirtualSignatureKey(m, cur.Context) == sigKey)
+                    {
+                        EnqueueMethod(new SpecializedMethod(m, cur.TypeArgs, []));
+                        return;
+                    }
+                }
+                if (cur.Definition.BaseType == null || cur.Definition.BaseType.FullName == "System.Object")
+                    break;
+                var nextRef = cur.Context.Substitute(cur.Definition.BaseType);
+                var nextDef = nextRef.Resolve();
+                cur = nextDef != null ? new SpecializedType(nextDef, GenericContext.ExtractTypeArgs(nextRef)) : null;
+            }
+        }
+
+        void EnqueueObjectVirtualOverride(SpecializedType concreteType, SpecializedMethod objCall)
+        {
+            var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(objCall.Definition, objCall.Context);
+            EnqueueVirtualOverride(concreteType, "System.Object", sigKey);
         }
 
         void EnqueueInterfaceImpl(SpecializedType concreteType, SpecializedMethod ifaceCall)
@@ -131,27 +180,21 @@ public static class ReachabilityAnalyzer
             // Enqueue static constructor (.cctor) if present
             EnsureStaticCtor(def, typeArgs);
 
-            // 仅对可实例化的具体 class 入队类虚方法（跳过未调用的 private final 显式接口实现，
-            // 显式接口实现按实际可达的 InterfaceCalls 精确入队，避免未调用的非泛型装箱方法触发误报），
-            // 同时对 IDisposable 类型入队 Dispose()（含显式实现，供 ARC 析构函数调用）。
+            // 按需虚方法 Tree-Shaking：仅为具体类入队实际被调用的虚方法覆写、接口实现与 IDisposable.Dispose()，
+            // 不再盲目全量入队未调用的虚方法与 IsFinal+IsNewSlot 接口实现。
             if ((!def.IsValueType && !def.IsInterface && !def.IsAbstract) || def.FullName == "System.Type")
             {
                 concreteClasses.Add(spec);
 
-                var cur = spec;
-                while (cur != null)
+                for (int vIdx = 0; vIdx < calledVirtuals.Count; vIdx++)
+                    EnqueueVirtualOverride(spec, calledVirtuals[vIdx].BaseDeclFullName, calledVirtuals[vIdx].SigKey);
+
+                if (DerivesFrom(def, "System.Exception"))
                 {
-                    foreach (var m in cur.Definition.Methods)
-                    {
-                        if (m.IsVirtual && !m.IsStatic && !m.IsAbstract && !m.HasGenericParameters && m.HasBody
-                            && !InterfaceDispatchResolver.IsPrivateExplicitInterfaceImpl(m))
-                            EnqueueMethod(new SpecializedMethod(m, cur.TypeArgs, []));
-                    }
-                    if (cur.Definition.BaseType == null || cur.Definition.BaseType.FullName == "System.Object")
-                        break;
-                    var nextRef = cur.Context.Substitute(cur.Definition.BaseType);
-                    var nextDef = nextRef.Resolve();
-                    cur = nextDef != null ? new SpecializedType(nextDef, GenericContext.ExtractTypeArgs(nextRef)) : null;
+                    result.CalledVirtualSignatureKeys.Add("get_Message()");
+                    result.CalledVirtualSignatureKeys.Add("ToString()");
+                    EnqueueVirtualOverride(spec, "System.Exception", "get_Message()");
+                    EnqueueVirtualOverride(spec, "System.Object", "ToString()");
                 }
 
                 if (InterfaceDispatchResolver.ImplementsInterface(spec, "System.IDisposable", []))
@@ -162,7 +205,13 @@ public static class ReachabilityAnalyzer
                 }
 
                 for (int i = 0; i < result.InterfaceCalls.Count; i++)
-                    EnqueueInterfaceImpl(spec, result.InterfaceCalls[i]);
+                {
+                    var ic = result.InterfaceCalls[i];
+                    if (ic.Definition.DeclaringType.IsInterface)
+                        EnqueueInterfaceImpl(spec, ic);
+                    else if (ic.Definition.DeclaringType.FullName == "System.Object")
+                        EnqueueObjectVirtualOverride(spec, ic);
+                }
             }
         }
 
@@ -363,13 +412,38 @@ public static class ReachabilityAnalyzer
                                     if (arrHelper != null)
                                         EnqueueMethod(arrHelper);
                                 }
+                                else if (resolved.DeclaringType.FullName == "System.Object")
+                                {
+                                    var objSigKey = TypeLayoutEngine.GetVirtualSignatureKey(ifaceCall.Definition, ifaceCall.Context);
+                                    result.CalledVirtualSignatureKeys.Add(objSigKey);
+                                    for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
+                                        EnqueueObjectVirtualOverride(concreteClasses[cIdx], ifaceCall);
+                                }
                             }
                             if ((resolved.DeclaringType.FullName == "System.Object" || resolved.DeclaringType.IsInterface) && resolved.HasBody && !resolved.IsAbstract)
                                 EnqueueMethod(ifaceCall);
                         }
-                        else if (!resolved.IsAbstract)
+                        else
                         {
-                            EnqueueMethod(new SpecializedMethod(resolved, typeArgs, methodArgs));
+                            var specCall = new SpecializedMethod(resolved, typeArgs, methodArgs);
+                            if ((instr.OpCode.Code == Code.Callvirt || instr.OpCode.Code == Code.Ldvirtftn) &&
+                                resolved.IsVirtual && !resolved.IsFinal && !resolved.IsStatic &&
+                                !resolved.HasGenericParameters &&
+                                !resolved.DeclaringType.IsSealed && !resolved.DeclaringType.IsValueType &&
+                                !resolved.DeclaringType.IsInterface && resolved.DeclaringType.FullName != "System.Object")
+                            {
+                                var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(resolved, specCall.Context);
+                                result.CalledVirtualSignatureKeys.Add(sigKey);
+                                var vKey = $"{resolved.DeclaringType.FullName}::{sigKey}";
+                                if (visitedVirtualCalls.Add(vKey))
+                                {
+                                    calledVirtuals.Add((resolved.DeclaringType.FullName, sigKey));
+                                    for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
+                                        EnqueueVirtualOverride(concreteClasses[cIdx], resolved.DeclaringType.FullName, sigKey);
+                                }
+                            }
+                            if (!resolved.IsAbstract)
+                                EnqueueMethod(specCall);
                         }
                     }
                 }

@@ -60,6 +60,9 @@ public sealed class TypeLayoutEngine
     private readonly List<TypeLayoutInfo> _orderedLayouts = new();
     private int _nextTypeId = 1;
 
+    /// <summary>按需 VTable 裁剪集合：非空时仅保留实际通过 callvirt/ldvirtftn 虚分派的签名槽位。</summary>
+    public HashSet<string>? CalledVirtualSignatureKeys { get; set; }
+
     public int AllocateNextTypeId() => _nextTypeId++;
 
     public IReadOnlyList<TypeLayoutInfo> OrderedLayouts => _orderedLayouts;
@@ -322,10 +325,14 @@ public sealed class TypeLayoutEngine
         {
             if (!method.IsVirtual || method.IsStatic || method.HasGenericParameters)
                 continue;
+            if (method.IsFinal && method.IsNewSlot)
+                continue;
             if (InterfaceDispatchResolver.IsPrivateExplicitInterfaceImpl(method))
                 continue;
 
             var sigKey = GetVirtualSignatureKey(method, layout.SpecType.Context);
+            if (CalledVirtualSignatureKeys != null && !CalledVirtualSignatureKeys.Contains(sigKey))
+                continue;
             var specMethod = new SpecializedMethod(method, layout.SpecType.TypeArgs, []);
 
             if (method.IsReuseSlot && layout.VTableSlotLookup.TryGetValue(sigKey, out int existingSlot))

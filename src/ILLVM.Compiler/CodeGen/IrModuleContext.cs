@@ -29,6 +29,7 @@ public sealed class IrModuleContext
 
     /// <summary>闭世界引用类型泛型 __Canon 方法重定向表：原特化符号 -> 规范代表符号。</summary>
     public Dictionary<string, string>? CanonMethodRedirects { get; set; }
+    public HashSet<string>? ReachableMethodKeys { get; set; }
 
     public string ResolveMethodSymbol(SpecializedMethod method)
     {
@@ -232,7 +233,8 @@ public sealed class IrModuleContext
             };
             foreach (var slot in layout.VTableSlots)
             {
-                if (slot.Implementation.Definition.IsAbstract || !slot.Implementation.Definition.HasBody)
+                if (slot.Implementation.Definition.IsAbstract || !slot.Implementation.Definition.HasBody ||
+                    (ReachableMethodKeys != null && !ReachableMethodKeys.Contains(slot.Implementation.Key)))
                     entries.Add("ptr null");
                 else
                     entries.Add($"ptr @{ResolveMethodSymbol(slot.Implementation)}");
