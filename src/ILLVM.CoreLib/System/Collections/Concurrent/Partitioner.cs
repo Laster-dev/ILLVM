@@ -24,6 +24,16 @@ namespace System
                 && Runtime.CompilerServices.CompilerIntrinsics.GenericEquals(Item2, other.Item2);
         }
 
+        public override bool Equals(object obj) => obj is Tuple<T1, T2> other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            int hash = 17;
+            hash = unchecked(hash * 31 + EqualityComparer<T1>.Default.GetHashCode(Item1));
+            hash = unchecked(hash * 31 + EqualityComparer<T2>.Default.GetHashCode(Item2));
+            return hash;
+        }
+
         public override string ToString() => $"({Item1}, {Item2})";
     }
 }

@@ -270,6 +270,8 @@ namespace System.Net.Http
             Headers.Add("Content-Type", "multipart/" + subtype + "; boundary=\"" + _boundary + "\"");
         }
 
+        public HeaderEncodingSelector<HttpContent> HeaderEncodingSelector { get; set; }
+
         public virtual void Add(HttpContent content)
         {
             if (content == null) throw new ArgumentNullException("content");

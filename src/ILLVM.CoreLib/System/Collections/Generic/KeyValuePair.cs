@@ -17,5 +17,7 @@ namespace System.Collections.Generic
             key = Key;
             value = Value;
         }
+
+        public override string ToString() => $"[{Key}, {Value}]";
     }
 }

@@ -125,6 +125,15 @@ namespace System.Collections.ObjectModel
 {
     public static class ReadOnlyCollection
     {
+        public static ReadOnlyCollection<T> CreateCollection<T>(ReadOnlySpan<T> values) => Create(values);
+
+        public static ReadOnlySet<T> CreateSet<T>(ReadOnlySpan<T> values)
+        {
+            var set = new HashSet<T>();
+            for (int i = 0; i < values.Length; i++) set.Add(values[i]);
+            return new ReadOnlySet<T>(set);
+        }
+
         public static ReadOnlyCollection<T> Create<T>(params ReadOnlySpan<T> values)
         {
             var array = new T[values.Length];

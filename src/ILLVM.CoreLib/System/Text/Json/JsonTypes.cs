@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -305,6 +306,8 @@ namespace System.Text.Json
     public ref struct Utf8JsonReader
     {
         private readonly ReadOnlySpan<byte> _buffer;
+        private readonly ReadOnlySequence<byte> _valueSequence;
+        private readonly byte[] _ownedBuffer;
         private readonly bool _isFinalBlock;
         private readonly JsonReaderState _state;
         private int _pos;
@@ -327,6 +330,29 @@ namespace System.Text.Json
         public Utf8JsonReader(ReadOnlySpan<byte> jsonData, bool isFinalBlock, JsonReaderState state)
         {
             _buffer = jsonData;
+            _valueSequence = default;
+            _ownedBuffer = null;
+            _isFinalBlock = isFinalBlock;
+            _state = state;
+            _pos = 0;
+            _tokenStart = 0;
+            _tokenLen = 0;
+            _tokenType = JsonTokenType.None;
+            _depth = 0;
+            _valueIsEscaped = false;
+        }
+
+        public Utf8JsonReader(ReadOnlySequence<byte> jsonData, JsonReaderOptions options)
+            : this(jsonData, true, new JsonReaderState(options))
+        {
+        }
+
+        public Utf8JsonReader(ReadOnlySequence<byte> jsonData, bool isFinalBlock, JsonReaderState state)
+        {
+            byte[] flat = jsonData.ToArray();
+            _buffer = flat;
+            _valueSequence = new ReadOnlySequence<byte>(flat);
+            _ownedBuffer = flat;
             _isFinalBlock = isFinalBlock;
             _state = state;
             _pos = 0;
@@ -346,6 +372,9 @@ namespace System.Text.Json
         public bool HasValueSequence => false;
         public bool IsFinalBlock => _isFinalBlock;
         public bool ValueIsEscaped => _valueIsEscaped;
+        public ReadOnlySequence<byte> ValueSequence => _valueSequence;
+        public SequencePosition Position
+            => _valueSequence.IsEmpty ? _valueSequence.Start : _valueSequence.GetPosition(_pos);
 
         public bool Read()
         {

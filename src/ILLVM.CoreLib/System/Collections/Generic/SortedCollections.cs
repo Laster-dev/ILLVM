@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Runtime.CompilerServices;
 
 namespace System.Collections.Generic
@@ -151,8 +152,8 @@ namespace System.Collections.Generic
 
         public int Count => _inner.Count;
         public IComparer<TKey> Comparer => _inner.Comparer;
-        public IList<TKey> Keys => _inner.Keys;
-        public IList<TValue> Values => _inner.Values;
+        public KeyCollection Keys => new KeyCollection(_inner.Keys);
+        public ValueCollection Values => new ValueCollection(_inner.Values);
         public void CopyTo(KeyValuePair<TKey, TValue>[] array, int index) => ((ICollection<KeyValuePair<TKey, TValue>>)_inner).CopyTo(array, index);
         ICollection<TKey> IDictionary<TKey, TValue>.Keys => _inner.Keys;
         ICollection<TValue> IDictionary<TKey, TValue>.Values => _inner.Values;
@@ -172,7 +173,100 @@ namespace System.Collections.Generic
         public bool TryGetValue(TKey key, out TValue value) => _inner.TryGetValue(key, out value);
         public bool Remove(TKey key) => _inner.Remove(key);
         public void Clear() => _inner.Clear();
-        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() => _inner.GetEnumerator();
+
+        public Enumerator GetEnumerator() => new Enumerator(this);
+
+        IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator() => GetEnumerator();
+
+        private List<KeyValuePair<TKey, TValue>> CreateSnapshot()
+        {
+            var list = new List<KeyValuePair<TKey, TValue>>(_inner.Count);
+            for (int i = 0; i < _inner.Count; i++)
+            {
+                list.Add(new KeyValuePair<TKey, TValue>(_inner.GetKeyAtIndex(i), _inner.GetValueAtIndex(i)));
+            }
+            return list;
+        }
+
+        public sealed class KeyCollection : ICollection<TKey>, IReadOnlyCollection<TKey>
+        {
+            private readonly IList<TKey> _items;
+
+            internal KeyCollection(IList<TKey> items)
+            {
+                _items = items;
+            }
+
+            public int Count => _items.Count;
+            public bool IsReadOnly => true;
+
+            public bool Contains(TKey item)
+            {
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (EqualityComparer<TKey>.Default.Equals(_items[i], item)) return true;
+                }
+                return false;
+            }
+
+            public void CopyTo(TKey[] array, int index) => _items.CopyTo(array, index);
+            public IEnumerator<TKey> GetEnumerator() => _items.GetEnumerator();
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+            public void Add(TKey item) => throw new NotSupportedException("Collection is read-only.");
+            public void Clear() => throw new NotSupportedException("Collection is read-only.");
+            public bool Remove(TKey item) => throw new NotSupportedException("Collection is read-only.");
+        }
+
+        public sealed class ValueCollection : ICollection<TValue>, IReadOnlyCollection<TValue>
+        {
+            private readonly IList<TValue> _items;
+
+            internal ValueCollection(IList<TValue> items)
+            {
+                _items = items;
+            }
+
+            public int Count => _items.Count;
+            public bool IsReadOnly => true;
+
+            public bool Contains(TValue item)
+            {
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (EqualityComparer<TValue>.Default.Equals(_items[i], item)) return true;
+                }
+                return false;
+            }
+
+            public void CopyTo(TValue[] array, int index) => _items.CopyTo(array, index);
+            public IEnumerator<TValue> GetEnumerator() => _items.GetEnumerator();
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+            public void Add(TValue item) => throw new NotSupportedException("Collection is read-only.");
+            public void Clear() => throw new NotSupportedException("Collection is read-only.");
+            public bool Remove(TValue item) => throw new NotSupportedException("Collection is read-only.");
+        }
+
+        public sealed class Enumerator : IEnumerator<KeyValuePair<TKey, TValue>>, IEnumerator, IDisposable
+        {
+            private readonly List<KeyValuePair<TKey, TValue>> _items;
+            private int _index;
+
+            internal Enumerator(SortedDictionary<TKey, TValue> dictionary)
+            {
+                _items = dictionary.CreateSnapshot();
+                _index = -1;
+            }
+
+            public KeyValuePair<TKey, TValue> Current => _items[_index];
+            object IEnumerator.Current => Current;
+            public bool MoveNext()
+            {
+                _index++;
+                return _index < _items.Count;
+            }
+            public void Reset() => _index = -1;
+            public void Dispose() { }
+        }
     }
 
     /// <summary>
@@ -345,7 +439,85 @@ namespace System.Collections.Generic
             for (int i = 0; i < _items.Count; i++) if (!set.Contains(_items[i])) return false;
             return true;
         }
-        public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)_items).GetEnumerator();
+        public Enumerator GetEnumerator() => new Enumerator(this);
+
+        IEnumerator<T> IEnumerable<T>.GetEnumerator() => GetEnumerator();
+
+        public static IEqualityComparer<SortedSet<T>> CreateSetComparer()
+            => new SetEqualityComparer(EqualityComparer<T>.Default);
+
+        public static IEqualityComparer<SortedSet<T>> CreateSetComparer(IEqualityComparer<T> comparer)
+        {
+            if (comparer == null) throw new ArgumentNullException(nameof(comparer));
+            return new SetEqualityComparer(comparer);
+        }
+
+        private sealed class SetEqualityComparer : IEqualityComparer<SortedSet<T>>
+        {
+            private readonly IEqualityComparer<T> _comparer;
+
+            public SetEqualityComparer(IEqualityComparer<T> comparer)
+            {
+                _comparer = comparer;
+            }
+
+            public bool Equals(SortedSet<T> x, SortedSet<T> y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (x == null || y == null) return false;
+                if (x.Count != y.Count) return false;
+                using var e = ((IEnumerable<T>)x).GetEnumerator();
+                while (e.MoveNext())
+                {
+                    if (!Contains(y, e.Current)) return false;
+                }
+                return true;
+            }
+
+            public int GetHashCode(SortedSet<T> obj)
+            {
+                if (obj == null) return 0;
+                int hash = 0;
+                using var e = ((IEnumerable<T>)obj).GetEnumerator();
+                while (e.MoveNext())
+                {
+                    hash ^= _comparer.GetHashCode(e.Current);
+                }
+                return hash;
+            }
+
+            private bool Contains(SortedSet<T> set, T item)
+            {
+                using var e = ((IEnumerable<T>)set).GetEnumerator();
+                while (e.MoveNext())
+                {
+                    if (_comparer.Equals(e.Current, item)) return true;
+                }
+                return false;
+            }
+        }
+
+        public sealed class Enumerator : IEnumerator<T>, IEnumerator, IDisposable
+        {
+            private readonly List<T> _items;
+            private int _index;
+
+            internal Enumerator(SortedSet<T> set)
+            {
+                _items = set._items;
+                _index = -1;
+            }
+
+            public T Current => _items[_index];
+            object IEnumerator.Current => Current;
+            public bool MoveNext()
+            {
+                _index++;
+                return _index < _items.Count;
+            }
+            public void Reset() => _index = -1;
+            public void Dispose() { }
+        }
     }
 
     /// <summary>
@@ -426,8 +598,8 @@ namespace System.Collections.Generic
             _keys[index] = key;
             _values[index] = value;
         }
-        public List<TKey> Keys => _keys;
-        public List<TValue> Values => _values;
+        public KeyCollection Keys => new KeyCollection(_keys);
+        public ValueCollection Values => new ValueCollection(_values);
         public IEqualityComparer<TKey> Comparer => _comparer ?? EqualityComparer<TKey>.Default;
         ICollection<TKey> IDictionary<TKey, TValue>.Keys => _keys;
         ICollection<TValue> IDictionary<TKey, TValue>.Values => _values;
@@ -518,11 +690,97 @@ namespace System.Collections.Generic
         public KeyValuePair<TKey, TValue> GetAt(int index) => new KeyValuePair<TKey, TValue>(_keys[index], _values[index]);
         public void SetAt(int index, TValue value) => _values[index] = value;
 
-        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator()
+        public Enumerator GetEnumerator() => new Enumerator(this);
+
+        IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator() => GetEnumerator();
+
+        private List<KeyValuePair<TKey, TValue>> CreateSnapshot()
         {
             var list = new List<KeyValuePair<TKey, TValue>>(_keys.Count);
             for (int i = 0; i < _keys.Count; i++) list.Add(new KeyValuePair<TKey, TValue>(_keys[i], _values[i]));
-            return ((IEnumerable<KeyValuePair<TKey, TValue>>)list).GetEnumerator();
+            return list;
+        }
+
+        public sealed class KeyCollection : ICollection<TKey>, IReadOnlyCollection<TKey>
+        {
+            private readonly List<TKey> _items;
+
+            internal KeyCollection(List<TKey> items)
+            {
+                _items = items;
+            }
+
+            public int Count => _items.Count;
+            public bool IsReadOnly => true;
+            public TKey this[int index] => _items[index];
+
+            public bool Contains(TKey item)
+            {
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (EqualityComparer<TKey>.Default.Equals(_items[i], item)) return true;
+                }
+                return false;
+            }
+
+            public void CopyTo(TKey[] array, int index) => _items.CopyTo(array, index);
+            public IEnumerator<TKey> GetEnumerator() => _items.GetEnumerator();
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+            public void Add(TKey item) => throw new NotSupportedException("Collection is read-only.");
+            public void Clear() => throw new NotSupportedException("Collection is read-only.");
+            public bool Remove(TKey item) => throw new NotSupportedException("Collection is read-only.");
+        }
+
+        public sealed class ValueCollection : ICollection<TValue>, IReadOnlyCollection<TValue>
+        {
+            private readonly List<TValue> _items;
+
+            internal ValueCollection(List<TValue> items)
+            {
+                _items = items;
+            }
+
+            public int Count => _items.Count;
+            public bool IsReadOnly => true;
+            public TValue this[int index] => _items[index];
+
+            public bool Contains(TValue item)
+            {
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (EqualityComparer<TValue>.Default.Equals(_items[i], item)) return true;
+                }
+                return false;
+            }
+
+            public void CopyTo(TValue[] array, int index) => _items.CopyTo(array, index);
+            public IEnumerator<TValue> GetEnumerator() => _items.GetEnumerator();
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+            public void Add(TValue item) => throw new NotSupportedException("Collection is read-only.");
+            public void Clear() => throw new NotSupportedException("Collection is read-only.");
+            public bool Remove(TValue item) => throw new NotSupportedException("Collection is read-only.");
+        }
+
+        public sealed class Enumerator : IEnumerator<KeyValuePair<TKey, TValue>>, IEnumerator, IDisposable
+        {
+            private readonly List<KeyValuePair<TKey, TValue>> _items;
+            private int _index;
+
+            internal Enumerator(OrderedDictionary<TKey, TValue> dictionary)
+            {
+                _items = dictionary.CreateSnapshot();
+                _index = -1;
+            }
+
+            public KeyValuePair<TKey, TValue> Current => _items[_index];
+            object IEnumerator.Current => Current;
+            public bool MoveNext()
+            {
+                _index++;
+                return _index < _items.Count;
+            }
+            public void Reset() => _index = -1;
+            public void Dispose() { }
         }
     }
 }

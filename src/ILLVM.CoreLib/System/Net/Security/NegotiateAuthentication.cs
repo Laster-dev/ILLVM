@@ -2,7 +2,10 @@
 #nullable enable
 
 using System.Buffers;
+using System.Collections;
+using System.Collections.Generic;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Authentication.ExtendedProtection;
 using System.Security.Principal;
 using System.Text;
@@ -41,12 +44,114 @@ namespace System.Security.Authentication.ExtendedProtection
         TrustedProxy = 1,
     }
 
+    public sealed class ServiceNameCollection : IEnumerable<string>
+    {
+        private readonly List<string> _serviceNames = new List<string>();
+
+        public ServiceNameCollection(ICollection serviceNames)
+        {
+            if (serviceNames is null) throw new ArgumentNullException(nameof(serviceNames));
+            foreach (object? item in serviceNames)
+            {
+                if (item is not string name)
+                {
+                    throw new ArgumentException("Service names must be strings.", nameof(serviceNames));
+                }
+                AddNormalized(name);
+            }
+        }
+
+        private ServiceNameCollection(List<string> names)
+        {
+            _serviceNames = names;
+        }
+
+        public int Count => _serviceNames.Count;
+
+        public bool Contains(string searchServiceName)
+        {
+            if (searchServiceName is null) throw new ArgumentNullException(nameof(searchServiceName));
+            for (int i = 0; i < _serviceNames.Count; i++)
+            {
+                if (string.Equals(_serviceNames[i], searchServiceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public ServiceNameCollection Merge(string serviceName)
+        {
+            if (serviceName is null) throw new ArgumentNullException(nameof(serviceName));
+            var merged = new List<string>(_serviceNames);
+            if (!ContainsNormalized(merged, serviceName))
+            {
+                merged.Add(serviceName);
+            }
+            return new ServiceNameCollection(merged);
+        }
+
+        public ServiceNameCollection Merge(IEnumerable serviceNames)
+        {
+            if (serviceNames is null) throw new ArgumentNullException(nameof(serviceNames));
+            var merged = new List<string>(_serviceNames);
+            foreach (object? item in serviceNames)
+            {
+                if (item is not string name)
+                {
+                    throw new ArgumentException("Service names must be strings.", nameof(serviceNames));
+                }
+                if (!ContainsNormalized(merged, name))
+                {
+                    merged.Add(name);
+                }
+            }
+            return new ServiceNameCollection(merged);
+        }
+
+        public IEnumerator<string> GetEnumerator() => _serviceNames.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private void AddNormalized(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                throw new ArgumentException("Service name cannot be empty.", nameof(name));
+            }
+            if (!ContainsNormalized(_serviceNames, name))
+            {
+                _serviceNames.Add(name);
+            }
+        }
+
+        private static bool ContainsNormalized(List<string> names, string candidate)
+        {
+            for (int i = 0; i < names.Count; i++)
+            {
+                if (string.Equals(names[i], candidate, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     public sealed class ExtendedProtectionPolicy
     {
         public ExtendedProtectionPolicy(PolicyEnforcement policyEnforcement)
         {
             PolicyEnforcement = policyEnforcement;
             ProtectionScenario = ProtectionScenario.TransportSelected;
+        }
+
+        public ExtendedProtectionPolicy(PolicyEnforcement policyEnforcement, ChannelBinding customChannelBinding)
+        {
+            PolicyEnforcement = policyEnforcement;
+            ProtectionScenario = ProtectionScenario.TransportSelected;
+            CustomChannelBinding = customChannelBinding;
         }
 
         public ExtendedProtectionPolicy(PolicyEnforcement policyEnforcement, ProtectionScenario protectionScenario, ChannelBinding? customChannelBinding)
@@ -56,9 +161,26 @@ namespace System.Security.Authentication.ExtendedProtection
             CustomChannelBinding = customChannelBinding;
         }
 
+        public ExtendedProtectionPolicy(PolicyEnforcement policyEnforcement, ProtectionScenario protectionScenario, ICollection customServiceNames)
+            : this(policyEnforcement, protectionScenario, new ServiceNameCollection(customServiceNames))
+        {
+        }
+
+        public ExtendedProtectionPolicy(PolicyEnforcement policyEnforcement, ProtectionScenario protectionScenario, ServiceNameCollection? customServiceNames)
+        {
+            PolicyEnforcement = policyEnforcement;
+            ProtectionScenario = protectionScenario;
+            CustomServiceNames = customServiceNames;
+        }
+
         public PolicyEnforcement PolicyEnforcement { get; }
         public ProtectionScenario ProtectionScenario { get; }
         public ChannelBinding? CustomChannelBinding { get; }
+        public ServiceNameCollection? CustomServiceNames { get; }
+        public bool OSSupportsExtendedProtection => false;
+
+        public override string ToString()
+            => "PolicyEnforcement=" + PolicyEnforcement.ToString() + ", ProtectionScenario=" + ProtectionScenario.ToString();
     }
 }
 
@@ -86,9 +208,9 @@ namespace System.Net.Security
         UnknownCredentials = 10,
         QopNotSupported = 11,
         OutOfSequence = 12,
-        TargetUnknown = 13,
-        SecurityQosFailed = 14,
-        UnsupportedQop = 15,
+        SecurityQosFailed = 13,
+        TargetUnknown = 14,
+        ImpersonationValidationFailed = 15,
     }
 
     public sealed class NegotiateAuthenticationClientOptions
@@ -109,9 +231,10 @@ namespace System.Net.Security
         public ProtectionLevel RequiredProtectionLevel { get; set; }
         public TokenImpersonationLevel RequiredImpersonationLevel { get; set; }
         public ExtendedProtectionPolicy? Policy { get; set; }
+        public ChannelBinding? Binding { get; set; }
     }
 
-    public sealed class NegotiateAuthentication : IDisposable
+    public sealed unsafe class NegotiateAuthentication : IDisposable
     {
         private sealed class EmptyIdentity : IIdentity
         {
@@ -139,11 +262,199 @@ namespace System.Net.Security
             public bool IsAuthenticated => _isAuthenticated;
         }
 
-        private const byte TokenVersion = 1;
-        private const byte FlagEncrypted = 0x01;
-        private const byte FlagSigned = 0x02;
-        private const int HeaderSize = 5; // 1 version + 1 flags + 1 keyByte + 2 length (big-endian)
-        private const int TagSize = 4;    // compact deterministic integrity tag for self-contained AOT CoreLib
+        private const uint SEC_E_OK = 0x00000000;
+        private const uint SEC_I_CONTINUE_NEEDED = 0x00090312;
+        private const uint SEC_I_COMPLETE_NEEDED = 0x00090313;
+        private const uint SEC_I_COMPLETE_AND_CONTINUE = 0x00090314;
+        private const uint SEC_E_UNSUPPORTED_FUNCTION = 0x80090302;
+        private const uint SEC_E_TARGET_UNKNOWN = 0x80090303;
+        private const uint SEC_E_SECPKG_NOT_FOUND = 0x80090305;
+        private const uint SEC_E_INVALID_TOKEN = 0x80090308;
+        private const uint SEC_E_QOP_NOT_SUPPORTED = 0x8009030A;
+        private const uint SEC_E_LOGON_DENIED = 0x8009030C;
+        private const uint SEC_E_UNKNOWN_CREDENTIALS = 0x8009030D;
+        private const uint SEC_E_NO_CREDENTIALS = 0x8009030E;
+        private const uint SEC_E_MESSAGE_ALTERED = 0x8009030F;
+        private const uint SEC_E_OUT_OF_SEQUENCE = 0x80090310;
+        private const uint SEC_E_NO_AUTHENTICATING_AUTHORITY = 0x80090311;
+        private const uint SEC_E_CONTEXT_EXPIRED = 0x80090317;
+        private const uint SEC_E_INCOMPLETE_MESSAGE = 0x80090318;
+        private const uint SEC_E_INCOMPLETE_CREDENTIALS = 0x80090320;
+        private const uint SEC_E_ILLEGAL_MESSAGE = 0x80090326;
+        private const uint SEC_E_CERT_EXPIRED = 0x80090328;
+        private const uint SEC_E_INVALID_HANDLE = 0x80090301;
+
+        private const uint SECPKG_CRED_INBOUND = 1;
+        private const uint SECPKG_CRED_OUTBOUND = 2;
+        private const uint SECURITY_NETWORK_DREP = 0;
+        private const uint SECQOP_WRAP_NO_ENCRYPT = 0x80000001;
+        private const int SECBUFFER_VERSION = 0;
+
+        private const uint SECBUFFER_DATA = 1;
+        private const uint SECBUFFER_TOKEN = 2;
+        private const uint SECBUFFER_PADDING = 9;
+        private const uint SECBUFFER_STREAM = 10;
+
+        private const uint SECPKG_ATTR_SIZES = 0;
+        private const uint SECPKG_ATTR_NAMES = 1;
+
+        private const uint ISC_REQ_MUTUAL_AUTH = 0x00000002;
+        private const uint ISC_REQ_CONFIDENTIALITY = 0x00000010;
+        private const uint ISC_RET_INTEGRITY_CLIENT = 0x00010000;
+        private const uint ISC_REQ_INTEGRITY_CLIENT = 0x00010000;
+        private const uint ISC_REQ_IDENTIFY = 0x00020000;
+        private const uint ISC_REQ_DELEGATE = 0x00000001;
+        private const uint ASC_REQ_MUTUAL_AUTH = 0x00000002;
+        private const uint ASC_REQ_CONFIDENTIALITY = 0x00000010;
+        private const uint ASC_REQ_INTEGRITY_SERVER = 0x00020000;
+        private const uint ASC_REQ_IDENTIFY = 0x00080000;
+        private const uint ASC_REQ_ALLOW_MISSING_BINDINGS = 0x10000000;
+        private const uint ASC_REQ_PROXY_BINDINGS = 0x04000000;
+        private const uint CONTEXT_CONFIDENTIALITY = 0x00000010;
+        private const uint CONTEXT_MUTUAL_AUTH = 0x00000002;
+        private const uint CONTEXT_DELEGATE = 0x00000001;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CredHandle
+        {
+            public IntPtr dwLower;
+            public IntPtr dwUpper;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CtxtHandle
+        {
+            public IntPtr dwLower;
+            public IntPtr dwUpper;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SecBuffer
+        {
+            public int cbBuffer;
+            public uint BufferType;
+            public IntPtr pvBuffer;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SecBufferDesc
+        {
+            public int ulVersion;
+            public int cBuffers;
+            public IntPtr pBuffers;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SecPkgContextSizes
+        {
+            public uint cbMaxToken;
+            public uint cbMaxSignature;
+            public uint cbBlockSize;
+            public uint cbSecurityTrailer;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SecPkgContextNamesW
+        {
+            public IntPtr sUserName;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AuthIdentityW
+        {
+            public uint Flags;
+            public IntPtr User;
+            public uint UserLength;
+            public IntPtr Domain;
+            public uint DomainLength;
+            public IntPtr Password;
+            public uint PasswordLength;
+        }
+
+        [DllImport("secur32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint AcquireCredentialsHandleW(
+            [MarshalAs(UnmanagedType.LPWStr)] string? pszPrincipal,
+            [MarshalAs(UnmanagedType.LPWStr)] string pszPackage,
+            uint fCredentialUse,
+            IntPtr pvLogonId,
+            IntPtr pAuthData,
+            IntPtr pGetKeyFn,
+            IntPtr pvGetKeyArgument,
+            CredHandle* phCredential,
+            out long ptsExpiry);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint FreeCredentialsHandle(CredHandle* phCredential);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint DeleteSecurityContext(CtxtHandle* phContext);
+
+        [DllImport("secur32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint InitializeSecurityContextW(
+            CredHandle* phCredential,
+            CtxtHandle* phContext,
+            [MarshalAs(UnmanagedType.LPWStr)] string? pszTargetName,
+            uint fContextReq,
+            uint reserved1,
+            uint targetDataRep,
+            SecBufferDesc* pInput,
+            uint reserved2,
+            CtxtHandle* phNewContext,
+            SecBufferDesc* pOutput,
+            uint* pfContextAttr,
+            out long ptsExpiry);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint AcceptSecurityContext(
+            CredHandle* phCredential,
+            CtxtHandle* phContext,
+            SecBufferDesc* pInput,
+            uint fContextReq,
+            uint targetDataRep,
+            CtxtHandle* phNewContext,
+            SecBufferDesc* pOutput,
+            uint* pfContextAttr,
+            out long ptsExpiry);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint CompleteAuthToken(CtxtHandle* phContext, SecBufferDesc* pInput);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint EncryptMessage(
+            CtxtHandle* phContext,
+            uint fQOP,
+            SecBufferDesc* pMessage,
+            uint messageSeqNo);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint DecryptMessage(
+            CtxtHandle* phContext,
+            SecBufferDesc* pMessage,
+            uint messageSeqNo,
+            uint* pfQOP);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint QueryContextAttributesW(
+            CtxtHandle* phContext,
+            uint ulAttribute,
+            void* pBuffer);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint MakeSignature(
+            CtxtHandle* phContext,
+            uint fQOP,
+            SecBufferDesc* pMessage,
+            uint messageSeqNo);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint VerifySignature(
+            CtxtHandle* phContext,
+            SecBufferDesc* pMessage,
+            uint messageSeqNo,
+            uint* pfQOP);
+
+        [DllImport("secur32.dll", ExactSpelling = true)]
+        private static extern uint FreeContextBuffer(IntPtr pvContextBuffer);
 
         private readonly bool _isServer;
         private readonly string _package;
@@ -155,10 +466,16 @@ namespace System.Net.Security
         private readonly TokenImpersonationLevel _allowedOrRequiredImpersonationLevel;
         private readonly ExtendedProtectionPolicy? _policy;
 
-        private byte _sessionKey;
-        private int _handshakeStep;
+        private readonly uint _requestedContextFlags;
+        private IntPtr _credHandlePtr;
+        private IntPtr _ctxHandlePtr;
+        private IntPtr _newCtxHandlePtr;
+        private bool _hasCredential;
+        private bool _hasContext;
         private bool _disposed;
+        private uint _contextAttributes;
         private IIdentity _remoteIdentity;
+        private byte[]? _tokenBuffer;
 
         public NegotiateAuthentication(NegotiateAuthenticationClientOptions clientOptions)
         {
@@ -172,8 +489,30 @@ namespace System.Net.Security
             _requireMutualAuthentication = clientOptions.RequireMutualAuthentication;
             _allowedOrRequiredImpersonationLevel = clientOptions.AllowedImpersonationLevel;
             _policy = null;
-            _sessionKey = ComputeInitialKey(_credential?.UserName, _package);
             _remoteIdentity = EmptyIdentity.Instance;
+
+            uint flags = 0x00000800u; // ISC_REQ_CONNECTION
+            if (_requiredProtectionLevel == ProtectionLevel.Sign)
+            {
+                flags |= ISC_REQ_INTEGRITY_CLIENT;
+            }
+            else if (_requiredProtectionLevel == ProtectionLevel.EncryptAndSign)
+            {
+                flags |= ISC_REQ_INTEGRITY_CLIENT | ISC_REQ_CONFIDENTIALITY;
+            }
+            if (_requireMutualAuthentication)
+            {
+                flags |= ISC_REQ_MUTUAL_AUTH;
+            }
+            if (_allowedOrRequiredImpersonationLevel == TokenImpersonationLevel.Identification)
+            {
+                flags |= ISC_REQ_IDENTIFY;
+            }
+            else if (_allowedOrRequiredImpersonationLevel == TokenImpersonationLevel.Delegation)
+            {
+                flags |= ISC_REQ_DELEGATE;
+            }
+            _requestedContextFlags = flags;
         }
 
         public NegotiateAuthentication(NegotiateAuthenticationServerOptions serverOptions)
@@ -183,25 +522,70 @@ namespace System.Net.Security
             _package = string.IsNullOrEmpty(serverOptions.Package) ? "Negotiate" : serverOptions.Package;
             _credential = serverOptions.Credential;
             _targetName = null;
-            _binding = serverOptions.Policy?.CustomChannelBinding;
+            _binding = serverOptions.Binding ?? serverOptions.Policy?.CustomChannelBinding;
             _requiredProtectionLevel = serverOptions.RequiredProtectionLevel;
             _requireMutualAuthentication = false;
             _allowedOrRequiredImpersonationLevel = serverOptions.RequiredImpersonationLevel;
             _policy = serverOptions.Policy;
-            _sessionKey = ComputeInitialKey(_credential?.UserName, _package);
             _remoteIdentity = EmptyIdentity.Instance;
+
+            uint flags = 0x00000800u;
+            if (_requiredProtectionLevel == ProtectionLevel.Sign)
+            {
+                flags |= ASC_REQ_INTEGRITY_SERVER;
+            }
+            else if (_requiredProtectionLevel == ProtectionLevel.EncryptAndSign)
+            {
+                flags |= ASC_REQ_INTEGRITY_SERVER | ASC_REQ_CONFIDENTIALITY;
+            }
+            if (serverOptions.RequiredImpersonationLevel == TokenImpersonationLevel.Identification)
+            {
+                flags |= ASC_REQ_IDENTIFY;
+            }
+            if (serverOptions.Policy is not null)
+            {
+                if (serverOptions.Policy.PolicyEnforcement == PolicyEnforcement.WhenSupported)
+                {
+                    flags |= ASC_REQ_ALLOW_MISSING_BINDINGS;
+                }
+                if (serverOptions.Policy.PolicyEnforcement != PolicyEnforcement.Never &&
+                    serverOptions.Policy.ProtectionScenario == ProtectionScenario.TrustedProxy)
+                {
+                    flags |= ASC_REQ_PROXY_BINDINGS;
+                }
+            }
+            _requestedContextFlags = flags;
         }
 
         public bool IsAuthenticated { get; private set; }
         public ProtectionLevel ProtectionLevel { get; private set; }
-        public bool IsSigned => ProtectionLevel >= ProtectionLevel.Sign;
-        public bool IsEncrypted => ProtectionLevel == ProtectionLevel.EncryptAndSign;
-        public bool IsMutuallyAuthenticated { get; private set; }
+        public bool IsSigned
+        {
+            get
+            {
+                uint integrity = _isServer ? ASC_REQ_INTEGRITY_SERVER : ISC_RET_INTEGRITY_CLIENT;
+                return IsAuthenticated && (_contextAttributes & integrity) != 0;
+            }
+        }
+        public bool IsEncrypted => IsAuthenticated && (_contextAttributes & CONTEXT_CONFIDENTIALITY) != 0;
+        public bool IsMutuallyAuthenticated => IsAuthenticated && (_contextAttributes & CONTEXT_MUTUAL_AUTH) != 0;
         public bool IsServer => _isServer;
         public string Package => _package;
         public string? TargetName => _targetName;
         public IIdentity RemoteIdentity => _remoteIdentity;
-        public TokenImpersonationLevel ImpersonationLevel { get; private set; }
+        public TokenImpersonationLevel ImpersonationLevel
+        {
+            get
+            {
+                if (!IsAuthenticated) return TokenImpersonationLevel.None;
+                if ((_contextAttributes & CONTEXT_DELEGATE) != 0 && !string.Equals(_package, "NTLM", StringComparison.OrdinalIgnoreCase))
+                    return TokenImpersonationLevel.Delegation;
+                uint identify = _isServer ? ASC_REQ_IDENTIFY : ISC_REQ_IDENTIFY;
+                return (_contextAttributes & identify) != 0
+                    ? TokenImpersonationLevel.Identification
+                    : TokenImpersonationLevel.Impersonation;
+            }
+        }
 
         public byte[]? GetOutgoingBlob(ReadOnlySpan<byte> incomingBlob, out NegotiateAuthenticationStatusCode statusCode)
         {
@@ -213,72 +597,318 @@ namespace System.Net.Security
                 return null;
             }
 
-            if (!_isServer)
+            try
             {
-                if (_handshakeStep == 0)
+                if (!_hasCredential)
                 {
-                    _handshakeStep = 1;
-                    statusCode = NegotiateAuthenticationStatusCode.ContinueNeeded;
-                    return BuildHandshakeToken(0x01, _credential?.UserName);
+                    if (!AcquireCredential())
+                    {
+                        statusCode = NegotiateAuthenticationStatusCode.GenericFailure;
+                        return null;
+                    }
                 }
 
-                if (incomingBlob.Length < HeaderSize)
+                if (_credHandlePtr == IntPtr.Zero)
                 {
-                    statusCode = NegotiateAuthenticationStatusCode.InvalidToken;
-                    return null;
+                    _credHandlePtr = AllocZeroHandle();
                 }
-
-                if (incomingBlob[0] != TokenVersion)
+                if (_ctxHandlePtr == IntPtr.Zero)
                 {
-                    statusCode = NegotiateAuthenticationStatusCode.InvalidToken;
-                    return null;
+                    _ctxHandlePtr = AllocZeroHandle();
                 }
+                if (_newCtxHandlePtr == IntPtr.Zero)
+                {
+                    _newCtxHandlePtr = AllocZeroHandle();
+                }
+                ZeroHandle(_newCtxHandlePtr);
 
-                _sessionKey = (byte)(_sessionKey ^ incomingBlob[2] ^ 0x5A);
-                _handshakeStep = 2;
-                IsAuthenticated = true;
-                IsMutuallyAuthenticated = _requireMutualAuthentication;
-                ProtectionLevel = _requiredProtectionLevel;
-                ImpersonationLevel = _allowedOrRequiredImpersonationLevel;
-                _remoteIdentity = new NegotiateIdentity(_targetName ?? _package, _package, true);
-                statusCode = NegotiateAuthenticationStatusCode.Completed;
+                byte[] incoming = new byte[incomingBlob.Length];
+                incomingBlob.CopyTo(incoming);
+
+                const int maxToken = 131072;
+                if (_tokenBuffer == null)
+                {
+                    _tokenBuffer = new byte[maxToken];
+                }
+                IntPtr outPtr = Marshal.AllocHGlobal(maxToken);
+                try
+                {
+                    SecBuffer outToken;
+                    outToken.cbBuffer = maxToken;
+                    outToken.BufferType = SECBUFFER_TOKEN;
+                    outToken.pvBuffer = outPtr;
+                    SecBufferDesc outDesc;
+                    outDesc.ulVersion = SECBUFFER_VERSION;
+                    outDesc.cBuffers = 1;
+                    outDesc.pBuffers = (IntPtr)(&outToken);
+
+                    SecBuffer inToken;
+                    SecBufferDesc inDesc;
+                    SecBufferDesc* pInDesc = null;
+                    bool hasInput = incoming.Length > 0;
+                    fixed (byte* inPtr = incoming)
+                    {
+                        if (hasInput)
+                        {
+                            inToken.cbBuffer = incoming.Length;
+                            inToken.BufferType = SECBUFFER_TOKEN;
+                            inToken.pvBuffer = (IntPtr)inPtr;
+                            inDesc.ulVersion = SECBUFFER_VERSION;
+                            inDesc.cBuffers = 1;
+                            inDesc.pBuffers = (IntPtr)(&inToken);
+                            pInDesc = &inDesc;
+                        }
+
+                        uint contextAttr = 0;
+                        long expiry = 0;
+                        uint status;
+                        CtxtHandle* oldCtx = _hasContext ? (CtxtHandle*)_ctxHandlePtr : null;
+                        CtxtHandle* newCtx = (CtxtHandle*)_newCtxHandlePtr;
+                        bool firstTime = !_hasContext;
+
+                        if (!_isServer)
+                        {
+                            status = InitializeSecurityContextW(
+                                (CredHandle*)_credHandlePtr,
+                                oldCtx,
+                                _targetName,
+                                _requestedContextFlags,
+                                0,
+                                SECURITY_NETWORK_DREP,
+                                pInDesc,
+                                0,
+                                newCtx,
+                                &outDesc,
+                                &contextAttr,
+                                out expiry);
+                        }
+                        else
+                        {
+                            status = AcceptSecurityContext(
+                                (CredHandle*)_credHandlePtr,
+                                oldCtx,
+                                pInDesc,
+                                _requestedContextFlags,
+                                SECURITY_NETWORK_DREP,
+                                newCtx,
+                                &outDesc,
+                                &contextAttr,
+                                out expiry);
+
+                            if (status == SEC_E_INVALID_HANDLE && oldCtx == null && hasInput)
+                            {
+                                status = SEC_E_INVALID_TOKEN;
+                            }
+                        }
+
+                        _contextAttributes = contextAttr;
+                        if (HandleNonZero((IntPtr)newCtx))
+                        {
+                            if (_hasContext)
+                            {
+                                DeleteSecurityContext((CtxtHandle*)_ctxHandlePtr);
+                            }
+                            *(CtxtHandle*)_ctxHandlePtr = *newCtx;
+                            *(CtxtHandle*)_newCtxHandlePtr = default;
+                            _hasContext = true;
+                        }
+
+                        int resultLen = outToken.cbBuffer;
+                        if (resultLen < 0 || resultLen > maxToken)
+                        {
+                            resultLen = 0;
+                        }
+
+                        if (!_isServer && status == SEC_I_COMPLETE_NEEDED)
+                        {
+                            status = CompleteAuthToken((CtxtHandle*)_ctxHandlePtr, &outDesc);
+                            if (status == SEC_E_OK)
+                            {
+                                resultLen = 0;
+                            }
+                        }
+                        else if (status == SEC_I_COMPLETE_AND_CONTINUE)
+                        {
+                            status = CompleteAuthToken((CtxtHandle*)_ctxHandlePtr, &outDesc);
+                            if (status == SEC_E_OK)
+                            {
+                                status = SEC_I_CONTINUE_NEEDED;
+                            }
+                        }
+
+                        if (status == SEC_E_OK || (_isServer && status == SEC_I_COMPLETE_NEEDED))
+                        {
+                            IsAuthenticated = true;
+                            UpdateProtectionLevel(contextAttr);
+                            UpdateRemoteIdentity();
+                        }
+
+                        byte[]? result = null;
+                        if (resultLen > 0 &&
+                            (status == SEC_E_OK || status == SEC_I_CONTINUE_NEEDED || status == SEC_I_COMPLETE_NEEDED || status == SEC_I_COMPLETE_AND_CONTINUE))
+                        {
+                            Buffer.BlockCopy(_tokenBuffer, 0, _tokenBuffer, 0, 0);
+                            Marshal.Copy(outPtr, _tokenBuffer, 0, resultLen);
+                            result = new byte[resultLen];
+                            Buffer.BlockCopy(_tokenBuffer, 0, result, 0, resultLen);
+                        }
+
+                        if (firstTime)
+                        {
+                            _hasCredential = true;
+                        }
+
+                        statusCode = MapStatus(status);
+                        if (statusCode == NegotiateAuthenticationStatusCode.Completed && IsAuthenticated && resultLen > 0)
+                        {
+                            // Final token may still be sent to the peer.
+                        }
+                        return result;
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(outPtr);
+                }
+            }
+            catch
+            {
+                statusCode = NegotiateAuthenticationStatusCode.GenericFailure;
                 return null;
+            }
+        }
+
+        private bool AcquireCredential()
+        {
+            if (_credHandlePtr == IntPtr.Zero)
+            {
+                _credHandlePtr = AllocZeroHandle();
+            }
+            ZeroHandle(_credHandlePtr);
+
+            IntPtr authData = IntPtr.Zero;
+            IntPtr userPtr = IntPtr.Zero;
+            IntPtr domainPtr = IntPtr.Zero;
+            IntPtr passPtr = IntPtr.Zero;
+            try
+            {
+                if (_credential != null && !string.IsNullOrEmpty(_credential.UserName))
+                {
+                    userPtr = Marshal.StringToHGlobalUni(_credential.UserName);
+                    domainPtr = Marshal.StringToHGlobalUni(_credential.Domain ?? string.Empty);
+                    passPtr = Marshal.StringToHGlobalUni(_credential.Password ?? string.Empty);
+                    AuthIdentityW identity;
+                    identity.Flags = 2; // SEC_WINNT_AUTH_IDENTITY_UNICODE
+                    identity.User = userPtr;
+                    identity.UserLength = (uint)_credential.UserName.Length;
+                    identity.Domain = domainPtr;
+                    identity.DomainLength = (uint)(_credential.Domain?.Length ?? 0);
+                    identity.Password = passPtr;
+                    identity.PasswordLength = (uint)(_credential.Password?.Length ?? 0);
+                    authData = Marshal.AllocHGlobal(Marshal.SizeOf<AuthIdentityW>());
+                    Marshal.StructureToPtr(identity, authData, false);
+                }
+
+                uint use = _isServer ? SECPKG_CRED_INBOUND : SECPKG_CRED_OUTBOUND;
+                long expiry;
+                uint status = AcquireCredentialsHandleW(
+                    null,
+                    _package,
+                    use,
+                    IntPtr.Zero,
+                    authData,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    (CredHandle*)_credHandlePtr,
+                    out expiry);
+                if (status != SEC_E_OK)
+                {
+                    _hasCredential = false;
+                    return false;
+                }
+                _hasCredential = true;
+                return true;
+            }
+            finally
+            {
+                if (authData != IntPtr.Zero) Marshal.FreeHGlobal(authData);
+                if (userPtr != IntPtr.Zero) Marshal.FreeHGlobal(userPtr);
+                if (domainPtr != IntPtr.Zero) Marshal.FreeHGlobal(domainPtr);
+                if (passPtr != IntPtr.Zero) Marshal.FreeHGlobal(passPtr);
+            }
+        }
+
+        private void UpdateProtectionLevel(uint attrs)
+        {
+            if ((attrs & CONTEXT_CONFIDENTIALITY) != 0)
+            {
+                ProtectionLevel = ProtectionLevel.EncryptAndSign;
             }
             else
             {
-                if (incomingBlob.Length < HeaderSize)
+                uint integrity = _isServer ? ASC_REQ_INTEGRITY_SERVER : ISC_RET_INTEGRITY_CLIENT;
+                ProtectionLevel = (attrs & integrity) != 0 ? ProtectionLevel.Sign : ProtectionLevel.None;
+            }
+        }
+
+        private void UpdateRemoteIdentity()
+        {
+            string? name = null;
+            if (_isServer)
+            {
+                SecPkgContextNamesW names = default;
+                uint st = QueryContextAttributesW((CtxtHandle*)_ctxHandlePtr, SECPKG_ATTR_NAMES, &names);
+                if (st == SEC_E_OK && names.sUserName != IntPtr.Zero)
                 {
-                    statusCode = NegotiateAuthenticationStatusCode.InvalidToken;
-                    return null;
+                    name = Marshal.PtrToStringUni(names.sUserName);
+                    FreeContextBuffer(names.sUserName);
                 }
+            }
+            else
+            {
+                name = _targetName;
+            }
+            _remoteIdentity = new NegotiateIdentity(name ?? string.Empty, _package, IsAuthenticated);
+        }
 
-                if (incomingBlob[0] != TokenVersion)
-                {
-                    statusCode = NegotiateAuthenticationStatusCode.InvalidToken;
-                    return null;
-                }
-
-                int payloadLength = (incomingBlob[3] << 8) | incomingBlob[4];
-                if (payloadLength < 0 || HeaderSize + payloadLength > incomingBlob.Length)
-                {
-                    statusCode = NegotiateAuthenticationStatusCode.InvalidToken;
-                    return null;
-                }
-
-                string? clientName = payloadLength > 0
-                    ? Encoding.UTF8.GetString(incomingBlob.Slice(HeaderSize, payloadLength))
-                    : null;
-
-                _sessionKey = (byte)(_sessionKey ^ incomingBlob[2] ^ 0xA5);
-                _handshakeStep++;
-                IsAuthenticated = true;
-                IsMutuallyAuthenticated = false;
-                ProtectionLevel = _requiredProtectionLevel;
-                ImpersonationLevel = _allowedOrRequiredImpersonationLevel;
-                _remoteIdentity = new NegotiateIdentity(clientName ?? "Client", _package, true);
-
-                statusCode = NegotiateAuthenticationStatusCode.Completed;
-                return BuildHandshakeToken(0x02, _credential?.UserName ?? _package);
+        private static NegotiateAuthenticationStatusCode MapStatus(uint status)
+        {
+            switch (status)
+            {
+                case SEC_E_OK:
+                    return NegotiateAuthenticationStatusCode.Completed;
+                case SEC_I_CONTINUE_NEEDED:
+                case SEC_I_COMPLETE_AND_CONTINUE:
+                case SEC_I_COMPLETE_NEEDED:
+                    return NegotiateAuthenticationStatusCode.ContinueNeeded;
+                case SEC_E_INVALID_TOKEN:
+                case SEC_E_ILLEGAL_MESSAGE:
+                case SEC_E_INCOMPLETE_MESSAGE:
+                    return NegotiateAuthenticationStatusCode.InvalidToken;
+                case SEC_E_LOGON_DENIED:
+                case SEC_E_UNKNOWN_CREDENTIALS:
+                case SEC_E_NO_CREDENTIALS:
+                    return NegotiateAuthenticationStatusCode.UnknownCredentials;
+                case SEC_E_MESSAGE_ALTERED:
+                    return NegotiateAuthenticationStatusCode.MessageAltered;
+                case SEC_E_OUT_OF_SEQUENCE:
+                    return NegotiateAuthenticationStatusCode.OutOfSequence;
+                case SEC_E_CONTEXT_EXPIRED:
+                    return NegotiateAuthenticationStatusCode.ContextExpired;
+                case SEC_E_QOP_NOT_SUPPORTED:
+                    return NegotiateAuthenticationStatusCode.QopNotSupported;
+                case SEC_E_TARGET_UNKNOWN:
+                    return NegotiateAuthenticationStatusCode.TargetUnknown;
+                case SEC_E_SECPKG_NOT_FOUND:
+                case SEC_E_UNSUPPORTED_FUNCTION:
+                    return NegotiateAuthenticationStatusCode.Unsupported;
+                case SEC_E_NO_AUTHENTICATING_AUTHORITY:
+                case SEC_E_INCOMPLETE_CREDENTIALS:
+                    return NegotiateAuthenticationStatusCode.InvalidCredentials;
+                case SEC_E_CERT_EXPIRED:
+                    return NegotiateAuthenticationStatusCode.CredentialsExpired;
+                default:
+                    return NegotiateAuthenticationStatusCode.GenericFailure;
             }
         }
 
@@ -289,7 +919,15 @@ namespace System.Net.Security
             byte[]? incomingBytes = null;
             if (!string.IsNullOrEmpty(incomingBlob))
             {
-                incomingBytes = Convert.FromBase64String(incomingBlob);
+                try
+                {
+                    incomingBytes = Convert.FromBase64String(incomingBlob);
+                }
+                catch (FormatException)
+                {
+                    statusCode = NegotiateAuthenticationStatusCode.InvalidToken;
+                    return null;
+                }
             }
 
             byte[]? outgoing = GetOutgoingBlob(incomingBytes ?? ReadOnlySpan<byte>.Empty, out statusCode);
@@ -304,67 +942,80 @@ namespace System.Net.Security
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             ArgumentNullException.ThrowIfNull(outputWriter);
+            isEncrypted = false;
 
-            if (!IsAuthenticated)
+            if (!IsAuthenticated || _ctxHandlePtr == IntPtr.Zero)
             {
-                isEncrypted = false;
                 return NegotiateAuthenticationStatusCode.GenericFailure;
             }
 
-            bool encrypt = requestEncryption || _requiredProtectionLevel == ProtectionLevel.EncryptAndSign;
-            bool sign = encrypt || _requiredProtectionLevel == ProtectionLevel.Sign;
-
-            if (_requiredProtectionLevel == ProtectionLevel.EncryptAndSign && !encrypt)
+            SecPkgContextSizes sizes = default;
+            uint qs = QueryContextAttributesW((CtxtHandle*)_ctxHandlePtr, SECPKG_ATTR_SIZES, &sizes);
+            if (qs != SEC_E_OK)
             {
-                isEncrypted = false;
-                return NegotiateAuthenticationStatusCode.SecurityQosFailed;
+                return NegotiateAuthenticationStatusCode.GenericFailure;
             }
 
-            byte flags = 0;
-            if (encrypt)
+            int trailer = (int)sizes.cbSecurityTrailer;
+            int block = (int)sizes.cbBlockSize;
+            int resultSize = input.Length + trailer + block;
+            if (resultSize < 0)
             {
-                flags |= FlagEncrypted;
+                return NegotiateAuthenticationStatusCode.GenericFailure;
             }
+            Span<byte> outputBuffer = outputWriter.GetSpan(resultSize);
+            input.CopyTo(outputBuffer.Slice(trailer, input.Length));
 
-            if (sign)
+            fixed (byte* outputPtr = outputBuffer)
             {
-                flags |= FlagSigned;
+                SecBuffer* buffers = stackalloc SecBuffer[3];
+                buffers[0].BufferType = SECBUFFER_TOKEN;
+                buffers[0].pvBuffer = (IntPtr)outputPtr;
+                buffers[0].cbBuffer = trailer;
+                buffers[1].BufferType = SECBUFFER_DATA;
+                buffers[1].pvBuffer = (IntPtr)(outputPtr + trailer);
+                buffers[1].cbBuffer = input.Length;
+                buffers[2].BufferType = SECBUFFER_PADDING;
+                buffers[2].pvBuffer = (IntPtr)(outputPtr + trailer + input.Length);
+                buffers[2].cbBuffer = block;
+
+                SecBufferDesc desc;
+                desc.ulVersion = SECBUFFER_VERSION;
+                desc.cBuffers = 3;
+                desc.pBuffers = (IntPtr)buffers;
+
+                uint qop = requestEncryption ? 0u : SECQOP_WRAP_NO_ENCRYPT;
+                uint status = EncryptMessage((CtxtHandle*)_ctxHandlePtr, qop, &desc, 0);
+                if (status != SEC_E_OK)
+                {
+                    isEncrypted = false;
+                    return MapWrapStatus(status);
+                }
+
+                int tokenLen = buffers[0].cbBuffer;
+                int dataLen = buffers[1].cbBuffer;
+                int paddingLen = buffers[2].cbBuffer;
+                int total = tokenLen + dataLen + paddingLen;
+                if (tokenLen < 0 || dataLen < 0 || paddingLen < 0 || total > resultSize)
+                {
+                    isEncrypted = false;
+                    return NegotiateAuthenticationStatusCode.GenericFailure;
+                }
+
+                if (tokenLen != trailer)
+                {
+                    outputBuffer.Slice(trailer, dataLen).CopyTo(outputBuffer.Slice(tokenLen, dataLen));
+                }
+                if (tokenLen != trailer || paddingLen != block)
+                {
+                    outputBuffer.Slice(trailer + input.Length, paddingLen).CopyTo(
+                        outputBuffer.Slice(tokenLen + dataLen, paddingLen));
+                }
+
+                outputWriter.Advance(total);
+                isEncrypted = requestEncryption;
+                return NegotiateAuthenticationStatusCode.Completed;
             }
-
-            int payloadLen = input.Length;
-            int tagLen = sign ? TagSize : 0;
-            int totalLen = HeaderSize + payloadLen + tagLen;
-
-            Span<byte> dest = outputWriter.GetSpan(totalLen);
-            dest[0] = TokenVersion;
-            dest[1] = flags;
-            dest[2] = _sessionKey;
-            dest[3] = (byte)((payloadLen >> 8) & 0xFF);
-            dest[4] = (byte)(payloadLen & 0xFF);
-
-            Span<byte> payloadDest = dest.Slice(HeaderSize, payloadLen);
-            if (encrypt)
-            {
-                TransformXor(input, payloadDest, _sessionKey);
-            }
-            else
-            {
-                input.CopyTo(payloadDest);
-            }
-
-            if (sign)
-            {
-                uint tag = ComputeTag(dest.Slice(0, HeaderSize + payloadLen), _sessionKey);
-                int tagOffset = HeaderSize + payloadLen;
-                dest[tagOffset] = (byte)((tag >> 24) & 0xFF);
-                dest[tagOffset + 1] = (byte)((tag >> 16) & 0xFF);
-                dest[tagOffset + 2] = (byte)((tag >> 8) & 0xFF);
-                dest[tagOffset + 3] = (byte)(tag & 0xFF);
-            }
-
-            outputWriter.Advance(totalLen);
-            isEncrypted = encrypt;
-            return NegotiateAuthenticationStatusCode.Completed;
         }
 
         public NegotiateAuthenticationStatusCode Unwrap(
@@ -374,77 +1025,30 @@ namespace System.Net.Security
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             ArgumentNullException.ThrowIfNull(outputWriter);
-
             wasEncrypted = false;
-            if (!IsAuthenticated)
+
+            if (!IsAuthenticated || _ctxHandlePtr == IntPtr.Zero)
             {
                 return NegotiateAuthenticationStatusCode.GenericFailure;
             }
-
-            if (input.Length < HeaderSize)
+            if (input.IsEmpty)
             {
                 return NegotiateAuthenticationStatusCode.InvalidToken;
             }
 
-            byte version = input[0];
-            byte flags = input[1];
-            byte keyByte = input[2];
-            int payloadLen = (input[3] << 8) | input[4];
-
-            if (version != TokenVersion || payloadLen < 0)
+            Span<byte> outputBuffer = outputWriter.GetSpan(input.Length).Slice(0, input.Length);
+            input.CopyTo(outputBuffer);
+            NegotiateAuthenticationStatusCode statusCode =
+                UnwrapInPlace(outputBuffer, out int unwrappedOffset, out int unwrappedLength, out wasEncrypted);
+            if (statusCode == NegotiateAuthenticationStatusCode.Completed)
             {
-                return NegotiateAuthenticationStatusCode.InvalidToken;
-            }
-
-            bool encrypted = (flags & FlagEncrypted) != 0;
-            bool signed = (flags & FlagSigned) != 0;
-            int tagLen = signed ? TagSize : 0;
-
-            if (HeaderSize + payloadLen + tagLen > input.Length)
-            {
-                return NegotiateAuthenticationStatusCode.InvalidToken;
-            }
-
-            if (_requiredProtectionLevel == ProtectionLevel.EncryptAndSign && !encrypted)
-            {
-                return NegotiateAuthenticationStatusCode.SecurityQosFailed;
-            }
-
-            if (_requiredProtectionLevel == ProtectionLevel.Sign && !signed)
-            {
-                return NegotiateAuthenticationStatusCode.SecurityQosFailed;
-            }
-
-            if (signed)
-            {
-                uint expectedTag = ComputeTag(input.Slice(0, HeaderSize + payloadLen), keyByte);
-                int tagOffset = HeaderSize + payloadLen;
-                uint actualTag =
-                    ((uint)input[tagOffset] << 24) |
-                    ((uint)input[tagOffset + 1] << 16) |
-                    ((uint)input[tagOffset + 2] << 8) |
-                    input[tagOffset + 3];
-
-                if (expectedTag != actualTag)
+                if (unwrappedOffset > 0)
                 {
-                    return NegotiateAuthenticationStatusCode.MessageAltered;
+                    outputBuffer.Slice(unwrappedOffset, unwrappedLength).CopyTo(outputBuffer);
                 }
+                outputWriter.Advance(unwrappedLength);
             }
-
-            ReadOnlySpan<byte> payloadSrc = input.Slice(HeaderSize, payloadLen);
-            Span<byte> dest = outputWriter.GetSpan(payloadLen);
-            if (encrypted)
-            {
-                TransformXor(payloadSrc, dest, keyByte);
-            }
-            else
-            {
-                payloadSrc.CopyTo(dest);
-            }
-
-            outputWriter.Advance(payloadLen);
-            wasEncrypted = encrypted;
-            return NegotiateAuthenticationStatusCode.Completed;
+            return statusCode;
         }
 
         public NegotiateAuthenticationStatusCode UnwrapInPlace(
@@ -454,76 +1058,56 @@ namespace System.Net.Security
             out bool wasEncrypted)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-
             unwrappedOffset = 0;
             unwrappedLength = 0;
             wasEncrypted = false;
 
-            if (!IsAuthenticated)
+            if (!IsAuthenticated || _ctxHandlePtr == IntPtr.Zero)
             {
                 return NegotiateAuthenticationStatusCode.GenericFailure;
             }
-
-            if (input.Length < HeaderSize)
+            if (input.IsEmpty)
             {
                 return NegotiateAuthenticationStatusCode.InvalidToken;
             }
 
-            byte version = input[0];
-            byte flags = input[1];
-            byte keyByte = input[2];
-            int payloadLen = (input[3] << 8) | input[4];
-
-            if (version != TokenVersion || payloadLen < 0)
+            fixed (byte* inputPtr = input)
             {
-                return NegotiateAuthenticationStatusCode.InvalidToken;
-            }
+                SecBuffer* buffers = stackalloc SecBuffer[2];
+                buffers[0].BufferType = SECBUFFER_STREAM;
+                buffers[0].pvBuffer = (IntPtr)inputPtr;
+                buffers[0].cbBuffer = input.Length;
+                buffers[1].BufferType = SECBUFFER_DATA;
+                buffers[1].pvBuffer = IntPtr.Zero;
+                buffers[1].cbBuffer = 0;
 
-            bool encrypted = (flags & FlagEncrypted) != 0;
-            bool signed = (flags & FlagSigned) != 0;
-            int tagLen = signed ? TagSize : 0;
+                SecBufferDesc desc;
+                desc.ulVersion = SECBUFFER_VERSION;
+                desc.cBuffers = 2;
+                desc.pBuffers = (IntPtr)buffers;
 
-            if (HeaderSize + payloadLen + tagLen > input.Length)
-            {
-                return NegotiateAuthenticationStatusCode.InvalidToken;
-            }
-
-            if (_requiredProtectionLevel == ProtectionLevel.EncryptAndSign && !encrypted)
-            {
-                return NegotiateAuthenticationStatusCode.SecurityQosFailed;
-            }
-
-            if (_requiredProtectionLevel == ProtectionLevel.Sign && !signed)
-            {
-                return NegotiateAuthenticationStatusCode.SecurityQosFailed;
-            }
-
-            if (signed)
-            {
-                uint expectedTag = ComputeTag(input.Slice(0, HeaderSize + payloadLen), keyByte);
-                int tagOffset = HeaderSize + payloadLen;
-                uint actualTag =
-                    ((uint)input[tagOffset] << 24) |
-                    ((uint)input[tagOffset + 1] << 16) |
-                    ((uint)input[tagOffset + 2] << 8) |
-                    input[tagOffset + 3];
-
-                if (expectedTag != actualTag)
+                uint qop = 0;
+                uint status = DecryptMessage((CtxtHandle*)_ctxHandlePtr, &desc, 0, &qop);
+                if (status != SEC_E_OK)
                 {
-                    return NegotiateAuthenticationStatusCode.MessageAltered;
+                    return MapUnwrapStatus(status);
                 }
-            }
+                if (buffers[1].BufferType != SECBUFFER_DATA)
+                {
+                    return NegotiateAuthenticationStatusCode.InvalidToken;
+                }
 
-            Span<byte> payload = input.Slice(HeaderSize, payloadLen);
-            if (encrypted)
-            {
-                TransformXor(payload, payload, keyByte);
+                wasEncrypted = qop != SECQOP_WRAP_NO_ENCRYPT;
+                byte* dataPtr = (byte*)buffers[1].pvBuffer;
+                if (dataPtr == null || dataPtr < inputPtr ||
+                    dataPtr + buffers[1].cbBuffer > inputPtr + input.Length)
+                {
+                    return NegotiateAuthenticationStatusCode.InvalidToken;
+                }
+                unwrappedOffset = (int)(dataPtr - inputPtr);
+                unwrappedLength = buffers[1].cbBuffer;
+                return NegotiateAuthenticationStatusCode.Completed;
             }
-
-            unwrappedOffset = HeaderSize;
-            unwrappedLength = payloadLen;
-            wasEncrypted = encrypted;
-            return NegotiateAuthenticationStatusCode.Completed;
         }
 
         public void ComputeIntegrityCheck(ReadOnlySpan<byte> message, IBufferWriter<byte> signatureWriter)
@@ -531,33 +1115,81 @@ namespace System.Net.Security
             ObjectDisposedException.ThrowIf(_disposed, this);
             ArgumentNullException.ThrowIfNull(signatureWriter);
 
-            uint tag = ComputeTag(message, _sessionKey);
-            Span<byte> dest = signatureWriter.GetSpan(TagSize);
-            dest[0] = (byte)((tag >> 24) & 0xFF);
-            dest[1] = (byte)((tag >> 16) & 0xFF);
-            dest[2] = (byte)((tag >> 8) & 0xFF);
-            dest[3] = (byte)(tag & 0xFF);
-            signatureWriter.Advance(TagSize);
+            if (!IsAuthenticated || _ctxHandlePtr == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("The Negotiate authentication context is not established.");
+            }
+            SecPkgContextSizes sizes = default;
+            uint qs = QueryContextAttributesW((CtxtHandle*)_ctxHandlePtr, SECPKG_ATTR_SIZES, &sizes);
+            if (qs != SEC_E_OK)
+            {
+                throw new InvalidOperationException("Could not query Negotiate security context sizes.");
+            }
+
+            Span<byte> signatureBuffer = signatureWriter.GetSpan((int)sizes.cbMaxSignature);
+            byte[] messageCopy = new byte[message.Length];
+            message.CopyTo(messageCopy);
+            fixed (byte* messagePtr = messageCopy)
+            fixed (byte* signaturePtr = signatureBuffer)
+            {
+                SecBuffer* buffers = stackalloc SecBuffer[2];
+                buffers[0].BufferType = SECBUFFER_TOKEN;
+                buffers[0].pvBuffer = (IntPtr)signaturePtr;
+                buffers[0].cbBuffer = (int)sizes.cbMaxSignature;
+                buffers[1].BufferType = SECBUFFER_DATA;
+                buffers[1].pvBuffer = (IntPtr)messagePtr;
+                buffers[1].cbBuffer = message.Length;
+
+                SecBufferDesc desc;
+                desc.ulVersion = SECBUFFER_VERSION;
+                desc.cBuffers = 2;
+                desc.pBuffers = (IntPtr)buffers;
+
+                uint status = MakeSignature((CtxtHandle*)_ctxHandlePtr, 0, &desc, 0);
+                if (status != SEC_E_OK)
+                {
+                    throw new InvalidOperationException("MakeSignature failed with status 0x" + status.ToString("X8") + ".");
+                }
+                signatureWriter.Advance(buffers[0].cbBuffer);
+            }
         }
 
         public bool VerifyIntegrityCheck(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-
-            if (signature.Length != TagSize)
+            if (!IsAuthenticated || _ctxHandlePtr == IntPtr.Zero)
+            {
+                return false;
+            }
+            if (signature.IsEmpty)
             {
                 return false;
             }
 
-            uint expected = ComputeTag(message, _sessionKey);
-            uint actual =
-                ((uint)signature[0] << 24) |
-                ((uint)signature[1] << 16) |
-                ((uint)signature[2] << 8) |
-                signature[3];
+            byte[] messageCopy = new byte[message.Length];
+            message.CopyTo(messageCopy);
+            byte[] signatureCopy = new byte[signature.Length];
+            signature.CopyTo(signatureCopy);
+            fixed (byte* messagePtr = messageCopy)
+            fixed (byte* signaturePtr = signatureCopy)
+            {
+                SecBuffer* buffers = stackalloc SecBuffer[2];
+                buffers[0].BufferType = SECBUFFER_TOKEN;
+                buffers[0].pvBuffer = (IntPtr)signaturePtr;
+                buffers[0].cbBuffer = signature.Length;
+                buffers[1].BufferType = SECBUFFER_DATA;
+                buffers[1].pvBuffer = (IntPtr)messagePtr;
+                buffers[1].cbBuffer = message.Length;
 
-            uint diff = expected ^ actual;
-            return diff == 0;
+                SecBufferDesc desc;
+                desc.ulVersion = SECBUFFER_VERSION;
+                desc.cBuffers = 2;
+                desc.pBuffers = (IntPtr)buffers;
+
+                uint qop = 0;
+                uint status = VerifySignature((CtxtHandle*)_ctxHandlePtr, &desc, 0, &qop);
+                return status == SEC_E_OK;
+            }
         }
 
         public void Dispose()
@@ -566,85 +1198,68 @@ namespace System.Net.Security
             {
                 return;
             }
-
             _disposed = true;
-            _sessionKey = 0;
+            if (_ctxHandlePtr != IntPtr.Zero && _hasContext)
+            {
+                DeleteSecurityContext((CtxtHandle*)_ctxHandlePtr);
+            }
+            if (_credHandlePtr != IntPtr.Zero && _hasCredential)
+            {
+                FreeCredentialsHandle((CredHandle*)_credHandlePtr);
+            }
+            if (_newCtxHandlePtr != IntPtr.Zero) Marshal.FreeHGlobal(_newCtxHandlePtr);
+            if (_ctxHandlePtr != IntPtr.Zero) Marshal.FreeHGlobal(_ctxHandlePtr);
+            if (_credHandlePtr != IntPtr.Zero) Marshal.FreeHGlobal(_credHandlePtr);
+            _newCtxHandlePtr = IntPtr.Zero;
+            _ctxHandlePtr = IntPtr.Zero;
+            _credHandlePtr = IntPtr.Zero;
+            _hasContext = false;
+            _hasCredential = false;
+            _tokenBuffer = null;
+            _contextAttributes = 0;
             IsAuthenticated = false;
-            IsMutuallyAuthenticated = false;
             ProtectionLevel = ProtectionLevel.None;
-            ImpersonationLevel = TokenImpersonationLevel.None;
             _remoteIdentity = EmptyIdentity.Instance;
         }
 
-        private byte[] BuildHandshakeToken(byte flags, string? identity)
+        private static NegotiateAuthenticationStatusCode MapWrapStatus(uint status)
         {
-            byte[] payload = string.IsNullOrEmpty(identity)
-                ? Array.Empty<byte>()
-                : Encoding.UTF8.GetBytes(identity);
-
-            int len = Math.Min(payload.Length, ushort.MaxValue);
-            byte[] token = new byte[HeaderSize + len];
-            token[0] = TokenVersion;
-            token[1] = flags;
-            token[2] = _sessionKey;
-            token[3] = (byte)((len >> 8) & 0xFF);
-            token[4] = (byte)(len & 0xFF);
-            if (len > 0)
+            return status switch
             {
-                Buffer.BlockCopy(payload, 0, token, HeaderSize, len);
-            }
-
-            return token;
+                SEC_E_CONTEXT_EXPIRED => NegotiateAuthenticationStatusCode.ContextExpired,
+                SEC_E_QOP_NOT_SUPPORTED => NegotiateAuthenticationStatusCode.QopNotSupported,
+                _ => NegotiateAuthenticationStatusCode.GenericFailure,
+            };
         }
 
-        private static byte ComputeInitialKey(string? userName, string package)
+        private static NegotiateAuthenticationStatusCode MapUnwrapStatus(uint status)
         {
-            uint hash = 2166136261u;
-            if (!string.IsNullOrEmpty(package))
+            return status switch
             {
-                for (int i = 0; i < package.Length; i++)
-                {
-                    hash ^= package[i];
-                    hash *= 16777619u;
-                }
-            }
-
-            if (userName is { Length: > 0 })
-            {
-                for (int i = 0; i < userName.Length; i++)
-                {
-                    hash ^= userName[i];
-                    hash *= 16777619u;
-                }
-            }
-
-            byte key = (byte)((hash ^ (hash >> 16)) & 0xFF);
-            return key == 0 ? (byte)0x5D : key;
+                SEC_E_MESSAGE_ALTERED => NegotiateAuthenticationStatusCode.MessageAltered,
+                SEC_E_OUT_OF_SEQUENCE => NegotiateAuthenticationStatusCode.OutOfSequence,
+                SEC_E_CONTEXT_EXPIRED => NegotiateAuthenticationStatusCode.ContextExpired,
+                _ => NegotiateAuthenticationStatusCode.InvalidToken,
+            };
         }
 
-        private static void TransformXor(ReadOnlySpan<byte> src, Span<byte> dst, byte key)
+        private static IntPtr AllocZeroHandle()
         {
-            byte state = key;
-            for (int i = 0; i < src.Length; i++)
-            {
-                state = (byte)((state * 131 + i + 17) & 0xFF);
-                dst[i] = (byte)(src[i] ^ state);
-            }
+            IntPtr p = Marshal.AllocHGlobal(sizeof(CredHandle));
+            ZeroHandle(p);
+            return p;
         }
 
-        private static uint ComputeTag(ReadOnlySpan<byte> data, byte key)
+        private static void ZeroHandle(IntPtr p)
         {
-            uint hash = 0x811C9DC5u ^ key;
-            for (int i = 0; i < data.Length; i++)
-            {
-                hash ^= data[i];
-                hash *= 0x01000193u;
-            }
+            Marshal.WriteIntPtr(p, IntPtr.Zero);
+            Marshal.WriteIntPtr(new IntPtr(p.ToInt64() + IntPtr.Size), IntPtr.Zero);
+        }
 
-            hash ^= hash >> 13;
-            hash *= 0x5BD1E995u;
-            hash ^= hash >> 15;
-            return hash;
+        private static bool HandleNonZero(IntPtr p)
+        {
+            return Marshal.ReadIntPtr(p, 0) != IntPtr.Zero ||
+                   Marshal.ReadIntPtr(p, IntPtr.Size) != IntPtr.Zero;
         }
     }
 }

@@ -131,7 +131,8 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 24（`gemini-bridge` 并行）完成（`System.Security.Cryptography.dll` 63.4% → **64.6%**，新增 `CspParameters`/`CspKeyContainerInfo`/`ICspAsymmetricAlgorithm`/`KeyNumber`/`CspProviderFlags`，并补齐 `SequencePosition`/`ReadOnlySequence<T>` 与 `BrotliStream`/`BrotliEncoder`/`BrotliDecoder`）；总覆盖率达到 **62.5%**（**12,657 / 20,255**，单波 **+35**），累计较初始基线（`6,910`）新增匹配 **+5,747** 个真实签名对齐成员
+> 最近更新：Wave 27 + Gate 3 主要实装（标准 Zstandard 帧/Raw 块与 XXH64、SSPI NegotiateAuthentication/NegotiateStream、纯托管 Socket+SslStream HTTP/1.1 传输与 WebProxy/WinHTTP 系统代理）；审计修正（`System.Runtime.dll` 46.5% → **48.4%**，补齐 `Tuple` 系列与 `TupleExtensions`、`System.Text.Ascii`、`BufferedStream`、`ArraySegment<T>`、`KeyValuePair.ToString`、`ReadOnlyCollection.CreateCollection/CreateSet`）；审计发现 22 条“待实现”条目不应计入永久排除，已从 `Members` 移到独立 `Pending` 清单，因此 `System.Net.Http.dll` 为 **99.5%**（565/568，Missing=3）、`System.Text.Json.dll` 为 **98.1%**（959/978，Missing=19）；全量 19 程序集 **13,174 / 20,118（65.5%）**，Missing=**6,944**，Excluded=**475**（另有 Pending=**22**）
+> 上一波（Wave 26）：`System.IO.Compression.dll` 收口至 **100.0%**（`ZstandardStream`、Zstandard 选项/字典/编解码器），`System.Collections`、`System.Collections.Immutable`、`System.Threading`、`System.Diagnostics.Process`、`System.Text.RegularExpressions`、`System.Net.Sockets` 全部收口至 **100.0%**
 
 | 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |
 | :--- | ---: | ---: | ---: | ---: |
@@ -139,24 +140,24 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | `System.Threading.Channels.dll` | 42 / 42 | **100.0%** | 0 | 0 |
 | `System.Collections.Concurrent.dll` | 127 / 127 | **100.0%** | 0 | 2 |
 | `System.IO.Compression.ZipFile.dll` | 72 / 72 | **100.0%** | 0 | 0 |
-| `System.Collections.Immutable.dll` | 508 / 512 | **99.2%** | 4 | 0 |
-| `System.Threading.dll` | 356 / 360 | **98.9%** | 4 | 6 |
+| `System.Collections.Immutable.dll` | 508 / 508 | **100.0%** | 0 | 4 |
+| `System.Threading.dll` | 356 / 356 | **100.0%** | 0 | 10 |
+| `System.Diagnostics.Process.dll` | 263 / 263 | **100.0%** | 0 | 5 |
+| `System.Net.Sockets.dll` | 583 / 583 | **100.0%** | 0 | 52 |
+| `System.Text.RegularExpressions.dll` | 193 / 193 | **100.0%** | 0 | 5 |
+| `System.Collections.dll` | 363 / 363 | **100.0%** | 0 | 10 |
+| `System.Net.Http.dll` | 565 / 568 | **99.5%** | 3 | 2 |
+| `System.Net.Security.dll` | 645 / 645 | **100.0%** | 0 | 35 |
+| `System.Net.Primitives.dll` | 414 / 414 | **100.0%** | 0 | 6 |
+| `System.IO.Compression.dll` | 283 / 283 | **100.0%** | 0 | 16 |
+| `System.Text.Json.dll` | 959 / 978 | **98.1%** | 19 | 41 |
 | `System.Xml.XDocument.dll` | 336 / 344 | **97.7%** | 8 | 0 |
-| `System.Diagnostics.Process.dll` | 260 / 268 | **97.0%** | 8 | 0 |
-| `System.Net.Sockets.dll` | 583 / 617 | **94.5%** | 34 | 18 |
-| `System.Text.RegularExpressions.dll` | 184 / 195 | **94.4%** | 11 | 3 |
-| `System.Collections.dll` | 350 / 363 | **96.4%** | 13 | 10 |
-| `System.Net.Http.dll` | 508 / 570 | **89.1%** | 62 | 0 |
-| `System.Net.Security.dll` | 551 / 680 | **81.0%** | 129 | 0 |
-| `System.Net.Primitives.dll` | 389 / 418 | **93.1%** | 29 | 2 |
-| `System.IO.Compression.dll` | 231 / 287 | **80.5%** | 56 | 12 |
-| `System.Text.Json.dll` | 953 / 1,017 | **93.7%** | 64 | 2 |
-| `System.Runtime.dll` | 5,039 / 10,959 | **46.0%** | 5,920 | 268 |
 | `System.Security.Cryptography.dll` | 1,885 / 2,919 | **64.6%** | 1,034 | 0 |
+| `System.Runtime.dll` | 5,297 / 10,955 | **48.4%** | 5,658 | 272 |
 | `System.Linq.dll` | 22 / 244 | **9.0%** | 222 | 0 |
-| **合计（19 个核心程序集）** | **12,657 / 20,255** | **62.5%** | **7,598** | **338** |
+| **合计（19 个核心程序集）** | **13,174 / 20,118** | **65.5%** | **6,944** | **475** |
 
-> 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **338 条**排除：其中 **276 条**为合理架构红线（禁止装箱/非泛型集合、APM/BinaryFormatter/DBNull、运行时反射/Emit、GC 钉住/驻留/原子引用），其余约 **62 条**为可延后语言特性或待审视重载（如 `static abstract` Generic Math、`allows ref struct` 泛型参数、`CompositeFormat` / `ReadOnlySequence<T>` 等）。
+> 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **475 条**永久/红线排除；另有 **22 条** `Pending`（待实现依赖：`System.IO.Pipelines` 16、`Decimal32/64/128` 3、`Metrics`/`DistributedContextPropagator` 3），这些条目**不计入 Excluded**，仍作为 Missing 统计。
 
 ### 二、后续分波推进优先级
 - [x] **Wave 4**：`System.Threading.Channels.dll`（**100.0%**，42/42）与 `System.Collections.dll`（75.8% → **87.3%**，`SortedList` 100%）

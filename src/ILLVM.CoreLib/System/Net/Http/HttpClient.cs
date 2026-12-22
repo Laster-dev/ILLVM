@@ -1,7 +1,11 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Runtime.InteropServices;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.Tasks;
 using System.Threading;
@@ -89,8 +93,14 @@ namespace System.Net
         public bool Secure { get; set; }
         public bool Expired { get; set; }
         public DateTime Expires { get; set; } = DateTime.MinValue;
+        public DateTime TimeStamp { get; private set; }
+        public string Comment { get; set; }
+        public Uri CommentUri { get; set; }
+        public bool Discard { get; set; }
+        public int Version { get; set; }
+        public string Port { get; set; }
 
-        public Cookie() { }
+        public Cookie() { TimeStamp = DateTime.Now; }
         public Cookie(string name, string value) : this(name, value, "/", string.Empty) { }
         public Cookie(string name, string value, string path) : this(name, value, path, string.Empty) { }
         public Cookie(string name, string value, string path, string domain)
@@ -99,16 +109,41 @@ namespace System.Net
             Value = value ?? string.Empty;
             Path = string.IsNullOrEmpty(path) ? "/" : path;
             Domain = domain ?? string.Empty;
+            TimeStamp = DateTime.Now;
         }
 
         public override string ToString() => Name + "=" + Value;
+
+        public override bool Equals(object obj)
+        {
+            if (!(obj is Cookie other)) return false;
+            return string.Equals(Name, other.Name, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(Value, other.Value, StringComparison.Ordinal) &&
+                string.Equals(Path, other.Path, StringComparison.Ordinal) &&
+                string.Equals(Domain, other.Domain, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(Port, other.Port, StringComparison.Ordinal) &&
+                string.Equals(Comment, other.Comment, StringComparison.Ordinal);
+        }
+
+        public override int GetHashCode()
+        {
+            int hash = (Name ?? string.Empty).ToLowerInvariant().GetHashCode();
+            hash = (hash * 31) + (Value ?? string.Empty).GetHashCode();
+            hash = (hash * 31) + (Path ?? string.Empty).GetHashCode();
+            hash = (hash * 31) + (Domain ?? string.Empty).ToLowerInvariant().GetHashCode();
+            return hash;
+        }
     }
 
-    public sealed class CookieCollection : IEnumerable<Cookie>
+    public sealed class CookieCollection : ICollection<Cookie>, ICollection, IEnumerable<Cookie>
     {
         private readonly List<Cookie> _items = new List<Cookie>();
 
         public int Count => _items.Count;
+        public bool IsReadOnly => false;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+
         public Cookie this[int index] => _items[index];
         public Cookie this[string name]
         {
@@ -142,14 +177,122 @@ namespace System.Net
             for (int i = 0; i < cookies.Count; i++) Add(cookies[i]);
         }
 
-        public IEnumerator<Cookie> GetEnumerator() => _items.GetEnumerator();
+        public void Clear() => _items.Clear();
+
+        public bool Contains(Cookie cookie)
+        {
+            if (cookie == null) return false;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (string.Equals(_items[i].Name, cookie.Name, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_items[i].Domain, cookie.Domain, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_items[i].Path, cookie.Path, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool Remove(Cookie cookie)
+        {
+            if (cookie == null) return false;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (string.Equals(_items[i].Name, cookie.Name, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_items[i].Domain, cookie.Domain, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_items[i].Path, cookie.Path, StringComparison.Ordinal))
+                {
+                    _items.RemoveAt(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public void CopyTo(Cookie[] array, int index) => _items.CopyTo(array, index);
+
+        public void CopyTo(Array array, int index)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (array is Cookie[] typed)
+            {
+                CopyTo(typed, index);
+                return;
+            }
+            if (array is object[] objects)
+            {
+                for (int i = 0; i < _items.Count; i++) objects[index + i] = _items[i];
+                return;
+            }
+            throw new ArgumentException("Invalid array type.", "array");
+        }
+
+        public IEnumerator GetEnumerator() => _items.GetEnumerator();
+
+        IEnumerator<Cookie> IEnumerable<Cookie>.GetEnumerator() => _items.GetEnumerator();
     }
 
     public class CookieContainer
     {
+        public const int DefaultCookieLimit = 300;
+        public const int DefaultPerDomainCookieLimit = 20;
+        public const int DefaultCookieLengthLimit = 4096;
+
         private readonly List<Cookie> _cookies = new List<Cookie>();
-        public int Capacity { get; set; } = 300;
-        public int PerDomainCapacity { get; set; } = 20;
+        private int _capacity = DefaultCookieLimit;
+        private int _perDomainCapacity = DefaultPerDomainCookieLimit;
+        private int _maxCookieSize = DefaultCookieLengthLimit;
+
+        public CookieContainer() { }
+
+        public CookieContainer(int capacity)
+        {
+            if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+            _capacity = capacity;
+        }
+
+        public CookieContainer(int capacity, int perDomainCapacity, int maxCookieSize)
+        {
+            if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+            if (perDomainCapacity < 0 || perDomainCapacity > capacity)
+                throw new ArgumentOutOfRangeException(nameof(perDomainCapacity));
+            if (maxCookieSize <= 0) throw new ArgumentOutOfRangeException(nameof(maxCookieSize));
+            _capacity = capacity;
+            _perDomainCapacity = perDomainCapacity;
+            _maxCookieSize = maxCookieSize;
+        }
+
+        public int Capacity
+        {
+            get => _capacity;
+            set
+            {
+                if (value <= 0) throw new ArgumentOutOfRangeException(nameof(value));
+                _capacity = value;
+            }
+        }
+
+        public int PerDomainCapacity
+        {
+            get => _perDomainCapacity;
+            set
+            {
+                if (value < 0) throw new ArgumentOutOfRangeException(nameof(value));
+                _perDomainCapacity = value;
+            }
+        }
+
+        public int MaxCookieSize
+        {
+            get => _maxCookieSize;
+            set
+            {
+                if (value <= 0) throw new ArgumentOutOfRangeException(nameof(value));
+                _maxCookieSize = value;
+            }
+        }
+
         public int Count => _cookies.Count;
 
         public void Add(Cookie cookie)
@@ -182,6 +325,25 @@ namespace System.Net
             if (uri == null) throw new ArgumentNullException("uri");
             if (cookies == null) throw new ArgumentNullException("cookies");
             for (int i = 0; i < cookies.Count; i++) Add(uri, cookies[i]);
+        }
+
+        public void Add(CookieCollection cookies)
+        {
+            if (cookies == null) throw new ArgumentNullException("cookies");
+            for (int i = 0; i < cookies.Count; i++) Add(cookies[i]);
+        }
+
+        public CookieCollection GetAllCookies()
+        {
+            var result = new CookieCollection();
+            for (int i = 0; i < _cookies.Count; i++)
+            {
+                if (!_cookies[i].Expired)
+                {
+                    result.Add(_cookies[i]);
+                }
+            }
+            return result;
         }
 
         public void SetCookies(Uri uri, string cookieHeader)
@@ -350,6 +512,20 @@ namespace System.Net.Http
             if (data != null && data.Length > 0)
                 stream.Write(data, 0, data.Length);
             return Task.CompletedTask;
+        }
+
+        public void CopyTo(Stream stream, TransportContext context, CancellationToken cancellationToken)
+        {
+            CopyToAsync(stream, context, cancellationToken).GetAwaiter().GetResult();
+        }
+
+        public Task CopyToAsync(Stream stream, TransportContext context)
+            => CopyToAsync(stream, context, CancellationToken.None);
+
+        public Task CopyToAsync(Stream stream, TransportContext context, CancellationToken cancellationToken)
+        {
+            _ = context;
+            return CopyToAsync(stream, cancellationToken);
         }
 
         public Task LoadIntoBufferAsync() => LoadIntoBufferAsync(int.MaxValue, CancellationToken.None);
@@ -633,7 +809,7 @@ namespace System.Net.Http
         public void Dispose() { Content?.Dispose(); }
     }
 
-    public class HttpClientHandler : HttpMessageHandler
+    public partial class HttpClientHandler : HttpMessageHandler
     {
         [DllImport("illvm_runtime", EntryPoint = "illvm_http_send")]
         internal static extern bool NativeHttpSend(
@@ -679,6 +855,15 @@ namespace System.Net.Http
         public virtual bool SupportsProxy => true;
         public virtual bool SupportsRedirectConfiguration => true;
         public IDictionary<string, object> Properties => _properties ?? (_properties = new Dictionary<string, object>(StringComparer.Ordinal));
+        public DecompressionMethods AutomaticDecompression { get; set; } = DecompressionMethods.None;
+        public ICredentials Credentials { get; set; }
+        public ICredentials DefaultProxyCredentials { get; set; }
+        public IWebProxy Proxy { get; set; }
+        public SslProtocols SslProtocols { get; set; } = SslProtocols.None;
+        public X509CertificateCollection ClientCertificates { get; } = new X509CertificateCollection();
+        public Func<HttpRequestMessage, X509Certificate2, X509Chain, SslPolicyErrors, bool> ServerCertificateCustomValidationCallback { get; set; }
+        public static Func<HttpRequestMessage, X509Certificate2, X509Chain, SslPolicyErrors, bool> DangerousAcceptAnyServerCertificateValidator { get; } =
+            (request, certificate, chain, errors) => true;
 
         public int MaxConnectionsPerServer
         {
@@ -726,8 +911,6 @@ namespace System.Net.Http
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                bool isHttps = uri.Scheme == "https";
                 var hdrSb = new StringBuilder();
                 hdrSb.Append(request.Headers.FormatForWinHttp());
                 if (UseCookies && CookieContainer != null)
@@ -747,20 +930,11 @@ namespace System.Net.Http
                     body = content.ReadAsByteArray();
                 }
 
-                if (!NativeHttpSend(
-                    method,
-                    uri.DnsSafeHost,
-                    uri.Port,
-                    isHttps ? 1 : 0,
-                    uri.PathAndQuery,
-                    hdrSb.ToString(),
-                    body,
-                    100000,
-                    out int statusCode,
-                    out string respHeadersRaw,
-                    out byte[] respBody))
+                SetTransportTimeout(100000);
+                if (!SendTransport(request, method, uri, hdrSb.ToString(), body, 100000, cancellationToken,
+                    out int statusCode, out string respHeadersRaw, out byte[] respBody))
                 {
-                    throw new HttpRequestException("WinHTTP request failed for " + uri.OriginalString);
+                    throw new HttpRequestException("HTTP request failed for " + uri.OriginalString);
                 }
 
                 var resp = new HttpResponseMessage((HttpStatusCode)statusCode)
@@ -847,6 +1021,13 @@ namespace System.Net.Http
         public HttpVersionPolicy DefaultVersionPolicy { get; set; } = HttpVersionPolicy.RequestVersionOrLower;
         public long MaxResponseContentBufferSize { get; set; } = int.MaxValue;
 
+        public static IWebProxy DefaultProxy
+        {
+            get => _defaultProxy;
+            set => _defaultProxy = value ?? throw new ArgumentNullException(nameof(value));
+        }
+        private static IWebProxy _defaultProxy = new EnvironmentWebProxy();
+
         public HttpClient() : this(new HttpClientHandler(), disposeHandler: true) { }
 
         public HttpClient(HttpMessageHandler handler) : this(handler, disposeHandler: true) { }
@@ -902,8 +1083,6 @@ namespace System.Net.Http
                 while (true)
                 {
                     token.ThrowIfCancellationRequested();
-
-                    bool isHttps = uri.Scheme == "https";
                     var hdrSb = new StringBuilder();
                     hdrSb.Append(request.Headers.FormatForWinHttp());
                     if (_clientHandler.UseCookies && _clientHandler.CookieContainer != null)
@@ -926,20 +1105,11 @@ namespace System.Net.Http
                     int timeoutMs = (int)Timeout.TotalMilliseconds;
                     if (timeoutMs <= 0) timeoutMs = 100000;
 
-                    if (!HttpClientHandler.NativeHttpSend(
-                        method,
-                        uri.DnsSafeHost,
-                        uri.Port,
-                        isHttps ? 1 : 0,
-                        uri.PathAndQuery,
-                        hdrSb.ToString(),
-                        body,
-                        timeoutMs,
-                        out int statusCode,
-                        out string respHeadersRaw,
-                        out byte[] respBody))
+                    _clientHandler.SetTransportTimeout(timeoutMs);
+                    if (!_clientHandler.SendTransport(request, method, uri, hdrSb.ToString(), body, timeoutMs, token,
+                        out int statusCode, out string respHeadersRaw, out byte[] respBody))
                     {
-                        throw new HttpRequestException("WinHTTP request failed for " + uri.OriginalString);
+                        throw new HttpRequestException("HTTP request failed for " + uri.OriginalString);
                     }
 
                     var resp = new HttpResponseMessage((HttpStatusCode)statusCode)

@@ -6,14 +6,14 @@ using System.Threading.Tasks;
 
 namespace System.Net.Security
 {
-    public delegate X509Certificate2 LocalCertificateSelectionCallback(
+    public delegate X509Certificate LocalCertificateSelectionCallback(
         object sender,
         string targetHost,
-        X509Certificate2[] localCertificates,
-        X509Certificate2 remoteCertificate,
+        X509CertificateCollection localCertificates,
+        X509Certificate remoteCertificate,
         string[] acceptableIssuers);
 
-    public delegate X509Certificate2 ServerCertificateSelectionCallback(
+    public delegate X509Certificate ServerCertificateSelectionCallback(
         object sender,
         string hostName);
 
@@ -32,6 +32,9 @@ namespace System.Net.Security
         public List<SslApplicationProtocol> ApplicationProtocols { get; set; }
         public CipherSuitesPolicy CipherSuitesPolicy { get; set; }
         public SslStreamCertificateContext ClientCertificateContext { get; set; }
+        public X509CertificateCollection ClientCertificates { get; set; }
+        public X509ChainPolicy CertificateChainPolicy { get; set; }
+        public X509RevocationMode CertificateRevocationCheckMode { get; set; } = X509RevocationMode.NoCheck;
         public SslProtocols EnabledSslProtocols { get; set; } = SslProtocols.None;
         public EncryptionPolicy EncryptionPolicy { get; set; } = EncryptionPolicy.RequireEncryption;
         public LocalCertificateSelectionCallback LocalCertificateSelectionCallback { get; set; }
@@ -48,10 +51,12 @@ namespace System.Net.Security
         public List<SslApplicationProtocol> ApplicationProtocols { get; set; }
         public CipherSuitesPolicy CipherSuitesPolicy { get; set; }
         public bool ClientCertificateRequired { get; set; }
+        public X509ChainPolicy CertificateChainPolicy { get; set; }
+        public X509RevocationMode CertificateRevocationCheckMode { get; set; } = X509RevocationMode.NoCheck;
         public SslProtocols EnabledSslProtocols { get; set; } = SslProtocols.None;
         public EncryptionPolicy EncryptionPolicy { get; set; } = EncryptionPolicy.RequireEncryption;
         public RemoteCertificateValidationCallback RemoteCertificateValidationCallback { get; set; }
-        public X509Certificate2 ServerCertificate { get; set; }
+        public X509Certificate ServerCertificate { get; set; }
         public SslStreamCertificateContext ServerCertificateContext { get; set; }
         public ServerCertificateSelectionCallback ServerCertificateSelectionCallback { get; set; }
     }

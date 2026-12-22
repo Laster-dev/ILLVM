@@ -71,8 +71,8 @@ namespace System.Net.Security
 
     public delegate bool RemoteCertificateValidationCallback(
         object sender,
-        X509Certificate2 certificate,
-        object chain,
+        X509Certificate certificate,
+        X509Chain chain,
         SslPolicyErrors sslPolicyErrors);
 
     /// <summary>
@@ -237,9 +237,23 @@ namespace System.Net.Security
 
         public bool CheckCertRevocationStatus => _checkCertRevocationStatus;
 
-        public X509Certificate2 LocalCertificate => _localCertificate;
+        public X509Certificate LocalCertificate => _localCertificate;
 
-        public X509Certificate2 RemoteCertificate => _remoteCertificate;
+        public X509Certificate RemoteCertificate => _remoteCertificate;
+
+        public TransportContext TransportContext => null;
+
+        public CipherAlgorithmType CipherAlgorithm => CipherAlgorithmType.None;
+
+        public ExchangeAlgorithmType KeyExchangeAlgorithm => ExchangeAlgorithmType.None;
+
+        public HashAlgorithmType HashAlgorithm => HashAlgorithmType.None;
+
+        public int CipherStrength => 0;
+
+        public int HashStrength => 0;
+
+        public int KeyExchangeStrength => 0;
 
         public override bool CanRead => _isAuthenticated && _innerStream.CanRead;
 
@@ -274,6 +288,18 @@ namespace System.Net.Security
             AuthenticateAsClient(targetHost, SslProtocols.None);
         }
 
+        public void AuthenticateAsClient(string targetHost, X509CertificateCollection clientCertificates, bool checkCertificateRevocation)
+        {
+            _ = clientCertificates;
+            AuthenticateAsClientCore(targetHost, SslProtocols.None, _userCertificateValidationCallback, null, checkCertificateRevocation);
+        }
+
+        public void AuthenticateAsClient(string targetHost, X509CertificateCollection clientCertificates, SslProtocols enabledSslProtocols, bool checkCertificateRevocation)
+        {
+            _ = clientCertificates;
+            AuthenticateAsClientCore(targetHost, enabledSslProtocols, _userCertificateValidationCallback, null, checkCertificateRevocation);
+        }
+
         public void AuthenticateAsClient(SslClientAuthenticationOptions sslClientAuthenticationOptions)
         {
             if (sslClientAuthenticationOptions == null) throw new ArgumentNullException(nameof(sslClientAuthenticationOptions));
@@ -288,6 +314,18 @@ namespace System.Net.Security
         public Task AuthenticateAsClientAsync(string targetHost)
         {
             AuthenticateAsClient(targetHost);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsClientAsync(string targetHost, X509CertificateCollection clientCertificates, bool checkCertificateRevocation)
+        {
+            AuthenticateAsClient(targetHost, clientCertificates, checkCertificateRevocation);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsClientAsync(string targetHost, X509CertificateCollection clientCertificates, SslProtocols enabledSslProtocols, bool checkCertificateRevocation)
+        {
+            AuthenticateAsClient(targetHost, clientCertificates, enabledSslProtocols, checkCertificateRevocation);
             return Task.CompletedTask;
         }
 
@@ -306,15 +344,24 @@ namespace System.Net.Security
         public void AuthenticateAsServer(X509Certificate2 serverCertificate, bool clientCertificateRequired, bool checkCertificateRevocation)
             => AuthenticateAsServer(serverCertificate, clientCertificateRequired, SslProtocols.None, checkCertificateRevocation);
 
+        public void AuthenticateAsServer(X509Certificate serverCertificate)
+            => AuthenticateAsServer(ToX509Certificate2(serverCertificate));
+
+        public void AuthenticateAsServer(X509Certificate serverCertificate, bool clientCertificateRequired, bool checkCertificateRevocation)
+            => AuthenticateAsServer(ToX509Certificate2(serverCertificate), clientCertificateRequired, SslProtocols.None, checkCertificateRevocation);
+
+        public void AuthenticateAsServer(X509Certificate serverCertificate, bool clientCertificateRequired, SslProtocols enabledSslProtocols, bool checkCertificateRevocation)
+            => AuthenticateAsServer(ToX509Certificate2(serverCertificate), clientCertificateRequired, enabledSslProtocols, checkCertificateRevocation);
+
         public void AuthenticateAsServer(SslServerAuthenticationOptions sslServerAuthenticationOptions)
         {
             if (sslServerAuthenticationOptions == null) throw new ArgumentNullException(nameof(sslServerAuthenticationOptions));
             X509Certificate2 cert = sslServerAuthenticationOptions.ServerCertificateContext != null
                 ? sslServerAuthenticationOptions.ServerCertificateContext.TargetCertificate
-                : sslServerAuthenticationOptions.ServerCertificate;
+                : ToX509Certificate2(sslServerAuthenticationOptions.ServerCertificate);
             if (cert == null && sslServerAuthenticationOptions.ServerCertificateSelectionCallback != null)
             {
-                cert = sslServerAuthenticationOptions.ServerCertificateSelectionCallback(this, string.Empty);
+                cert = ToX509Certificate2(sslServerAuthenticationOptions.ServerCertificateSelectionCallback(this, string.Empty));
             }
             if (sslServerAuthenticationOptions.ApplicationProtocols != null && sslServerAuthenticationOptions.ApplicationProtocols.Count > 0)
             {
@@ -330,6 +377,24 @@ namespace System.Net.Security
         public Task AuthenticateAsServerAsync(X509Certificate2 serverCertificate)
         {
             AuthenticateAsServer(serverCertificate);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsServerAsync(X509Certificate serverCertificate)
+        {
+            AuthenticateAsServer(serverCertificate);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsServerAsync(X509Certificate serverCertificate, bool clientCertificateRequired, bool checkCertificateRevocation)
+        {
+            AuthenticateAsServer(serverCertificate, clientCertificateRequired, checkCertificateRevocation);
+            return Task.CompletedTask;
+        }
+
+        public Task AuthenticateAsServerAsync(X509Certificate serverCertificate, bool clientCertificateRequired, SslProtocols enabledSslProtocols, bool checkCertificateRevocation)
+        {
+            AuthenticateAsServer(serverCertificate, clientCertificateRequired, enabledSslProtocols, checkCertificateRevocation);
             return Task.CompletedTask;
         }
 
@@ -880,6 +945,13 @@ namespace System.Net.Security
             if (count < 0) throw new ArgumentOutOfRangeException("count");
             if (offset > buffer.Length || count > buffer.Length - offset)
                 throw new ArgumentException("Offset and length were out of bounds for the array.");
+        }
+
+        private static X509Certificate2 ToX509Certificate2(X509Certificate serverCertificate)
+        {
+            if (serverCertificate == null) return null;
+            if (serverCertificate is X509Certificate2 already) return already;
+            return new X509Certificate2(serverCertificate);
         }
 
         private static SslProtocols MapProtocol(int spProtBits)

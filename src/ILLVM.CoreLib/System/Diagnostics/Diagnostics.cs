@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -277,6 +279,7 @@ namespace System.Diagnostics
     {
         private Collection<string> _argumentList;
         private Dictionary<string, string> _environment;
+        private StringDictionary _environmentVariables;
         private string _domain = string.Empty;
         private string _userName = string.Empty;
         private string _verb = string.Empty;
@@ -292,6 +295,8 @@ namespace System.Diagnostics
 
         public Collection<string> ArgumentList => _argumentList ??= new Collection<string>();
         public IDictionary<string, string> Environment => _environment ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public StringDictionary EnvironmentVariables => _environmentVariables ??= new StringDictionary(Environment);
+        public IList<SafeHandle> InheritedHandles { get; set; } = new List<SafeHandle>();
         public SafeFileHandle StandardInputHandle { get; set; }
         public SafeFileHandle StandardOutputHandle { get; set; }
         public SafeFileHandle StandardErrorHandle { get; set; }
@@ -525,6 +530,8 @@ namespace System.Diagnostics
         public event DataReceivedEventHandler OutputDataReceived;
         public event DataReceivedEventHandler ErrorDataReceived;
         public event EventHandler Exited;
+
+        public ISynchronizeInvoke SynchronizingObject { get; set; }
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_process_start")]
         private static extern IntPtr NativeStart(string cmdLine, string workingDir, out int pid);

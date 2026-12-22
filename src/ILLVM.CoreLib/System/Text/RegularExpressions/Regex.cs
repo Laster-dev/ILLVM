@@ -806,6 +806,95 @@ namespace System.Text.RegularExpressions
 
         private static bool IsWordChar(char c)
             => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+
+        public static bool CharInClass(char ch, string set)
+        {
+            if (set == null) return false;
+            bool negate = false;
+            int i = 0;
+            if (set.Length > 0 && set[0] == '^')
+            {
+                negate = true;
+                i = 1;
+            }
+
+            bool matched = false;
+            while (i < set.Length && !matched)
+            {
+                char current = set[i];
+                if (current == '\\' && i + 1 < set.Length)
+                {
+                    matched = MatchEscapeClass(ch, set[i + 1]);
+                    i += 2;
+                    continue;
+                }
+
+                if (i + 2 < set.Length && set[i + 1] == '-')
+                {
+                    char rangeEnd = set[i + 2];
+                    if (rangeEnd != '\\' && ch >= current && ch <= rangeEnd)
+                    {
+                        matched = true;
+                    }
+                    i += 3;
+                    continue;
+                }
+
+                if (ch == current) matched = true;
+                i++;
+            }
+
+            return negate ? !matched : matched;
+        }
+
+        private static bool MatchEscapeClass(char ch, char escape)
+        {
+            switch (escape)
+            {
+                case 'd': return ch >= '0' && ch <= '9';
+                case 'D': return !(ch >= '0' && ch <= '9');
+                case 'w': return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+                case 'W': return !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_');
+                case 's': return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v';
+                case 'S': return !(ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v');
+                case 'n': return ch == '\n';
+                case 'r': return ch == '\r';
+                case 't': return ch == '\t';
+                case 'f': return ch == '\f';
+                case 'v': return ch == '\v';
+                default: return ch == escape;
+            }
+        }
+    }
+
+    public class RegexCompilationInfo
+    {
+        public string Pattern { get; set; }
+        public RegexOptions Options { get; set; }
+        public string Name { get; set; }
+        public string Namespace { get; set; }
+        public bool IsPublic { get; set; }
+        public TimeSpan MatchTimeout { get; set; }
+
+        public RegexCompilationInfo(string pattern, RegexOptions options, string name, string ns, bool isPublic)
+            : this(pattern, options, name, ns, isPublic, Regex.InfiniteMatchTimeout)
+        {
+        }
+
+        public RegexCompilationInfo(string pattern, RegexOptions options, string name, string ns, bool isPublic, TimeSpan matchTimeout)
+        {
+            if (pattern == null) throw new ArgumentNullException(nameof(pattern));
+            if (name == null) throw new ArgumentNullException(nameof(name));
+            if (ns == null) throw new ArgumentNullException(nameof(ns));
+            if (matchTimeout < TimeSpan.Zero && matchTimeout != Regex.InfiniteMatchTimeout)
+                throw new ArgumentOutOfRangeException(nameof(matchTimeout));
+            Pattern = pattern;
+            Options = options;
+            Name = name;
+            Namespace = ns;
+            IsPublic = isPublic;
+            MatchTimeout = matchTimeout;
+        }
     }
 
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Property, AllowMultiple = false, Inherited = false)]

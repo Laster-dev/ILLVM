@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
+using System.Security.Authentication.ExtendedProtection;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 
@@ -70,7 +71,7 @@ namespace System.Net.Security
             if (options == null) throw new ArgumentNullException(nameof(options));
             X509Certificate2 cert = options.ServerCertificateContext != null
                 ? options.ServerCertificateContext.TargetCertificate
-                : options.ServerCertificate;
+                : (options.ServerCertificate is X509Certificate2 already ? already : new X509Certificate2(options.ServerCertificate));
             if (cert == null)
                 throw new ArgumentException("ServerCertificate or ServerCertificateContext must be provided.", nameof(options));
 
@@ -181,6 +182,23 @@ namespace System.Net.Security
         public IReadOnlyList<string> GetAcceptableIssuers() => Array.Empty<string>();
 
         public X509Certificate2 GetRemoteCertificate() => null;
+
+        public virtual X509Certificate2Collection GetRemoteCertificates()
+        {
+            var collection = new X509Certificate2Collection();
+            X509Certificate2 remote = GetRemoteCertificate();
+            if (remote != null)
+            {
+                collection.Add(remote);
+            }
+            return collection;
+        }
+
+        public virtual ChannelBinding GetChannelBinding(ChannelBindingKind kind)
+        {
+            _ = kind;
+            return null;
+        }
 
         public int GetClientHelloLength() => 0;
 

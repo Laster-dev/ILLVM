@@ -99,6 +99,10 @@ namespace System.Net.Http
         public long ConnectionId { get; }
 
         public TimeSpan IdleTime { get; }
+
+        public TimeSpan Age => IdleTime;
+
+        public Version HttpVersion => NegotiatedHttpVersion;
     }
 
     public sealed class SocketsHttpPlaintextStreamFilterContext
@@ -124,24 +128,6 @@ namespace System.Net.Http
         public long ConnectionId { get; }
     }
 
-    public sealed class BrotliCompressionOptions
-    {
-        public int Quality { get; set; } = -1;
-
-        public int WindowBits { get; set; } = -1;
-    }
-
-    public sealed class ZLibCompressionOptions
-    {
-        public CompressionLevel CompressionLevel { get; set; } = CompressionLevel.Optimal;
-
-        public int CompressionStrategy { get; set; }
-
-        public int Quality { get; set; } = -1;
-
-        public int WindowBits { get; set; } = -1;
-    }
-
     public sealed class BrotliCompressedContent : HttpContent
     {
         private readonly HttpContent _innerContent;
@@ -151,6 +137,14 @@ namespace System.Net.Http
         {
             _innerContent = content ?? throw new ArgumentNullException(nameof(content));
             _compressionLevel = compressionLevel;
+            Headers.ContentEncoding.Add("br");
+        }
+
+        public BrotliCompressedContent(HttpContent content, BrotliCompressionOptions compressionOptions)
+        {
+            _innerContent = content ?? throw new ArgumentNullException(nameof(content));
+            if (compressionOptions is null) throw new ArgumentNullException(nameof(compressionOptions));
+            _compressionLevel = CompressionLevel.Optimal;
             Headers.ContentEncoding.Add("br");
         }
 
@@ -182,7 +176,9 @@ namespace System.Net.Http
         {
             _innerContent = content ?? throw new ArgumentNullException(nameof(content));
             ArgumentNullException.ThrowIfNull(compressionOptions);
-            _compressionLevel = compressionOptions.CompressionLevel;
+            _compressionLevel = compressionOptions.CompressionLevel >= 0
+                ? (CompressionLevel)compressionOptions.CompressionLevel
+                : CompressionLevel.Optimal;
             Headers.ContentEncoding.Add("gzip");
         }
 
@@ -207,6 +203,14 @@ namespace System.Net.Http
         {
             _innerContent = content ?? throw new ArgumentNullException(nameof(content));
             _compressionLevel = compressionLevel;
+            Headers.ContentEncoding.Add("zstd");
+        }
+
+        public ZstandardCompressedContent(HttpContent content, ZstandardCompressionOptions compressionOptions)
+        {
+            _innerContent = content ?? throw new ArgumentNullException(nameof(content));
+            if (compressionOptions is null) throw new ArgumentNullException(nameof(compressionOptions));
+            _compressionLevel = CompressionLevel.Optimal;
             Headers.ContentEncoding.Add("zstd");
         }
 

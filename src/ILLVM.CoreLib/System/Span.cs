@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace System
@@ -45,7 +46,55 @@ namespace System
         }
 
         public bool Equals(ArraySegment<T> obj) => Array == obj.Array && Offset == obj.Offset && Count == obj.Count;
+        public override bool Equals(object obj) => obj is ArraySegment<T> other && Equals(other);
         public override int GetHashCode() => Offset ^ Count;
+
+        public void CopyTo(ArraySegment<T> destination)
+        {
+            if (Count > destination.Count) throw new ArgumentException("Destination is too short.");
+            for (int i = 0; i < Count; i++) destination.Array[destination.Offset + i] = Array[Offset + i];
+        }
+
+        public void CopyTo(T[] destination) => CopyTo(destination, 0);
+
+        public void CopyTo(T[] destination, int destinationIndex)
+        {
+            if (destination == null) throw new ArgumentNullException("destination");
+            if (destinationIndex < 0 || destinationIndex + Count > destination.Length) throw new ArgumentOutOfRangeException("destinationIndex");
+            for (int i = 0; i < Count; i++) destination[destinationIndex + i] = Array[Offset + i];
+        }
+
+        public Enumerator GetEnumerator() => new Enumerator(this);
+
+        public struct Enumerator : IEnumerator<T>
+        {
+            private readonly T[] _array;
+            private readonly int _start;
+            private readonly int _end;
+            private int _index;
+
+            internal Enumerator(ArraySegment<T> segment)
+            {
+                _array = segment.Array;
+                _start = segment.Offset;
+                _end = segment.Offset + segment.Count;
+                _index = segment.Offset - 1;
+            }
+
+            public bool MoveNext()
+            {
+                if (_index < _end) _index++;
+                return _index < _end;
+            }
+
+            public T Current => _array[_index];
+
+            object System.Collections.IEnumerator.Current => Current;
+
+            public void Reset() => _index = _start - 1;
+
+            public void Dispose() { }
+        }
         public static bool operator ==(ArraySegment<T> a, ArraySegment<T> b) => a.Equals(b);
         public static bool operator !=(ArraySegment<T> a, ArraySegment<T> b) => !a.Equals(b);
         public static implicit operator ArraySegment<T>(T[] array) => array != null ? new ArraySegment<T>(array) : default;

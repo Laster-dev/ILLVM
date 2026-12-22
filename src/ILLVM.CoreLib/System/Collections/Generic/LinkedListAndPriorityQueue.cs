@@ -10,9 +10,13 @@ namespace System.Collections.Generic
         internal LinkedListNode<T> NextNode;
         internal WeakReference<LinkedListNode<T>> PrevWeak;
         internal WeakReference<LinkedList<T>> ListWeak;
-        public T Value { get; set; }
+        private T _value;
 
-        public LinkedListNode(T value) { Value = value; }
+        public T Value { get => _value; set => _value = value; }
+
+        public ref T ValueRef => ref _value;
+
+        public LinkedListNode(T value) { _value = value; }
 
         public LinkedList<T> List => ListWeak != null && ListWeak.TryGetTarget(out LinkedList<T> l) ? l : null;
         public LinkedListNode<T> Next => NextNode;

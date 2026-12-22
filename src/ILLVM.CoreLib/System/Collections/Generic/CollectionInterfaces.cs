@@ -109,6 +109,12 @@ namespace System.Collections.Generic
             return false;
         }
 
+        public static ObjectModel.ReadOnlyDictionary<TKey, TValue> AsReadOnly<TKey, TValue>(this IDictionary<TKey, TValue> dictionary)
+        {
+            if (dictionary == null) throw new ArgumentNullException(nameof(dictionary));
+            return new ObjectModel.ReadOnlyDictionary<TKey, TValue>(dictionary);
+        }
+
         public static ObjectModel.ReadOnlyCollection<T> AsReadOnly<T>(this IList<T> list)
         {
             if (list == null) throw new ArgumentNullException("list");
@@ -195,10 +201,58 @@ namespace System.Collections.Generic
         public abstract bool Equals(T x, T y);
         public abstract int GetHashCode(T obj);
 
+        public static EqualityComparer<T> Create(Func<T, T, bool> equals, Func<T, int> getHashCode)
+        {
+            if (equals == null) throw new ArgumentNullException(nameof(equals));
+            if (getHashCode == null) throw new ArgumentNullException(nameof(getHashCode));
+            return new DelegateEqualityComparer(equals, getHashCode);
+        }
+
+        public static EqualityComparer<T> Create<TKey>(Func<T, TKey> keySelector, IEqualityComparer<TKey> comparer)
+        {
+            if (keySelector == null) throw new ArgumentNullException(nameof(keySelector));
+            comparer ??= EqualityComparer<TKey>.Default;
+            return new KeySelectorEqualityComparer<TKey>(keySelector, comparer);
+        }
+
         private sealed class DefaultEqualityComparer : EqualityComparer<T>
         {
             public override bool Equals(T x, T y) => CompilerIntrinsics.GenericEquals(x, y);
             public override int GetHashCode(T obj) => CompilerIntrinsics.GenericGetHashCode(obj);
+        }
+
+        private sealed class DelegateEqualityComparer : EqualityComparer<T>
+        {
+            private readonly Func<T, T, bool> _equals;
+            private readonly Func<T, int> _getHashCode;
+
+            public DelegateEqualityComparer(Func<T, T, bool> equals, Func<T, int> getHashCode)
+            {
+                _equals = equals;
+                _getHashCode = getHashCode;
+            }
+
+            public override bool Equals(T x, T y) => _equals(x, y);
+            public override int GetHashCode(T obj) => _getHashCode(obj);
+        }
+
+        private sealed class KeySelectorEqualityComparer<TKey> : EqualityComparer<T>
+        {
+            private readonly Func<T, TKey> _keySelector;
+            private readonly IEqualityComparer<TKey> _comparer;
+
+            public KeySelectorEqualityComparer(Func<T, TKey> keySelector, IEqualityComparer<TKey> comparer)
+            {
+                _keySelector = keySelector;
+                _comparer = comparer;
+            }
+
+            public override bool Equals(T x, T y) => _comparer.Equals(_keySelector(x), _keySelector(y));
+            public override int GetHashCode(T obj)
+            {
+                TKey key = _keySelector(obj);
+                return key == null ? 0 : _comparer.GetHashCode(key);
+            }
         }
     }
 }
