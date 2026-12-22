@@ -22,6 +22,9 @@ __declspec(dllimport) DWORD  __stdcall GetCurrentThreadId(void);
 __declspec(dllimport) void   __stdcall AcquireSRWLockExclusive(void* SRWLock);
 __declspec(dllimport) uint8_t __stdcall TryAcquireSRWLockExclusive(void* SRWLock);
 __declspec(dllimport) void   __stdcall ReleaseSRWLockExclusive(void* SRWLock);
+__declspec(dllimport) BOOL   __stdcall SleepConditionVariableSRW(void* ConditionVariable, void* SRWLock, DWORD dwMilliseconds, uint32_t Flags);
+__declspec(dllimport) void   __stdcall WakeConditionVariable(void* ConditionVariable);
+__declspec(dllimport) void   __stdcall WakeAllConditionVariable(void* ConditionVariable);
 __declspec(dllimport) HANDLE __stdcall CreateEventA(void* lpAttr, BOOL bManualReset, BOOL bInitialState, const char* lpName);
 __declspec(dllimport) BOOL   __stdcall SetEvent(HANDLE hEvent);
 __declspec(dllimport) BOOL   __stdcall ResetEvent(HANDLE hEvent);
@@ -78,26 +81,46 @@ int32_t illvm_pal_current_thread_id(void) {
     return (int32_t)GetCurrentThreadId();
 }
 
+typedef struct PalLock {
+    void* srw;
+    void* cond;
+} PalLock;
+
 void* illvm_pal_lock_create(void) {
-    /* SRWLOCK 在 Windows x64 上为 8 字节指针大小，全零即 SRWLOCK_INIT */
-    return illvm_pal_alloc_zero(sizeof(void*));
+    /* SRWLOCK 与 CONDITION_VARIABLE 在 Windows x64 上均为 8 字节指针大小，全零即初始化态 */
+    return illvm_pal_alloc_zero(sizeof(PalLock));
 }
 
 void illvm_pal_lock_enter(void* lock_handle) {
-    if (lock_handle) AcquireSRWLockExclusive(lock_handle);
+    if (lock_handle) AcquireSRWLockExclusive(&((PalLock*)lock_handle)->srw);
 }
 
 int32_t illvm_pal_lock_try_enter(void* lock_handle) {
     if (!lock_handle) return 0;
-    return TryAcquireSRWLockExclusive(lock_handle) ? 1 : 0;
+    return TryAcquireSRWLockExclusive(&((PalLock*)lock_handle)->srw) ? 1 : 0;
 }
 
 void illvm_pal_lock_exit(void* lock_handle) {
-    if (lock_handle) ReleaseSRWLockExclusive(lock_handle);
+    if (lock_handle) ReleaseSRWLockExclusive(&((PalLock*)lock_handle)->srw);
 }
 
 void illvm_pal_lock_destroy(void* lock_handle) {
     illvm_pal_free(lock_handle);
+}
+
+int32_t illvm_pal_lock_wait(void* lock_handle, int32_t timeout_ms) {
+    if (!lock_handle) return 0;
+    PalLock* lk = (PalLock*)lock_handle;
+    DWORD ms = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
+    return SleepConditionVariableSRW(&lk->cond, &lk->srw, ms, 0) ? 1 : 0;
+}
+
+void illvm_pal_lock_pulse(void* lock_handle) {
+    if (lock_handle) WakeConditionVariable(&((PalLock*)lock_handle)->cond);
+}
+
+void illvm_pal_lock_pulse_all(void* lock_handle) {
+    if (lock_handle) WakeAllConditionVariable(&((PalLock*)lock_handle)->cond);
 }
 
 void* illvm_pal_event_create(int32_t manual_reset, int32_t initial_state) {

@@ -67,3 +67,13 @@ int32_t illvm_array_copy_to(IllvmArray* src, IllvmArray* dst, int32_t dst_index)
     }
     return 0;
 }
+
+IllvmArray* illvm_array_clone(IllvmArray* src) {
+    if (!src) return (IllvmArray*)0;
+    int32_t is_arc = (src->header.vtable == &illvm_vtable_array_arc) ? 1 : 0;
+    IllvmArray* dst = illvm_array_alloc(src->length, src->elem_size, is_arc);
+    if (src->length > 0) {
+        illvm_array_copy_to(src, dst, 0);
+    }
+    return dst;
+}

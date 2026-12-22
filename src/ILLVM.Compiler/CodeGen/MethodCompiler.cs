@@ -2779,6 +2779,17 @@ public sealed class MethodCompiler
                     Push(stack, new StackSlot("i32", false), res);
                     return false;
                 }
+                else if (resolved.Name == "GetHashCode" && resolved.Parameters.Count == 0)
+                {
+                    // ECMA-335 值类型默认结构哈希（零装箱）：直接基于字段值计算稳定哈希
+                    var (valPtr, _) = Pop(stack);
+                    var vtLlvm = _types.MapType(constrainedType);
+                    var loadedVal = NextTemp();
+                    _funcs.AppendLine($"  {loadedVal} = load {vtLlvm}, ptr {valPtr}");
+                    var hashRes = EmitFieldHashI32(constrainedType, vtLlvm, loadedVal);
+                    Push(stack, new StackSlot("i32", false), hashRes);
+                    return false;
+                }
                 else
                 {
                     // ECMA-335 III.2.1: 值类型未重写目标虚方法时，装箱 this 后再执行虚分派

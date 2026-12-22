@@ -145,6 +145,9 @@ void     illvm_pal_lock_enter(void* lock_handle);
 int32_t  illvm_pal_lock_try_enter(void* lock_handle);
 void     illvm_pal_lock_exit(void* lock_handle);
 void     illvm_pal_lock_destroy(void* lock_handle);
+int32_t  illvm_pal_lock_wait(void* lock_handle, int32_t timeout_ms);
+void     illvm_pal_lock_pulse(void* lock_handle);
+void     illvm_pal_lock_pulse_all(void* lock_handle);
 
 /* OS 同步对象（Event / Mutex / Semaphore） */
 void*    illvm_pal_event_create(int32_t manual_reset, int32_t initial_state);

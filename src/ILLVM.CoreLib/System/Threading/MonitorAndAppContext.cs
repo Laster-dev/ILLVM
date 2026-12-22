@@ -34,10 +34,12 @@ namespace System.Threading
         }
 
         public static void Exit(object obj) => GetLock(obj).Exit();
-        public static bool Wait(object obj) { Exit(obj); Thread.Sleep(1); Enter(obj); return true; }
-        public static bool Wait(object obj, int millisecondsTimeout) { Exit(obj); Thread.Sleep(millisecondsTimeout > 0 ? 1 : 0); Enter(obj); return true; }
-        public static void Pulse(object obj) { }
-        public static void PulseAll(object obj) { }
+        public static bool IsEntered(object obj) => GetLock(obj).IsHeldByCurrentThread;
+        public static bool Wait(object obj) => GetLock(obj).Wait(-1);
+        public static bool Wait(object obj, int millisecondsTimeout) => GetLock(obj).Wait(millisecondsTimeout);
+        public static bool Wait(object obj, TimeSpan timeout) => GetLock(obj).Wait((int)timeout.TotalMilliseconds);
+        public static void Pulse(object obj) => GetLock(obj).Pulse();
+        public static void PulseAll(object obj) => GetLock(obj).PulseAll();
     }
 
     public enum ApartmentState
@@ -79,16 +81,62 @@ namespace Microsoft.Win32
 {
     public sealed class RegistryKey : System.IDisposable
     {
-        public object GetValue(string name) => null;
-        public object GetValue(string name, object defaultValue) => defaultValue;
-        public RegistryKey OpenSubKey(string name) => null;
-        public void Dispose() { }
+        private System.IntPtr _hkey;
+        private readonly bool _ownsHandle;
+
+        internal RegistryKey(System.IntPtr hkey, bool ownsHandle)
+        {
+            _hkey = hkey;
+            _ownsHandle = ownsHandle;
+        }
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int RegOpenKeyExW(
+            System.IntPtr hKey,
+            string lpSubKey,
+            uint ulOptions,
+            uint samDesired,
+            out System.IntPtr phkResult);
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+        private static extern int RegCloseKey(System.IntPtr hKey);
+
+        public object GetValue(string name) => GetValue(name, null);
+
+        public object GetValue(string name, object defaultValue)
+        {
+            if (_hkey == System.IntPtr.Zero) return defaultValue;
+            return Registry.ReadValue(_hkey, null, name, defaultValue);
+        }
+
+        public RegistryKey OpenSubKey(string name)
+        {
+            if (_hkey == System.IntPtr.Zero || string.IsNullOrEmpty(name)) return null;
+            const uint KEY_READ = 0x20019u;
+            int err = RegOpenKeyExW(_hkey, name, 0u, KEY_READ, out System.IntPtr sub);
+            return err == 0 && sub != System.IntPtr.Zero ? new RegistryKey(sub, ownsHandle: true) : null;
+        }
+
+        public void Close() => Dispose();
+
+        ~RegistryKey() => Dispose();
+
+        public void Dispose()
+        {
+            if (_ownsHandle && _hkey != System.IntPtr.Zero)
+            {
+                RegCloseKey(_hkey);
+                _hkey = System.IntPtr.Zero;
+            }
+        }
     }
 
     public static class Registry
     {
-        public static readonly RegistryKey CurrentUser = new RegistryKey();
-        public static readonly RegistryKey LocalMachine = new RegistryKey();
+        public static readonly RegistryKey ClassesRoot = new RegistryKey(new System.IntPtr(unchecked((int)0x80000000)), false);
+        public static readonly RegistryKey CurrentUser = new RegistryKey(new System.IntPtr(unchecked((int)0x80000001)), false);
+        public static readonly RegistryKey LocalMachine = new RegistryKey(new System.IntPtr(unchecked((int)0x80000002)), false);
+        public static readonly RegistryKey Users = new RegistryKey(new System.IntPtr(unchecked((int)0x80000003)), false);
 
         [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         private static extern unsafe int RegGetValueW(
@@ -100,25 +148,8 @@ namespace Microsoft.Win32
             void* pvData,
             ref uint pcbData);
 
-        public static unsafe object GetValue(string keyName, string valueName, object defaultValue)
+        internal static unsafe object ReadValue(System.IntPtr hRoot, string subKey, string valueName, object defaultValue)
         {
-            if (string.IsNullOrEmpty(keyName)) return defaultValue;
-            int sep = keyName.IndexOf('\\');
-            string rootName = sep >= 0 ? keyName.Substring(0, sep) : keyName;
-            string subKey = sep >= 0 ? keyName.Substring(sep + 1) : string.Empty;
-
-            System.IntPtr hRoot;
-            if (rootName == "HKEY_CURRENT_USER" || rootName == "HKCU")
-                hRoot = new System.IntPtr(unchecked((int)0x80000001));
-            else if (rootName == "HKEY_LOCAL_MACHINE" || rootName == "HKLM")
-                hRoot = new System.IntPtr(unchecked((int)0x80000002));
-            else if (rootName == "HKEY_CLASSES_ROOT" || rootName == "HKCR")
-                hRoot = new System.IntPtr(unchecked((int)0x80000000));
-            else if (rootName == "HKEY_USERS" || rootName == "HKU")
-                hRoot = new System.IntPtr(unchecked((int)0x80000003));
-            else
-                return defaultValue;
-
             const uint RRF_RT_ANY = 0x0000FFFFu;
             uint type = 0;
             uint size = 0;
@@ -150,7 +181,39 @@ namespace Microsoft.Win32
                 if (len > 0 && buf[len - 1] == '\0') len--;
                 return new string(buf, 0, len);
             }
+            if (type == 3) // REG_BINARY
+            {
+                byte[] buf = new byte[size];
+                fixed (byte* p = buf)
+                {
+                    err = RegGetValueW(hRoot, subKey, valueName, RRF_RT_ANY, out type, p, ref size);
+                    if (err != 0) return defaultValue;
+                }
+                return buf;
+            }
             return defaultValue;
+        }
+
+        public static object GetValue(string keyName, string valueName, object defaultValue)
+        {
+            if (string.IsNullOrEmpty(keyName)) return defaultValue;
+            int sep = keyName.IndexOf('\\');
+            string rootName = sep >= 0 ? keyName.Substring(0, sep) : keyName;
+            string subKey = sep >= 0 ? keyName.Substring(sep + 1) : string.Empty;
+
+            System.IntPtr hRoot;
+            if (rootName == "HKEY_CURRENT_USER" || rootName == "HKCU")
+                hRoot = new System.IntPtr(unchecked((int)0x80000001));
+            else if (rootName == "HKEY_LOCAL_MACHINE" || rootName == "HKLM")
+                hRoot = new System.IntPtr(unchecked((int)0x80000002));
+            else if (rootName == "HKEY_CLASSES_ROOT" || rootName == "HKCR")
+                hRoot = new System.IntPtr(unchecked((int)0x80000000));
+            else if (rootName == "HKEY_USERS" || rootName == "HKU")
+                hRoot = new System.IntPtr(unchecked((int)0x80000003));
+            else
+                return defaultValue;
+
+            return ReadValue(hRoot, subKey, valueName, defaultValue);
         }
     }
 }
@@ -160,8 +223,9 @@ namespace System.Security.Cryptography
     public sealed class IncrementalHash : IDisposable
     {
         private readonly IO.MemoryStream _ms = new IO.MemoryStream();
-        private IncrementalHash() { }
-        public static IncrementalHash CreateHash(HashAlgorithmName hashAlgorithm) => new IncrementalHash();
+        private readonly HashAlgorithmName _alg;
+        private IncrementalHash(HashAlgorithmName alg) { _alg = alg; }
+        public static IncrementalHash CreateHash(HashAlgorithmName hashAlgorithm) => new IncrementalHash(hashAlgorithm);
         public void AppendData(byte[] data) { if (data != null) _ms.Write(data, 0, data.Length); }
         public void AppendData(byte[] data, int offset, int count) { if (data != null) _ms.Write(data, offset, count); }
         public void AppendData(ReadOnlySpan<byte> data)
@@ -173,6 +237,11 @@ namespace System.Security.Cryptography
         {
             byte[] all = _ms.ToArray();
             _ms.SetLength(0);
+            string n = _alg.Name;
+            if (n == "MD5") return MD5.HashData(all);
+            if (n == "SHA1") return SHA1.HashData(all);
+            if (n == "SHA384") return SHA384.HashData(all);
+            if (n == "SHA512") return SHA512.HashData(all);
             return SHA256.HashData(all);
         }
         public void Dispose() { _ms.Dispose(); }

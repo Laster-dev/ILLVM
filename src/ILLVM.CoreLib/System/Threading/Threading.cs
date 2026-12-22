@@ -386,6 +386,15 @@ namespace System.Threading
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_lock_try_enter")]
         private static extern bool NativeTryEnter(IntPtr handle);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_lock_wait")]
+        private static extern bool NativeWait(IntPtr handle, int timeoutMs);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_lock_pulse")]
+        private static extern void NativePulse(IntPtr handle);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_lock_pulse_all")]
+        private static extern void NativePulseAll(IntPtr handle);
+
         public Lock()
         {
             _handle = RuntimeHelpers.LockCreate();
@@ -440,6 +449,34 @@ namespace System.Threading
             if (--_recursionCount > 0) return;
             Volatile.Write(ref _ownerThreadId, 0);
             RuntimeHelpers.LockExit(_handle);
+        }
+
+        internal bool Wait(int millisecondsTimeout)
+        {
+            int tid = Thread.CurrentThreadId;
+            if (Volatile.Read(ref _ownerThreadId) != tid)
+                throw new InvalidOperationException("Object synchronization method was called from an unsynchronized block of code.");
+            int savedRec = _recursionCount;
+            _recursionCount = 0;
+            Volatile.Write(ref _ownerThreadId, 0);
+            bool signaled = NativeWait(_handle, millisecondsTimeout);
+            _recursionCount = savedRec;
+            Volatile.Write(ref _ownerThreadId, tid);
+            return signaled;
+        }
+
+        internal void Pulse()
+        {
+            if (Volatile.Read(ref _ownerThreadId) != Thread.CurrentThreadId)
+                throw new InvalidOperationException("Object synchronization method was called from an unsynchronized block of code.");
+            NativePulse(_handle);
+        }
+
+        internal void PulseAll()
+        {
+            if (Volatile.Read(ref _ownerThreadId) != Thread.CurrentThreadId)
+                throw new InvalidOperationException("Object synchronization method was called from an unsynchronized block of code.");
+            NativePulseAll(_handle);
         }
 
         /// <summary>获取锁并返回 RAII 作用域，配合 using 语句在离开作用域时确定性解锁。</summary>
