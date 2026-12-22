@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.IO.Compression
 {
@@ -9,6 +11,39 @@ namespace System.IO.Compression
         Read = 0,
         Create = 1,
         Update = 2
+    }
+
+    public enum ZipCompressionMethod
+    {
+        Stored = 0,
+        Deflate = 8,
+        Deflate64 = 9
+    }
+
+    public enum ZipEncryptionMethod
+    {
+        Unknown = -1,
+        None = 0,
+        ZipCrypto = 1,
+        Aes128 = 2,
+        Aes192 = 3,
+        Aes256 = 4
+    }
+
+    public sealed class ZipExtractionOptions
+    {
+        public bool OverwriteFiles { get; set; }
+        public Encoding EntryNameEncoding { get; set; }
+        public ReadOnlyMemory<char> Password { get; set; }
+    }
+
+    public sealed class ZipFileCreationOptions
+    {
+        public CompressionLevel CompressionLevel { get; set; } = CompressionLevel.Optimal;
+        public bool IncludeBaseDirectory { get; set; }
+        public Encoding EntryNameEncoding { get; set; }
+        public ReadOnlyMemory<char> Password { get; set; }
+        public ZipEncryptionMethod EncryptionMethod { get; set; } = ZipEncryptionMethod.None;
     }
 
     internal sealed class ZipEntryWriteStream : Stream
@@ -128,16 +163,25 @@ namespace System.IO.Compression
 
     public class ZipArchiveEntry
     {
+        private readonly WeakReference<ZipArchive> _archiveWeak;
         private readonly ZipArchiveMode _mode;
         private readonly CompressionLevel _level;
         private byte[] _uncompressedData;
         private byte[] _compressedData;
         private ushort _method;
+        private ushort _versionMadeBy = 20;
+        private ZipEncryptionMethod _encryptionMethod = ZipEncryptionMethod.None;
         private uint _crc32;
         private long _uncompressedLen;
         private long _compressedLen;
         private string _comment = string.Empty;
         internal bool Deleted;
+
+        public ZipArchive Archive => _archiveWeak != null && _archiveWeak.TryGetTarget(out ZipArchive archive) ? archive : null;
+        public ZipCompressionMethod CompressionMethod => (ZipCompressionMethod)_method;
+        public ZipEncryptionMethod EncryptionMethod => _encryptionMethod;
+        public bool IsEncrypted => _encryptionMethod != ZipEncryptionMethod.None;
+        public ushort VersionMadeBy => _versionMadeBy;
 
         public string FullName { get; }
         public string Name
@@ -162,18 +206,23 @@ namespace System.IO.Compression
             set => _comment = value ?? string.Empty;
         }
 
-        internal ZipArchiveEntry(string fullName, ZipArchiveMode mode, CompressionLevel level)
+        internal ZipArchiveEntry(ZipArchive archive, string fullName, ZipArchiveMode mode, CompressionLevel level, ZipEncryptionMethod encryptionMethod = ZipEncryptionMethod.None)
         {
+            _archiveWeak = archive != null ? new WeakReference<ZipArchive>(archive) : null;
             FullName = fullName ?? string.Empty;
             _mode = mode;
             _level = level;
+            _encryptionMethod = encryptionMethod;
             _uncompressedData = Array.Empty<byte>();
         }
 
-        internal ZipArchiveEntry(string fullName, ushort method, uint crc32, long compLen, long uncompLen, byte[] compData, ZipArchiveMode mode, string comment = "")
+        internal ZipArchiveEntry(ZipArchive archive, string fullName, ushort method, ushort versionMadeBy, ZipEncryptionMethod encryptionMethod, uint crc32, long compLen, long uncompLen, byte[] compData, ZipArchiveMode mode, string comment = "")
         {
+            _archiveWeak = archive != null ? new WeakReference<ZipArchive>(archive) : null;
             FullName = fullName;
             _method = method;
+            _versionMadeBy = versionMadeBy;
+            _encryptionMethod = encryptionMethod;
             _crc32 = crc32;
             _compressedLen = compLen;
             _uncompressedLen = uncompLen;
@@ -216,6 +265,9 @@ namespace System.IO.Compression
             if (_mode == ZipArchiveMode.Create)
                 return new ZipEntryWriteStream(this);
 
+            if (IsEncrypted)
+                throw new NotSupportedException("Encrypted ZIP entries are not supported.");
+
             if (_uncompressedData == null)
             {
                 if (_method == 0) _uncompressedData = _compressedData ?? Array.Empty<byte>();
@@ -227,6 +279,59 @@ namespace System.IO.Compression
                 return new ZipEntryUpdateStream(this, _uncompressedData);
 
             return new MemoryStream(_uncompressedData, writable: false);
+        }
+
+        public Stream Open(FileAccess access)
+        {
+            if (Deleted)
+                throw new InvalidOperationException("Cannot open a deleted ZIP entry.");
+            if (access == FileAccess.Read && _mode == ZipArchiveMode.Create)
+                throw new NotSupportedException("Cannot open entry for reading in Create mode.");
+            if (access == FileAccess.Write && _mode == ZipArchiveMode.Read)
+                throw new NotSupportedException("Cannot open entry for writing in Read mode.");
+            if (access == FileAccess.ReadWrite && _mode != ZipArchiveMode.Update)
+                throw new NotSupportedException("ReadWrite access is only supported in Update mode.");
+            return Open();
+        }
+
+        public Stream Open(ReadOnlySpan<char> password)
+        {
+            _ = password;
+            return Open();
+        }
+
+        public Stream Open(FileAccess access, ReadOnlySpan<char> password)
+        {
+            _ = password;
+            return Open(access);
+        }
+
+        public Task<Stream> OpenAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<Stream>(cancellationToken);
+            return Task.FromResult(Open());
+        }
+
+        public Task<Stream> OpenAsync(FileAccess access, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<Stream>(cancellationToken);
+            return Task.FromResult(Open(access));
+        }
+
+        public Task<Stream> OpenAsync(ReadOnlySpan<char> password, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<Stream>(cancellationToken);
+            return Task.FromResult(Open(password));
+        }
+
+        public Task<Stream> OpenAsync(FileAccess access, ReadOnlySpan<char> password, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<Stream>(cancellationToken);
+            return Task.FromResult(Open(access, password));
         }
 
         public void Delete()
@@ -258,6 +363,7 @@ namespace System.IO.Compression
         private readonly Stream _stream;
         private readonly ZipArchiveMode _mode;
         private readonly bool _leaveOpen;
+        private readonly Encoding _entryNameEncoding;
         private readonly List<ZipArchiveEntry> _entries = new List<ZipArchiveEntry>();
         private string _comment = string.Empty;
         private bool _disposed;
@@ -267,11 +373,11 @@ namespace System.IO.Compression
         public ZipArchive(Stream stream, ZipArchiveMode mode, bool leaveOpen) : this(stream, mode, leaveOpen, null) { }
         public ZipArchive(Stream stream, ZipArchiveMode mode, bool leaveOpen, Encoding entryNameEncoding)
         {
-            _ = entryNameEncoding;
             if (stream == null) throw new ArgumentNullException("stream");
             _stream = stream;
             _mode = mode;
             _leaveOpen = leaveOpen;
+            _entryNameEncoding = entryNameEncoding ?? Encoding.UTF8;
             if (mode == ZipArchiveMode.Read || mode == ZipArchiveMode.Update)
                 ReadArchive();
         }
@@ -316,7 +422,22 @@ namespace System.IO.Compression
         {
             if (string.IsNullOrEmpty(entryName)) throw new ArgumentException("Entry name cannot be empty.", "entryName");
             if (_mode == ZipArchiveMode.Read) throw new NotSupportedException("Cannot create entries in Read mode.");
-            var entry = new ZipArchiveEntry(entryName, _mode, compressionLevel);
+            var entry = new ZipArchiveEntry(this, entryName, _mode, compressionLevel);
+            _entries.Add(entry);
+            return entry;
+        }
+
+        public ZipArchiveEntry CreateEntry(string entryName, ReadOnlySpan<char> password, ZipEncryptionMethod encryptionMethod)
+            => CreateEntry(entryName, CompressionLevel.Optimal, password, encryptionMethod);
+
+        public ZipArchiveEntry CreateEntry(string entryName, CompressionLevel compressionLevel, ReadOnlySpan<char> password, ZipEncryptionMethod encryptionMethod)
+        {
+            _ = password;
+            if (string.IsNullOrEmpty(entryName)) throw new ArgumentException("Entry name cannot be empty.", "entryName");
+            if (_mode == ZipArchiveMode.Read) throw new NotSupportedException("Cannot create entries in Read mode.");
+            if (encryptionMethod != ZipEncryptionMethod.None)
+                throw new NotSupportedException("ZIP encryption is not supported.");
+            var entry = new ZipArchiveEntry(this, entryName, _mode, compressionLevel, encryptionMethod);
             _entries.Add(entry);
             return entry;
         }
@@ -387,6 +508,8 @@ namespace System.IO.Compression
                 if (pos + 46 > data.Length || ReadU32(data, pos) != 0x02014B50u)
                     throw new InvalidDataException("Invalid ZIP Central Directory header.");
 
+                ushort versionMadeBy = ReadU16(data, pos + 4);
+                ushort flags = ReadU16(data, pos + 8);
                 ushort method = ReadU16(data, pos + 10);
                 uint crc32 = ReadU32(data, pos + 16);
                 long compSize = ReadU32(data, pos + 20);
@@ -403,11 +526,14 @@ namespace System.IO.Compression
                     ParseZip64Extra(data, extraStart, extraLen, ref uncompSize, ref compSize, ref localOff);
                 }
 
-                string name = Encoding.UTF8.GetString(data, pos + 46, nameLen);
+                Encoding enc = (flags & 0x0800) != 0 ? Encoding.UTF8 : _entryNameEncoding;
+                string name = enc.GetString(data, pos + 46, nameLen);
                 string entryComment = commentLen > 0
-                    ? Encoding.UTF8.GetString(data, pos + 46 + nameLen + extraLen, commentLen)
+                    ? enc.GetString(data, pos + 46 + nameLen + extraLen, commentLen)
                     : string.Empty;
                 pos += 46 + nameLen + extraLen + commentLen;
+
+                ZipEncryptionMethod encMethod = (flags & 0x0001) != 0 ? ZipEncryptionMethod.ZipCrypto : ZipEncryptionMethod.None;
 
                 // Read local header to locate payload start
                 int localOffInt = (int)localOff;
@@ -419,7 +545,7 @@ namespace System.IO.Compression
                 byte[] compBytes = new byte[compSize];
                 for (int k = 0; k < (int)compSize; k++) compBytes[k] = data[dataOff + k];
 
-                var entry = new ZipArchiveEntry(name, method, crc32, compSize, uncompSize, compBytes, _mode, entryComment);
+                var entry = new ZipArchiveEntry(this, name, method, versionMadeBy, encMethod, crc32, compSize, uncompSize, compBytes, _mode, entryComment);
                 entry.ExternalAttributes = extAttrs;
                 _entries.Add(entry);
             }
@@ -562,22 +688,71 @@ namespace System.IO.Compression
     public static class ZipFile
     {
         public static ZipArchive OpenRead(string archiveFileName)
-            => new ZipArchive(new FileStream(archiveFileName, FileMode.Open, FileAccess.Read), ZipArchiveMode.Read);
+            => Open(archiveFileName, ZipArchiveMode.Read, null);
+
+        public static Task<ZipArchive> OpenReadAsync(string archiveFileName, CancellationToken cancellationToken = default)
+            => OpenAsync(archiveFileName, ZipArchiveMode.Read, null, cancellationToken);
 
         public static ZipArchive Open(string archiveFileName, ZipArchiveMode mode)
+            => Open(archiveFileName, mode, null);
+
+        public static ZipArchive Open(string archiveFileName, ZipArchiveMode mode, Encoding entryNameEncoding)
         {
+            if (string.IsNullOrEmpty(archiveFileName)) throw new ArgumentException("Archive file name cannot be empty.", "archiveFileName");
             FileMode fm = mode == ZipArchiveMode.Create ? FileMode.CreateNew : (mode == ZipArchiveMode.Read ? FileMode.Open : FileMode.OpenOrCreate);
             FileAccess fa = mode == ZipArchiveMode.Read ? FileAccess.Read : FileAccess.ReadWrite;
-            return new ZipArchive(new FileStream(archiveFileName, fm, fa), mode);
+            return new ZipArchive(new FileStream(archiveFileName, fm, fa), mode, false, entryNameEncoding);
         }
 
-        public static void CreateFromDirectory(string sourceDirectoryName, string destinationArchiveFileName, CompressionLevel compressionLevel = CompressionLevel.Optimal, bool includeBaseDirectory = false)
+        public static Task<ZipArchive> OpenAsync(string archiveFileName, ZipArchiveMode mode, CancellationToken cancellationToken = default)
+            => OpenAsync(archiveFileName, mode, null, cancellationToken);
+
+        public static Task<ZipArchive> OpenAsync(string archiveFileName, ZipArchiveMode mode, Encoding entryNameEncoding, CancellationToken cancellationToken = default)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<ZipArchive>(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Open(archiveFileName, mode, entryNameEncoding);
+            }, cancellationToken);
+        }
+
+        public static void CreateFromDirectory(string sourceDirectoryName, string destinationArchiveFileName)
+            => CreateFromDirectory(sourceDirectoryName, destinationArchiveFileName, CompressionLevel.Optimal, false, null);
+
+        public static void CreateFromDirectory(string sourceDirectoryName, string destinationArchiveFileName, CompressionLevel compressionLevel, bool includeBaseDirectory)
+            => CreateFromDirectory(sourceDirectoryName, destinationArchiveFileName, compressionLevel, includeBaseDirectory, null);
+
+        public static void CreateFromDirectory(string sourceDirectoryName, string destinationArchiveFileName, CompressionLevel compressionLevel, bool includeBaseDirectory, Encoding entryNameEncoding)
+        {
+            if (string.IsNullOrEmpty(destinationArchiveFileName)) throw new ArgumentException("Destination archive file name cannot be empty.", "destinationArchiveFileName");
+            using var fs = new FileStream(destinationArchiveFileName, FileMode.CreateNew, FileAccess.Write);
+            CreateFromDirectory(sourceDirectoryName, fs, compressionLevel, includeBaseDirectory, entryNameEncoding);
+        }
+
+        public static void CreateFromDirectory(string sourceDirectoryName, string destinationArchiveFileName, ZipFileCreationOptions creationOptions)
+        {
+            if (creationOptions == null) throw new ArgumentNullException("creationOptions");
+            if (creationOptions.EncryptionMethod != ZipEncryptionMethod.None)
+                throw new NotSupportedException("ZIP encryption is not supported.");
+            CreateFromDirectory(sourceDirectoryName, destinationArchiveFileName, creationOptions.CompressionLevel, creationOptions.IncludeBaseDirectory, creationOptions.EntryNameEncoding);
+        }
+
+        public static void CreateFromDirectory(string sourceDirectoryName, Stream destination)
+            => CreateFromDirectory(sourceDirectoryName, destination, CompressionLevel.Optimal, false, null);
+
+        public static void CreateFromDirectory(string sourceDirectoryName, Stream destination, CompressionLevel compressionLevel, bool includeBaseDirectory)
+            => CreateFromDirectory(sourceDirectoryName, destination, compressionLevel, includeBaseDirectory, null);
+
+        public static void CreateFromDirectory(string sourceDirectoryName, Stream destination, CompressionLevel compressionLevel, bool includeBaseDirectory, Encoding entryNameEncoding)
+        {
+            if (string.IsNullOrEmpty(sourceDirectoryName)) throw new ArgumentException("Source directory name cannot be empty.", "sourceDirectoryName");
+            if (destination == null) throw new ArgumentNullException("destination");
             string fullSrc = Path.GetFullPath(sourceDirectoryName);
-            string baseDir = includeBaseDirectory ? Path.GetDirectoryName(fullSrc) : fullSrc;
+            string baseDir = includeBaseDirectory ? (Path.GetDirectoryName(fullSrc) ?? fullSrc) : fullSrc;
             string[] files = Directory.GetFiles(fullSrc, "*", SearchOption.AllDirectories);
-            using var fs = new FileStream(destinationArchiveFileName, FileMode.Create, FileAccess.Write);
-            using var archive = new ZipArchive(fs, ZipArchiveMode.Create);
+            using var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding);
             for (int i = 0; i < files.Length; i++)
             {
                 string rel = Path.GetRelativePath(baseDir, files[i]).Replace('\\', '/');
@@ -588,21 +763,322 @@ namespace System.IO.Compression
             }
         }
 
-        public static void ExtractToDirectory(string sourceArchiveFileName, string destinationDirectoryName, bool overwriteFiles = false)
+        public static void CreateFromDirectory(string sourceDirectoryName, Stream destination, ZipFileCreationOptions creationOptions)
         {
-            Directory.CreateDirectory(destinationDirectoryName);
-            using var archive = OpenRead(sourceArchiveFileName);
-            for (int i = 0; i < archive.Entries.Count; i++)
+            if (creationOptions == null) throw new ArgumentNullException("creationOptions");
+            if (creationOptions.EncryptionMethod != ZipEncryptionMethod.None)
+                throw new NotSupportedException("ZIP encryption is not supported.");
+            CreateFromDirectory(sourceDirectoryName, destination, creationOptions.CompressionLevel, creationOptions.IncludeBaseDirectory, creationOptions.EntryNameEncoding);
+        }
+
+        public static Task CreateFromDirectoryAsync(string sourceDirectoryName, string destinationArchiveFileName, CancellationToken cancellationToken = default)
+            => CreateFromDirectoryAsync(sourceDirectoryName, destinationArchiveFileName, CompressionLevel.Optimal, false, null, cancellationToken);
+
+        public static Task CreateFromDirectoryAsync(string sourceDirectoryName, string destinationArchiveFileName, CompressionLevel compressionLevel, bool includeBaseDirectory, CancellationToken cancellationToken = default)
+            => CreateFromDirectoryAsync(sourceDirectoryName, destinationArchiveFileName, compressionLevel, includeBaseDirectory, null, cancellationToken);
+
+        public static Task CreateFromDirectoryAsync(string sourceDirectoryName, string destinationArchiveFileName, CompressionLevel compressionLevel, bool includeBaseDirectory, Encoding entryNameEncoding, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
             {
-                var entry = archive.Entries[i];
-                if (entry.FullName.EndsWith("/"))
+                cancellationToken.ThrowIfCancellationRequested();
+                CreateFromDirectory(sourceDirectoryName, destinationArchiveFileName, compressionLevel, includeBaseDirectory, entryNameEncoding);
+            }, cancellationToken);
+        }
+
+        public static Task CreateFromDirectoryAsync(string sourceDirectoryName, string destinationArchiveFileName, ZipFileCreationOptions creationOptions, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                CreateFromDirectory(sourceDirectoryName, destinationArchiveFileName, creationOptions);
+            }, cancellationToken);
+        }
+
+        public static Task CreateFromDirectoryAsync(string sourceDirectoryName, Stream destination, CancellationToken cancellationToken = default)
+            => CreateFromDirectoryAsync(sourceDirectoryName, destination, CompressionLevel.Optimal, false, null, cancellationToken);
+
+        public static Task CreateFromDirectoryAsync(string sourceDirectoryName, Stream destination, CompressionLevel compressionLevel, bool includeBaseDirectory, CancellationToken cancellationToken = default)
+            => CreateFromDirectoryAsync(sourceDirectoryName, destination, compressionLevel, includeBaseDirectory, null, cancellationToken);
+
+        public static Task CreateFromDirectoryAsync(string sourceDirectoryName, Stream destination, CompressionLevel compressionLevel, bool includeBaseDirectory, Encoding entryNameEncoding, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                CreateFromDirectory(sourceDirectoryName, destination, compressionLevel, includeBaseDirectory, entryNameEncoding);
+            }, cancellationToken);
+        }
+
+        public static Task CreateFromDirectoryAsync(string sourceDirectoryName, Stream destination, ZipFileCreationOptions creationOptions, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                CreateFromDirectory(sourceDirectoryName, destination, creationOptions);
+            }, cancellationToken);
+        }
+
+        public static void ExtractToDirectory(string sourceArchiveFileName, string destinationDirectoryName)
+            => ExtractToDirectory(sourceArchiveFileName, destinationDirectoryName, null, false);
+
+        public static void ExtractToDirectory(string sourceArchiveFileName, string destinationDirectoryName, bool overwriteFiles)
+            => ExtractToDirectory(sourceArchiveFileName, destinationDirectoryName, null, overwriteFiles);
+
+        public static void ExtractToDirectory(string sourceArchiveFileName, string destinationDirectoryName, Encoding entryNameEncoding)
+            => ExtractToDirectory(sourceArchiveFileName, destinationDirectoryName, entryNameEncoding, false);
+
+        public static void ExtractToDirectory(string sourceArchiveFileName, string destinationDirectoryName, Encoding entryNameEncoding, bool overwriteFiles)
+        {
+            using var archive = Open(sourceArchiveFileName, ZipArchiveMode.Read, entryNameEncoding);
+            archive.ExtractToDirectory(destinationDirectoryName, overwriteFiles);
+        }
+
+        public static void ExtractToDirectory(string sourceArchiveFileName, string destinationDirectoryName, ZipExtractionOptions extractionOptions)
+        {
+            if (extractionOptions == null) throw new ArgumentNullException("extractionOptions");
+            ExtractToDirectory(sourceArchiveFileName, destinationDirectoryName, extractionOptions.EntryNameEncoding, extractionOptions.OverwriteFiles);
+        }
+
+        public static void ExtractToDirectory(Stream source, string destinationDirectoryName)
+            => ExtractToDirectory(source, destinationDirectoryName, null, false);
+
+        public static void ExtractToDirectory(Stream source, string destinationDirectoryName, bool overwriteFiles)
+            => ExtractToDirectory(source, destinationDirectoryName, null, overwriteFiles);
+
+        public static void ExtractToDirectory(Stream source, string destinationDirectoryName, Encoding entryNameEncoding)
+            => ExtractToDirectory(source, destinationDirectoryName, entryNameEncoding, false);
+
+        public static void ExtractToDirectory(Stream source, string destinationDirectoryName, Encoding entryNameEncoding, bool overwriteFiles)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            using var archive = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true, entryNameEncoding);
+            archive.ExtractToDirectory(destinationDirectoryName, overwriteFiles);
+        }
+
+        public static void ExtractToDirectory(Stream source, string destinationDirectoryName, ZipExtractionOptions extractionOptions)
+        {
+            if (extractionOptions == null) throw new ArgumentNullException("extractionOptions");
+            ExtractToDirectory(source, destinationDirectoryName, extractionOptions.EntryNameEncoding, extractionOptions.OverwriteFiles);
+        }
+
+        public static Task ExtractToDirectoryAsync(string sourceArchiveFileName, string destinationDirectoryName, CancellationToken cancellationToken = default)
+            => ExtractToDirectoryAsync(sourceArchiveFileName, destinationDirectoryName, null, false, cancellationToken);
+
+        public static Task ExtractToDirectoryAsync(string sourceArchiveFileName, string destinationDirectoryName, bool overwriteFiles, CancellationToken cancellationToken = default)
+            => ExtractToDirectoryAsync(sourceArchiveFileName, destinationDirectoryName, null, overwriteFiles, cancellationToken);
+
+        public static Task ExtractToDirectoryAsync(string sourceArchiveFileName, string destinationDirectoryName, Encoding entryNameEncoding, CancellationToken cancellationToken = default)
+            => ExtractToDirectoryAsync(sourceArchiveFileName, destinationDirectoryName, entryNameEncoding, false, cancellationToken);
+
+        public static Task ExtractToDirectoryAsync(string sourceArchiveFileName, string destinationDirectoryName, Encoding entryNameEncoding, bool overwriteFiles, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ExtractToDirectory(sourceArchiveFileName, destinationDirectoryName, entryNameEncoding, overwriteFiles);
+            }, cancellationToken);
+        }
+
+        public static Task ExtractToDirectoryAsync(string sourceArchiveFileName, string destinationDirectoryName, ZipExtractionOptions extractionOptions, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ExtractToDirectory(sourceArchiveFileName, destinationDirectoryName, extractionOptions);
+            }, cancellationToken);
+        }
+
+        public static Task ExtractToDirectoryAsync(Stream source, string destinationDirectoryName, CancellationToken cancellationToken = default)
+            => ExtractToDirectoryAsync(source, destinationDirectoryName, null, false, cancellationToken);
+
+        public static Task ExtractToDirectoryAsync(Stream source, string destinationDirectoryName, bool overwriteFiles, CancellationToken cancellationToken = default)
+            => ExtractToDirectoryAsync(source, destinationDirectoryName, null, overwriteFiles, cancellationToken);
+
+        public static Task ExtractToDirectoryAsync(Stream source, string destinationDirectoryName, Encoding entryNameEncoding, CancellationToken cancellationToken = default)
+            => ExtractToDirectoryAsync(source, destinationDirectoryName, entryNameEncoding, false, cancellationToken);
+
+        public static Task ExtractToDirectoryAsync(Stream source, string destinationDirectoryName, Encoding entryNameEncoding, bool overwriteFiles, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ExtractToDirectory(source, destinationDirectoryName, entryNameEncoding, overwriteFiles);
+            }, cancellationToken);
+        }
+
+        public static Task ExtractToDirectoryAsync(Stream source, string destinationDirectoryName, ZipExtractionOptions extractionOptions, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ExtractToDirectory(source, destinationDirectoryName, extractionOptions);
+            }, cancellationToken);
+        }
+    }
+
+    public static class ZipFileExtensions
+    {
+        public static ZipArchiveEntry CreateEntryFromFile(this ZipArchive destination, string sourceFileName, string entryName)
+            => CreateEntryFromFile(destination, sourceFileName, entryName, CompressionLevel.Optimal);
+
+        public static ZipArchiveEntry CreateEntryFromFile(this ZipArchive destination, string sourceFileName, string entryName, CompressionLevel compressionLevel)
+        {
+            if (destination == null) throw new ArgumentNullException("destination");
+            if (string.IsNullOrEmpty(sourceFileName)) throw new ArgumentException("Source file name cannot be empty.", "sourceFileName");
+            var entry = destination.CreateEntry(entryName, compressionLevel);
+            byte[] content = File.ReadAllBytes(sourceFileName);
+            using Stream es = entry.Open();
+            es.Write(content, 0, content.Length);
+            return entry;
+        }
+
+        public static ZipArchiveEntry CreateEntryFromFile(this ZipArchive destination, string sourceFileName, string entryName, ReadOnlySpan<char> password, ZipEncryptionMethod encryptionMethod)
+            => CreateEntryFromFile(destination, sourceFileName, entryName, CompressionLevel.Optimal, password, encryptionMethod);
+
+        public static ZipArchiveEntry CreateEntryFromFile(this ZipArchive destination, string sourceFileName, string entryName, CompressionLevel compressionLevel, ReadOnlySpan<char> password, ZipEncryptionMethod encryptionMethod)
+        {
+            _ = password;
+            if (encryptionMethod != ZipEncryptionMethod.None)
+                throw new NotSupportedException("ZIP encryption is not supported.");
+            return CreateEntryFromFile(destination, sourceFileName, entryName, compressionLevel);
+        }
+
+        public static Task<ZipArchiveEntry> CreateEntryFromFileAsync(this ZipArchive destination, string sourceFileName, string entryName, CancellationToken cancellationToken = default)
+            => CreateEntryFromFileAsync(destination, sourceFileName, entryName, CompressionLevel.Optimal, cancellationToken);
+
+        public static Task<ZipArchiveEntry> CreateEntryFromFileAsync(this ZipArchive destination, string sourceFileName, string entryName, CompressionLevel compressionLevel, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<ZipArchiveEntry>(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return CreateEntryFromFile(destination, sourceFileName, entryName, compressionLevel);
+            }, cancellationToken);
+        }
+
+        public static Task<ZipArchiveEntry> CreateEntryFromFileAsync(this ZipArchive destination, string sourceFileName, string entryName, ReadOnlyMemory<char> password, ZipEncryptionMethod encryptionMethod, CancellationToken cancellationToken = default)
+            => CreateEntryFromFileAsync(destination, sourceFileName, entryName, CompressionLevel.Optimal, password, encryptionMethod, cancellationToken);
+
+        public static Task<ZipArchiveEntry> CreateEntryFromFileAsync(this ZipArchive destination, string sourceFileName, string entryName, CompressionLevel compressionLevel, ReadOnlyMemory<char> password, ZipEncryptionMethod encryptionMethod, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<ZipArchiveEntry>(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return CreateEntryFromFile(destination, sourceFileName, entryName, compressionLevel, password.Span, encryptionMethod);
+            }, cancellationToken);
+        }
+
+        public static void ExtractToDirectory(this ZipArchive source, string destinationDirectoryName)
+            => ExtractToDirectory(source, destinationDirectoryName, false);
+
+        public static void ExtractToDirectory(this ZipArchive source, string destinationDirectoryName, bool overwriteFiles)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (string.IsNullOrEmpty(destinationDirectoryName)) throw new ArgumentException("Destination directory name cannot be empty.", "destinationDirectoryName");
+            Directory.CreateDirectory(destinationDirectoryName);
+            var entries = source.Entries;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                string destPath = Path.Combine(destinationDirectoryName, entry.FullName);
+                if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\"))
                 {
-                    Directory.CreateDirectory(Path.Combine(destinationDirectoryName, entry.FullName));
+                    Directory.CreateDirectory(destPath);
                     continue;
                 }
-                string destPath = Path.Combine(destinationDirectoryName, entry.FullName);
                 entry.ExtractToFile(destPath, overwriteFiles);
             }
+        }
+
+        public static void ExtractToDirectory(this ZipArchive source, string destinationDirectoryName, ZipExtractionOptions extractionOptions)
+        {
+            if (extractionOptions == null) throw new ArgumentNullException("extractionOptions");
+            ExtractToDirectory(source, destinationDirectoryName, extractionOptions.OverwriteFiles);
+        }
+
+        public static Task ExtractToDirectoryAsync(this ZipArchive source, string destinationDirectoryName, CancellationToken cancellationToken = default)
+            => ExtractToDirectoryAsync(source, destinationDirectoryName, false, cancellationToken);
+
+        public static Task ExtractToDirectoryAsync(this ZipArchive source, string destinationDirectoryName, bool overwriteFiles, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ExtractToDirectory(source, destinationDirectoryName, overwriteFiles);
+            }, cancellationToken);
+        }
+
+        public static Task ExtractToDirectoryAsync(this ZipArchive source, string destinationDirectoryName, ZipExtractionOptions extractionOptions, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ExtractToDirectory(source, destinationDirectoryName, extractionOptions);
+            }, cancellationToken);
+        }
+
+        public static void ExtractToFile(this ZipArchiveEntry source, string destinationFileName)
+            => ExtractToFile(source, destinationFileName, false);
+
+        public static void ExtractToFile(this ZipArchiveEntry source, string destinationFileName, bool overwrite)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            source.ExtractToFile(destinationFileName, overwrite);
+        }
+
+        public static void ExtractToFile(this ZipArchiveEntry source, string destinationFileName, ZipExtractionOptions extractionOptions)
+        {
+            if (extractionOptions == null) throw new ArgumentNullException("extractionOptions");
+            ExtractToFile(source, destinationFileName, extractionOptions.OverwriteFiles);
+        }
+
+        public static Task ExtractToFileAsync(this ZipArchiveEntry source, string destinationFileName, CancellationToken cancellationToken = default)
+            => ExtractToFileAsync(source, destinationFileName, false, cancellationToken);
+
+        public static Task ExtractToFileAsync(this ZipArchiveEntry source, string destinationFileName, bool overwrite, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ExtractToFile(source, destinationFileName, overwrite);
+            }, cancellationToken);
+        }
+
+        public static Task ExtractToFileAsync(this ZipArchiveEntry source, string destinationFileName, ZipExtractionOptions extractionOptions, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ExtractToFile(source, destinationFileName, extractionOptions);
+            }, cancellationToken);
         }
     }
 }

@@ -1,8 +1,12 @@
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.Diagnostics
 {
@@ -91,9 +95,192 @@ namespace System.Diagnostics
         public TimeSpan Elapsed => new TimeSpan((ElapsedTicks * TimeSpan.TicksPerSecond) / Frequency);
     }
 
+    public enum ProcessWindowStyle
+    {
+        Normal = 0,
+        Hidden = 1,
+        Minimized = 2,
+        Maximized = 3
+    }
+
+    public enum ThreadPriorityLevel
+    {
+        Idle = -15,
+        Lowest = -2,
+        BelowNormal = -1,
+        Normal = 0,
+        AboveNormal = 1,
+        Highest = 2,
+        TimeCritical = 15
+    }
+
+    public enum ThreadState
+    {
+        Initialized = 0,
+        Ready = 1,
+        Running = 2,
+        Standby = 3,
+        Terminated = 4,
+        Wait = 5,
+        Transition = 6,
+        Unknown = 7
+    }
+
+    public enum ThreadWaitReason
+    {
+        Executive = 0,
+        FreePage = 1,
+        PageIn = 2,
+        SystemAllocation = 3,
+        ExecutionDelay = 4,
+        Suspended = 5,
+        UserRequest = 6,
+        EventPairHigh = 7,
+        EventPairLow = 8,
+        LpcReceive = 9,
+        LpcReply = 10,
+        VirtualMemory = 11,
+        PageOut = 12,
+        Unknown = 13
+    }
+
+    [AttributeUsage(AttributeTargets.All)]
+    public class MonitoringDescriptionAttribute : Attribute
+    {
+        public MonitoringDescriptionAttribute(string description)
+        {
+            Description = description ?? string.Empty;
+        }
+
+        public virtual string Description { get; }
+    }
+
+    public class DataReceivedEventArgs : EventArgs
+    {
+        internal DataReceivedEventArgs(string data)
+        {
+            Data = data;
+        }
+
+        public string Data { get; }
+    }
+
+    public delegate void DataReceivedEventHandler(object sender, DataReceivedEventArgs e);
+
+    public readonly struct ProcessExitStatus
+    {
+        public ProcessExitStatus(int exitCode, bool canceled, PosixSignal? signal)
+        {
+            ExitCode = exitCode;
+            Canceled = canceled;
+            Signal = signal;
+        }
+
+        public int ExitCode { get; }
+        public bool Canceled { get; }
+        public PosixSignal? Signal { get; }
+    }
+
+    public readonly struct ProcessOutputLine
+    {
+        public ProcessOutputLine(string content, bool standardError)
+        {
+            Content = content ?? string.Empty;
+            StandardError = standardError;
+        }
+
+        public string Content { get; }
+        public bool StandardError { get; }
+        public override string ToString() => Content;
+    }
+
+    public readonly struct ProcessTextOutput
+    {
+        public ProcessTextOutput(ProcessExitStatus exitStatus, string standardOutput, string standardError, int processId)
+        {
+            ExitStatus = exitStatus;
+            StandardOutput = standardOutput ?? string.Empty;
+            StandardError = standardError ?? string.Empty;
+            ProcessId = processId;
+        }
+
+        public ProcessExitStatus ExitStatus { get; }
+        public string StandardOutput { get; }
+        public string StandardError { get; }
+        public int ProcessId { get; }
+    }
+
+    public sealed class FileVersionInfo
+    {
+        private FileVersionInfo(string fileName)
+        {
+            FileName = fileName;
+        }
+
+        public string Comments { get; private set; }
+        public string CompanyName { get; private set; }
+        public int FileBuildPart { get; private set; }
+        public string FileDescription { get; private set; }
+        public int FileMajorPart { get; private set; }
+        public int FileMinorPart { get; private set; }
+        public string FileName { get; }
+        public int FilePrivatePart { get; private set; }
+        public string FileVersion { get; private set; }
+        public string InternalName { get; private set; }
+        public bool IsDebug { get; private set; }
+        public bool IsPatched { get; private set; }
+        public bool IsPreRelease { get; private set; }
+        public bool IsPrivateBuild { get; private set; }
+        public bool IsSpecialBuild { get; private set; }
+        public string Language { get; private set; }
+        public string LegalCopyright { get; private set; }
+        public string LegalTrademarks { get; private set; }
+        public string OriginalFilename { get; private set; }
+        public string PrivateBuild { get; private set; }
+        public int ProductBuildPart { get; private set; }
+        public int ProductMajorPart { get; private set; }
+        public int ProductMinorPart { get; private set; }
+        public string ProductName { get; private set; }
+        public int ProductPrivatePart { get; private set; }
+        public string ProductVersion { get; private set; }
+        public string SpecialBuild { get; private set; }
+
+        public static FileVersionInfo GetVersionInfo(string fileName)
+        {
+            if (fileName == null) throw new ArgumentNullException("fileName");
+            if (!File.Exists(fileName))
+                throw new FileNotFoundException("File not found: " + fileName, fileName);
+
+            return new FileVersionInfo(fileName);
+        }
+
+        public override string ToString()
+        {
+            return "File:             " + FileName + "\n"
+                 + "InternalName:     " + (InternalName ?? string.Empty) + "\n"
+                 + "OriginalFilename: " + (OriginalFilename ?? string.Empty) + "\n"
+                 + "FileVersion:      " + (FileVersion ?? string.Empty) + "\n"
+                 + "FileDescription:  " + (FileDescription ?? string.Empty) + "\n"
+                 + "Product:          " + (ProductName ?? string.Empty) + "\n"
+                 + "ProductVersion:   " + (ProductVersion ?? string.Empty) + "\n"
+                 + "Debug:            " + IsDebug.ToString() + "\n"
+                 + "Patched:          " + IsPatched.ToString() + "\n"
+                 + "PreRelease:       " + IsPreRelease.ToString() + "\n"
+                 + "PrivateBuild:     " + IsPrivateBuild.ToString() + "\n"
+                 + "SpecialBuild:     " + IsSpecialBuild.ToString() + "\n"
+                 + "Language:         " + (Language ?? string.Empty) + "\n";
+        }
+    }
+
     /// <summary>指定启动进程时使用的一组值（与原版 .NET ProcessStartInfo 对齐）。</summary>
     public sealed class ProcessStartInfo
     {
+        private Collection<string> _argumentList;
+        private Dictionary<string, string> _environment;
+        private string _domain = string.Empty;
+        private string _userName = string.Empty;
+        private string _verb = string.Empty;
+
         public string FileName { get; set; }
         public string Arguments { get; set; }
         public string WorkingDirectory { get; set; }
@@ -102,6 +289,29 @@ namespace System.Diagnostics
         public bool RedirectStandardInput { get; set; }
         public bool RedirectStandardOutput { get; set; }
         public bool RedirectStandardError { get; set; }
+
+        public Collection<string> ArgumentList => _argumentList ??= new Collection<string>();
+        public IDictionary<string, string> Environment => _environment ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public SafeFileHandle StandardInputHandle { get; set; }
+        public SafeFileHandle StandardOutputHandle { get; set; }
+        public SafeFileHandle StandardErrorHandle { get; set; }
+        public ProcessWindowStyle WindowStyle { get; set; }
+        public IntPtr ErrorDialogParentHandle { get; set; }
+        public Encoding StandardErrorEncoding { get; set; }
+        public Encoding StandardInputEncoding { get; set; }
+        public Encoding StandardOutputEncoding { get; set; }
+        public bool CreateNewProcessGroup { get; set; }
+        public bool ErrorDialog { get; set; }
+        public bool KillOnParentExit { get; set; }
+        public bool LoadUserProfile { get; set; }
+        public bool StartDetached { get; set; }
+        public bool StartSuspended { get; set; }
+        public bool UseCredentialsForNetworkingOnly { get; set; }
+        public string Domain { get => _domain; set => _domain = value ?? string.Empty; }
+        public string PasswordInClearText { get; set; }
+        public string UserName { get => _userName; set => _userName = value ?? string.Empty; }
+        public string Verb { get => _verb; set => _verb = value ?? string.Empty; }
+        public string[] Verbs => Array.Empty<string>();
 
         public ProcessStartInfo()
         {
@@ -118,6 +328,15 @@ namespace System.Diagnostics
         public ProcessStartInfo(string fileName, string arguments) : this(fileName)
         {
             Arguments = arguments ?? "";
+        }
+
+        public ProcessStartInfo(string fileName, IEnumerable<string> arguments) : this(fileName)
+        {
+            if (arguments == null) throw new ArgumentNullException("arguments");
+            var list = ArgumentList;
+            using var e = arguments.GetEnumerator();
+            while (e.MoveNext())
+                list.Add(e.Current);
         }
     }
 
@@ -217,6 +436,19 @@ namespace System.Diagnostics
         public int Id { get; }
         public int BasePriority { get; }
         public int CurrentPriority => BasePriority;
+        public DateTime StartTime => DateTime.MinValue;
+        public ThreadPriorityLevel PriorityLevel { get; set; } = ThreadPriorityLevel.Normal;
+        public ThreadState ThreadState => ThreadState.Unknown;
+        public ThreadWaitReason WaitReason => ThreadWaitReason.Unknown;
+        public IntPtr ProcessorAffinity { set { } }
+        public IntPtr StartAddress => IntPtr.Zero;
+        public TimeSpan PrivilegedProcessorTime => TimeSpan.Zero;
+        public TimeSpan TotalProcessorTime => TimeSpan.Zero;
+        public TimeSpan UserProcessorTime => TimeSpan.Zero;
+        public bool PriorityBoostEnabled { get; set; }
+        public int IdealProcessor { set { } }
+        public void ResetIdealProcessor() { }
+
         internal ProcessThread(int id, int basePriority) { Id = id; BasePriority = basePriority; }
     }
 
@@ -245,6 +477,7 @@ namespace System.Diagnostics
         public IntPtr BaseAddress { get; }
         public int ModuleMemorySize { get; }
         public IntPtr EntryPointAddress { get; }
+        public FileVersionInfo FileVersionInfo => FileVersionInfo.GetVersionInfo(FileName);
         internal ProcessModule(string moduleName, string fileName, IntPtr baseAddress, int moduleMemorySize)
         {
             ModuleName = moduleName ?? string.Empty;
@@ -279,11 +512,19 @@ namespace System.Diagnostics
         private int _pid;
         private int _exitCode;
         private bool _hasExited;
+        private DateTime _exitTime;
         private string _processName;
         private ProcessStartInfo _startInfo;
         private StreamWriter _standardInput;
         private StreamReader _standardOutput;
         private StreamReader _standardError;
+        private SafeProcessHandle _safeHandle;
+        private CancellationTokenSource _outputReadCts;
+        private CancellationTokenSource _errorReadCts;
+
+        public event DataReceivedEventHandler OutputDataReceived;
+        public event DataReceivedEventHandler ErrorDataReceived;
+        public event EventHandler Exited;
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_process_start")]
         private static extern IntPtr NativeStart(string cmdLine, string workingDir, out int pid);
@@ -333,6 +574,35 @@ namespace System.Diagnostics
         public int Id => _pid;
         public bool HasExited => _hasExited;
         public int ExitCode => _exitCode;
+        public DateTime ExitTime => _exitTime;
+        public IntPtr Handle => _handle;
+        public SafeProcessHandle SafeHandle => _safeHandle ??= new SafeProcessHandle(_handle, ownsHandle: false, _pid);
+        public IntPtr MainWindowHandle => IntPtr.Zero;
+        public string MainWindowTitle => string.Empty;
+        public IntPtr MaxWorkingSet { get; set; }
+        public IntPtr MinWorkingSet { get; set; }
+        public TimeSpan PrivilegedProcessorTime => TimeSpan.Zero;
+        public TimeSpan UserProcessorTime => TotalProcessorTime;
+        public bool EnableRaisingEvents { get; set; }
+        public bool PriorityBoostEnabled { get; set; }
+        public bool Responding => !_hasExited;
+        public int BasePriority => 8;
+        public int HandleCount => 0;
+        public int SessionId => 0;
+        public long NonpagedSystemMemorySize64 => 0L;
+        public int NonpagedSystemMemorySize => 0;
+        public long PagedMemorySize64 => PrivateMemorySize64;
+        public int PagedMemorySize => (int)PagedMemorySize64;
+        public long PagedSystemMemorySize64 => 0L;
+        public int PagedSystemMemorySize => 0;
+        public long PeakPagedMemorySize64 => PrivateMemorySize64;
+        public int PeakPagedMemorySize => (int)PeakPagedMemorySize64;
+        public long PeakVirtualMemorySize64 => VirtualMemorySize64;
+        public int PeakVirtualMemorySize => (int)PeakVirtualMemorySize64;
+        public int PeakWorkingSet => (int)PeakWorkingSet64;
+        public int PrivateMemorySize => (int)PrivateMemorySize64;
+        public int VirtualMemorySize => (int)VirtualMemorySize64;
+        public int WorkingSet => (int)WorkingSet64;
         public string MachineName => ".";
         public string ProcessName => _processName != null
             ? _processName
@@ -469,6 +739,33 @@ namespace System.Diagnostics
             }
         }
 
+        public static Process GetProcessById(int processId, string machineName)
+        {
+            _ = machineName;
+            return GetProcessById(processId);
+        }
+
+        public static Process[] GetProcesses(string machineName)
+        {
+            _ = machineName;
+            return GetProcesses();
+        }
+
+        public static Process[] GetProcessesByName(string processName, string machineName)
+        {
+            _ = machineName;
+            return GetProcessesByName(processName);
+        }
+
+        public static void EnterDebugMode() { }
+        public static void LeaveDebugMode() { }
+
+        public bool CloseMainWindow() => false;
+        public bool Signal(PosixSignal signal) => false;
+        public bool WaitForInputIdle() => true;
+        public bool WaitForInputIdle(int milliseconds) => true;
+        public bool WaitForInputIdle(TimeSpan timeout) => true;
+
         public static Process GetProcessById(int processId)
         {
             if (TryGetProcessById(processId, out Process process))
@@ -529,9 +826,28 @@ namespace System.Diagnostics
                 NativeClose(_handle);
                 _handle = default;
             }
-            string cmd = string.IsNullOrEmpty(_startInfo.Arguments)
+            string args = _startInfo.Arguments;
+            if (string.IsNullOrEmpty(args) && _startInfo.ArgumentList.Count > 0)
+            {
+                var sb = new StringBuilder();
+                for (int i = 0; i < _startInfo.ArgumentList.Count; i++)
+                {
+                    if (i > 0) sb.Append(' ');
+                    string a = _startInfo.ArgumentList[i] ?? string.Empty;
+                    if (a.Length == 0 || a.IndexOf(' ') >= 0 || a.IndexOf('\t') >= 0)
+                    {
+                        sb.Append('"').Append(a).Append('"');
+                    }
+                    else
+                    {
+                        sb.Append(a);
+                    }
+                }
+                args = sb.ToString();
+            }
+            string cmd = string.IsNullOrEmpty(args)
                 ? _startInfo.FileName
-                : (_startInfo.FileName + " " + _startInfo.Arguments);
+                : (_startInfo.FileName + " " + args);
 
             if (_startInfo.RedirectStandardInput || _startInfo.RedirectStandardOutput || _startInfo.RedirectStandardError)
             {
@@ -581,7 +897,9 @@ namespace System.Diagnostics
         {
             if ((nint)_handle == (nint)0 || _hasExited) return;
             if (NativeWait(_handle, -1, out _exitCode))
-                _hasExited = true;
+            {
+                MarkExited();
+            }
         }
 
         public bool WaitForExit(int milliseconds)
@@ -590,10 +908,253 @@ namespace System.Diagnostics
             if (_hasExited) return true;
             if (NativeWait(_handle, milliseconds, out _exitCode))
             {
-                _hasExited = true;
+                MarkExited();
                 return true;
             }
             return false;
+        }
+
+        public bool WaitForExit(TimeSpan timeout)
+        {
+            long totalMs = (long)timeout.TotalMilliseconds;
+            if (totalMs < -1 || totalMs > int.MaxValue)
+                throw new ArgumentOutOfRangeException("timeout");
+            return WaitForExit((int)totalMs);
+        }
+
+        public Task WaitForExitAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            if (_hasExited || (nint)_handle == (nint)0)
+                return Task.CompletedTask;
+            return Task.Run(() =>
+            {
+                while (!_hasExited && (nint)_handle != (nint)0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (WaitForExit(50))
+                        break;
+                }
+            }, cancellationToken);
+        }
+
+        public ProcessExitStatus WaitForExitStatus()
+        {
+            WaitForExit();
+            return new ProcessExitStatus(_exitCode, false, null);
+        }
+
+        public bool TryWaitForExitStatus(TimeSpan timeout, out ProcessExitStatus exitStatus)
+        {
+            if (WaitForExit(timeout))
+            {
+                exitStatus = new ProcessExitStatus(_exitCode, false, null);
+                return true;
+            }
+            exitStatus = default;
+            return false;
+        }
+
+        public async Task<ProcessExitStatus> WaitForExitStatusAsync(CancellationToken cancellationToken = default)
+        {
+            await WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            return new ProcessExitStatus(_exitCode, false, null);
+        }
+
+        private void MarkExited()
+        {
+            if (!_hasExited)
+            {
+                _hasExited = true;
+                _exitTime = DateTime.Now;
+                if (EnableRaisingEvents)
+                    Exited?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        public void BeginOutputReadLine()
+        {
+            var reader = StandardOutput;
+            _outputReadCts?.Cancel();
+            var cts = new CancellationTokenSource();
+            _outputReadCts = cts;
+            var token = cts.Token;
+            Task.Run(() =>
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    string line = reader.ReadLine();
+                    if (line == null)
+                    {
+                        OutputDataReceived?.Invoke(this, new DataReceivedEventArgs(null));
+                        break;
+                    }
+                    OutputDataReceived?.Invoke(this, new DataReceivedEventArgs(line));
+                }
+            }, token);
+        }
+
+        public void CancelOutputRead()
+        {
+            _outputReadCts?.Cancel();
+        }
+
+        public void BeginErrorReadLine()
+        {
+            var reader = StandardError;
+            _errorReadCts?.Cancel();
+            var cts = new CancellationTokenSource();
+            _errorReadCts = cts;
+            var token = cts.Token;
+            Task.Run(() =>
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    string line = reader.ReadLine();
+                    if (line == null)
+                    {
+                        ErrorDataReceived?.Invoke(this, new DataReceivedEventArgs(null));
+                        break;
+                    }
+                    ErrorDataReceived?.Invoke(this, new DataReceivedEventArgs(line));
+                }
+            }, token);
+        }
+
+        public void CancelErrorRead()
+        {
+            _errorReadCts?.Cancel();
+        }
+
+        public (string StandardOutput, string StandardError) ReadAllText(TimeSpan? timeout = null)
+        {
+            string stdout = _standardOutput != null ? _standardOutput.ReadToEnd() : string.Empty;
+            string stderr = _standardError != null ? _standardError.ReadToEnd() : string.Empty;
+            if (timeout.HasValue)
+            {
+                if (!WaitForExit(timeout.Value))
+                    Kill();
+            }
+            else
+            {
+                WaitForExit();
+            }
+            return (stdout, stderr);
+        }
+
+        public Task<(string StandardOutput, string StandardError)> ReadAllTextAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<(string, string)>(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return ReadAllText(null);
+            }, cancellationToken);
+        }
+
+        public (byte[] StandardOutput, byte[] StandardError) ReadAllBytes(TimeSpan? timeout = null)
+        {
+            byte[] stdout = ReadStreamBytes(_standardOutput?.BaseStream);
+            byte[] stderr = ReadStreamBytes(_standardError?.BaseStream);
+            if (timeout.HasValue)
+            {
+                if (!WaitForExit(timeout.Value))
+                    Kill();
+            }
+            else
+            {
+                WaitForExit();
+            }
+            return (stdout, stderr);
+        }
+
+        public Task<(byte[] StandardOutput, byte[] StandardError)> ReadAllBytesAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<(byte[], byte[])>(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return ReadAllBytes(null);
+            }, cancellationToken);
+        }
+
+        private static byte[] ReadStreamBytes(Stream s)
+        {
+            if (s == null) return Array.Empty<byte>();
+            using var ms = new MemoryStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                ms.Write(buf, 0, n);
+            return ms.ToArray();
+        }
+
+        public IEnumerable<ProcessOutputLine> ReadAllLines(TimeSpan? timeout = null)
+        {
+            var lines = new List<ProcessOutputLine>();
+            if (_standardOutput != null)
+            {
+                string line;
+                while ((line = _standardOutput.ReadLine()) != null)
+                    lines.Add(new ProcessOutputLine(line, false));
+            }
+            if (_standardError != null)
+            {
+                string line;
+                while ((line = _standardError.ReadLine()) != null)
+                    lines.Add(new ProcessOutputLine(line, true));
+            }
+            if (timeout.HasValue)
+            {
+                if (!WaitForExit(timeout.Value))
+                    Kill();
+            }
+            else
+            {
+                WaitForExit();
+            }
+            return lines;
+        }
+
+        public IAsyncEnumerable<ProcessOutputLine> ReadAllLinesAsync(CancellationToken cancellationToken = default)
+            => new ProcessOutputLineAsyncEnumerable(this, cancellationToken);
+
+        private sealed class ProcessOutputLineAsyncEnumerable : IAsyncEnumerable<ProcessOutputLine>, IAsyncEnumerator<ProcessOutputLine>
+        {
+            private readonly Process _process;
+            private readonly CancellationToken _ct;
+            private List<ProcessOutputLine> _lines;
+            private int _index = -1;
+
+            public ProcessOutputLineAsyncEnumerable(Process process, CancellationToken ct)
+            {
+                _process = process;
+                _ct = ct;
+            }
+
+            public IAsyncEnumerator<ProcessOutputLine> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+            {
+                return new ProcessOutputLineAsyncEnumerable(_process, cancellationToken.CanBeCanceled ? cancellationToken : _ct);
+            }
+
+            public ProcessOutputLine Current => _lines[_index];
+
+            public ValueTask<bool> MoveNextAsync()
+            {
+                if (_ct.IsCancellationRequested)
+                    return new ValueTask<bool>(Task.FromCanceled<bool>(_ct));
+                if (_lines == null)
+                {
+                    _lines = new List<ProcessOutputLine>(_process.ReadAllLines(null));
+                }
+                _index++;
+                return new ValueTask<bool>(_index < _lines.Count);
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
 
         public void Kill()
@@ -612,6 +1173,94 @@ namespace System.Diagnostics
             p.WaitForExit();
             return p.ExitCode;
         }
+
+        public static ProcessExitStatus Run(ProcessStartInfo startInfo, TimeSpan? timeout = null)
+        {
+            using var p = Start(startInfo);
+            if (timeout.HasValue)
+            {
+                if (!p.WaitForExit(timeout.Value))
+                {
+                    p.Kill();
+                    return new ProcessExitStatus(p.ExitCode, true, null);
+                }
+            }
+            else
+            {
+                p.WaitForExit();
+            }
+            return new ProcessExitStatus(p.ExitCode, false, null);
+        }
+
+        public static ProcessExitStatus Run(string fileName, IEnumerable<string> arguments, bool redirectStandardOutput = false, TimeSpan? timeout = null)
+        {
+            var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = redirectStandardOutput };
+            return Run(psi, timeout);
+        }
+
+        public static Task<ProcessExitStatus> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<ProcessExitStatus>(cancellationToken);
+            return Task.Run(() =>
+            {
+                using var p = Start(startInfo);
+                while (!p.HasExited)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        p.Kill();
+                        return new ProcessExitStatus(p.ExitCode, true, null);
+                    }
+                    if (p.WaitForExit(50))
+                        break;
+                }
+                return new ProcessExitStatus(p.ExitCode, false, null);
+            }, cancellationToken);
+        }
+
+        public static Task<ProcessExitStatus> RunAsync(string fileName, IEnumerable<string> arguments, bool redirectStandardOutput = false, CancellationToken cancellationToken = default)
+        {
+            var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = redirectStandardOutput };
+            return RunAsync(psi, cancellationToken);
+        }
+
+        public static ProcessTextOutput RunAndCaptureText(ProcessStartInfo startInfo, TimeSpan? timeout = null)
+        {
+            if (startInfo == null) throw new ArgumentNullException("startInfo");
+            startInfo.RedirectStandardOutput = true;
+            startInfo.RedirectStandardError = true;
+            using var p = Start(startInfo);
+            int pid = p.Id;
+            (string stdout, string stderr) = p.ReadAllText(timeout);
+            return new ProcessTextOutput(new ProcessExitStatus(p.ExitCode, false, null), stdout, stderr, pid);
+        }
+
+        public static ProcessTextOutput RunAndCaptureText(string fileName, IEnumerable<string> arguments, TimeSpan? timeout = null)
+            => RunAndCaptureText(new ProcessStartInfo(fileName, arguments), timeout);
+
+        public static Task<ProcessTextOutput> RunAndCaptureTextAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<ProcessTextOutput>(cancellationToken);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return RunAndCaptureText(startInfo, null);
+            }, cancellationToken);
+        }
+
+        public static Task<ProcessTextOutput> RunAndCaptureTextAsync(string fileName, IEnumerable<string> arguments, CancellationToken cancellationToken = default)
+            => RunAndCaptureTextAsync(new ProcessStartInfo(fileName, arguments), cancellationToken);
+
+        public static int StartAndForget(ProcessStartInfo startInfo)
+        {
+            using var p = Start(startInfo);
+            return p.Id;
+        }
+
+        public static int StartAndForget(string fileName, IEnumerable<string> arguments = null)
+            => StartAndForget(arguments != null ? new ProcessStartInfo(fileName, arguments) : new ProcessStartInfo(fileName));
 
         public void Close() => Dispose();
 
@@ -636,12 +1285,214 @@ namespace System.Diagnostics
 
         public void Dispose()
         {
+            _outputReadCts?.Cancel();
+            _errorReadCts?.Cancel();
             DisposeStreams();
             if ((nint)_handle != (nint)0)
             {
                 NativeClose(_handle);
                 _handle = default;
             }
+        }
+    }
+}
+
+namespace Microsoft.Win32.SafeHandles
+{
+    using System;
+    using System.Runtime.InteropServices;
+
+    public sealed class SafeProcessHandle : IDisposable
+    {
+        private IntPtr _handle;
+        private readonly bool _ownsHandle;
+        private bool _closed;
+        private int _processId;
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_wait")] private static extern bool NativeWait(IntPtr handle, int timeoutMs, out int exitCode);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_kill")] private static extern bool NativeKill(IntPtr handle);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_close")] private static extern void NativeClose(IntPtr handle);
+
+        public SafeProcessHandle()
+        {
+            _handle = IntPtr.Zero;
+            _ownsHandle = true;
+        }
+
+        public SafeProcessHandle(IntPtr existingHandle, bool ownsHandle)
+        {
+            _handle = existingHandle;
+            _ownsHandle = ownsHandle;
+        }
+
+        internal SafeProcessHandle(IntPtr existingHandle, bool ownsHandle, int processId)
+            : this(existingHandle, ownsHandle)
+        {
+            _processId = processId;
+        }
+
+        public int ProcessId => _processId;
+        public bool IsInvalid => (nint)_handle == (nint)0 || (nint)_handle == (nint)(-1);
+        public bool IsClosed => _closed;
+        public IntPtr DangerousGetHandle() => _handle;
+
+        public static SafeProcessHandle Open(int processId)
+        {
+            var p = System.Diagnostics.Process.GetProcessById(processId);
+            return new SafeProcessHandle(p.Handle, false, processId);
+        }
+
+        public static bool TryOpen(int processId, out SafeProcessHandle handle)
+        {
+            if (System.Diagnostics.Process.TryGetProcessById(processId, out var p))
+            {
+                handle = new SafeProcessHandle(p.Handle, false, processId);
+                return true;
+            }
+            handle = null;
+            return false;
+        }
+
+        public static SafeProcessHandle Start(System.Diagnostics.ProcessStartInfo startInfo)
+        {
+            var p = System.Diagnostics.Process.Start(startInfo);
+            return new SafeProcessHandle(p.Handle, false, p.Id);
+        }
+
+        public System.Diagnostics.ProcessExitStatus WaitForExit()
+        {
+            int code = 0;
+            if (!IsInvalid) NativeWait(_handle, -1, out code);
+            return new System.Diagnostics.ProcessExitStatus(code, false, null);
+        }
+
+        public bool TryWaitForExit(TimeSpan timeout, out System.Diagnostics.ProcessExitStatus exitStatus)
+        {
+            int ms = (int)timeout.TotalMilliseconds;
+            if (!IsInvalid && NativeWait(_handle, ms, out int code))
+            {
+                exitStatus = new System.Diagnostics.ProcessExitStatus(code, false, null);
+                return true;
+            }
+            exitStatus = default;
+            return false;
+        }
+
+        public System.Diagnostics.ProcessExitStatus WaitForExitOrKillOnTimeout(TimeSpan timeout)
+        {
+            if (TryWaitForExit(timeout, out var status))
+                return status;
+            Kill();
+            return new System.Diagnostics.ProcessExitStatus(-1, true, null);
+        }
+
+        public System.Threading.Tasks.Task<System.Diagnostics.ProcessExitStatus> WaitForExitAsync(System.Threading.CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return System.Threading.Tasks.Task.FromCanceled<System.Diagnostics.ProcessExitStatus>(cancellationToken);
+            return System.Threading.Tasks.Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return WaitForExit();
+            }, cancellationToken);
+        }
+
+        public System.Threading.Tasks.Task<System.Diagnostics.ProcessExitStatus> WaitForExitOrKillOnCancellationAsync(System.Threading.CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                Kill();
+                return System.Threading.Tasks.Task.FromResult(new System.Diagnostics.ProcessExitStatus(-1, true, null));
+            }
+            return System.Threading.Tasks.Task.Run(() =>
+            {
+                while (!IsInvalid)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        Kill();
+                        return new System.Diagnostics.ProcessExitStatus(-1, true, null);
+                    }
+                    if (NativeWait(_handle, 50, out int code))
+                        return new System.Diagnostics.ProcessExitStatus(code, false, null);
+                }
+                return new System.Diagnostics.ProcessExitStatus(0, false, null);
+            }, cancellationToken);
+        }
+
+        public bool Signal(System.Runtime.InteropServices.PosixSignal signal) => false;
+
+        public void Kill()
+        {
+            if (!IsInvalid) NativeKill(_handle);
+        }
+
+        public void Resume() { }
+
+        public void Dispose()
+        {
+            if (!_closed)
+            {
+                _closed = true;
+                if (_ownsHandle && !IsInvalid)
+                {
+                    NativeClose(_handle);
+                    _handle = IntPtr.Zero;
+                }
+            }
+        }
+    }
+}
+
+namespace System.Runtime.InteropServices
+{
+    public unsafe sealed class UnixProcessStartArguments
+    {
+        public System.Diagnostics.ProcessStartInfo ProcessStartInfo { get; }
+        public IntPtr StandardInput { get; }
+        public IntPtr StandardOutput { get; }
+        public IntPtr StandardError { get; }
+        public byte* ResolvedPath { get; }
+        public byte** Arguments { get; }
+        public byte** EnvironmentVariables { get; }
+
+        internal UnixProcessStartArguments(System.Diagnostics.ProcessStartInfo psi)
+        {
+            ProcessStartInfo = psi;
+        }
+
+        public static System.Diagnostics.Process Start(System.Diagnostics.ProcessStartInfo startInfo, Func<UnixProcessStartArguments, int> callback)
+        {
+            if (startInfo == null) throw new ArgumentNullException("startInfo");
+            if (callback == null) throw new ArgumentNullException("callback");
+            throw new PlatformNotSupportedException("UnixProcessStartArguments.Start is not supported on Windows.");
+        }
+    }
+
+    public unsafe sealed class WindowsProcessStartArguments
+    {
+        public System.Diagnostics.ProcessStartInfo ProcessStartInfo { get; }
+        public IntPtr StandardInput { get; }
+        public IntPtr StandardOutput { get; }
+        public IntPtr StandardError { get; }
+        public char* Arguments { get; }
+        public char* EnvironmentVariables { get; }
+
+        internal WindowsProcessStartArguments(System.Diagnostics.ProcessStartInfo psi)
+        {
+            ProcessStartInfo = psi;
+        }
+
+        public static System.Diagnostics.Process Start(System.Diagnostics.ProcessStartInfo startInfo, Func<WindowsProcessStartArguments, IntPtr> callback)
+        {
+            if (startInfo == null) throw new ArgumentNullException("startInfo");
+            if (callback == null) throw new ArgumentNullException("callback");
+            int pid = 0;
+            var args = new WindowsProcessStartArguments(startInfo);
+            IntPtr h = callback(args);
+            _ = pid;
+            _ = h;
+            return new System.Diagnostics.Process { StartInfo = startInfo };
         }
     }
 }

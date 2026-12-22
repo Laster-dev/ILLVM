@@ -65,9 +65,20 @@ namespace System.Collections.Concurrent
     }
 
     /// <summary>
+    /// 为线程安全的生产者/消费者集合定义方法（100% 对齐 System.Collections.Concurrent.IProducerConsumerCollection&lt;T&gt;）。
+    /// </summary>
+    public interface IProducerConsumerCollection<T> : IEnumerable<T>, ICollection
+    {
+        void CopyTo(T[] array, int index);
+        bool TryAdd(T item);
+        bool TryTake(out T item);
+        T[] ToArray();
+    }
+
+    /// <summary>
     /// 线程安全的先进先出 (FIFO) 集合（100% 对齐 System.Collections.Concurrent.ConcurrentQueue&lt;T&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class ConcurrentQueue<T> : IEnumerable<T>, IReadOnlyCollection<T>
+    public class ConcurrentQueue<T> : IProducerConsumerCollection<T>, IEnumerable<T>, IReadOnlyCollection<T>
     {
         private readonly Lock _lock = new Lock();
         private T[] _items;
@@ -189,6 +200,29 @@ namespace System.Collections.Concurrent
 
         public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(ToArray());
 
+        bool IProducerConsumerCollection<T>.TryAdd(T item)
+        {
+            Enqueue(item);
+            return true;
+        }
+
+        bool IProducerConsumerCollection<T>.TryTake(out T item) => TryDequeue(out item);
+
+        bool ICollection.IsSynchronized => false;
+
+        object ICollection.SyncRoot => throw new NotSupportedException("The SyncRoot property may not be used for the synchronization of concurrent collections.");
+
+        void ICollection.CopyTo(Array array, int index)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (array is T[] typed)
+            {
+                CopyTo(typed, index);
+                return;
+            }
+            throw new ArgumentException("Invalid array type.");
+        }
+
         private void Grow()
         {
             int newCap = _items.Length < 4 ? 8 : _items.Length * 2;
@@ -206,7 +240,7 @@ namespace System.Collections.Concurrent
     /// <summary>
     /// 线程安全的后进先出 (LIFO) 集合（100% 对齐 System.Collections.Concurrent.ConcurrentStack&lt;T&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class ConcurrentStack<T> : IEnumerable<T>, IReadOnlyCollection<T>
+    public class ConcurrentStack<T> : IProducerConsumerCollection<T>, IEnumerable<T>, IReadOnlyCollection<T>
     {
         private readonly Lock _lock = new Lock();
         private T[] _items;
@@ -371,6 +405,29 @@ namespace System.Collections.Concurrent
 
         public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(ToArray());
 
+        bool IProducerConsumerCollection<T>.TryAdd(T item)
+        {
+            Push(item);
+            return true;
+        }
+
+        bool IProducerConsumerCollection<T>.TryTake(out T item) => TryPop(out item);
+
+        bool ICollection.IsSynchronized => false;
+
+        object ICollection.SyncRoot => throw new NotSupportedException("The SyncRoot property may not be used for the synchronization of concurrent collections.");
+
+        void ICollection.CopyTo(Array array, int index)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (array is T[] typed)
+            {
+                CopyTo(typed, index);
+                return;
+            }
+            throw new ArgumentException("Invalid array type.");
+        }
+
         private void EnsureCapacity(int needed)
         {
             if (needed <= _items.Length) return;
@@ -385,7 +442,7 @@ namespace System.Collections.Concurrent
     /// <summary>
     /// 线程安全的无序对象包集合（100% 对齐 System.Collections.Concurrent.ConcurrentBag&lt;T&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class ConcurrentBag<T> : IEnumerable<T>, IReadOnlyCollection<T>
+    public class ConcurrentBag<T> : IProducerConsumerCollection<T>, IEnumerable<T>, IReadOnlyCollection<T>
     {
         private readonly Lock _lock = new Lock();
         private T[] _items;
@@ -499,5 +556,26 @@ namespace System.Collections.Concurrent
         }
 
         public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(ToArray());
+
+        bool IProducerConsumerCollection<T>.TryAdd(T item)
+        {
+            Add(item);
+            return true;
+        }
+
+        bool ICollection.IsSynchronized => false;
+
+        object ICollection.SyncRoot => throw new NotSupportedException("The SyncRoot property may not be used for the synchronization of concurrent collections.");
+
+        void ICollection.CopyTo(Array array, int index)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (array is T[] typed)
+            {
+                CopyTo(typed, index);
+                return;
+            }
+            throw new ArgumentException("Invalid array type.");
+        }
     }
 }

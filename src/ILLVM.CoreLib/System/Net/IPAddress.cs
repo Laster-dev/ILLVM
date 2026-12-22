@@ -4,19 +4,82 @@ using System.Runtime.InteropServices;
 namespace System.Net
 {
     /// <summary>存储序列化后的 EndPoint 字节表示。</summary>
-    public class SocketAddress
+    public class SocketAddress : IEquatable<SocketAddress>
     {
         private readonly byte[] _buffer;
+        private int _size;
+
         public SocketAddress(AddressFamily family) : this(family, 32) { }
         public SocketAddress(AddressFamily family, int size)
         {
-            _buffer = new byte[size < 2 ? 2 : size];
+            if (size < 2) throw new ArgumentOutOfRangeException("size");
+            _buffer = new byte[size];
+            _size = size;
             _buffer[0] = (byte)family;
             _buffer[1] = (byte)((int)family >> 8);
         }
+
         public AddressFamily Family => (AddressFamily)(_buffer[0] | (_buffer[1] << 8));
-        public int Size => _buffer.Length;
-        public byte this[int offset] { get => _buffer[offset]; set => _buffer[offset] = value; }
+        public Memory<byte> Buffer => new Memory<byte>(_buffer, 0, _size);
+        public int Size
+        {
+            get => _size;
+            set
+            {
+                if ((uint)value > (uint)_buffer.Length) throw new ArgumentOutOfRangeException("value");
+                _size = value;
+            }
+        }
+
+        public byte this[int offset]
+        {
+            get
+            {
+                if ((uint)offset >= (uint)_size) throw new IndexOutOfRangeException();
+                return _buffer[offset];
+            }
+            set
+            {
+                if ((uint)offset >= (uint)_size) throw new IndexOutOfRangeException();
+                _buffer[offset] = value;
+            }
+        }
+
+        public static int GetMaximumAddressSize(AddressFamily addressFamily)
+        {
+            return addressFamily switch
+            {
+                AddressFamily.InterNetwork => 16,
+                AddressFamily.InterNetworkV6 => 28,
+                AddressFamily.Unix => 110,
+                _ => 128
+            };
+        }
+
+        public bool Equals(SocketAddress comparand)
+        {
+            if (comparand == null || _size != comparand._size) return false;
+            for (int i = 0; i < _size; i++)
+            {
+                if (_buffer[i] != comparand._buffer[i]) return false;
+            }
+            return true;
+        }
+
+        public override bool Equals(object comparand) => comparand is SocketAddress sa && Equals(sa);
+
+        public override int GetHashCode()
+        {
+            int hash = _size;
+            for (int i = 0; i < _size; i++)
+                hash = (hash * 31) ^ _buffer[i];
+            return hash;
+        }
+
+        public override string ToString()
+        {
+            return Family.ToString() + ":" + _size.ToString();
+        }
     }
 
     /// <summary>提供网际协议 (IP) 地址（100% 对齐 .NET 11 System.Net.IPAddress）。</summary>
@@ -403,5 +466,190 @@ namespace System.Net
         }
 
         public static IPHostEntry Resolve(string hostName) => GetHostEntry(hostName);
+    }
+
+    /// <summary>将网络终结点表示为主机名或 IP 地址字符串与端口号。</summary>
+    public class DnsEndPoint : EndPoint
+    {
+        private readonly string _host;
+        private readonly int _port;
+        private readonly AddressFamily _family;
+
+        public DnsEndPoint(string host, int port) : this(host, port, AddressFamily.Unspecified) { }
+
+        public DnsEndPoint(string host, int port, AddressFamily addressFamily)
+        {
+            if (host == null) throw new ArgumentNullException("host");
+            if (host.Length == 0) throw new ArgumentException("Host cannot be empty.", "host");
+            if (port < IPEndPoint.MinPort || port > IPEndPoint.MaxPort) throw new ArgumentOutOfRangeException("port");
+            if (addressFamily != AddressFamily.Unspecified &&
+                addressFamily != AddressFamily.InterNetwork &&
+                addressFamily != AddressFamily.InterNetworkV6)
+            {
+                throw new ArgumentException("Invalid AddressFamily.", "addressFamily");
+            }
+            _host = host;
+            _port = port;
+            _family = addressFamily;
+        }
+
+        public string Host => _host;
+        public int Port => _port;
+        public override AddressFamily AddressFamily => _family;
+
+        public override bool Equals(object comparand)
+        {
+            return comparand is DnsEndPoint other &&
+                   _family == other._family &&
+                   _port == other._port &&
+                   string.Equals(_host, other._host, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public override int GetHashCode()
+            => (_host != null ? _host.GetHashCode() : 0) ^ _port ^ (int)_family;
+
+        public override string ToString()
+            => _family.ToString() + "/" + _host + ":" + _port.ToString();
+    }
+
+    /// <summary>表示由基础 IP 地址和 CIDR 前缀长度定义的 IP 网络。</summary>
+    public readonly struct IPNetwork : IEquatable<IPNetwork>
+    {
+        private readonly IPAddress _baseAddress;
+        private readonly int _prefixLength;
+
+        public IPNetwork(IPAddress baseAddress, int prefixLength)
+        {
+            if (baseAddress == null) throw new ArgumentNullException("baseAddress");
+            int maxPrefix = baseAddress.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+            if ((uint)prefixLength > (uint)maxPrefix) throw new ArgumentOutOfRangeException("prefixLength");
+
+            // 验证主机位是否为 0
+            byte[] bytes = baseAddress.GetAddressBytes();
+            if (!HasZeroHostBits(bytes, prefixLength))
+                throw new ArgumentException("BaseAddress has non-zero host bits for the given PrefixLength.", "baseAddress");
+
+            _baseAddress = baseAddress;
+            _prefixLength = prefixLength;
+        }
+
+        private static bool HasZeroHostBits(byte[] bytes, int prefixLength)
+        {
+            int fullBytes = prefixLength / 8;
+            int remBits = prefixLength % 8;
+            if (remBits != 0 && fullBytes < bytes.Length)
+            {
+                byte mask = (byte)(0xFF << (8 - remBits));
+                if ((bytes[fullBytes] & (byte)~mask) != 0) return false;
+                fullBytes++;
+            }
+            for (int i = fullBytes; i < bytes.Length; i++)
+            {
+                if (bytes[i] != 0) return false;
+            }
+            return true;
+        }
+
+        public IPAddress BaseAddress => _baseAddress ?? IPAddress.Any;
+        public int PrefixLength => _prefixLength;
+
+        public bool Contains(IPAddress address)
+        {
+            if (address == null) throw new ArgumentNullException("address");
+            IPAddress baseAddr = BaseAddress;
+            if (baseAddr.AddressFamily != address.AddressFamily) return false;
+
+            byte[] b1 = baseAddr.GetAddressBytes();
+            byte[] b2 = address.GetAddressBytes();
+            int len = b1.Length < b2.Length ? b1.Length : b2.Length;
+            int fullBytes = _prefixLength / 8;
+            int remBits = _prefixLength % 8;
+            for (int i = 0; i < fullBytes && i < len; i++)
+            {
+                if (b1[i] != b2[i]) return false;
+            }
+            if (remBits != 0 && fullBytes < len)
+            {
+                byte mask = (byte)(0xFF << (8 - remBits));
+                if ((b1[fullBytes] & mask) != (b2[fullBytes] & mask)) return false;
+            }
+            return true;
+        }
+
+        public bool Equals(IPNetwork other)
+            => _prefixLength == other._prefixLength && BaseAddress.Equals(other.BaseAddress);
+
+        public override bool Equals(object obj) => obj is IPNetwork other && Equals(other);
+
+        public override int GetHashCode() => BaseAddress.GetHashCode() ^ (_prefixLength * 397);
+
+        public static bool operator ==(IPNetwork left, IPNetwork right) => left.Equals(right);
+        public static bool operator !=(IPNetwork left, IPNetwork right) => !left.Equals(right);
+
+        public override string ToString() => BaseAddress.ToString() + "/" + _prefixLength.ToString();
+
+        public bool TryFormat(Span<char> destination, out int charsWritten)
+        {
+            string s = ToString();
+            if (destination.Length < s.Length) { charsWritten = 0; return false; }
+            for (int i = 0; i < s.Length; i++) destination[i] = s[i];
+            charsWritten = s.Length;
+            return true;
+        }
+
+        public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten)
+        {
+            string s = ToString();
+            if (utf8Destination.Length < s.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < s.Length; i++) utf8Destination[i] = (byte)s[i];
+            bytesWritten = s.Length;
+            return true;
+        }
+
+        public static IPNetwork Parse(string s)
+        {
+            if (s == null) throw new ArgumentNullException("s");
+            if (!TryParse(s.AsSpan(), out IPNetwork result)) throw new FormatException("Invalid IPNetwork.");
+            return result;
+        }
+
+        public static IPNetwork Parse(ReadOnlySpan<char> s)
+        {
+            if (!TryParse(s, out IPNetwork result)) throw new FormatException("Invalid IPNetwork.");
+            return result;
+        }
+
+        public static IPNetwork Parse(ReadOnlySpan<byte> utf8Text)
+        {
+            if (!TryParse(utf8Text, out IPNetwork result)) throw new FormatException("Invalid IPNetwork.");
+            return result;
+        }
+
+        public static bool TryParse(string s, out IPNetwork result)
+        {
+            if (s == null) { result = default; return false; }
+            return TryParse(s.AsSpan(), out result);
+        }
+
+        public static bool TryParse(ReadOnlySpan<char> s, out IPNetwork result)
+        {
+            result = default;
+            int slash = s.IndexOf('/');
+            if (slash <= 0 || slash >= s.Length - 1) return false;
+            if (!IPAddress.TryParse(s.Slice(0, slash), out IPAddress addr)) return false;
+            if (!int.TryParse(new string(s.Slice(slash + 1)), out int prefix)) return false;
+            int maxPrefix = addr.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+            if ((uint)prefix > (uint)maxPrefix) return false;
+            if (!HasZeroHostBits(addr.GetAddressBytes(), prefix)) return false;
+            result = new IPNetwork(addr, prefix);
+            return true;
+        }
+
+        public static bool TryParse(ReadOnlySpan<byte> utf8Text, out IPNetwork result)
+        {
+            char[] buf = new char[utf8Text.Length];
+            for (int i = 0; i < utf8Text.Length; i++) buf[i] = (char)utf8Text[i];
+            return TryParse(new ReadOnlySpan<char>(buf), out result);
+        }
     }
 }

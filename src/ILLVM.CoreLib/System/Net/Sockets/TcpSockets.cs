@@ -10,6 +10,12 @@ namespace System.Net.Sockets
         public bool Enabled { get; set; }
         public int LingerTime { get; set; }
         public LingerOption(bool enable, int seconds) { Enabled = enable; LingerTime = seconds; }
+
+        public override bool Equals(object comparand)
+            => comparand is LingerOption other && Enabled == other.Enabled && LingerTime == other.LingerTime;
+
+        public override int GetHashCode()
+            => (Enabled ? 1 : 0) ^ (LingerTime * 397);
     }
 
     /// <summary>标准 .NET 11 TCP 客户端（100% 对齐同步 TcpClient，支持 GetStream()、Socket 与 ARC 自动 RAII 关闭）。</summary>
@@ -77,8 +83,8 @@ namespace System.Net.Sockets
 
         public int Send(byte[] buffer, int offset, int count) => _client.Send(buffer, offset, count);
         public int Receive(byte[] buffer, int offset, int count) => _client.Receive(buffer, offset, count);
-        public int SendText(string text) => RuntimeHelpers.TcpSendString(_client.Handle, text);
-        public string ReceiveText(int maxBytes = 4096) => RuntimeHelpers.TcpRecvString(_client.Handle, maxBytes);
+        public int SendText(string text) => RuntimeHelpers.TcpSendString(_client.RawHandle, text);
+        public string ReceiveText(int maxBytes = 4096) => RuntimeHelpers.TcpRecvString(_client.RawHandle, maxBytes);
 
         public void Close()
         {
