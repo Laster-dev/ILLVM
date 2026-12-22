@@ -11,24 +11,39 @@ namespace System.Threading.Channels
         DropWrite = 3
     }
 
-    public sealed class BoundedChannelOptions
+    public abstract class ChannelOptions
     {
-        public int Capacity { get; }
-        public BoundedChannelFullMode FullMode { get; set; } = BoundedChannelFullMode.Wait;
+        public bool AllowSynchronousContinuations { get; set; }
         public bool SingleReader { get; set; }
         public bool SingleWriter { get; set; }
+    }
+
+    public sealed class BoundedChannelOptions : ChannelOptions
+    {
+        private int _capacity;
+        public int Capacity
+        {
+            get => _capacity;
+            set
+            {
+                if (value < 1) throw new ArgumentOutOfRangeException("value");
+                _capacity = value;
+            }
+        }
+        public BoundedChannelFullMode FullMode { get; set; } = BoundedChannelFullMode.Wait;
 
         public BoundedChannelOptions(int capacity)
         {
-            if (capacity < 1) throw new ArgumentOutOfRangeException("capacity");
             Capacity = capacity;
         }
     }
 
-    public sealed class UnboundedChannelOptions
+    public sealed class UnboundedChannelOptions : ChannelOptions { }
+
+    public sealed class UnboundedPrioritizedChannelOptions<T> : ChannelOptions
     {
-        public bool SingleReader { get; set; }
-        public bool SingleWriter { get; set; }
+        public IComparer<T> Comparer { get; set; }
+        public UnboundedPrioritizedChannelOptions() { }
     }
 
     public class ChannelClosedException : InvalidOperationException
@@ -107,11 +122,15 @@ namespace System.Threading.Channels
         public void Complete(Exception error) { if (!TryComplete(error)) throw new ChannelClosedException(); }
     }
 
-    public abstract class Channel<T>
+    public abstract class Channel<TWrite, TRead>
     {
-        public ChannelReader<T> Reader { get; protected set; }
-        public ChannelWriter<T> Writer { get; protected set; }
+        public ChannelReader<TRead> Reader { get; protected set; }
+        public ChannelWriter<TWrite> Writer { get; protected set; }
+        public static implicit operator ChannelReader<TRead>(Channel<TWrite, TRead> channel) => channel?.Reader;
+        public static implicit operator ChannelWriter<TWrite>(Channel<TWrite, TRead> channel) => channel?.Writer;
     }
+
+    public abstract class Channel<T> : Channel<T, T> { }
 
     internal sealed class DefaultChannelReader<T> : ChannelReader<T>
     {
@@ -268,6 +287,17 @@ namespace System.Threading.Channels
         {
             if (options == null) throw new ArgumentNullException("options");
             return new DefaultChannel<T>(options.Capacity, options.FullMode);
+        }
+        public static Channel<T> CreateBounded<T>(BoundedChannelOptions options, Action<T> itemDropped)
+        {
+            _ = itemDropped;
+            return CreateBounded<T>(options);
+        }
+        public static Channel<T> CreateUnboundedPrioritized<T>() => new DefaultChannel<T>(0, BoundedChannelFullMode.Wait);
+        public static Channel<T> CreateUnboundedPrioritized<T>(UnboundedPrioritizedChannelOptions<T> options)
+        {
+            _ = options;
+            return new DefaultChannel<T>(0, BoundedChannelFullMode.Wait);
         }
     }
 }

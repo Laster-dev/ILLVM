@@ -20,12 +20,20 @@ namespace System.Collections.Generic
             _values = new List<TValue>(capacity);
             _comparer = comparer;
         }
+        public SortedList(IDictionary<TKey, TValue> dictionary) : this(dictionary, null) { }
+        public SortedList(IDictionary<TKey, TValue> dictionary, IComparer<TKey> comparer) : this(dictionary != null ? dictionary.Count : 0, comparer)
+        {
+            if (dictionary == null) throw new ArgumentNullException("dictionary");
+            using var e = dictionary.GetEnumerator();
+            while (e.MoveNext()) Add(e.Current.Key, e.Current.Value);
+        }
 
         public int Count => _keys.Count;
         public int Capacity { get => _keys.Capacity; set { _keys.Capacity = value; _values.Capacity = value; } }
         public IComparer<TKey> Comparer => _comparer ?? Comparer<TKey>.Default;
-        public List<TKey> Keys => _keys;
-        public List<TValue> Values => _values;
+        public IList<TKey> Keys => _keys;
+        public IList<TValue> Values => _values;
+        public void TrimExcess() { _keys.TrimExcess(); _values.TrimExcess(); }
         ICollection<TKey> IDictionary<TKey, TValue>.Keys => _keys;
         ICollection<TValue> IDictionary<TKey, TValue>.Values => _values;
         IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => _keys;
@@ -138,11 +146,14 @@ namespace System.Collections.Generic
 
         public SortedDictionary() { _inner = new SortedList<TKey, TValue>(); }
         public SortedDictionary(IComparer<TKey> comparer) { _inner = new SortedList<TKey, TValue>(comparer); }
+        public SortedDictionary(IDictionary<TKey, TValue> dictionary) { _inner = new SortedList<TKey, TValue>(dictionary); }
+        public SortedDictionary(IDictionary<TKey, TValue> dictionary, IComparer<TKey> comparer) { _inner = new SortedList<TKey, TValue>(dictionary, comparer); }
 
         public int Count => _inner.Count;
         public IComparer<TKey> Comparer => _inner.Comparer;
-        public List<TKey> Keys => _inner.Keys;
-        public List<TValue> Values => _inner.Values;
+        public IList<TKey> Keys => _inner.Keys;
+        public IList<TValue> Values => _inner.Values;
+        public void CopyTo(KeyValuePair<TKey, TValue>[] array, int index) => ((ICollection<KeyValuePair<TKey, TValue>>)_inner).CopyTo(array, index);
         ICollection<TKey> IDictionary<TKey, TValue>.Keys => _inner.Keys;
         ICollection<TValue> IDictionary<TKey, TValue>.Values => _inner.Values;
         IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => _inner.Keys;
@@ -174,7 +185,8 @@ namespace System.Collections.Generic
 
         public SortedSet() : this((IComparer<T>)null) { }
         public SortedSet(IComparer<T> comparer) { _comparer = comparer; }
-        public SortedSet(IEnumerable<T> collection, IComparer<T> comparer = null) : this(comparer)
+        public SortedSet(IEnumerable<T> collection) : this(collection, null) { }
+        public SortedSet(IEnumerable<T> collection, IComparer<T> comparer) : this(comparer)
         {
             if (collection == null) throw new ArgumentNullException("collection");
             using var e = collection.GetEnumerator();
@@ -232,7 +244,107 @@ namespace System.Collections.Generic
         }
 
         public void Clear() => _items.Clear();
+        public void CopyTo(T[] array) => CopyTo(array, 0, _items.Count);
         public void CopyTo(T[] array, int index = 0) => _items.CopyTo(array, index);
+        public void CopyTo(T[] array, int index, int count)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            for (int i = 0; i < count && i < _items.Count; i++) array[index + i] = _items[i];
+        }
+        public IEnumerable<T> Reverse()
+        {
+            for (int i = _items.Count - 1; i >= 0; i--) yield return _items[i];
+        }
+        public SortedSet<T> GetViewBetween(T lowerValue, T upperValue)
+        {
+            var view = new SortedSet<T>(_comparer);
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (CompareItems(_items[i], lowerValue) >= 0 && CompareItems(_items[i], upperValue) <= 0)
+                    view.Add(_items[i]);
+            }
+            return view;
+        }
+        public int RemoveWhere(Predicate<T> match)
+        {
+            if (match == null) throw new ArgumentNullException("match");
+            int removed = 0;
+            for (int i = _items.Count - 1; i >= 0; i--)
+            {
+                if (match(_items[i])) { _items.RemoveAt(i); removed++; }
+            }
+            return removed;
+        }
+        public void UnionWith(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            using var e = other.GetEnumerator();
+            while (e.MoveNext()) Add(e.Current);
+        }
+        public void IntersectWith(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            var keep = new SortedSet<T>(other, _comparer);
+            for (int i = _items.Count - 1; i >= 0; i--)
+                if (!keep.Contains(_items[i])) _items.RemoveAt(i);
+        }
+        public void ExceptWith(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            using var e = other.GetEnumerator();
+            while (e.MoveNext()) Remove(e.Current);
+        }
+        public void SymmetricExceptWith(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            var seen = new SortedSet<T>(other, _comparer);
+            using var e = seen.GetEnumerator();
+            while (e.MoveNext())
+            {
+                if (!Remove(e.Current)) Add(e.Current);
+            }
+        }
+        public bool IsSubsetOf(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            var set = new SortedSet<T>(other, _comparer);
+            for (int i = 0; i < _items.Count; i++) if (!set.Contains(_items[i])) return false;
+            return true;
+        }
+        public bool IsProperSubsetOf(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            var set = new SortedSet<T>(other, _comparer);
+            return _items.Count < set.Count && IsSubsetOf(set);
+        }
+        public bool IsSupersetOf(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            using var e = other.GetEnumerator();
+            while (e.MoveNext()) if (!Contains(e.Current)) return false;
+            return true;
+        }
+        public bool IsProperSupersetOf(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            var set = new SortedSet<T>(other, _comparer);
+            return _items.Count > set.Count && IsSupersetOf(set);
+        }
+        public bool Overlaps(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            using var e = other.GetEnumerator();
+            while (e.MoveNext()) if (Contains(e.Current)) return true;
+            return false;
+        }
+        public bool SetEquals(IEnumerable<T> other)
+        {
+            if (other == null) throw new ArgumentNullException("other");
+            var set = new SortedSet<T>(other, _comparer);
+            if (set.Count != _items.Count) return false;
+            for (int i = 0; i < _items.Count; i++) if (!set.Contains(_items[i])) return false;
+            return true;
+        }
         public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)_items).GetEnumerator();
     }
 
@@ -254,8 +366,66 @@ namespace System.Collections.Generic
             _values = new List<TValue>(capacity);
             _comparer = comparer;
         }
+        public OrderedDictionary(IDictionary<TKey, TValue> dictionary) : this(dictionary, null) { }
+        public OrderedDictionary(IDictionary<TKey, TValue> dictionary, IEqualityComparer<TKey> comparer) : this(dictionary != null ? dictionary.Count : 0, comparer)
+        {
+            if (dictionary == null) throw new ArgumentNullException("dictionary");
+            using var e = dictionary.GetEnumerator();
+            while (e.MoveNext()) Add(e.Current.Key, e.Current.Value);
+        }
+        public OrderedDictionary(IEnumerable<KeyValuePair<TKey, TValue>> collection) : this(collection, null) { }
+        public OrderedDictionary(IEnumerable<KeyValuePair<TKey, TValue>> collection, IEqualityComparer<TKey> comparer) : this(0, comparer)
+        {
+            if (collection == null) throw new ArgumentNullException("collection");
+            using var e = collection.GetEnumerator();
+            while (e.MoveNext()) Add(e.Current.Key, e.Current.Value);
+        }
 
         public int Count => _keys.Count;
+        public int Capacity => _keys.Capacity;
+        public int EnsureCapacity(int capacity)
+        {
+            if (_keys.Capacity < capacity) { _keys.Capacity = capacity; _values.Capacity = capacity; }
+            return _keys.Capacity;
+        }
+        public void TrimExcess() { _keys.TrimExcess(); _values.TrimExcess(); }
+        public void TrimExcess(int capacity)
+        {
+            if (capacity < _keys.Count) throw new ArgumentOutOfRangeException("capacity");
+            _keys.Capacity = capacity;
+            _values.Capacity = capacity;
+        }
+        public bool TryAdd(TKey key, TValue value, out int index)
+        {
+            int i = IndexOf(key);
+            if (i >= 0) { index = i; return false; }
+            index = _keys.Count;
+            _keys.Add(key);
+            _values.Add(value);
+            return true;
+        }
+        public bool TryGetValue(TKey key, out TValue value, out int index)
+        {
+            int i = IndexOf(key);
+            if (i >= 0) { value = _values[i]; index = i; return true; }
+            value = default(TValue);
+            index = -1;
+            return false;
+        }
+        public bool Remove(TKey key, out TValue value)
+        {
+            int i = IndexOf(key);
+            if (i < 0) { value = default(TValue); return false; }
+            value = _values[i];
+            _keys.RemoveAt(i);
+            _values.RemoveAt(i);
+            return true;
+        }
+        public void SetAt(int index, TKey key, TValue value)
+        {
+            _keys[index] = key;
+            _values[index] = value;
+        }
         public List<TKey> Keys => _keys;
         public List<TValue> Values => _values;
         public IEqualityComparer<TKey> Comparer => _comparer ?? EqualityComparer<TKey>.Default;

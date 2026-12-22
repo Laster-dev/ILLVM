@@ -88,6 +88,53 @@ namespace System.Collections.Generic
             if (dictionary == null) throw new ArgumentNullException("dictionary");
             return dictionary.TryGetValue(key, out TValue value) ? value : defaultValue;
         }
+
+        public static bool TryAdd<TKey, TValue>(this IDictionary<TKey, TValue> dictionary, TKey key, TValue value)
+        {
+            if (dictionary == null) throw new ArgumentNullException("dictionary");
+            if (dictionary.ContainsKey(key)) return false;
+            dictionary.Add(key, value);
+            return true;
+        }
+
+        public static bool Remove<TKey, TValue>(this IDictionary<TKey, TValue> dictionary, TKey key, out TValue value)
+        {
+            if (dictionary == null) throw new ArgumentNullException("dictionary");
+            if (dictionary.TryGetValue(key, out value))
+            {
+                dictionary.Remove(key);
+                return true;
+            }
+            value = default(TValue);
+            return false;
+        }
+
+        public static ObjectModel.ReadOnlyCollection<T> AsReadOnly<T>(this IList<T> list)
+        {
+            if (list == null) throw new ArgumentNullException("list");
+            var arr = new T[list.Count];
+            list.CopyTo(arr, 0);
+            return new ObjectModel.ReadOnlyCollection<T>(arr);
+        }
+
+        public static void AddRange<T>(this List<T> list, ReadOnlySpan<T> source)
+        {
+            if (list == null) throw new ArgumentNullException("list");
+            for (int i = 0; i < source.Length; i++) list.Add(source[i]);
+        }
+
+        public static void InsertRange<T>(this List<T> list, int index, ReadOnlySpan<T> source)
+        {
+            if (list == null) throw new ArgumentNullException("list");
+            for (int i = 0; i < source.Length; i++) list.Insert(index + i, source[i]);
+        }
+
+        public static void CopyTo<T>(this List<T> list, Span<T> destination)
+        {
+            if (list == null) throw new ArgumentNullException("list");
+            if (destination.Length < list.Count) throw new ArgumentException("Destination span is too short.", "destination");
+            for (int i = 0; i < list.Count; i++) destination[i] = list[i];
+        }
     }
 
     /// <summary>提供 IComparer&lt;T&gt; 泛型接口实现的基类（编译期单态化，零装箱）。</summary>
