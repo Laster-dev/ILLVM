@@ -320,7 +320,11 @@ namespace System
             if (n1.HasValue) return n2.HasValue && Collections.Generic.EqualityComparer<T>.Default.Equals(n1.Value, n2.Value);
             return !n2.HasValue;
         }
-        public static Type GetUnderlyingType(Type nullableType) => null;
+        public static Type GetUnderlyingType(Type nullableType)
+        {
+            if (nullableType == null) throw new ArgumentNullException("nullableType");
+            return nullableType._underlyingType;
+        }
     }
     /// <summary>
     /// ARC 确定性内存模型下的 GC 兼容占位类（KeepAlive / SuppressFinalize 为零开销空操作）。

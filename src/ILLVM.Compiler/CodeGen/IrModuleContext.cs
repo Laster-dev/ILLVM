@@ -1443,9 +1443,17 @@ public sealed class IrModuleContext
             }
         }
 
+        string underlyingGlobal = "null";
+        if (typeRef is GenericInstanceType ngit &&
+            ngit.ElementType.FullName == "System.Nullable`1" &&
+            ngit.GenericArguments.Count == 1)
+        {
+            underlyingGlobal = GetOrCreateTypeGlobal(ngit.GenericArguments[0]).GlobalName;
+        }
+
         var sysTypeLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Type");
         var typeVTableSym = sysTypeLayout != null ? sysTypeLayout.VTableGlobalName : "@illvm_vtable_system_type";
-        Globals.AppendLine($"{globalName} = internal constant %IllvmTypeObject {{ %IllvmObjectHeader {{ ptr {typeVTableSym}, i32 -1, i32 0 }}, i32 {typeId}, ptr {baseGlobal}, ptr {namesUtf8Lit}, ptr null, i32 {flags} }}");
+        Globals.AppendLine($"{globalName} = internal constant %IllvmTypeObject {{ %IllvmObjectHeader {{ ptr {typeVTableSym}, i32 -1, i32 0 }}, i32 {typeId}, ptr {baseGlobal}, ptr {namesUtf8Lit}, ptr {underlyingGlobal}, i32 {flags} }}");
         return (globalName, typeId);
     }
 

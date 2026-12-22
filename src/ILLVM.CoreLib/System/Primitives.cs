@@ -182,12 +182,12 @@ namespace System
         internal int _typeId;
         internal Type _baseType;
         internal string _name;
-        internal string _fullName;
-        internal int _flags; // bit0:ValueType, bit1:Interface, bit2:Enum, bit3:Abstract, bit4:Sealed, bit5:Array, bit6:Primitive
+        internal Type _underlyingType;
+        internal int _flags; // bit0:ValueType, bit1:Interface, bit2:Enum, bit3:Abstract, bit4:Sealed, bit5:Array, bit6:Primitive, bit7:CompilerGenerated, bit8:Flags
 #pragma warning restore CS0649
 
         public virtual string Name => _name ?? string.Empty;
-        public virtual string FullName => _fullName ?? _name ?? string.Empty;
+        public virtual string FullName => _name ?? string.Empty;
         public virtual string Namespace
         {
             get
@@ -222,7 +222,13 @@ namespace System
         }
 
         public bool IsAssignableTo(Type targetType) => targetType != null && targetType.IsAssignableFrom(this);
-        public virtual bool IsInstanceOfType(object o) => o != null && IsAssignableFrom(o.GetType());
+        public virtual bool IsInstanceOfType(object o)
+        {
+            if (o == null) return false;
+            Type ot = o.GetType();
+            if (IsAssignableFrom(ot)) return true;
+            return _underlyingType != null && ReferenceEquals(_underlyingType, ot);
+        }
         public virtual bool IsDefined(Type attributeType, bool inherit)
         {
             if (attributeType == typeof(Runtime.CompilerServices.CompilerGeneratedAttribute))
