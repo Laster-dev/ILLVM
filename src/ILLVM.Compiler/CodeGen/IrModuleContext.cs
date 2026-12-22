@@ -459,10 +459,53 @@ public sealed class IrModuleContext
         var arrayHelper = ReachabilityAnalyzer.ResolveArrayInterfaceHelper(ifaceCall);
 
         bool isObjectVirtual = ifaceFullName == "System.Object";
+        bool isGenericVirtual = !def.DeclaringType.IsInterface && !isObjectVirtual && def.HasGenericParameters;
         foreach (var layout in Types.OrderedLayouts)
         {
             if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract)
                 continue;
+            if (isGenericVirtual)
+            {
+                bool derives = false;
+                var d = layout.Type;
+                while (d != null)
+                {
+                    if (d.FullName == ifaceFullName) { derives = true; break; }
+                    d = d.BaseType?.Resolve();
+                }
+                if (!derives) continue;
+
+                var cur = layout.SpecType;
+                SpecializedMethod? gvmImpl = null;
+                while (cur != null && gvmImpl == null)
+                {
+                    foreach (var m in cur.Definition.Methods)
+                    {
+                        if (m.IsVirtual && !m.IsStatic && !m.IsAbstract && m.HasBody &&
+                            m.HasGenericParameters &&
+                            m.GenericParameters.Count == ifaceCall.MethodArgs.Length &&
+                            m.Name == def.Name &&
+                            m.Parameters.Count == def.Parameters.Count &&
+                            !InterfaceDispatchResolver.IsPrivateExplicitInterfaceImpl(m))
+                        {
+                            var candCtx = new GenericContext(cur.TypeArgs, ifaceCall.MethodArgs);
+                            if (TypeLayoutEngine.GetVirtualSignatureKey(m, candCtx) == sigKey)
+                            {
+                                gvmImpl = new SpecializedMethod(m, cur.TypeArgs, ifaceCall.MethodArgs);
+                                break;
+                            }
+                        }
+                    }
+                    if (cur.Definition.BaseType == null || cur.Definition.BaseType.FullName == "System.Object")
+                        break;
+                    var nextRef = cur.Context.Substitute(cur.Definition.BaseType);
+                    var nextDef = nextRef.Resolve();
+                    cur = nextDef != null ? new SpecializedType(nextDef, GenericContext.ExtractTypeArgs(nextRef)) : null;
+                }
+                if (gvmImpl != null)
+                    cases.Add((layout.TypeId, gvmImpl));
+                continue;
+            }
             if (isObjectVirtual)
             {
                 if (layout.VTableSlotLookup.TryGetValue(sigKey, out int slotIdx))

@@ -106,6 +106,40 @@ public static class ReachabilityAnalyzer
             EnqueueVirtualOverride(concreteType, "System.Object", sigKey);
         }
 
+        void EnqueueGenericVirtualOverride(SpecializedType concreteType, SpecializedMethod gvmCall)
+        {
+            var gvmDef = gvmCall.Definition;
+            if (!DerivesFrom(concreteType.Definition, gvmDef.DeclaringType.FullName))
+                return;
+            var expectedSig = TypeLayoutEngine.GetVirtualSignatureKey(gvmDef, gvmCall.Context);
+            var cur = concreteType;
+            while (cur != null)
+            {
+                foreach (var m in cur.Definition.Methods)
+                {
+                    if (m.IsVirtual && !m.IsStatic && !m.IsAbstract && m.HasBody &&
+                        m.HasGenericParameters &&
+                        m.GenericParameters.Count == gvmCall.MethodArgs.Length &&
+                        m.Name == gvmDef.Name &&
+                        m.Parameters.Count == gvmDef.Parameters.Count &&
+                        !InterfaceDispatchResolver.IsPrivateExplicitInterfaceImpl(m))
+                    {
+                        var candCtx = new GenericContext(cur.TypeArgs, gvmCall.MethodArgs);
+                        if (TypeLayoutEngine.GetVirtualSignatureKey(m, candCtx) == expectedSig)
+                        {
+                            EnqueueMethod(new SpecializedMethod(m, cur.TypeArgs, gvmCall.MethodArgs));
+                            return;
+                        }
+                    }
+                }
+                if (cur.Definition.BaseType == null || cur.Definition.BaseType.FullName == "System.Object")
+                    break;
+                var nextRef = cur.Context.Substitute(cur.Definition.BaseType);
+                var nextDef = nextRef.Resolve();
+                cur = nextDef != null ? new SpecializedType(nextDef, GenericContext.ExtractTypeArgs(nextRef)) : null;
+            }
+        }
+
         void EnqueueInterfaceImpl(SpecializedType concreteType, SpecializedMethod ifaceCall)
         {
             var ifaceDef = ifaceCall.Definition;
@@ -208,6 +242,8 @@ public static class ReachabilityAnalyzer
                         EnqueueInterfaceImpl(spec, ic);
                     else if (ic.Definition.DeclaringType.FullName == "System.Object")
                         EnqueueObjectVirtualOverride(spec, ic);
+                    else if (ic.Definition.HasGenericParameters)
+                        EnqueueGenericVirtualOverride(spec, ic);
                 }
             }
         }
@@ -484,6 +520,19 @@ public static class ReachabilityAnalyzer
                         {
                             var specCall = new SpecializedMethod(resolved, typeArgs, methodArgs);
                             if ((instr.OpCode.Code == Code.Callvirt || instr.OpCode.Code == Code.Ldvirtftn) &&
+                                resolved.IsVirtual && !resolved.IsFinal && !resolved.IsStatic &&
+                                resolved.HasGenericParameters &&
+                                !resolved.DeclaringType.IsValueType &&
+                                !resolved.DeclaringType.IsInterface && resolved.DeclaringType.FullName != "System.Object")
+                            {
+                                if (visitedIfaceCalls.Add(specCall.Key))
+                                {
+                                    result.InterfaceCalls.Add(specCall);
+                                    for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
+                                        EnqueueGenericVirtualOverride(concreteClasses[cIdx], specCall);
+                                }
+                            }
+                            else if ((instr.OpCode.Code == Code.Callvirt || instr.OpCode.Code == Code.Ldvirtftn) &&
                                 resolved.IsVirtual && !resolved.IsFinal && !resolved.IsStatic &&
                                 !resolved.HasGenericParameters &&
                                 !resolved.DeclaringType.IsSealed && !resolved.DeclaringType.IsValueType &&

@@ -1163,7 +1163,10 @@ public sealed class MethodCompiler
                 var specTarget = new SpecializedMethod(resolved, tArgs, mArgs);
 
                 string fnResult;
-                if ((resolved.DeclaringType.IsInterface && !resolved.IsStatic) || (resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual))
+                if ((resolved.DeclaringType.IsInterface && !resolved.IsStatic) ||
+                    (resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual) ||
+                    (resolved.IsVirtual && !resolved.IsFinal && !resolved.IsStatic && resolved.HasGenericParameters &&
+                     !resolved.DeclaringType.IsValueType && resolved.DeclaringType.FullName != "System.Object"))
                 {
                     fnResult = "@" + IrModuleContext.MangleInterfaceDispatchName(specTarget);
                 }
@@ -3540,7 +3543,10 @@ public sealed class MethodCompiler
 
         bool isInterfaceCall = !isPInvoke &&
             ((resolved.DeclaringType.IsInterface && !resolved.IsStatic) ||
-             (isVirtualCall && resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual));
+             (isVirtualCall && resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual) ||
+             (isVirtualCall && resolved.IsVirtual && !resolved.IsFinal && !resolved.IsStatic &&
+              resolved.HasGenericParameters && !resolved.DeclaringType.IsValueType &&
+              resolved.DeclaringType.FullName != "System.Object"));
         bool useVTableDispatch = isVirtualCall && !isPInvoke && !isInterfaceCall && resolved.IsVirtual && !resolved.IsFinal
             && !resolved.DeclaringType.IsValueType && resolved.DeclaringType.FullName != "System.Object";
 
