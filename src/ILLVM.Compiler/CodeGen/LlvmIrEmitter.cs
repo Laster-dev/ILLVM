@@ -126,6 +126,7 @@ public sealed class LlvmIrEmitter
             .Replace("call void @illvm_arc_release_2(", "call preserve_mostcc void @illvm_arc_release_2(", StringComparison.Ordinal)
             .Replace("call void @illvm_arc_release_3(", "call preserve_mostcc void @illvm_arc_release_3(", StringComparison.Ordinal)
             .Replace("call void @illvm_arc_release_4(", "call preserve_mostcc void @illvm_arc_release_4(", StringComparison.Ordinal)
-            .Replace("call ptr @illvm_eh_peek()", "call preserve_mostcc ptr @illvm_eh_peek()", StringComparison.Ordinal);
+            .Replace("call ptr @illvm_eh_peek()", "call preserve_mostcc ptr @illvm_eh_peek()", StringComparison.Ordinal)
+            .Replace("call i1 @illvm_eh_has()", "call preserve_mostcc i1 @illvm_eh_has()", StringComparison.Ordinal);
     }
 }

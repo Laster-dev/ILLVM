@@ -40,6 +40,7 @@ public sealed class IrModuleContext
     }
 
     private readonly Dictionary<string, string> _stringLiterals = new();
+    private readonly Dictionary<string, string> _utf8TypeNames = new();
     private readonly HashSet<string> _declaredSymbols = new();
     private readonly Dictionary<string, string> _isInstanceHelpers = new();
     private readonly Dictionary<string, string> _cctorEnsureHelpers = new();
@@ -103,9 +104,12 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_string_compare", "declare i32 @illvm_string_compare(ptr, ptr)");
         DeclareRaw("illvm_eh_throw", "declare void @illvm_eh_throw(ptr)");
         DeclareRaw("illvm_eh_peek", "declare preserve_mostcc ptr @illvm_eh_peek()");
+        DeclareRaw("illvm_eh_has", "declare preserve_mostcc i1 @illvm_eh_has()");
         DeclareRaw("illvm_eh_take", "declare ptr @illvm_eh_take()");
         DeclareRaw("illvm_eh_active", "@illvm_eh_active = external global i32");
         DeclareRaw("illvm_iface_lookup", "declare ptr @illvm_iface_lookup(ptr, ptr, i32, i32) nounwind readonly");
+        DeclareRaw("illvm_type_get_name", "declare ptr @illvm_type_get_name(ptr) nounwind");
+        DeclareRaw("illvm_type_get_fullname", "declare ptr @illvm_type_get_fullname(ptr) nounwind");
         DeclareRaw("llvm.expect.i1", "declare i1 @llvm.expect.i1(i1, i1)");
         if (DebugInfo.Enabled)
         {
@@ -1087,14 +1091,12 @@ public sealed class IrModuleContext
             baseGlobal = GetOrCreateTypeGlobal(baseRef).GlobalName;
         }
 
-        string nameLit = "null";
-        string fullNameLit = "null";
+        string namesUtf8Lit = "null";
         if (EmitTypeNames &&
             !typeRef.Name.StartsWith("<>c", StringComparison.Ordinal) &&
             !typeRef.Name.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal))
         {
-            nameLit = InternString(typeRef.Name);
-            fullNameLit = InternString(typeRef.FullName);
+            namesUtf8Lit = InternUtf8TypeNames(typeRef.Name, typeRef.FullName);
         }
 
         int flags = 0;
@@ -1108,8 +1110,42 @@ public sealed class IrModuleContext
 
         var sysTypeLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Type");
         var typeVTableSym = sysTypeLayout != null ? sysTypeLayout.VTableGlobalName : "@illvm_vtable_system_type";
-        Globals.AppendLine($"{globalName} = internal constant %IllvmTypeObject {{ %IllvmObjectHeader {{ ptr {typeVTableSym}, i32 -1, i32 0 }}, i32 {typeId}, ptr {baseGlobal}, ptr {nameLit}, ptr {fullNameLit}, i32 {flags} }}");
+        Globals.AppendLine($"{globalName} = internal constant %IllvmTypeObject {{ %IllvmObjectHeader {{ ptr {typeVTableSym}, i32 -1, i32 0 }}, i32 {typeId}, ptr {baseGlobal}, ptr {namesUtf8Lit}, ptr null, i32 {flags} }}");
         return (globalName, typeId);
+    }
+
+    private string InternUtf8TypeNames(string name, string fullName)
+    {
+        string key = name + "\0" + fullName;
+        if (_utf8TypeNames.TryGetValue(key, out var existing))
+            return existing;
+
+        string sym = $"@.tn.{_utf8TypeNames.Count}";
+        _utf8TypeNames[key] = sym;
+
+        byte[] nb = Encoding.UTF8.GetBytes(name);
+        byte[] fb = Encoding.UTF8.GetBytes(fullName);
+        int totalLen = nb.Length + 1 + fb.Length + 1;
+        var sb = new StringBuilder(totalLen * 2 + 64);
+        sb.Append($"{sym} = private unnamed_addr constant [{totalLen} x i8] c\"");
+        AppendLlvmEscapedBytes(sb, nb);
+        sb.Append("\\00");
+        AppendLlvmEscapedBytes(sb, fb);
+        sb.Append("\\00\"");
+        Globals.AppendLine(sb.ToString());
+        return sym;
+    }
+
+    private static void AppendLlvmEscapedBytes(StringBuilder sb, byte[] bytes)
+    {
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            byte b = bytes[i];
+            if (b >= 32 && b < 127 && b != (byte)'"' && b != (byte)'\\')
+                sb.Append((char)b);
+            else
+                sb.Append('\\').Append(b.ToString("X2"));
+        }
     }
 
     private void EnsureTypeVTableEmitted()

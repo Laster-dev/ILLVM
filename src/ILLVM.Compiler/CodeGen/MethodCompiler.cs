@@ -2485,9 +2485,8 @@ public sealed class MethodCompiler
 
         if (_optLevel is "-Oz" or "-Os")
         {
-            // 体积优先模式：单条 call @illvm_eh_peek() 仅 10 字节，其内部已具备 illvm_eh_active == 0 1 周期快路径
-            _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
-            _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
+            // 体积优先模式：单条 call @illvm_eh_has() 返回 i1（test al, al 仅 2 字节，比 ptr 版再省 1 字节/调用点）
+            _funcs.AppendLine($"  {hasEh} = call i1 @illvm_eh_has()");
             _funcs.AppendLine($"  br i1 {hasEh}, label %{ehTarget}, label %bb_eh_ok_{id}");
         }
         else
@@ -3028,6 +3027,16 @@ public sealed class MethodCompiler
                     Push(stack, new StackSlot("ptr", true), _mod.InternString(kt.FullName));
                     return false;
                 }
+            }
+            if (resolved.HasThis && resolved.Parameters.Count == 0 && resolved.Name is "get_Name" or "get_FullName")
+            {
+                var (tVal, tSlot) = Pop(stack);
+                var helper = resolved.Name == "get_Name" ? "@illvm_type_get_name" : "@illvm_type_get_fullname";
+                var r = NextTemp();
+                _funcs.AppendLine($"  {r} = call ptr {helper}(ptr {tVal})");
+                if (tSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tVal})");
+                Push(stack, new StackSlot("ptr", true), r);
+                return false;
             }
         }
 

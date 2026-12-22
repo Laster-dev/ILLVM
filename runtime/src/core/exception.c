@@ -49,6 +49,15 @@ ILLVM_PRESERVE_MOST void* illvm_eh_peek(void) {
     return illvm_pal_tls_get(key);
 }
 
+/** 极简布尔版异常轮询（返回 0/1，在调用点生成 2 字节 test al, al 而非 3 字节 test rax, rax） */
+ILLVM_PRESERVE_MOST uint8_t illvm_eh_has(void) {
+    if (__builtin_expect(__atomic_load_n(&illvm_eh_active, __ATOMIC_ACQUIRE) == 0, 1))
+        return 0;
+    uint32_t key = __atomic_load_n(&g_eh_tls_key, __ATOMIC_ACQUIRE);
+    if (key == ILLVM_TLS_UNINIT) return 0;
+    return illvm_pal_tls_get(key) != (void*)0 ? 1 : 0;
+}
+
 /** 捕获异常：清空异常槽并将 +1 ARC 所有权移交给 catch 块 */
 void* illvm_eh_take(void) {
     if (__builtin_expect(__atomic_load_n(&illvm_eh_active, __ATOMIC_ACQUIRE) == 0, 1))

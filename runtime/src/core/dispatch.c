@@ -3,6 +3,7 @@
  * 取代大型接口分发桩内数百个 switch/call 分支，将大型接口桩体从 ~18 KB 压缩至 ~60 字节。
  */
 #include "illvm/types.h"
+#include "illvm/string.h"
 
 void* illvm_iface_lookup(const int32_t* tids, void* const* fns, int32_t count, int32_t tid) {
     int32_t lo = 0;
@@ -15,4 +16,26 @@ void* illvm_iface_lookup(const int32_t* tids, void* const* fns, int32_t count, i
         else hi = mid - 1;
     }
     return (void*)0;
+}
+
+/** 从紧凑 UTF-8 名称块 ("Name\0FullName\0") 按需构造 System.Type.Name UTF-16 字符串 */
+void* illvm_type_get_name(const void* type_obj) {
+    if (!type_obj) return illvm_string_from_utf8("", 0);
+    const char* p = *(const char* const*)((const uint8_t*)type_obj + 32);
+    if (!p) return illvm_string_from_utf8("", 0);
+    int32_t len = 0;
+    while (p[len] != '\0') len++;
+    return illvm_string_from_utf8(p, len);
+}
+
+/** 从紧凑 UTF-8 名称块 ("Name\0FullName\0") 按需构造 System.Type.FullName UTF-16 字符串 */
+void* illvm_type_get_fullname(const void* type_obj) {
+    if (!type_obj) return illvm_string_from_utf8("", 0);
+    const char* p = *(const char* const*)((const uint8_t*)type_obj + 32);
+    if (!p) return illvm_string_from_utf8("", 0);
+    while (*p != '\0') p++;
+    p++;
+    int32_t len = 0;
+    while (p[len] != '\0') len++;
+    return illvm_string_from_utf8(p, len);
 }

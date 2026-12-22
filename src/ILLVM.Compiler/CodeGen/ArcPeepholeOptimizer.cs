@@ -317,6 +317,7 @@ internal static class ArcPeepholeOptimizer
             //    注：@illvm_eh_peek() 仅读取 TLS 异常指针，不修改任何对象引用计数，可安全跨越。
             if (line.Contains(" call ", StringComparison.Ordinal) &&
                 !line.Contains("@illvm_eh_peek()", StringComparison.Ordinal) &&
+                !line.Contains("@illvm_eh_has()", StringComparison.Ordinal) &&
                 !line.Contains("@llvm.expect.i1(", StringComparison.Ordinal))
             {
                 ClearNonBorrowedPending(pendingRetains);
