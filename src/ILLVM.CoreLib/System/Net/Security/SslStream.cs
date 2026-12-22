@@ -62,6 +62,20 @@ namespace System.Net.Security
         [DllImport("illvm_runtime", EntryPoint = "illvm_tls_client_create")]
         private static extern long NativeClientCreate(int ignoreCertErrors);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_tls_server_create")]
+        private static extern long NativeServerCreate(long certContextHandle, int requireClientCert);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_tls_server_handshake_step")]
+        private static extern int NativeServerHandshakeStep(
+            long ctx,
+            int requireClientCert,
+            byte[] inBuf,
+            int inOffset,
+            int inCount,
+            byte[] outBuf,
+            out int outCount,
+            out int outExtraCount);
+
         [DllImport("illvm_runtime", EntryPoint = "illvm_tls_client_handshake_step")]
         private static extern int NativeHandshakeStep(
             long ctx,
@@ -118,6 +132,7 @@ namespace System.Net.Security
         private int _disposed;
         private int _innerClosed;
         private bool _isAuthenticated;
+        private bool _isServer;
         private bool _eofReached;
         private SslProtocols _sslProtocol;
 
@@ -150,7 +165,7 @@ namespace System.Net.Security
 
         public bool IsMutuallyAuthenticated => false;
 
-        public bool IsServer => false;
+        public bool IsServer => _isServer;
 
         public SslProtocols SslProtocol => _sslProtocol;
 
@@ -185,6 +200,92 @@ namespace System.Net.Security
         public void AuthenticateAsClient(string targetHost)
         {
             AuthenticateAsClient(targetHost, SslProtocols.None);
+        }
+
+        public void AuthenticateAsServer(X509Certificate2 serverCertificate)
+            => AuthenticateAsServer(serverCertificate, clientCertificateRequired: false, enabledSslProtocols: SslProtocols.None, checkCertificateRevocation: false);
+
+        public void AuthenticateAsServer(X509Certificate2 serverCertificate, bool clientCertificateRequired, SslProtocols enabledSslProtocols, bool checkCertificateRevocation)
+        {
+            ThrowIfDisposed();
+            if (serverCertificate == null) throw new ArgumentNullException("serverCertificate");
+            if (_isAuthenticated)
+                throw new InvalidOperationException("SslStream is already authenticated.");
+
+            long ctx = NativeServerCreate(serverCertificate.NativeContext, clientCertificateRequired ? 1 : 0);
+            if (ctx == 0L)
+                throw new AuthenticationException("Failed to initialize Schannel TLS server credentials (ensure certificate has an associated private key).");
+
+            long prev = Interlocked.Exchange(ref _tlsCtx, ctx);
+            if (prev != 0L) NativeDestroy(prev);
+
+            try
+            {
+                if (_encBuf == null) _encBuf = new byte[InitialEncBufSize];
+                if (_plainBuf == null) _plainBuf = new byte[PlainBufSize];
+                if (_writeOutBuf == null) _writeOutBuf = new byte[WriteRecordBufSize];
+                _encCount = 0;
+                _plainOffset = 0;
+                _plainCount = 0;
+                _eofReached = false;
+
+                byte[] handshakeOut = new byte[HandshakeOutBufSize];
+                int status = 2; // need ClientHello first
+
+                while (status != 0)
+                {
+                    if (status == 2 || _encCount == 0)
+                    {
+                        EnsureEncCapacity();
+                        int read = _innerStream.Read(_encBuf, _encCount, _encBuf.Length - _encCount);
+                        if (read <= 0)
+                            throw new AuthenticationException("Unexpected EOF during TLS server handshake.");
+                        _encCount += read;
+                    }
+
+                    status = NativeServerHandshakeStep(
+                        ctx,
+                        clientCertificateRequired ? 1 : 0,
+                        _encBuf,
+                        0,
+                        _encCount,
+                        handshakeOut,
+                        out int outCount,
+                        out int extraCount);
+
+                    if (status < 0)
+                        throw new AuthenticationException("TLS server handshake failed with status: " + status.ToString());
+
+                    if (status == 2) continue;
+
+                    if (outCount > 0)
+                    {
+                        _innerStream.Write(handshakeOut, 0, outCount);
+                        _innerStream.Flush();
+                    }
+
+                    if (extraCount > 0 && extraCount <= _encCount)
+                    {
+                        int consumed = _encCount - extraCount;
+                        ShiftLeft(_encBuf, consumed, extraCount);
+                        _encCount = extraCount;
+                    }
+                    else
+                    {
+                        _encCount = 0;
+                    }
+                }
+
+                _isServer = true;
+                _isAuthenticated = true;
+                _sslProtocol = MapProtocol(NativeGetProtocol(ctx));
+            }
+            catch
+            {
+                long cur = Interlocked.Exchange(ref _tlsCtx, 0L);
+                if (cur != 0L) NativeDestroy(cur);
+                throw;
+            }
         }
 
         public void AuthenticateAsClient(string targetHost, SslProtocols enabledSslProtocols)

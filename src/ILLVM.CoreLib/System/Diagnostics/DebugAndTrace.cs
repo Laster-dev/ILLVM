@@ -56,6 +56,7 @@ namespace System.Diagnostics
     {
         public const int OFFSET_UNKNOWN = -1;
         private readonly string _fileName;
+        private readonly string _methodName;
         private readonly int _lineNumber;
         private readonly int _columnNumber;
 
@@ -64,9 +65,15 @@ namespace System.Diagnostics
         public StackFrame(int skipFrames) : this(skipFrames, false) { }
         public StackFrame(int skipFrames, bool fNeedFileInfo)
         {
-            _fileName = null;
-            _lineNumber = 0;
-            _columnNumber = 0;
+            var st = new StackTrace(skipFrames + 1, fNeedFileInfo);
+            StackFrame f = st.GetFrame(0);
+            if (f != null)
+            {
+                _fileName = f._fileName;
+                _methodName = f._methodName;
+                _lineNumber = f._lineNumber;
+                _columnNumber = f._columnNumber;
+            }
         }
 
         public StackFrame(string fileName, int lineNumber) : this(fileName, lineNumber, 0) { }
@@ -77,22 +84,34 @@ namespace System.Diagnostics
             _columnNumber = colNumber;
         }
 
+        internal StackFrame(string methodName, string fileName, int lineNumber)
+        {
+            _methodName = methodName;
+            _fileName = fileName;
+            _lineNumber = lineNumber;
+        }
+
         public virtual int GetILOffset() => OFFSET_UNKNOWN;
         public virtual int GetNativeOffset() => OFFSET_UNKNOWN;
         public virtual int GetFileLineNumber() => _lineNumber;
         public virtual int GetFileColumnNumber() => _columnNumber;
         public virtual string GetFileName() => _fileName;
+        public virtual string GetMethodName() => _methodName;
 
         public override string ToString()
         {
-            if (string.IsNullOrEmpty(_fileName))
-                return "<native-frame>";
-            return _fileName + ":" + _lineNumber.ToString();
+            string head = !string.IsNullOrEmpty(_methodName) ? _methodName : "<native-frame>";
+            if (!string.IsNullOrEmpty(_fileName))
+                return head + " in " + _fileName + ":" + _lineNumber.ToString();
+            return head;
         }
     }
 
     public class StackTrace
     {
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_stacktrace_capture")]
+        private static extern string NativeCapture(int skipFrames, int maxFrames, int needFileInfo);
+
         public const int METHODS_TO_SKIP = 0;
         private readonly StackFrame[] _frames;
 
@@ -101,7 +120,7 @@ namespace System.Diagnostics
         public StackTrace(int skipFrames) : this(skipFrames, false) { }
         public StackTrace(int skipFrames, bool fNeedFileInfo)
         {
-            _frames = Array.Empty<StackFrame>();
+            _frames = CaptureFrames(skipFrames + 1, fNeedFileInfo);
         }
 
         public StackTrace(Exception e) : this(e, 0, false) { }
@@ -109,12 +128,32 @@ namespace System.Diagnostics
         public StackTrace(Exception e, int skipFrames) : this(e, skipFrames, false) { }
         public StackTrace(Exception e, int skipFrames, bool fNeedFileInfo)
         {
-            _frames = Array.Empty<StackFrame>();
+            _frames = CaptureFrames(skipFrames + 1, fNeedFileInfo);
         }
 
         public StackTrace(StackFrame frame)
         {
             _frames = frame != null ? new StackFrame[] { frame } : Array.Empty<StackFrame>();
+        }
+
+        private static StackFrame[] CaptureFrames(int skipFrames, bool needFileInfo)
+        {
+            string raw = NativeCapture(skipFrames, 32, needFileInfo ? 1 : 0);
+            if (string.IsNullOrEmpty(raw)) return Array.Empty<StackFrame>();
+            string[] lines = raw.Split('\n');
+            var list = new System.Collections.Generic.List<StackFrame>(lines.Length);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string[] parts = lines[i].Split('\t');
+                if (parts.Length >= 3)
+                {
+                    string mname = parts[0];
+                    string fname = parts[1].Length > 0 ? parts[1] : null;
+                    int.TryParse(parts[2], out int lineNo);
+                    list.Add(new StackFrame(mname, fname, lineNo));
+                }
+            }
+            return list.ToArray();
         }
 
         public virtual int FrameCount => _frames.Length;

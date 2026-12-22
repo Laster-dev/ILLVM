@@ -1,6 +1,12 @@
 namespace System
 {
-    /// <summary>表示世界上的任何时区（对齐 .NET 11 System.TimeZoneInfo 核心能力，支持 UTC / Local / 自定义偏移时区）。</summary>
+    public class TimeZoneNotFoundException : Exception
+    {
+        public TimeZoneNotFoundException() : base("The time zone could not be found.") { }
+        public TimeZoneNotFoundException(string message) : base(message) { }
+    }
+
+    /// <summary>表示世界上的任何时区（对齐 .NET 11 System.TimeZoneInfo 核心能力，支持 UTC / Local / 系统注册表完整时区表 / 自定义偏移时区）。</summary>
     public sealed class TimeZoneInfo : IEquatable<TimeZoneInfo>
     {
         private static TimeZoneInfo s_utc;
@@ -41,6 +47,51 @@ namespace System
 
         public static TimeZoneInfo CreateCustomTimeZone(string id, TimeSpan baseUtcOffset, string displayName, string standardDisplayName)
             => new TimeZoneInfo(id, baseUtcOffset, displayName, standardDisplayName);
+
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_tz_enum_system_timezones")]
+        private static extern string NativeEnumSystemTimeZones();
+
+        private static TimeZoneInfo[] s_systemTimeZones;
+
+        public static Collections.ObjectModel.ReadOnlyCollection<TimeZoneInfo> GetSystemTimeZones()
+        {
+            if (s_systemTimeZones == null)
+            {
+                string raw = NativeEnumSystemTimeZones();
+                var list = new Collections.Generic.List<TimeZoneInfo>();
+                if (!string.IsNullOrEmpty(raw))
+                {
+                    string[] lines = raw.Split('\n');
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        string[] parts = lines[i].Split('\t');
+                        if (parts.Length >= 4 && int.TryParse(parts[1], out int offsetMin))
+                        {
+                            list.Add(new TimeZoneInfo(parts[0], TimeSpan.FromMinutes(offsetMin), parts[2], parts[3]));
+                        }
+                    }
+                }
+                if (list.Count == 0) list.Add(Utc);
+                s_systemTimeZones = list.ToArray();
+            }
+            return new Collections.ObjectModel.ReadOnlyCollection<TimeZoneInfo>(s_systemTimeZones);
+        }
+
+        public static TimeZoneInfo FindSystemTimeZoneById(string id)
+        {
+            if (id == null) throw new ArgumentNullException("id");
+            if (string.Equals(id, "UTC", StringComparison.OrdinalIgnoreCase) || string.Equals(id, "Coordinated Universal Time", StringComparison.OrdinalIgnoreCase))
+                return Utc;
+            if (string.Equals(id, "Local", StringComparison.OrdinalIgnoreCase))
+                return Local;
+            Collections.ObjectModel.ReadOnlyCollection<TimeZoneInfo> all = GetSystemTimeZones();
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (string.Equals(all[i].Id, id, StringComparison.OrdinalIgnoreCase))
+                    return all[i];
+            }
+            throw new TimeZoneNotFoundException("Time zone not found: " + id);
+        }
 
         public static DateTime ConvertTimeFromUtc(DateTime dateTime, TimeZoneInfo destinationTimeZone)
         {

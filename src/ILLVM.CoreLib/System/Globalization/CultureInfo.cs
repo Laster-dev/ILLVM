@@ -906,5 +906,44 @@ namespace System.Globalization
             }
             return hash;
         }
+
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_nls_enum_locales")]
+        private static extern string NativeEnumLocales(int flags);
+
+        public static CultureInfo[] GetCultures(CultureTypes types)
+        {
+            int flag = 0;
+            bool neutral = (types & CultureTypes.NeutralCultures) != 0;
+            bool specific = (types & CultureTypes.SpecificCultures) != 0;
+            if (neutral && !specific) flag = 1;
+            else if (specific && !neutral) flag = 2;
+
+            string raw = NativeEnumLocales(flag);
+            if (string.IsNullOrEmpty(raw))
+                return new CultureInfo[] { InvariantCulture };
+
+            string[] names = raw.Split('\n');
+            var list = new Collections.Generic.List<CultureInfo>(names.Length + 1);
+            if (types == CultureTypes.AllCultures || neutral)
+                list.Add(InvariantCulture);
+            for (int i = 0; i < names.Length; i++)
+            {
+                string n = names[i];
+                if (!string.IsNullOrEmpty(n))
+                    list.Add(new CultureInfo(n));
+            }
+            return list.ToArray();
+        }
+    }
+
+    [Flags]
+    public enum CultureTypes
+    {
+        NeutralCultures = 1,
+        SpecificCultures = 2,
+        InstalledWin32Cultures = 4,
+        AllCultures = 7,
+        UserCustomCulture = 8,
+        ReplacementCultures = 16
     }
 }

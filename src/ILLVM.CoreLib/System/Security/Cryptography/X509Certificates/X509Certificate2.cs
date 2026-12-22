@@ -102,6 +102,7 @@ namespace System.Security.Cryptography.X509Certificates
         private const string HexUpper = "0123456789ABCDEF";
 
         private long _ctx;
+        internal long NativeContext => _ctx;
         private int _disposed;
         private byte[] _rawData;
         private string _subject;

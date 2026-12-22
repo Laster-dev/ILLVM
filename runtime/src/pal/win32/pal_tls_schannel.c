@@ -15,6 +15,7 @@ typedef uint16_t     WCHAR;
 typedef void*        HMODULE;
 
 /* SSPI / Schannel 常量 */
+#define SECPKG_CRED_INBOUND                     0x00000001u
 #define SECPKG_CRED_OUTBOUND                    0x00000002u
 #define SCHANNEL_CRED_VERSION                   0x00000004u
 #define SCH_CRED_MANUAL_CRED_VALIDATION         0x00000008u
@@ -168,9 +169,21 @@ typedef SECURITY_STATUS (__stdcall *PFN_ApplyControlToken)(
     ILLVM_SEC_HANDLE* phContext,
     ILLVM_SEC_BUFFER_DESC* pInput);
 
+typedef SECURITY_STATUS (__stdcall *PFN_AcceptSecurityContext)(
+    ILLVM_SEC_HANDLE* phCredential,
+    ILLVM_SEC_HANDLE* phContext,
+    ILLVM_SEC_BUFFER_DESC* pInput,
+    ULONG fContextReq,
+    ULONG TargetDataRep,
+    ILLVM_SEC_HANDLE* phNewContext,
+    ILLVM_SEC_BUFFER_DESC* pOutput,
+    ULONG* pfContextAttr,
+    ILLVM_TIMESTAMP* ptsExpiry);
+
 typedef struct SecSchannelApi {
     PFN_AcquireCredentialsHandleW  AcquireCredentialsHandleW;
     PFN_InitializeSecurityContextW InitializeSecurityContextW;
+    PFN_AcceptSecurityContext      AcceptSecurityContext;
     PFN_EncryptMessage             EncryptMessage;
     PFN_DecryptMessage             DecryptMessage;
     PFN_QueryContextAttributesW    QueryContextAttributesW;
@@ -221,6 +234,7 @@ static int32_t tls_ensure_init(void) {
 
     PFN_AcquireCredentialsHandleW  pAcq   = (PFN_AcquireCredentialsHandleW)GetProcAddress(mod, "AcquireCredentialsHandleW");
     PFN_InitializeSecurityContextW pInit  = (PFN_InitializeSecurityContextW)GetProcAddress(mod, "InitializeSecurityContextW");
+    PFN_AcceptSecurityContext      pAcc   = (PFN_AcceptSecurityContext)GetProcAddress(mod, "AcceptSecurityContext");
     PFN_EncryptMessage             pEnc   = (PFN_EncryptMessage)GetProcAddress(mod, "EncryptMessage");
     PFN_DecryptMessage             pDec   = (PFN_DecryptMessage)GetProcAddress(mod, "DecryptMessage");
     PFN_QueryContextAttributesW    pQuery = (PFN_QueryContextAttributesW)GetProcAddress(mod, "QueryContextAttributesW");
@@ -235,6 +249,7 @@ static int32_t tls_ensure_init(void) {
 
     g_sec.AcquireCredentialsHandleW  = pAcq;
     g_sec.InitializeSecurityContextW = pInit;
+    g_sec.AcceptSecurityContext      = pAcc;
     g_sec.EncryptMessage             = pEnc;
     g_sec.DecryptMessage             = pDec;
     g_sec.QueryContextAttributesW    = pQuery;
@@ -657,4 +672,156 @@ void illvm_tls_destroy(int64_t ctx) {
         c->decryptScratchCap = 0u;
     }
     illvm_pal_free(c);
+}
+
+#define ASC_REQ_SEQUENCE_DETECT   0x00000008u
+#define ASC_REQ_REPLAY_DETECT     0x00000004u
+#define ASC_REQ_CONFIDENTIALITY   0x00000010u
+#define ASC_REQ_ALLOCATE_MEMORY   0x00000100u
+#define ASC_REQ_STREAM            0x00010000u
+#define ASC_REQ_MUTUAL_AUTH       0x00000002u
+
+int64_t illvm_tls_server_create(int64_t certContextHandle, int32_t requireClientCert) {
+    if (certContextHandle == 0 || !tls_ensure_init() || !g_sec.AcceptSecurityContext) return 0;
+
+    static const WCHAR kUnispNameW[] = {
+        'M','i','c','r','o','s','o','f','t',' ',
+        'U','n','i','f','i','e','d',' ',
+        'S','e','c','u','r','i','t','y',' ',
+        'P','r','o','t','o','c','o','l',' ',
+        'P','r','o','v','i','d','e','r', 0
+    };
+
+    IllvmTlsContext* ctx = (IllvmTlsContext*)illvm_pal_alloc_zero(sizeof(IllvmTlsContext));
+    if (!ctx) return 0;
+
+    void* certPtr = (void*)(uintptr_t)certContextHandle;
+    ILLVM_SCHANNEL_CRED cred;
+    tls_zero_mem(&cred, sizeof(cred));
+    cred.dwVersion = SCHANNEL_CRED_VERSION;
+    cred.cCreds = 1u;
+    cred.paCred = &certPtr;
+    cred.dwFlags = SCH_USE_STRONG_CRYPTO | (requireClientCert != 0 ? 0u : SCH_CRED_NO_DEFAULT_CREDS);
+
+    ILLVM_TIMESTAMP expiry;
+    tls_zero_mem(&expiry, sizeof(expiry));
+
+    SECURITY_STATUS st = g_sec.AcquireCredentialsHandleW(
+        (const WCHAR*)0,
+        kUnispNameW,
+        SECPKG_CRED_INBOUND,
+        (void*)0,
+        &cred,
+        (void*)0,
+        (void*)0,
+        &ctx->hCred,
+        &expiry);
+
+    if (st != SEC_E_OK) {
+        illvm_pal_free(ctx);
+        return 0;
+    }
+
+    ctx->hasCred = 1;
+    return (int64_t)(uintptr_t)ctx;
+}
+
+int32_t illvm_tls_server_handshake_step(
+    int64_t ctx,
+    int32_t requireClientCert,
+    IllvmArray* inBufArr,
+    int32_t inOffset,
+    int32_t inCount,
+    IllvmArray* outBufArr,
+    int32_t* outCount,
+    int32_t* outExtraCount)
+{
+    if (outCount) *outCount = 0;
+    if (outExtraCount) *outExtraCount = 0;
+    if (ctx == 0 || !tls_ensure_init() || !g_sec.AcceptSecurityContext) return -1;
+
+    IllvmTlsContext* c = (IllvmTlsContext*)(uintptr_t)ctx;
+    if (!c->hasCred) return -1;
+
+    const BYTE* inBytes = (inBufArr && inCount > 0)
+        ? ((const BYTE*)inBufArr + sizeof(IllvmArray) + inOffset)
+        : (const BYTE*)0;
+
+    ILLVM_SEC_BUFFER inBufs[2];
+    inBufs[0].cbBuffer   = (inBytes && inCount > 0) ? (ULONG)inCount : 0u;
+    inBufs[0].BufferType = SECBUFFER_TOKEN;
+    inBufs[0].pvBuffer   = (void*)inBytes;
+    inBufs[1].cbBuffer   = 0u;
+    inBufs[1].BufferType = SECBUFFER_EMPTY;
+    inBufs[1].pvBuffer   = (void*)0;
+
+    ILLVM_SEC_BUFFER_DESC inDesc;
+    inDesc.ulVersion = SECBUFFER_VERSION;
+    inDesc.cBuffers  = 2u;
+    inDesc.pBuffers  = inBufs;
+
+    ILLVM_SEC_BUFFER outSecBuf;
+    outSecBuf.cbBuffer   = 0u;
+    outSecBuf.BufferType = SECBUFFER_TOKEN;
+    outSecBuf.pvBuffer   = (void*)0;
+
+    ILLVM_SEC_BUFFER_DESC outDesc;
+    outDesc.ulVersion = SECBUFFER_VERSION;
+    outDesc.cBuffers  = 1u;
+    outDesc.pBuffers  = &outSecBuf;
+
+    ULONG reqFlags = ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT |
+                     ASC_REQ_CONFIDENTIALITY | ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_STREAM;
+    if (requireClientCert != 0) reqFlags |= ASC_REQ_MUTUAL_AUTH;
+
+    ULONG sspiAttrs = 0u;
+    ILLVM_TIMESTAMP expiry;
+    tls_zero_mem(&expiry, sizeof(expiry));
+
+    SECURITY_STATUS st = g_sec.AcceptSecurityContext(
+        &c->hCred,
+        c->hasContext ? &c->hCtx : (ILLVM_SEC_HANDLE*)0,
+        &inDesc,
+        reqFlags,
+        SECURITY_NATIVE_DREP,
+        &c->hCtx,
+        &outDesc,
+        &sspiAttrs,
+        &expiry);
+
+    if (st == SEC_E_INCOMPLETE_MESSAGE) {
+        if (outSecBuf.pvBuffer && g_sec.FreeContextBuffer) {
+            g_sec.FreeContextBuffer(outSecBuf.pvBuffer);
+        }
+        return 2; /* need more data */
+    }
+
+    if (st == SEC_E_OK || st == SEC_I_CONTINUE_NEEDED || st == SEC_I_COMPLETE_AND_CONTINUE || st == SEC_I_COMPLETE_NEEDED) {
+        c->hasContext = 1;
+        if (outSecBuf.pvBuffer && outSecBuf.cbBuffer > 0u) {
+            if (outBufArr && outCount) {
+                int32_t cap = outBufArr->length;
+                int32_t n = (int32_t)outSecBuf.cbBuffer;
+                if (n > cap) n = cap;
+                tls_copy_mem((BYTE*)outBufArr + sizeof(IllvmArray), outSecBuf.pvBuffer, (size_t)n);
+                *outCount = n;
+            }
+            if (g_sec.FreeContextBuffer) {
+                g_sec.FreeContextBuffer(outSecBuf.pvBuffer);
+            }
+        }
+        if (inBufs[1].BufferType == SECBUFFER_EXTRA && outExtraCount) {
+            *outExtraCount = (int32_t)inBufs[1].cbBuffer;
+        }
+        if (st == SEC_E_OK || st == SEC_I_COMPLETE_NEEDED) {
+            tls_ensure_stream_sizes(c);
+            return 0; /* handshake complete */
+        }
+        return 1; /* continue */
+    }
+
+    if (outSecBuf.pvBuffer && g_sec.FreeContextBuffer) {
+        g_sec.FreeContextBuffer(outSecBuf.pvBuffer);
+    }
+    return (st < 0) ? (int32_t)st : -1;
 }

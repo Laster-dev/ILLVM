@@ -118,7 +118,7 @@ namespace System
         public static bool IsPrivilegedProcess => false;
         public static bool UserInteractive => true;
         public static long WorkingSet => Diagnostics.Process.GetCurrentProcess().WorkingSet64;
-        public static string StackTrace => string.Empty;
+        public static string StackTrace => new Diagnostics.StackTrace(1, true).ToString();
         public static ProcessCpuUsage CpuUsage => new ProcessCpuUsage(TimeSpan.Zero, TimeSpan.Zero);
 
         public static OperatingSystem OSVersion
