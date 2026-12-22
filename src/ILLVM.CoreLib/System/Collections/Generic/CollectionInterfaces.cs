@@ -117,6 +117,12 @@ namespace System.Collections.Generic
             return new ObjectModel.ReadOnlyCollection<T>(arr);
         }
 
+        public static ObjectModel.ReadOnlySet<T> AsReadOnly<T>(this ISet<T> set)
+        {
+            if (set == null) throw new ArgumentNullException(nameof(set));
+            return new ObjectModel.ReadOnlySet<T>(set);
+        }
+
         public static void AddRange<T>(this List<T> list, ReadOnlySpan<T> source)
         {
             if (list == null) throw new ArgumentNullException("list");
