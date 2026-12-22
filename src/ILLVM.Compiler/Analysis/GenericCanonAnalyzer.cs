@@ -61,19 +61,15 @@ public static class GenericCanonAnalyzer
             if (def.Name == ".cctor") continue;
             if (def.CustomAttributes.Any(a => a.AttributeType.Name == "UnmanagedCallersOnlyAttribute")) continue;
 
-            // 返回类型、参数类型、局部变量中均不得出现依赖泛型形参的泛型值类型（防止 LLVM 命名 struct 类型失配）
+            // 返回类型与参数类型中不得出现依赖被规范化泛型形参的泛型值类型（防止跨调用边界 LLVM 命名 struct 类型失配）；
+            // 函数体内部局部变量/字段/数组元素（如 Dictionary<K,V>.Entry、HashSet<T>.Slot）均不暴露于调用签名，同规范组布局完全一致，可安全共享。
             if (ContainsGenericValueType(def.ReturnType, spec.Context)) continue;
-            bool badSigOrLocal = false;
+            bool badSig = false;
             foreach (var p in def.Parameters)
             {
-                if (ContainsGenericValueType(p.ParameterType, spec.Context)) { badSigOrLocal = true; break; }
+                if (ContainsGenericValueType(p.ParameterType, spec.Context)) { badSig = true; break; }
             }
-            if (badSigOrLocal) continue;
-            foreach (var v in def.Body.Variables)
-            {
-                if (ContainsGenericValueType(v.VariableType, spec.Context)) { badSigOrLocal = true; break; }
-            }
-            if (badSigOrLocal) continue;
+            if (badSig) continue;
 
             // 异常捕获块中不得有依赖被规范化泛型形参的 CatchType
             if (def.Body.HasExceptionHandlers)
@@ -101,8 +97,18 @@ public static class GenericCanonAnalyzer
                     continue;
                 }
 
-                // 任何依赖被规范化泛型形参运行期类型标识（含装箱 VTable）的操作均不可共享
-                if (code is Code.Box or Code.Ldtoken or Code.Isinst or Code.Castclass or Code.Unbox or Code.Unbox_Any or Code.Sizeof)
+                // 任何依赖被规范化泛型形参运行期类型标识（含值类型装箱 VTable）的操作均不可共享；
+                // 但对于引用类型实参，box / unbox.any / castclass 均为零指令无操作（不依赖运行期类型标识），可安全共享。
+                if (code is Code.Box or Code.Unbox_Any or Code.Castclass)
+                {
+                    if (instr.Operand is TypeReference tr && MentionsCanonicalizedParam(tr, ctx) && ctx.Substitute(tr).IsValueType)
+                    {
+                        safe = false; break;
+                    }
+                    constrained = null;
+                    continue;
+                }
+                if (code is Code.Ldtoken or Code.Isinst or Code.Unbox or Code.Sizeof)
                 {
                     if (instr.Operand is TypeReference tr && MentionsCanonicalizedParam(tr, ctx))
                     {
@@ -127,29 +133,9 @@ public static class GenericCanonAnalyzer
                     continue;
                 }
 
-                // 实例字段：若字段所属类型或字段类型含泛型值类型则保守不共享
-                if (code is Code.Ldfld or Code.Stfld or Code.Ldflda)
+                // 实例字段与数组元素操作：同规范组内的嵌套泛型值类型（如 Dictionary.Entry / HashSet.Slot）布局与 ARC 语义完全一致，可安全共享
+                if (code is Code.Ldfld or Code.Stfld or Code.Ldflda or Code.Ldelem_Any or Code.Stelem_Any or Code.Ldelema or Code.Newarr)
                 {
-                    if (instr.Operand is FieldReference fr)
-                    {
-                        if (ContainsGenericValueType(fr.DeclaringType, ctx) || ContainsGenericValueType(fr.FieldType, ctx))
-                        {
-                            safe = false; break;
-                        }
-                    }
-                    constrained = null;
-                    continue;
-                }
-
-                // 数组元素操作：若元素为泛型值类型（或枚举 newarr）则保守不共享
-                if (code is Code.Ldelem_Any or Code.Stelem_Any or Code.Ldelema or Code.Newarr)
-                {
-                    if (instr.Operand is TypeReference tr &&
-                        (ContainsGenericValueType(tr, ctx) ||
-                         (code == Code.Newarr && MentionsCanonicalizedParam(tr, ctx) && ctx.Substitute(tr).IsValueType)))
-                    {
-                        safe = false; break;
-                    }
                     constrained = null;
                     continue;
                 }
@@ -202,7 +188,6 @@ public static class GenericCanonAnalyzer
                     // 调用依赖被规范化泛型形参的方法：若目标本身也是可共享的直接调用，则记录依赖；接口/虚调用保守排除
                     var resolved = mr.Resolve();
                     if (resolved == null) { safe = false; break; }
-                    if (ContainsGenericValueType(mr.DeclaringType, ctx)) { safe = false; break; }
                     if (code == Code.Callvirt && resolved.IsVirtual && !resolved.IsFinal && !resolved.DeclaringType.IsSealed)
                     {
                         safe = false; break;
