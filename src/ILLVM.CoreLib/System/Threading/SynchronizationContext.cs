@@ -26,7 +26,45 @@ namespace System.Threading
 
         public virtual void OperationStarted() { }
         public virtual void OperationCompleted() { }
+        public bool IsWaitNotificationRequired() => false;
+        public virtual int Wait(IntPtr[] waitHandles, bool waitAll, int millisecondsTimeout) => 258;
         public virtual SynchronizationContext CreateCopy() => new SynchronizationContext();
+    }
+
+    public class BarrierPostPhaseException : Exception
+    {
+        public BarrierPostPhaseException() : base("The post-phase action failed with an exception.") { }
+        public BarrierPostPhaseException(string message) : base(message) { }
+        public BarrierPostPhaseException(Exception innerException) : base("The post-phase action failed with an exception.") { _ = innerException; }
+        public BarrierPostPhaseException(string message, Exception innerException) : base(message) { _ = innerException; }
+    }
+
+    public class LockRecursionException : Exception
+    {
+        public LockRecursionException() : base("Recursive lock acquisitions not allowed in this mode.") { }
+        public LockRecursionException(string message) : base(message) { }
+        public LockRecursionException(string message, Exception innerException) : base(message) { _ = innerException; }
+    }
+
+    public class SemaphoreFullException : SystemException
+    {
+        public SemaphoreFullException() : base("Adding the specified count to the semaphore would cause it to exceed its maximum count.") { }
+        public SemaphoreFullException(string message) : base(message) { }
+        public SemaphoreFullException(string message, Exception innerException) : base(message) { _ = innerException; }
+    }
+
+    public class SynchronizationLockException : SystemException
+    {
+        public SynchronizationLockException() : base("Object synchronization method was called from an unsynchronized block of code.") { }
+        public SynchronizationLockException(string message) : base(message) { }
+        public SynchronizationLockException(string message, Exception innerException) : base(message) { _ = innerException; }
+    }
+
+    public class WaitHandleCannotBeOpenedException : SystemException
+    {
+        public WaitHandleCannotBeOpenedException() : base("No handle of the given name exists.") { }
+        public WaitHandleCannotBeOpenedException(string message) : base(message) { }
+        public WaitHandleCannotBeOpenedException(string message, Exception innerException) : base(message) { _ = innerException; }
     }
 }
 

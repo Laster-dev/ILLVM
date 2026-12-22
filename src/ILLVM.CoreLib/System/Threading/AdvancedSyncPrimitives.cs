@@ -26,8 +26,15 @@ namespace System.Threading
 
         public LockRecursionPolicy RecursionPolicy => _policy;
         public int CurrentReadCount { get { _stateLock.Enter(); try { return _readers; } finally { _stateLock.Exit(); } } }
+        public bool IsReadLockHeld { get { _stateLock.Enter(); try { return _readers > 0 && _writerThreadId != Thread.CurrentThreadId; } finally { _stateLock.Exit(); } } }
         public bool IsWriteLockHeld { get { _stateLock.Enter(); try { return _writerThreadId == Thread.CurrentThreadId; } finally { _stateLock.Exit(); } } }
         public bool IsUpgradeableReadLockHeld { get { _stateLock.Enter(); try { return _upgradeableThreadId == Thread.CurrentThreadId; } finally { _stateLock.Exit(); } } }
+        public int RecursiveReadCount => IsReadLockHeld ? 1 : 0;
+        public int RecursiveUpgradeCount { get { _stateLock.Enter(); try { return _upgradeableThreadId == Thread.CurrentThreadId ? _upgradeableRecursion : 0; } finally { _stateLock.Exit(); } } }
+        public int RecursiveWriteCount { get { _stateLock.Enter(); try { return _writerThreadId == Thread.CurrentThreadId ? _writerRecursion : 0; } finally { _stateLock.Exit(); } } }
+        public int WaitingReadCount => 0;
+        public int WaitingUpgradeCount => 0;
+        public int WaitingWriteCount => 0;
 
         public void EnterReadLock() => TryEnterReadLock(-1);
 
@@ -196,6 +203,7 @@ namespace System.Threading
         public int InitialCount => _initialCount;
         public int CurrentCount => Volatile.Read(ref _currentCount);
         public bool IsSet => CurrentCount == 0;
+        public WaitHandle WaitHandle => _event.WaitHandle;
 
         public void AddCount() => AddCount(1);
         public void AddCount(int signalCount)
@@ -204,7 +212,8 @@ namespace System.Threading
             if (!TryAddCount(signalCount)) throw new InvalidOperationException("CountdownEvent is already set.");
         }
 
-        public bool TryAddCount(int signalCount = 1)
+        public bool TryAddCount() => TryAddCount(1);
+        public bool TryAddCount(int signalCount)
         {
             if (signalCount <= 0) throw new ArgumentOutOfRangeException("signalCount");
             while (true)
@@ -236,7 +245,9 @@ namespace System.Threading
 
         public void Wait() => _event.Wait();
         public bool Wait(int millisecondsTimeout) => _event.Wait(millisecondsTimeout);
+        public bool Wait(int millisecondsTimeout, CancellationToken cancellationToken) => _event.Wait(millisecondsTimeout, cancellationToken);
         public bool Wait(TimeSpan timeout) => _event.Wait(timeout);
+        public bool Wait(TimeSpan timeout, CancellationToken cancellationToken) => _event.Wait(timeout, cancellationToken);
         public void Wait(CancellationToken cancellationToken) => _event.Wait(cancellationToken);
 
         public void Dispose() => _event.Dispose();
@@ -313,8 +324,16 @@ namespace System.Threading
             finally { _lock.Exit(); }
         }
 
-        public void SignalAndWait()
+        public void SignalAndWait() => SignalAndWait(-1, CancellationToken.None);
+        public void SignalAndWait(CancellationToken cancellationToken) => SignalAndWait(-1, cancellationToken);
+        public bool SignalAndWait(TimeSpan timeout) => SignalAndWait((int)timeout.TotalMilliseconds, CancellationToken.None);
+        public bool SignalAndWait(TimeSpan timeout, CancellationToken cancellationToken) => SignalAndWait((int)timeout.TotalMilliseconds, cancellationToken);
+        public bool SignalAndWait(int millisecondsTimeout) => SignalAndWait(millisecondsTimeout, CancellationToken.None);
+
+        public bool SignalAndWait(int millisecondsTimeout, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            long deadline = millisecondsTimeout < 0 ? long.MaxValue : (Environment.TickCount64 + millisecondsTimeout);
             long myPhase;
             bool isLast = false;
             _lock.Enter();
@@ -338,8 +357,14 @@ namespace System.Threading
 
             if (!isLast)
             {
-                while (Volatile.Read(ref _currentPhase) == myPhase) Thread.Yield();
+                while (Volatile.Read(ref _currentPhase) == myPhase)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (Environment.TickCount64 >= deadline) return false;
+                    Thread.Yield();
+                }
             }
+            return true;
         }
 
         public void Dispose()
@@ -356,10 +381,16 @@ namespace System.Threading
         private readonly Func<T> _valueFactory;
         private readonly ConcurrentDictionary<int, T> _map = new ConcurrentDictionary<int, T>();
 
-        public ThreadLocal() : this(null) { }
-        public ThreadLocal(Func<T> valueFactory) { _valueFactory = valueFactory; }
+        public ThreadLocal() : this(null, false) { }
+        public ThreadLocal(bool trackAllValues) : this(null, trackAllValues) { }
+        public ThreadLocal(Func<T> valueFactory) : this(valueFactory, false) { }
+        public ThreadLocal(Func<T> valueFactory, bool trackAllValues) { _valueFactory = valueFactory; _ = trackAllValues; }
 
         public bool IsValueCreated => _map.ContainsKey(Thread.CurrentThreadId);
+
+        public IList<T> Values => new List<T>(_map.Values);
+
+        public override string ToString() => IsValueCreated ? (Value != null ? Value.ToString() : string.Empty) : string.Empty;
 
         public T Value
         {
