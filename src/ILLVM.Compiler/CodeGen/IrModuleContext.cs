@@ -105,6 +105,7 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_eh_peek", "declare preserve_mostcc ptr @illvm_eh_peek()");
         DeclareRaw("illvm_eh_take", "declare ptr @illvm_eh_take()");
         DeclareRaw("illvm_eh_active", "@illvm_eh_active = external global i32");
+        DeclareRaw("illvm_iface_lookup", "declare ptr @illvm_iface_lookup(ptr, ptr, i32, i32) nounwind readonly");
         DeclareRaw("llvm.expect.i1", "declare i1 @llvm.expect.i1(i1, i1)");
         if (DebugInfo.Enabled)
         {
@@ -210,6 +211,12 @@ public sealed class IrModuleContext
 
             if (layout.IsValueType && layout.InlineArrayLength > 1 && layout.InstanceFields.Count == 1)
                 members.Add($"[{layout.InlineArrayLength - 1} x {layout.InstanceFields[0].LlvmType}]");
+            else if (layout.IsValueType && layout.TrailingPaddingBytes >= 16)
+            {
+                int q = layout.TrailingPaddingBytes / 8;
+                int r = layout.TrailingPaddingBytes % 8;
+                members.Add(r > 0 ? $"<{{ [{q} x i64], [{r} x i8] }}>" : $"<{{ [{q} x i64] }}>");
+            }
             else if (layout.IsValueType && layout.TrailingPaddingBytes > 0)
                 members.Add($"[{layout.TrailingPaddingBytes} x i8]");
 
@@ -293,20 +300,21 @@ public sealed class IrModuleContext
         var vtableName = $"@illvm_vtable_box_{san}";
         var destroyFn = $"illvm_destroy_box_{san}";
 
+        bool boxHasDtor = LlvmTypeMapper.IsAggregate(payloadLlvmType) && StructHasArcFields(valueType);
         TypeDefs.AppendLine($"{boxLlvmType} = type {{ %IllvmObjectHeader, {payloadLlvmType} }}");
-        Globals.AppendLine($"{vtableName} = internal constant %IllvmVTable {{ ptr @{destroyFn}, i32 {tid}, i32 0 }}");
+        Globals.AppendLine($"{vtableName} = internal constant %IllvmVTable {{ ptr {(boxHasDtor ? "@" + destroyFn : "null")}, i32 {tid}, i32 0 }}");
 
-        HelperFuncs.AppendLine($"define internal void @{destroyFn}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
-        HelperFuncs.AppendLine("entry:");
-        if (LlvmTypeMapper.IsAggregate(payloadLlvmType))
+        if (boxHasDtor)
         {
+            HelperFuncs.AppendLine($"define internal void @{destroyFn}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
+            HelperFuncs.AppendLine("entry:");
             HelperFuncs.AppendLine($"  %payload = getelementptr inbounds {boxLlvmType}, ptr %obj, i32 0, i32 1");
             int idx = 0;
             EmitReleaseStructFields(valueType, "%payload", ref idx, clearFields: false, target: HelperFuncs);
+            HelperFuncs.AppendLine("  ret void");
+            HelperFuncs.AppendLine("}");
+            HelperFuncs.AppendLine();
         }
-        HelperFuncs.AppendLine("  ret void");
-        HelperFuncs.AppendLine("}");
-        HelperFuncs.AppendLine();
 
         var info = new BoxedTypeInfo(valueType, key, tid, boxLlvmType, payloadLlvmType, vtableName, destroyFn);
         _boxedTypes[key] = info;
@@ -512,25 +520,67 @@ public sealed class IrModuleContext
                 boxCases.Add((box, bImpl, "override"));
         }
 
+        bool useTableDispatch = cases.Count >= 4;
+        if (useTableDispatch)
+        {
+            cases.Sort((a, b) => a.TypeId.CompareTo(b.TypeId));
+            var tidElems = string.Join(", ", cases.Select(c => $"i32 {c.TypeId}"));
+            var fnElems = string.Join(", ", cases.Select(c => $"ptr @{ResolveMethodSymbol(c.Impl)}"));
+            Globals.AppendLine($"@__iface_tids_{thunkName} = private unnamed_addr constant [{cases.Count} x i32] [{tidElems}]");
+            Globals.AppendLine($"@__iface_fns_{thunkName} = private unnamed_addr constant [{cases.Count} x ptr] [{fnElems}]");
+        }
+
         Funcs.AppendLine($"define internal {retLlvm} @{thunkName}({string.Join(", ", paramDefs)}) unnamed_addr {HelperFnAttrs} {{");
         Funcs.AppendLine("entry:");
         Funcs.AppendLine("  %vt.ptr.addr = getelementptr inbounds %IllvmObjectHeader, ptr %arg.0, i32 0, i32 0");
         Funcs.AppendLine("  %vt.ptr = load ptr, ptr %vt.ptr.addr");
         Funcs.AppendLine("  %tid.addr = getelementptr inbounds %IllvmVTable, ptr %vt.ptr, i32 0, i32 1");
         Funcs.AppendLine("  %tid = load i32, ptr %tid.addr");
-        Funcs.AppendLine("  switch i32 %tid, label %bb_default [");
-        if (isObjectVirtual)
-            Funcs.AppendLine("    i32 -10, label %bb_string");
-        if (arrayHelper != null)
+
+        bool needSwitch = isObjectVirtual || arrayHelper != null || boxCases.Count > 0 || !useTableDispatch;
+        string defaultLabel = useTableDispatch ? "bb_table" : "bb_default";
+        if (needSwitch)
         {
-            Funcs.AppendLine("    i32 -11, label %bb_array");
-            Funcs.AppendLine("    i32 -12, label %bb_array");
+            Funcs.AppendLine($"  switch i32 %tid, label %{defaultLabel} [");
+            if (isObjectVirtual)
+                Funcs.AppendLine("    i32 -10, label %bb_string");
+            if (arrayHelper != null)
+            {
+                Funcs.AppendLine("    i32 -11, label %bb_array");
+                Funcs.AppendLine("    i32 -12, label %bb_array");
+            }
+            if (!useTableDispatch)
+            {
+                for (int i = 0; i < cases.Count; i++)
+                    Funcs.AppendLine($"    i32 {cases[i].TypeId}, label %bb_case_{i}");
+            }
+            for (int i = 0; i < boxCases.Count; i++)
+                Funcs.AppendLine($"    i32 {boxCases[i].Box.TypeId}, label %bb_box_{i}");
+            Funcs.AppendLine("  ]");
         }
-        for (int i = 0; i < cases.Count; i++)
-            Funcs.AppendLine($"    i32 {cases[i].TypeId}, label %bb_case_{i}");
-        for (int i = 0; i < boxCases.Count; i++)
-            Funcs.AppendLine($"    i32 {boxCases[i].Box.TypeId}, label %bb_box_{i}");
-        Funcs.AppendLine("  ]");
+        else
+        {
+            Funcs.AppendLine("  br label %bb_table");
+        }
+
+        if (useTableDispatch)
+        {
+            Funcs.AppendLine("bb_table:");
+            Funcs.AppendLine($"  %tbl.fn = call ptr @illvm_iface_lookup(ptr @__iface_tids_{thunkName}, ptr @__iface_fns_{thunkName}, i32 {cases.Count}, i32 %tid)");
+            Funcs.AppendLine("  %tbl.ok = icmp ne ptr %tbl.fn, null");
+            Funcs.AppendLine("  br i1 %tbl.ok, label %bb_tbl_call, label %bb_default");
+            Funcs.AppendLine("bb_tbl_call:");
+            if (retLlvm == "void")
+            {
+                Funcs.AppendLine($"  tail call void %tbl.fn({string.Join(", ", passArgs)})");
+                Funcs.AppendLine("  ret void");
+            }
+            else
+            {
+                Funcs.AppendLine($"  %r.tbl = tail call {retLlvm} %tbl.fn({string.Join(", ", passArgs)})");
+                Funcs.AppendLine($"  ret {retLlvm} %r.tbl");
+            }
+        }
 
         if (arrayHelper != null)
         {
@@ -573,19 +623,22 @@ public sealed class IrModuleContext
             }
         }
 
-        for (int i = 0; i < cases.Count; i++)
+        if (!useTableDispatch)
         {
-            Funcs.AppendLine($"bb_case_{i}:");
-            var callee = ResolveMethodSymbol(cases[i].Impl);
-            if (retLlvm == "void")
+            for (int i = 0; i < cases.Count; i++)
             {
-                Funcs.AppendLine($"  call void @{callee}({string.Join(", ", passArgs)})");
-                Funcs.AppendLine("  ret void");
-            }
-            else
-            {
-                Funcs.AppendLine($"  %r.{i} = call {retLlvm} @{callee}({string.Join(", ", passArgs)})");
-                Funcs.AppendLine($"  ret {retLlvm} %r.{i}");
+                Funcs.AppendLine($"bb_case_{i}:");
+                var callee = ResolveMethodSymbol(cases[i].Impl);
+                if (retLlvm == "void")
+                {
+                    Funcs.AppendLine($"  call void @{callee}({string.Join(", ", passArgs)})");
+                    Funcs.AppendLine("  ret void");
+                }
+                else
+                {
+                    Funcs.AppendLine($"  %r.{i} = call {retLlvm} @{callee}({string.Join(", ", passArgs)})");
+                    Funcs.AppendLine($"  ret {retLlvm} %r.{i}");
+                }
             }
         }
 
