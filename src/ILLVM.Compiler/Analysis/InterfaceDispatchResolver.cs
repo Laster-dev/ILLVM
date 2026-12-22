@@ -56,18 +56,10 @@ public static class InterfaceDispatchResolver
         {
             if (targetTypeArgs.Length == 0)
                 return true;
-            if (ifaceArgs.Length == targetTypeArgs.Length)
+            if (ifaceArgs.Length == targetTypeArgs.Length &&
+                InterfaceTypeArgsMatch(resolved, ifaceArgs, targetTypeArgs))
             {
-                bool allMatch = true;
-                for (int i = 0; i < ifaceArgs.Length; i++)
-                {
-                    if (GenericContext.FormatTypeKey(ifaceArgs[i]) != GenericContext.FormatTypeKey(targetTypeArgs[i]))
-                    {
-                        allMatch = false;
-                        break;
-                    }
-                }
-                if (allMatch) return true;
+                return true;
             }
         }
 
@@ -82,6 +74,98 @@ public static class InterfaceDispatchResolver
             }
         }
 
+        return false;
+    }
+
+    /// <summary>
+    /// 按 ECMA-335 泛型接口型变规则（不变 / out 协变 / in 逆变）判断接口实参是否匹配。
+    /// 型变仅适用于引用类型实参，值类型必须精确相等。
+    /// </summary>
+    private static bool InterfaceTypeArgsMatch(
+        TypeDefinition ifaceDef,
+        TypeReference[] implArgs,
+        TypeReference[] targetArgs,
+        int depth = 0)
+    {
+        if (implArgs.Length != targetArgs.Length || depth > 8)
+            return false;
+
+        for (int i = 0; i < implArgs.Length; i++)
+        {
+            if (GenericContext.FormatTypeKey(implArgs[i]) == GenericContext.FormatTypeKey(targetArgs[i]))
+                continue;
+
+            if (i >= ifaceDef.GenericParameters.Count)
+                return false;
+
+            var gp = ifaceDef.GenericParameters[i];
+            if (gp.IsCovariant)
+            {
+                if (!IsReferenceAssignableTo(implArgs[i], targetArgs[i], depth + 1))
+                    return false;
+            }
+            else if (gp.IsContravariant)
+            {
+                if (!IsReferenceAssignableTo(targetArgs[i], implArgs[i], depth + 1))
+                    return false;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>判断引用类型 source 是否可赋值给引用类型 target（用于泛型接口 in/out 型变）。</summary>
+    private static bool IsReferenceAssignableTo(TypeReference source, TypeReference target, int depth)
+    {
+        if (depth > 8 || source.IsValueType || target.IsValueType)
+            return false;
+        if (target.FullName == "System.Object")
+            return true;
+        if (GenericContext.FormatTypeKey(source) == GenericContext.FormatTypeKey(target))
+            return true;
+
+        var srcDef = source.Resolve();
+        var tgtDef = target.Resolve();
+        if (srcDef == null || tgtDef == null || srcDef.IsValueType || tgtDef.IsValueType)
+            return false;
+
+        var srcArgs = GenericContext.ExtractTypeArgs(source);
+        var tgtArgs = GenericContext.ExtractTypeArgs(target);
+
+        if (tgtDef.IsInterface)
+        {
+            if (srcDef.IsInterface)
+                return InterfaceMatchesOrInherits(source, tgtDef.FullName, tgtArgs, new HashSet<string>());
+            return ImplementsInterface(new SpecializedType(srcDef, srcArgs), tgtDef.FullName, tgtArgs);
+        }
+
+        // 类继承链检查
+        var curDef = srcDef;
+        var curArgs = srcArgs;
+        while (curDef != null && curDef.FullName != "System.Object")
+        {
+            if (curDef.FullName == tgtDef.FullName && curArgs.Length == tgtArgs.Length)
+            {
+                bool match = true;
+                for (int i = 0; i < curArgs.Length; i++)
+                {
+                    if (GenericContext.FormatTypeKey(curArgs[i]) != GenericContext.FormatTypeKey(tgtArgs[i]))
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) return true;
+            }
+            if (curDef.BaseType == null) break;
+            var curCtx = new GenericContext(curArgs, []);
+            var concreteBase = curCtx.Substitute(curDef.BaseType);
+            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
+            curDef = concreteBase.Resolve();
+        }
         return false;
     }
 
@@ -113,22 +197,14 @@ public static class InterfaceDispatchResolver
                         var ovArgs = GenericContext.ExtractTypeArgs(concreteOvDecl);
                         if (targetTypeArgs.Length > 0)
                         {
-                            if (ovArgs.Length != targetTypeArgs.Length) continue;
-                            bool allMatch = true;
-                            for (int i = 0; i < ovArgs.Length; i++)
-                            {
-                                if (GenericContext.FormatTypeKey(ovArgs[i]) != GenericContext.FormatTypeKey(targetTypeArgs[i]))
-                                {
-                                    allMatch = false;
-                                    break;
-                                }
-                            }
-                            if (!allMatch) continue;
+                            if (!InterfaceTypeArgsMatch(ovDecl, ovArgs, targetTypeArgs))
+                                continue;
                         }
                         if (sigKey != null)
                         {
                             var ovDef = ov.Resolve();
-                            var ovCtx = new GenericContext(ovArgs, methodArgs);
+                            var sigTypeArgs = targetTypeArgs.Length > 0 ? targetTypeArgs : ovArgs;
+                            var ovCtx = new GenericContext(sigTypeArgs, methodArgs);
                             var ovSigKey = ovDef != null
                                 ? TypeLayoutEngine.GetVirtualSignatureKey(ovDef, ovCtx)
                                 : FormatMethodRefSignatureKey(ov, ovCtx);

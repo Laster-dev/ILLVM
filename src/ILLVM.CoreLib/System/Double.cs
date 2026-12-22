@@ -87,8 +87,87 @@ namespace System
 
         public override string ToString() => RuntimeHelpers.DoubleToString(this);
         public string ToString(IFormatProvider provider) => RuntimeHelpers.DoubleToString(this);
-        public string ToString(string format) => RuntimeHelpers.DoubleToString(this);
-        public string ToString(string format, IFormatProvider provider) => RuntimeHelpers.DoubleToString(this);
+        public string ToString(string format) => FormatDouble(this, format);
+        public string ToString(string format, IFormatProvider provider) => FormatDouble(this, format);
+
+        private static string FormatDouble(double value, string format)
+        {
+            if (string.IsNullOrEmpty(format) || !IsFinite(value))
+                return RuntimeHelpers.DoubleToString(value);
+
+            char c0 = format[0];
+            if (c0 == 'F' || c0 == 'f' || c0 == 'N' || c0 == 'n')
+            {
+                int prec = 2;
+                if (format.Length > 1 && int.TryParse(format.Substring(1), out int p) && p >= 0 && p <= 15)
+                    prec = p;
+                return FormatFixed(value, prec, trimTrailingZeros: false, isPercent: false);
+            }
+            if (c0 == 'P' || c0 == 'p')
+            {
+                int prec = 2;
+                if (format.Length > 1 && int.TryParse(format.Substring(1), out int p) && p >= 0 && p <= 15)
+                    prec = p;
+                return FormatFixed(value * 100.0, prec, trimTrailingZeros: false, isPercent: true);
+            }
+            if (c0 == '0' || c0 == '#')
+            {
+                int dot = format.IndexOf('.');
+                if (dot < 0)
+                    return FormatFixed(value, 0, trimTrailingZeros: false, isPercent: false);
+                int prec = 0;
+                bool hasHash = false;
+                for (int i = dot + 1; i < format.Length; i++)
+                {
+                    if (format[i] == '0') prec++;
+                    else if (format[i] == '#') { prec++; hasHash = true; }
+                }
+                return FormatFixed(value, prec, trimTrailingZeros: hasHash, isPercent: false);
+            }
+            return RuntimeHelpers.DoubleToString(value);
+        }
+
+        private static string FormatFixed(double value, int prec, bool trimTrailingZeros, bool isPercent)
+        {
+            bool neg = value < 0;
+            double abs = neg ? -value : value;
+            if (abs > 9e15)
+                return isPercent ? RuntimeHelpers.DoubleToString(value) + "%" : RuntimeHelpers.DoubleToString(value);
+
+            double scale = 1.0;
+            for (int i = 0; i < prec; i++) scale *= 10.0;
+            long scaled = (long)Math.Round(abs * scale);
+            if (scaled == 0) neg = false;
+
+            long intPart = scaled / (long)scale;
+            long fracPart = scaled % (long)scale;
+
+            var sb = new System.Text.StringBuilder(24);
+            if (neg) sb.Append('-');
+            sb.Append(intPart);
+            if (prec > 0)
+            {
+                char[] digits = new char[prec];
+                long f = fracPart;
+                for (int i = prec - 1; i >= 0; i--)
+                {
+                    digits[i] = (char)('0' + (f % 10));
+                    f /= 10;
+                }
+                int len = prec;
+                if (trimTrailingZeros)
+                {
+                    while (len > 0 && digits[len - 1] == '0') len--;
+                }
+                if (len > 0)
+                {
+                    sb.Append('.');
+                    for (int i = 0; i < len; i++) sb.Append(digits[i]);
+                }
+            }
+            if (isPercent) sb.Append('%');
+            return sb.ToString();
+        }
 
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null)
         {

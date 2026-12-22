@@ -233,7 +233,7 @@ namespace System.Collections.Generic
         public static ReferenceEqualityComparer Instance { get; } = new ReferenceEqualityComparer();
         private ReferenceEqualityComparer() { }
         public new bool Equals(object x, object y) => ReferenceEquals(x, y);
-        public int GetHashCode(object obj) => Runtime.CompilerServices.CompilerIntrinsics.GenericGetHashCode(obj);
+        public int GetHashCode(object obj) => obj != null ? Runtime.CompilerServices.RuntimeHelpers.ObjectHash(obj) : 0;
     }
 }
 

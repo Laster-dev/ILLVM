@@ -43,6 +43,7 @@ public sealed class IrModuleContext
     private readonly Dictionary<string, string> _utf8TypeNames = new();
     private readonly HashSet<string> _declaredSymbols = new();
     private readonly Dictionary<string, string> _isInstanceHelpers = new();
+    private readonly Dictionary<string, string> _enumToStringHelpers = new();
     private readonly Dictionary<string, string> _cctorEnsureHelpers = new();
     private readonly Dictionary<string, (string GlobalName, int TypeId, TypeReference TypeRef)> _typeGlobals = new();
     private readonly Dictionary<string, BoxedTypeInfo> _boxedTypes = new();
@@ -973,6 +974,67 @@ public sealed class IrModuleContext
             "float" or "double" => "0.0",
             _ => "0"
         };
+    }
+
+    /// <summary>
+    /// 按需生成编译期零反射枚举名称格式化函数 @illvm_enum_to_string_&lt;Enum&gt;(i64 %val) -> ptr，
+    /// 仅对代码中实际调用了 ToString() 的枚举生成常量 switch，未命中时回退至十进制整数字符串。
+    /// </summary>
+    public string GetOrEmitEnumToStringHelper(TypeDefinition enumDef)
+    {
+        var key = enumDef.FullName;
+        if (_enumToStringHelpers.TryGetValue(key, out var existing))
+            return existing;
+
+        var fnName = "illvm_enum_to_string_" + LlvmTypeMapper.SanitizeIdentifier(key);
+        _enumToStringHelpers[key] = fnName;
+        DeclareRaw("illvm_i64_to_string", "declare ptr @illvm_i64_to_string(i64)");
+
+        var cases = new List<(long Val, string StrSym)>();
+        var seenVals = new HashSet<long>();
+        foreach (var f in enumDef.Fields)
+        {
+            if (!f.IsStatic || !f.HasConstant || f.Constant == null) continue;
+            long v = f.Constant switch
+            {
+                sbyte sb => sb,
+                byte b => b,
+                short s => s,
+                ushort us => us,
+                int i => i,
+                uint ui => ui,
+                long l => l,
+                ulong ul => unchecked((long)ul),
+                _ => Convert.ToInt64(f.Constant)
+            };
+            if (!seenVals.Add(v)) continue;
+            cases.Add((v, InternString(f.Name)));
+        }
+
+        _helperFuncs.AppendLine($"define internal ptr @{fnName}(i64 %val) unnamed_addr {HelperFnAttrs} {{");
+        _helperFuncs.AppendLine("entry:");
+        if (cases.Count > 0)
+        {
+            _helperFuncs.AppendLine("  switch i64 %val, label %bb_default [");
+            for (int i = 0; i < cases.Count; i++)
+                _helperFuncs.AppendLine($"    i64 {cases[i].Val}, label %bb_c_{i}");
+            _helperFuncs.AppendLine("  ]");
+            for (int i = 0; i < cases.Count; i++)
+            {
+                _helperFuncs.AppendLine($"bb_c_{i}:");
+                _helperFuncs.AppendLine($"  ret ptr {cases[i].StrSym}");
+            }
+        }
+        else
+        {
+            _helperFuncs.AppendLine("  br label %bb_default");
+        }
+        _helperFuncs.AppendLine("bb_default:");
+        _helperFuncs.AppendLine("  %fb = call ptr @illvm_i64_to_string(i64 %val)");
+        _helperFuncs.AppendLine("  ret ptr %fb");
+        _helperFuncs.AppendLine("}");
+        _helperFuncs.AppendLine();
+        return fnName;
     }
 
     /// <summary>

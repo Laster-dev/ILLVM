@@ -2719,6 +2719,25 @@ public sealed class MethodCompiler
                 }
 
                 var vtDef = constrainedType.Resolve();
+                // 编译期零反射 Enum.ToString() 内建：直接通过常量 switch 返回静态字符串字面量
+                if (vtDef is { IsEnum: true } &&
+                    resolved.Name == "ToString" &&
+                    resolved.Parameters.Count == 0)
+                {
+                    var (enumPtr, _) = Pop(stack);
+                    var enumLlvm = _types.MapType(constrainedType);
+                    var rawVal = NextTemp();
+                    _funcs.AppendLine($"  {rawVal} = load {enumLlvm}, ptr {enumPtr}");
+                    bool isUnsigned = vtDef.Fields.FirstOrDefault(f => !f.IsStatic)?.FieldType.MetadataType is
+                        MetadataType.Byte or MetadataType.UInt16 or MetadataType.UInt32 or MetadataType.UInt64;
+                    var i64Val = CoerceValue(rawVal, enumLlvm, "i64", unsigned: isUnsigned);
+                    var helper = _mod.GetOrEmitEnumToStringHelper(vtDef);
+                    var strRes = NextTemp();
+                    _funcs.AppendLine($"  {strRes} = call ptr @{helper}(i64 {i64Val})");
+                    Push(stack, new StackSlot("ptr", true), strRes);
+                    return false;
+                }
+
                 var impl = vtDef != null ? IrModuleContext.FindConstrainedImpl(vtDef, resolved) : null;
                 if (impl != null)
                 {

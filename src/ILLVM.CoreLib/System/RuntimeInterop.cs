@@ -162,7 +162,10 @@ namespace System.Runtime.CompilerServices
         /// </summary>
         public static int OffsetToStringData => 20;
         public static void RunClassConstructor(RuntimeTypeHandle type) { }
-        public static int GetHashCode(object o) => o != null ? CompilerIntrinsics.GenericGetHashCode(o) : 0;
+        [DllImport("illvm_runtime", EntryPoint = "illvm_object_hash")]
+        internal static extern int ObjectHash(object o);
+
+        public static int GetHashCode(object o) => o != null ? ObjectHash(o) : 0;
         public static IntPtr AllocateTypeAssociatedMemory(Type type, int size) => InteropServices.Marshal.AllocHGlobal(size);
 
         public static T[] GetSubArray<T>(T[] array, Range range)

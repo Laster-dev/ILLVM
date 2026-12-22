@@ -39,3 +39,13 @@ void* illvm_type_get_fullname(const void* type_obj) {
     while (p[len] != '\0') len++;
     return illvm_string_from_utf8(p, len);
 }
+
+/** 确定性非移动 ARC 对象身份哈希（O(1) 指针混合，替代返回 0 导致的字典退化） */
+int32_t illvm_object_hash(const void* obj) {
+    uint64_t x = (uint64_t)(uintptr_t)obj;
+    if (x == 0) return 0;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return (int32_t)x;
+}

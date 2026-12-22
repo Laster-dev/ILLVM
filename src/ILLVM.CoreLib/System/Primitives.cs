@@ -8,7 +8,7 @@ namespace System
         ~Object() { }
         public virtual string ToString() => "";
         public virtual bool Equals(object obj) => this == obj;
-        public virtual int GetHashCode() => 0;
+        public virtual int GetHashCode() => Runtime.CompilerServices.RuntimeHelpers.ObjectHash(this);
         public Type GetType() => null; // 编译器内建：闭世界静态 Type 标识（按需零开销）
         protected object MemberwiseClone() => throw new NotSupportedException("Object.MemberwiseClone requires runtime type metadata and is not supported in ILLVM.");
         public static bool ReferenceEquals(object objA, object objB) => objA == objB;
