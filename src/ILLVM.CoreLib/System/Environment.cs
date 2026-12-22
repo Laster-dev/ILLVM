@@ -117,7 +117,7 @@ namespace System
         public static bool HasShutdownStarted => false;
         public static bool IsPrivilegedProcess => false;
         public static bool UserInteractive => true;
-        public static long WorkingSet => 0;
+        public static long WorkingSet => Diagnostics.Process.GetCurrentProcess().WorkingSet64;
         public static string StackTrace => string.Empty;
         public static ProcessCpuUsage CpuUsage => new ProcessCpuUsage(TimeSpan.Zero, TimeSpan.Zero);
 

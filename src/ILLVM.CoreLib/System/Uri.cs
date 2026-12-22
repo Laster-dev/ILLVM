@@ -19,6 +19,35 @@ namespace System
         IPv6 = 4
     }
 
+    [Flags]
+    public enum UriComponents
+    {
+        Scheme = 1,
+        UserInfo = 2,
+        Host = 4,
+        Port = 8,
+        Path = 16,
+        Query = 32,
+        Fragment = 64,
+        StrongPort = 128,
+        NormalizedHost = 256,
+        KeepDelimiter = 0x40000000,
+        SerializationInfoString = unchecked((int)0x80000000),
+        AbsoluteUri = Scheme | UserInfo | Host | Port | Path | Query | Fragment,
+        HostAndPort = Host | StrongPort,
+        StrongAuthority = UserInfo | Host | StrongPort,
+        SchemeAndServer = Scheme | Host | Port,
+        HttpRequestUrl = Scheme | Host | Port | Path | Query,
+        PathAndQuery = Path | Query
+    }
+
+    public enum UriFormat
+    {
+        UriEscaped = 1,
+        Unescaped = 2,
+        SafeUnescaped = 3
+    }
+
     /// <summary>
     /// 标准 URI 解析与表示类（对齐 .NET 11 System.Uri 核心 API，零 GC、全 ARC 托管）。
     /// </summary>
@@ -542,6 +571,78 @@ namespace System
             if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
             if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
             return -1;
+        }
+
+        public string GetComponents(UriComponents components, UriFormat format)
+        {
+            if (!IsAbsoluteUri)
+                throw new InvalidOperationException("This operation is not supported for a relative URI.");
+
+            bool keepDelim = (components & UriComponents.KeepDelimiter) != 0;
+            bool unescape = format == UriFormat.Unescaped || format == UriFormat.SafeUnescaped;
+            bool hasScheme = (components & UriComponents.Scheme) != 0 && !string.IsNullOrEmpty(Scheme);
+            bool hasUserInfo = (components & UriComponents.UserInfo) != 0 && !string.IsNullOrEmpty(UserInfo);
+            bool hasHost = (components & (UriComponents.Host | UriComponents.NormalizedHost)) != 0 && !string.IsNullOrEmpty(Host);
+            bool hasPort = (components & (UriComponents.Port | UriComponents.StrongPort)) != 0;
+            bool strongPort = (components & UriComponents.StrongPort) != 0;
+            bool hasPath = (components & UriComponents.Path) != 0;
+            bool hasQuery = (components & UriComponents.Query) != 0 && !string.IsNullOrEmpty(Query);
+            bool hasFragment = (components & UriComponents.Fragment) != 0 && !string.IsNullOrEmpty(Fragment);
+
+            bool showPort = hasPort && Port >= 0 && (strongPort || !IsDefaultPort);
+            bool singleComponent = !hasScheme && !hasUserInfo && !hasHost && !hasPort && !hasPath && !hasQuery && !hasFragment;
+            if (singleComponent) return string.Empty;
+
+            bool multi = ((hasScheme ? 1 : 0) + (hasUserInfo ? 1 : 0) + (hasHost ? 1 : 0) +
+                          (showPort ? 1 : 0) + (hasPath ? 1 : 0) + (hasQuery ? 1 : 0) + (hasFragment ? 1 : 0)) > 1;
+
+            var sb = new StringBuilder();
+            if (hasScheme)
+            {
+                sb.Append(Scheme);
+                if (keepDelim || multi)
+                    sb.Append(hasHost || hasUserInfo ? "://" : ":");
+            }
+            if (hasUserInfo)
+            {
+                sb.Append(unescape ? UnescapeDataString(UserInfo) : UserInfo);
+                if (keepDelim || hasHost)
+                    sb.Append('@');
+            }
+            if (hasHost)
+            {
+                sb.Append(Host);
+            }
+            if (showPort)
+            {
+                if (hasHost) sb.Append(':');
+                sb.Append(Port.ToString());
+            }
+            if (hasPath)
+            {
+                string path = AbsolutePath ?? string.Empty;
+                if (unescape) path = UnescapeDataString(path);
+                if (!keepDelim && !multi && path.Length > 0 && path[0] == '/' && (components & UriComponents.Path) == UriComponents.Path)
+                {
+                    path = path.Substring(1);
+                }
+                sb.Append(path);
+            }
+            if (hasQuery)
+            {
+                string q = Query;
+                if (!keepDelim && !multi && q.Length > 0 && q[0] == '?')
+                    q = q.Substring(1);
+                sb.Append(unescape ? UnescapeDataString(q) : q);
+            }
+            if (hasFragment)
+            {
+                string f = Fragment;
+                if (!keepDelim && !multi && f.Length > 0 && f[0] == '#')
+                    f = f.Substring(1);
+                sb.Append(unescape ? UnescapeDataString(f) : f);
+            }
+            return sb.ToString();
         }
 
         public override string ToString() => OriginalString;

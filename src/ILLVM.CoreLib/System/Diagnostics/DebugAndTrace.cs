@@ -51,4 +51,99 @@ namespace System.Diagnostics
         public static void TraceError(string message) => Console.Error.WriteLine("[ERROR] " + (message ?? string.Empty));
         public static void Flush() => Console.Error.Flush();
     }
+
+    public class StackFrame
+    {
+        public const int OFFSET_UNKNOWN = -1;
+        private readonly string _fileName;
+        private readonly int _lineNumber;
+        private readonly int _columnNumber;
+
+        public StackFrame() : this(0, false) { }
+        public StackFrame(bool fNeedFileInfo) : this(0, fNeedFileInfo) { }
+        public StackFrame(int skipFrames) : this(skipFrames, false) { }
+        public StackFrame(int skipFrames, bool fNeedFileInfo)
+        {
+            _fileName = null;
+            _lineNumber = 0;
+            _columnNumber = 0;
+        }
+
+        public StackFrame(string fileName, int lineNumber) : this(fileName, lineNumber, 0) { }
+        public StackFrame(string fileName, int lineNumber, int colNumber)
+        {
+            _fileName = fileName;
+            _lineNumber = lineNumber;
+            _columnNumber = colNumber;
+        }
+
+        public virtual int GetILOffset() => OFFSET_UNKNOWN;
+        public virtual int GetNativeOffset() => OFFSET_UNKNOWN;
+        public virtual int GetFileLineNumber() => _lineNumber;
+        public virtual int GetFileColumnNumber() => _columnNumber;
+        public virtual string GetFileName() => _fileName;
+
+        public override string ToString()
+        {
+            if (string.IsNullOrEmpty(_fileName))
+                return "<native-frame>";
+            return _fileName + ":" + _lineNumber.ToString();
+        }
+    }
+
+    public class StackTrace
+    {
+        public const int METHODS_TO_SKIP = 0;
+        private readonly StackFrame[] _frames;
+
+        public StackTrace() : this(0, false) { }
+        public StackTrace(bool fNeedFileInfo) : this(0, fNeedFileInfo) { }
+        public StackTrace(int skipFrames) : this(skipFrames, false) { }
+        public StackTrace(int skipFrames, bool fNeedFileInfo)
+        {
+            _frames = Array.Empty<StackFrame>();
+        }
+
+        public StackTrace(Exception e) : this(e, 0, false) { }
+        public StackTrace(Exception e, bool fNeedFileInfo) : this(e, 0, fNeedFileInfo) { }
+        public StackTrace(Exception e, int skipFrames) : this(e, skipFrames, false) { }
+        public StackTrace(Exception e, int skipFrames, bool fNeedFileInfo)
+        {
+            _frames = Array.Empty<StackFrame>();
+        }
+
+        public StackTrace(StackFrame frame)
+        {
+            _frames = frame != null ? new StackFrame[] { frame } : Array.Empty<StackFrame>();
+        }
+
+        public virtual int FrameCount => _frames.Length;
+
+        public virtual StackFrame GetFrame(int index)
+        {
+            if (index < 0 || index >= _frames.Length) return null;
+            return _frames[index];
+        }
+
+        public virtual StackFrame[] GetFrames()
+        {
+            if (_frames.Length == 0) return Array.Empty<StackFrame>();
+            var copy = new StackFrame[_frames.Length];
+            Array.Copy(_frames, copy, _frames.Length);
+            return copy;
+        }
+
+        public override string ToString()
+        {
+            if (_frames.Length == 0) return string.Empty;
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < _frames.Length; i++)
+            {
+                if (i > 0) sb.Append(Environment.NewLine);
+                sb.Append("   at ");
+                sb.Append(_frames[i].ToString());
+            }
+            return sb.ToString();
+        }
+    }
 }

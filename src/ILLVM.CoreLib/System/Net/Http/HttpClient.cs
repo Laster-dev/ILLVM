@@ -157,6 +157,20 @@ namespace System.Net.Http
             return sb.ToString();
         }
 
+        internal string GetSingleHeader(string name)
+        {
+            int idx = FindIndex(name);
+            if (idx < 0 || _values[idx].Count == 0) return null;
+            return _values[idx][0];
+        }
+
+        internal void SetSingleHeader(string name, string value)
+        {
+            Remove(name);
+            if (value != null)
+                Add(name, value);
+        }
+
         private int FindIndex(string name)
         {
             if (name == null) return -1;
@@ -174,9 +188,108 @@ namespace System.Net.Http
         }
     }
 
-    public sealed class HttpRequestHeaders : HttpHeaders { }
-    public sealed class HttpResponseHeaders : HttpHeaders { }
-    public sealed class HttpContentHeaders : HttpHeaders { }
+    public sealed class HttpRequestHeaders : HttpHeaders
+    {
+        public string Host
+        {
+            get => GetSingleHeader("Host");
+            set => SetSingleHeader("Host", value);
+        }
+
+        public string UserAgent
+        {
+            get => GetSingleHeader("User-Agent");
+            set => SetSingleHeader("User-Agent", value);
+        }
+
+        public string Authorization
+        {
+            get => GetSingleHeader("Authorization");
+            set => SetSingleHeader("Authorization", value);
+        }
+
+        public string Accept
+        {
+            get => GetSingleHeader("Accept");
+            set => SetSingleHeader("Accept", value);
+        }
+
+        public string CacheControl
+        {
+            get => GetSingleHeader("Cache-Control");
+            set => SetSingleHeader("Cache-Control", value);
+        }
+    }
+
+    public sealed class HttpResponseHeaders : HttpHeaders
+    {
+        public Uri Location
+        {
+            get
+            {
+                string val = GetSingleHeader("Location");
+                if (string.IsNullOrEmpty(val)) return null;
+                return new Uri(val, UriKind.RelativeOrAbsolute);
+            }
+            set => SetSingleHeader("Location", value != null ? value.OriginalString : null);
+        }
+
+        public string ETag
+        {
+            get => GetSingleHeader("ETag");
+            set => SetSingleHeader("ETag", value);
+        }
+
+        public string Server
+        {
+            get => GetSingleHeader("Server");
+            set => SetSingleHeader("Server", value);
+        }
+
+        public string WwwAuthenticate
+        {
+            get => GetSingleHeader("WWW-Authenticate");
+            set => SetSingleHeader("WWW-Authenticate", value);
+        }
+    }
+
+    public sealed class HttpContentHeaders : HttpHeaders
+    {
+        public long? ContentLength
+        {
+            get
+            {
+                string val = GetSingleHeader("Content-Length");
+                if (val != null && long.TryParse(val, out long parsed)) return parsed;
+                return null;
+            }
+            set => SetSingleHeader("Content-Length", value.HasValue ? value.Value.ToString() : null);
+        }
+
+        public string ContentType
+        {
+            get => GetSingleHeader("Content-Type");
+            set => SetSingleHeader("Content-Type", value);
+        }
+
+        public string ContentDisposition
+        {
+            get => GetSingleHeader("Content-Disposition");
+            set => SetSingleHeader("Content-Disposition", value);
+        }
+
+        public string ContentEncoding
+        {
+            get => GetSingleHeader("Content-Encoding");
+            set => SetSingleHeader("Content-Encoding", value);
+        }
+
+        public string Allow
+        {
+            get => GetSingleHeader("Allow");
+            set => SetSingleHeader("Allow", value);
+        }
+    }
 
     public abstract class HttpContent : IDisposable
     {
