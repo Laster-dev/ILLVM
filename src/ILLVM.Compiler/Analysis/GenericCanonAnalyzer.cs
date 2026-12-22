@@ -185,9 +185,17 @@ public static class GenericCanonAnalyzer
                         (mr is GenericInstanceMethod g0 && g0.GenericArguments.Any(a => MentionsCanonicalizedParam(a, ctx)));
                     if (!mrMentionsCanon) continue;
 
-                    // 调用依赖被规范化泛型形参的方法：若目标本身也是可共享的直接调用，则记录依赖；接口/虚调用保守排除
+                    // 调用依赖被规范化泛型形参的方法：若目标本身也是可共享的直接调用，则记录依赖；接口/虚调用及类型敏感编译器内建保守排除
                     var resolved = mr.Resolve();
                     if (resolved == null) { safe = false; break; }
+                    if (resolved.DeclaringType.FullName is
+                        "System.Runtime.CompilerServices.CompilerIntrinsics" or
+                        "System.Activator" or
+                        "System.Enum" or
+                        "System.Runtime.InteropServices.Marshal")
+                    {
+                        safe = false; break;
+                    }
                     if (code == Code.Callvirt && resolved.IsVirtual && !resolved.IsFinal && !resolved.DeclaringType.IsSealed)
                     {
                         safe = false; break;
