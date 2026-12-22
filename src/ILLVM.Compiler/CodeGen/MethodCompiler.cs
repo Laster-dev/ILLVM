@@ -73,12 +73,12 @@ public sealed class MethodCompiler
         var retType = _types.MapType(concreteRetType);
 
         var handlers = def.Body.HasExceptionHandlers ? def.Body.ExceptionHandlers.ToList() : new List<ExceptionHandler>();
-        _hasCatchHandlers = handlers.Any(h => h.HandlerType == ExceptionHandlerType.Catch);
+        _hasCatchHandlers = handlers.Any(h => h.HandlerType is ExceptionHandlerType.Catch or ExceptionHandlerType.Filter);
         _hasFinallyHandlers = handlers.Any(h => h.HandlerType == ExceptionHandlerType.Finally);
         _savedEhHandlerIndices = new List<int>();
         for (int i = 0; i < handlers.Count; i++)
         {
-            if (handlers[i].HandlerType is ExceptionHandlerType.Finally or ExceptionHandlerType.Fault)
+            if (handlers[i].HandlerType is ExceptionHandlerType.Finally or ExceptionHandlerType.Fault or ExceptionHandlerType.Filter)
                 _savedEhHandlerIndices.Add(i);
         }
         _finallyLeaves = CollectFinallyLeaveTargets(def.Body.Instructions, handlers);
@@ -346,6 +346,7 @@ public sealed class MethodCompiler
         {
             leaders.Add(eh.TryStart.Offset);
             if (eh.TryEnd != null) leaders.Add(eh.TryEnd.Offset);
+            if (eh.FilterStart != null) leaders.Add(eh.FilterStart.Offset);
             leaders.Add(eh.HandlerStart.Offset);
             if (eh.HandlerEnd != null) leaders.Add(eh.HandlerEnd.Offset);
         }
@@ -365,7 +366,7 @@ public sealed class MethodCompiler
                 if (instr.Next != null)
                     leaders.Add(instr.Next.Offset);
             }
-            else if (instr.OpCode.Code is Code.Ret or Code.Throw or Code.Rethrow or Code.Endfinally && instr.Next != null)
+            else if (instr.OpCode.Code is Code.Ret or Code.Throw or Code.Rethrow or Code.Endfinally or Code.Endfilter && instr.Next != null)
             {
                 leaders.Add(instr.Next.Offset);
             }
@@ -521,6 +522,50 @@ public sealed class MethodCompiler
                 EmitReleaseStructArcFields(sf.ConcreteFieldType, fp);
             }
         }
+    }
+
+    /// <summary>生成无装箱值类型字段逐项结构相等比较，返回 i1 SSA 值。</summary>
+    private string EmitValueTypeFieldsEqual(TypeReference vt, string lhsPtr, string rhsPtr)
+    {
+        var resolvedVt = vt.Resolve();
+        if (TypeLayoutEngine.IsUserStruct(vt) && (resolvedVt == null || !resolvedVt.IsEnum))
+        {
+            var sLayout = _types.GetOrCreateLayout(vt);
+            string acc = "true";
+            foreach (var sf in sLayout.InstanceFields)
+            {
+                var lp = NextTemp();
+                var rp = NextTemp();
+                _funcs.AppendLine($"  {lp} = getelementptr inbounds {sLayout.LlvmTypeName}, ptr {lhsPtr}, i32 0, i32 {sf.LlvmFieldIndex}");
+                _funcs.AppendLine($"  {rp} = getelementptr inbounds {sLayout.LlvmTypeName}, ptr {rhsPtr}, i32 0, i32 {sf.LlvmFieldIndex}");
+                var feq = EmitValueTypeFieldsEqual(sf.ConcreteFieldType, lp, rp);
+                if (acc == "true")
+                {
+                    acc = feq;
+                }
+                else
+                {
+                    var nextAcc = NextTemp();
+                    _funcs.AppendLine($"  {nextAcc} = and i1 {acc}, {feq}");
+                    acc = nextAcc;
+                }
+            }
+            return acc;
+        }
+
+        var ft = _types.MapType(vt);
+        if (LlvmTypeMapper.IsAggregate(ft))
+            return "true";
+        var lv = NextTemp();
+        var rv = NextTemp();
+        var eq = NextTemp();
+        _funcs.AppendLine($"  {lv} = load {ft}, ptr {lhsPtr}");
+        _funcs.AppendLine($"  {rv} = load {ft}, ptr {rhsPtr}");
+        if (ft is "float" or "double")
+            _funcs.AppendLine($"  {eq} = fcmp oeq {ft} {lv}, {rv}");
+        else
+            _funcs.AppendLine($"  {eq} = icmp eq {ft} {lv}, {rv}");
+        return eq;
     }
 
     private bool EmitInstruction(SpecializedMethod method, Instruction instr, List<StackSlot> stack, List<ExceptionHandler> handlers)
@@ -763,6 +808,51 @@ public sealed class MethodCompiler
                 {
                     _funcs.AppendLine($"  br label %bb_{targetOff:X}");
                 }
+                return true;
+            }
+
+            case Code.Endfilter:
+            {
+                var (filterVal, _) = Pop(stack);
+                int handlerIdx = -1;
+                ExceptionHandler? activeHandler = null;
+                for (int i = 0; i < handlers.Count; i++)
+                {
+                    var h = handlers[i];
+                    if (h.HandlerType == ExceptionHandlerType.Filter &&
+                        h.FilterStart != null &&
+                        instr.Offset >= h.FilterStart.Offset &&
+                        instr.Offset < h.HandlerStart.Offset)
+                    {
+                        handlerIdx = i;
+                        activeHandler = h;
+                        break;
+                    }
+                }
+                if (activeHandler == null)
+                {
+                    _needsEhUnwind = true;
+                    _funcs.AppendLine("  br label %bb_eh_unwind");
+                    return true;
+                }
+                var saved = NextTemp();
+                _funcs.AppendLine($"  {saved} = load ptr, ptr %eh.saved.{handlerIdx}");
+                _funcs.AppendLine($"  store ptr null, ptr %eh.saved.{handlerIdx}");
+                var cond = NextTemp();
+                int id = _nextLabelId++;
+                _funcs.AppendLine($"  {cond} = icmp ne i32 {filterVal}, 0");
+                _funcs.AppendLine($"  br i1 {cond}, label %bb_filter_accept_{id}, label %bb_filter_reject_{id}");
+                _funcs.AppendLine($"bb_filter_accept_{id}:");
+                var oldCaught = NextTemp();
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {saved})");
+                _funcs.AppendLine($"  {oldCaught} = load ptr, ptr %eh.caught");
+                _funcs.AppendLine($"  store ptr {saved}, ptr %eh.caught");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldCaught})");
+                _funcs.AppendLine($"  store ptr {saved}, ptr {StackSlotName(0, "ptr")}");
+                _funcs.AppendLine($"  br label %bb_{activeHandler.HandlerStart.Offset:X}");
+                _funcs.AppendLine($"bb_filter_reject_{id}:");
+                _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {saved})");
+                EmitExceptionDispatch(method, activeHandler.TryStart.Offset, stack, handlers, excludeHandler: activeHandler);
                 return true;
             }
 
@@ -2066,6 +2156,20 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  br label %bb_{eh.HandlerStart.Offset:X}");
                 return;
             }
+            if (eh.HandlerType == ExceptionHandlerType.Filter && eh.FilterStart != null)
+            {
+                // 进入 filter 块前暂存当前异常并清空 TLS，使 filter 表达式内可安全调用普通方法
+                var saved = NextTemp();
+                var oldSaved = NextTemp();
+                _funcs.AppendLine($"  {saved} = call ptr @illvm_eh_take()");
+                _funcs.AppendLine($"  {oldSaved} = load ptr, ptr %eh.saved.{hIdx}");
+                _funcs.AppendLine($"  store ptr {saved}, ptr %eh.saved.{hIdx}");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldSaved})");
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {saved})");
+                _funcs.AppendLine($"  store ptr {saved}, ptr {StackSlotName(0, "ptr")}");
+                _funcs.AppendLine($"  br label %bb_{eh.FilterStart.Offset:X}");
+                return;
+            }
             if (eh.HandlerType == ExceptionHandlerType.Catch)
             {
                 var catchType = method.Context.Substitute(eh.CatchType);
@@ -2107,6 +2211,7 @@ public sealed class MethodCompiler
             : [];
 
         bool derefConstrainedRefThis = false;
+        TypeReference? boxConstrainedValueType = null;
         if (constrainedType != null)
         {
             if (constrainedType.IsValueType)
@@ -2155,6 +2260,41 @@ public sealed class MethodCompiler
                     concreteDecl = constrainedType;
                     typeArgs = GenericContext.ExtractTypeArgs(constrainedType);
                     isVirtualCall = false;
+                }
+                else if (resolved.Name == "Equals" &&
+                         resolved.Parameters.Count == 1 &&
+                         resolved.Parameters[0].ParameterType.FullName == "System.Object")
+                {
+                    // ECMA-335 值类型默认结构相等（零装箱 this）：比较装箱实参类型与逐字段值
+                    var (rhsVal, rhsSlot) = Pop(stack);
+                    var (lhsPtr, _) = Pop(stack);
+                    var boxInfo = _mod.GetOrCreateBoxType(constrainedType);
+                    var isInstFn = _mod.GetOrEmitIsInstanceHelper(constrainedType);
+                    var isSameType = NextTemp();
+                    int id = _nextLabelId++;
+                    _funcs.AppendLine($"  {isSameType} = call i1 @{isInstFn}(ptr {rhsVal})");
+                    _funcs.AppendLine($"  br i1 {isSameType}, label %bb_vteq_cmp_{id}, label %bb_vteq_no_{id}");
+                    _funcs.AppendLine($"bb_vteq_cmp_{id}:");
+                    var rhsPayPtr = NextTemp();
+                    _funcs.AppendLine($"  {rhsPayPtr} = getelementptr inbounds {boxInfo.BoxLlvmType}, ptr {rhsVal}, i32 0, i32 1");
+                    var cmpEq = EmitValueTypeFieldsEqual(constrainedType, lhsPtr, rhsPayPtr);
+                    _funcs.AppendLine($"  br label %bb_vteq_done_{id}");
+                    _funcs.AppendLine($"bb_vteq_no_{id}:");
+                    _funcs.AppendLine($"  br label %bb_vteq_done_{id}");
+                    _funcs.AppendLine($"bb_vteq_done_{id}:");
+                    var phiEq = NextTemp();
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {phiEq} = phi i1 [ {cmpEq}, %bb_vteq_cmp_{id} ], [ false, %bb_vteq_no_{id} ]");
+                    if (rhsSlot.IsArc)
+                        _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhsVal})");
+                    _funcs.AppendLine($"  {res} = zext i1 {phiEq} to i32");
+                    Push(stack, new StackSlot("i32", false), res);
+                    return false;
+                }
+                else
+                {
+                    // ECMA-335 III.2.1: 值类型未重写目标虚方法时，装箱 this 后再执行虚分派
+                    boxConstrainedValueType = constrainedType;
                 }
             }
             else
@@ -2332,6 +2472,16 @@ public sealed class MethodCompiler
                 var r = NextTemp();
                 _funcs.AppendLine($"  {r} = call i32 @{helper}(i32 {s32}, i32 {i32})");
                 Push(stack, new StackSlot("i32", false), r);
+                return false;
+            }
+            if (resolved.Name == "GetEmbeddedResourceBytes")
+            {
+                var (nameVal, nameSlot) = Pop(stack);
+                var helper = _mod.RequestEmbeddedResourceHelper();
+                var r = NextTemp();
+                _funcs.AppendLine($"  {r} = call ptr @{helper}(ptr {nameVal})");
+                if (nameSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {nameVal})");
+                Push(stack, new StackSlot("ptr", true), r);
                 return false;
             }
         }
@@ -2552,6 +2702,22 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {deref} = load ptr, ptr {popped[0].Val}");
             _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {deref})");
             popped[0] = (deref, new StackSlot("ptr", true));
+        }
+        else if (boxConstrainedValueType != null && totalArgs > 0)
+        {
+            var boxInfo = _mod.GetOrCreateBoxType(boxConstrainedValueType);
+            var rawVal = NextTemp();
+            var szPtr = NextTemp();
+            var szVal = NextTemp();
+            var boxPtr = NextTemp();
+            var payPtr = NextTemp();
+            _funcs.AppendLine($"  {rawVal} = load {boxInfo.PayloadLlvmType}, ptr {popped[0].Val}");
+            _funcs.AppendLine($"  {szPtr} = getelementptr {boxInfo.BoxLlvmType}, ptr null, i32 1");
+            _funcs.AppendLine($"  {szVal} = ptrtoint ptr {szPtr} to i64");
+            _funcs.AppendLine($"  {boxPtr} = call ptr @illvm_arc_alloc(i64 {szVal}, ptr {boxInfo.VTableGlobalName})");
+            _funcs.AppendLine($"  {payPtr} = getelementptr inbounds {boxInfo.BoxLlvmType}, ptr {boxPtr}, i32 0, i32 1");
+            _funcs.AppendLine($"  store {boxInfo.PayloadLlvmType} {rawVal}, ptr {payPtr}");
+            popped[0] = (boxPtr, new StackSlot("ptr", true));
         }
 
         bool isExternalPInvoke = isPInvoke && ReachabilityAnalyzer.IsExternalPInvoke(resolved);
@@ -3634,6 +3800,14 @@ public sealed class MethodCompiler
                 usedSlots.Add((0, new StackSlot("ptr", true)));
                 EnqueueSuccessor(eh.HandlerStart, catchStack, entryStacks, queue);
             }
+            else if (eh.HandlerType == ExceptionHandlerType.Filter)
+            {
+                var filterStack = new List<StackSlot> { new("ptr", true) };
+                usedSlots.Add((0, new StackSlot("ptr", true)));
+                if (eh.FilterStart != null)
+                    EnqueueSuccessor(eh.FilterStart, filterStack, entryStacks, queue);
+                EnqueueSuccessor(eh.HandlerStart, new List<StackSlot> { new("ptr", true) }, entryStacks, queue);
+            }
             else if (eh.HandlerType is ExceptionHandlerType.Finally or ExceptionHandlerType.Fault)
             {
                 EnqueueSuccessor(eh.HandlerStart, new List<StackSlot>(), entryStacks, queue);
@@ -3646,7 +3820,7 @@ public sealed class MethodCompiler
             var stack = new List<StackSlot>(inStack);
             SimulateStackEffect(method, instr, stack, usedSlots);
 
-            if (instr.OpCode.Code is Code.Ret or Code.Throw or Code.Rethrow or Code.Endfinally) continue;
+            if (instr.OpCode.Code is Code.Ret or Code.Throw or Code.Rethrow or Code.Endfinally or Code.Endfilter) continue;
             if (instr.OpCode.Code is Code.Br or Code.Br_S or Code.Leave or Code.Leave_S)
             {
                 EnqueueSuccessor((Instruction)instr.Operand, stack, entryStacks, queue);
@@ -3713,6 +3887,10 @@ public sealed class MethodCompiler
             case Code.Br_S:
             case Code.Rethrow:
             case Code.Endfinally:
+                break;
+
+            case Code.Endfilter:
+                PopSim();
                 break;
 
             case Code.Unbox:

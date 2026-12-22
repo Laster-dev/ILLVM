@@ -232,33 +232,71 @@ namespace System.Text.RegularExpressions
         public static readonly TimeSpan InfiniteMatchTimeout = TimeSpan.FromMilliseconds(-1);
         public static int CacheSize { get; set; } = 15;
 
-        internal readonly CompiledRegex _compiled;
+        protected internal string pattern;
+        protected internal RegexOptions roptions;
+        protected internal TimeSpan internalMatchTimeout;
+        protected internal RegexRunnerFactory factory;
+        protected internal int capsize;
+
+        internal CompiledRegex _compiled;
         private readonly TimeSpan _timeout;
+
+        protected Regex()
+        {
+            internalMatchTimeout = InfiniteMatchTimeout;
+            _timeout = InfiniteMatchTimeout;
+        }
+
+        protected static void ValidateMatchTimeout(TimeSpan matchTimeout) { }
+
+        private CompiledRegex EnsureCompiled()
+            => _compiled ?? (_compiled = new CompiledRegex(pattern ?? string.Empty, roptions));
 
         public Regex(string pattern) : this(pattern, RegexOptions.None, InfiniteMatchTimeout) { }
         public Regex(string pattern, RegexOptions options) : this(pattern, options, InfiniteMatchTimeout) { }
         public Regex(string pattern, RegexOptions options, TimeSpan matchTimeout)
         {
             if (pattern == null) throw new ArgumentNullException("pattern");
+            this.pattern = pattern;
+            this.roptions = options;
+            this.internalMatchTimeout = matchTimeout;
             _compiled = new CompiledRegex(pattern, options);
             _timeout = matchTimeout;
         }
 
-        public RegexOptions Options => _compiled.Options;
+        public RegexOptions Options => EnsureCompiled().Options;
         public TimeSpan MatchTimeout => _timeout;
-        public bool RightToLeft => (_compiled.Options & RegexOptions.RightToLeft) != 0;
-        public override string ToString() => _compiled.Pattern;
+        public bool RightToLeft => (EnsureCompiled().Options & RegexOptions.RightToLeft) != 0;
+        public override string ToString() => EnsureCompiled().Pattern;
 
-        public string[] GetGroupNames() => _compiled.GroupNames;
-        public int[] GetGroupNumbers() => _compiled.GroupNumbers;
-        public string GroupNameFromNumber(int i) => _compiled.GroupNameFromNumber(i);
-        public int GroupNumberFromName(string name) => _compiled.GroupNumberFromName(name);
+        public string[] GetGroupNames() => EnsureCompiled().GroupNames;
+        public int[] GetGroupNumbers() => EnsureCompiled().GroupNumbers;
+        public string GroupNameFromNumber(int i) => EnsureCompiled().GroupNameFromNumber(i);
+        public int GroupNumberFromName(string name) => EnsureCompiled().GroupNumberFromName(name);
 
         internal Match MatchInternal(string input, int startBound, int endBound, int startAt)
         {
+            var c = EnsureCompiled();
+            string prefix = c.LiteralPrefix;
+            if (prefix != null && prefix.Length > 0)
+            {
+                StringComparison cmp = (c.Options & RegexOptions.IgnoreCase) != 0
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+                int p = startAt;
+                while (p <= endBound - prefix.Length)
+                {
+                    int found = input.IndexOf(prefix, p, endBound - p, cmp);
+                    if (found < 0) break;
+                    if (c.TryMatchAt(input, startBound, endBound, found, out int matchEnd, out int[] gs, out int[] gl))
+                        return new Match(this, input, startBound, endBound, found, matchEnd - found, true, gs, gl);
+                    p = found + 1;
+                }
+                return RegularExpressions.Match.Empty;
+            }
             for (int p = startAt; p <= endBound; p++)
             {
-                if (_compiled.TryMatchAt(input, startBound, endBound, p, out int matchEnd, out int[] gs, out int[] gl))
+                if (c.TryMatchAt(input, startBound, endBound, p, out int matchEnd, out int[] gs, out int[] gl))
                     return new Match(this, input, startBound, endBound, p, matchEnd - p, true, gs, gl);
             }
             return RegularExpressions.Match.Empty;
@@ -502,6 +540,60 @@ namespace System.Text.RegularExpressions
             public Range Current => _ranges[_index];
             public bool MoveNext() { _index++; return _index < _ranges.Length; }
             public ValueSplitEnumerator GetEnumerator() => this;
+        }
+    }
+
+    public abstract class RegexRunnerFactory
+    {
+        protected internal abstract RegexRunner CreateInstance();
+    }
+
+    public abstract class RegexRunner
+    {
+        protected internal int runtextbeg;
+        protected internal int runtextend;
+        protected internal int runtextstart;
+        protected internal string runtext;
+        protected internal int runtextpos;
+        protected internal int[] runtrack;
+        protected internal int runtrackpos;
+        protected internal int[] runstack;
+        protected internal int runstackpos;
+        protected internal int[] runcrawl;
+        protected internal int runcrawlpos;
+        protected internal int runtrackcount;
+
+        protected virtual void Scan(ReadOnlySpan<char> text) { }
+        protected void CheckTimeout() { }
+        protected void Capture(int capnum, int start, int end) { }
+        protected void TransferCapture(int capnum, int uncapnum, int start, int end) { }
+        protected void Uncapture() { }
+        protected int Crawlpos() => 0;
+        protected bool IsMatched(int cap) => false;
+        protected int MatchIndex(int cap) => 0;
+        protected int MatchLength(int cap) => 0;
+        protected bool IsBoundary(int index, int startpos, int endpos) => false;
+        protected bool IsECMABoundary(int index, int startpos, int endpos) => false;
+    }
+
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Property, AllowMultiple = false, Inherited = false)]
+    public sealed class GeneratedRegexAttribute : Attribute
+    {
+        public string Pattern { get; }
+        public RegexOptions Options { get; }
+        public int MatchTimeoutMilliseconds { get; }
+        public string CultureName { get; }
+
+        public GeneratedRegexAttribute(string pattern) : this(pattern, RegexOptions.None, -1, string.Empty) { }
+        public GeneratedRegexAttribute(string pattern, RegexOptions options) : this(pattern, options, -1, string.Empty) { }
+        public GeneratedRegexAttribute(string pattern, RegexOptions options, string cultureName) : this(pattern, options, -1, cultureName) { }
+        public GeneratedRegexAttribute(string pattern, RegexOptions options, int matchTimeoutMilliseconds) : this(pattern, options, matchTimeoutMilliseconds, string.Empty) { }
+        public GeneratedRegexAttribute(string pattern, RegexOptions options, int matchTimeoutMilliseconds, string cultureName)
+        {
+            Pattern = pattern;
+            Options = options;
+            MatchTimeoutMilliseconds = matchTimeoutMilliseconds;
+            CultureName = cultureName;
         }
     }
 }

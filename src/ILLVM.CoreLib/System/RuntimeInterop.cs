@@ -150,6 +150,7 @@ namespace System.Runtime.CompilerServices
         public static string SpanTryToString<T>(byte* ptr, int length) => null;
         public static ref T SpanAsRef<T>(byte* ptr) => throw null;
         public static bool TypeImplementsInterface(int srcTypeId, int ifaceTypeId) => false;
+        public static byte[] GetEmbeddedResourceBytes(string name) => null;
     }
 
     /// <summary>供编译器（如 fixed (char* p = str)）与 ILLVM.CoreLib 内部调用的运行时辅助类。</summary>

@@ -494,6 +494,50 @@ namespace System.Linq
         public static T Min<T>(this T[] source) => source.ToList().Min();
         public static T Max<T>(this T[] source) => source.ToList().Max();
 
+        public static TResult Max<TSource, TResult>(this IEnumerable<TSource> source, Func<TSource, TResult> selector)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (selector == null) throw new ArgumentNullException("selector");
+            bool hasVal = false;
+            TResult best = default;
+            using (var e = source.GetEnumerator())
+            {
+                while (e.MoveNext())
+                {
+                    TResult v = selector(e.Current);
+                    if (!hasVal || CompilerIntrinsics.GenericCompare(v, best) > 0)
+                    {
+                        best = v;
+                        hasVal = true;
+                    }
+                }
+            }
+            if (!hasVal) throw new InvalidOperationException("Sequence contains no elements.");
+            return best;
+        }
+
+        public static TResult Min<TSource, TResult>(this IEnumerable<TSource> source, Func<TSource, TResult> selector)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (selector == null) throw new ArgumentNullException("selector");
+            bool hasVal = false;
+            TResult best = default;
+            using (var e = source.GetEnumerator())
+            {
+                while (e.MoveNext())
+                {
+                    TResult v = selector(e.Current);
+                    if (!hasVal || CompilerIntrinsics.GenericCompare(v, best) < 0)
+                    {
+                        best = v;
+                        hasVal = true;
+                    }
+                }
+            }
+            if (!hasVal) throw new InvalidOperationException("Sequence contains no elements.");
+            return best;
+        }
+
         /* === 扩展 LINQ 算子（SelectMany/Single/ElementAt/Set/Chunk/Zip/ToDictionary/ToHashSet 等） === */
         public static List<TResult> SelectMany<TSource, TResult>(this List<TSource> source, Func<TSource, List<TResult>> selector)
         {

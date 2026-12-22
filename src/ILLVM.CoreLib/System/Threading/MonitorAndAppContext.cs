@@ -237,6 +237,8 @@ namespace System
             if (switchName == null) throw new ArgumentNullException("switchName");
             s_switches[switchName] = isEnabled;
         }
+
+        public static object GetData(string name) => null;
     }
 }
 

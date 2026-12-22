@@ -44,6 +44,8 @@ public sealed class IrModuleContext
     private readonly StringBuilder _helperFuncs = new();
 
     public bool EmitTypeNames { get; set; }
+    public List<(string Name, byte[] Data)> EmbeddedResources { get; set; } = new();
+    private bool _emittedEmbeddedResources;
     public StringBuilder HelperFuncs => _helperFuncs;
 
     public IrModuleContext(bool emitDebugInfo)
@@ -265,17 +267,17 @@ public sealed class IrModuleContext
         TypeDefs.AppendLine($"{boxLlvmType} = type {{ %IllvmObjectHeader, {payloadLlvmType} }}");
         Globals.AppendLine($"{vtableName} = internal constant %IllvmVTable {{ ptr @{destroyFn}, i32 {tid}, i32 0 }}");
 
-        Funcs.AppendLine($"define internal void @{destroyFn}(ptr %obj) {{");
-        Funcs.AppendLine("entry:");
+        HelperFuncs.AppendLine($"define internal void @{destroyFn}(ptr %obj) {{");
+        HelperFuncs.AppendLine("entry:");
         if (LlvmTypeMapper.IsAggregate(payloadLlvmType))
         {
-            Funcs.AppendLine($"  %payload = getelementptr inbounds {boxLlvmType}, ptr %obj, i32 0, i32 1");
+            HelperFuncs.AppendLine($"  %payload = getelementptr inbounds {boxLlvmType}, ptr %obj, i32 0, i32 1");
             int idx = 0;
-            EmitReleaseStructFields(valueType, "%payload", ref idx, clearFields: false);
+            EmitReleaseStructFields(valueType, "%payload", ref idx, clearFields: false, target: HelperFuncs);
         }
-        Funcs.AppendLine("  ret void");
-        Funcs.AppendLine("}");
-        Funcs.AppendLine();
+        HelperFuncs.AppendLine("  ret void");
+        HelperFuncs.AppendLine("}");
+        HelperFuncs.AppendLine();
 
         var info = new BoxedTypeInfo(valueType, key, tid, boxLlvmType, payloadLlvmType, vtableName, destroyFn);
         _boxedTypes[key] = info;
@@ -716,8 +718,9 @@ public sealed class IrModuleContext
         Funcs.AppendLine();
     }
 
-    private void EmitReleaseStructFields(TypeReference structType, string structPtrExpr, ref int idx, bool clearFields)
+    private void EmitReleaseStructFields(TypeReference structType, string structPtrExpr, ref int idx, bool clearFields, StringBuilder? target = null)
     {
+        var sb = target ?? Funcs;
         var resolved = structType.Resolve();
         if (resolved == null || resolved.IsEnum) return;
         var layout = Types.GetOrCreateLayout(structType);
@@ -726,18 +729,18 @@ public sealed class IrModuleContext
             if (f.IsArcManaged)
             {
                 int id = idx++;
-                Funcs.AppendLine($"  %sfp.{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
-                Funcs.AppendLine($"  %sfv.{id} = load ptr, ptr %sfp.{id}");
-                Funcs.AppendLine($"  call void @illvm_arc_release(ptr %sfv.{id})");
+                sb.AppendLine($"  %sfp.{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
+                sb.AppendLine($"  %sfv.{id} = load ptr, ptr %sfp.{id}");
+                sb.AppendLine($"  call void @illvm_arc_release(ptr %sfv.{id})");
                 if (clearFields)
-                    Funcs.AppendLine($"  store ptr null, ptr %sfp.{id}");
+                    sb.AppendLine($"  store ptr null, ptr %sfp.{id}");
             }
             else if (f.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(f.LlvmType))
             {
                 int id = idx++;
                 var subPtr = $"%sfp.{id}";
-                Funcs.AppendLine($"  {subPtr} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
-                EmitReleaseStructFields(f.ConcreteFieldType, subPtr, ref idx, clearFields);
+                sb.AppendLine($"  {subPtr} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
+                EmitReleaseStructFields(f.ConcreteFieldType, subPtr, ref idx, clearFields, sb);
             }
         }
     }
@@ -1151,8 +1154,56 @@ public sealed class IrModuleContext
         return "illvm_delegate_get_method";
     }
 
+    public string RequestEmbeddedResourceHelper()
+    {
+        _emittedEmbeddedResources = true;
+        return "illvm_get_embedded_resource";
+    }
+
     public void FinalizeTypeHelpers()
     {
+        if (_emittedEmbeddedResources)
+        {
+            DeclareRaw("memcpy", "declare ptr @memcpy(ptr, ptr, i64)");
+            _helperFuncs.AppendLine("define internal ptr @illvm_get_embedded_resource(ptr %name) {");
+            _helperFuncs.AppendLine("entry:");
+            _helperFuncs.AppendLine("  %isnull = icmp eq ptr %name, null");
+            _helperFuncs.AppendLine("  br i1 %isnull, label %ret_null, label %check");
+            _helperFuncs.AppendLine("check:");
+            for (int i = 0; i < EmbeddedResources.Count; i++)
+            {
+                var (rName, rData) = EmbeddedResources[i];
+                var rSym = $"@__illvm_res_{i}";
+                var sbLit = new StringBuilder(rData.Length * 3 + 4);
+                sbLit.Append("c\"");
+                foreach (byte b in rData)
+                    sbLit.Append('\\').Append(b.ToString("X2"));
+                sbLit.Append('"');
+                Globals.AppendLine($"{rSym} = private unnamed_addr constant [{rData.Length} x i8] {sbLit}");
+                var nameSym = InternString(rName);
+                var nextLbl = (i + 1 < EmbeddedResources.Count) ? $"res_next_{i}" : "ret_null";
+                _helperFuncs.AppendLine($"  %eq_{i} = call i32 @illvm_string_equals(ptr %name, ptr {nameSym})");
+                _helperFuncs.AppendLine($"  %ok_{i} = icmp ne i32 %eq_{i}, 0");
+                _helperFuncs.AppendLine($"  br i1 %ok_{i}, label %res_hit_{i}, label %{nextLbl}");
+                _helperFuncs.AppendLine($"res_hit_{i}:");
+                _helperFuncs.AppendLine($"  %arr_{i} = call ptr @illvm_array_alloc(i32 {rData.Length}, i32 1, i32 0)");
+                if (rData.Length > 0)
+                {
+                    _helperFuncs.AppendLine($"  %dst_{i} = getelementptr inbounds i8, ptr %arr_{i}, i64 24");
+                    _helperFuncs.AppendLine($"  call ptr @memcpy(ptr %dst_{i}, ptr {rSym}, i64 {rData.Length})");
+                }
+                _helperFuncs.AppendLine($"  ret ptr %arr_{i}");
+                if (i + 1 < EmbeddedResources.Count)
+                    _helperFuncs.AppendLine($"{nextLbl}:");
+            }
+            if (EmbeddedResources.Count == 0)
+                _helperFuncs.AppendLine("  br label %ret_null");
+            _helperFuncs.AppendLine("ret_null:");
+            _helperFuncs.AppendLine("  ret ptr null");
+            _helperFuncs.AppendLine("}");
+            _helperFuncs.AppendLine();
+        }
+
         if (_emittedDelegateGetMethod)
         {
             var rmiLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Reflection.RuntimeMethodInfo");

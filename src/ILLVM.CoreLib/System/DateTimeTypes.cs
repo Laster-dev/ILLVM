@@ -119,6 +119,11 @@ namespace System
 
         public DateTimeOffset AddTicks(long ticks) => new DateTimeOffset(Ticks + ticks, _offset);
         public DateTimeOffset Add(TimeSpan timeSpan) => new DateTimeOffset(Ticks + timeSpan.Ticks, _offset);
+        public DateTimeOffset AddMilliseconds(double milliseconds) => AddTicks((long)(milliseconds * TimeSpan.TicksPerMillisecond));
+        public DateTimeOffset AddSeconds(double seconds) => AddTicks((long)(seconds * TimeSpan.TicksPerSecond));
+        public DateTimeOffset AddMinutes(double minutes) => AddTicks((long)(minutes * TimeSpan.TicksPerMinute));
+        public DateTimeOffset AddHours(double hours) => AddTicks((long)(hours * TimeSpan.TicksPerHour));
+        public DateTimeOffset AddDays(double days) => AddTicks((long)(days * TimeSpan.TicksPerDay));
         public TimeSpan Subtract(DateTimeOffset value) => new TimeSpan(_utcDateTime.Ticks - value._utcDateTime.Ticks);
         public static TimeSpan operator -(DateTimeOffset left, DateTimeOffset right) => left.Subtract(right);
         public static DateTimeOffset operator +(DateTimeOffset dateTimeOffset, TimeSpan timeSpan) => dateTimeOffset.Add(timeSpan);

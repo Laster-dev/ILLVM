@@ -84,6 +84,53 @@ namespace System.Buffers
             return new CharBitmapSearchValues(values);
         }
 
+        public static SearchValues<string> Create(ReadOnlySpan<string> values, StringComparison comparisonType)
+        {
+            if (values.IsEmpty)
+                return EmptySearchValues<string>.Instance;
+            return new StringArraySearchValues(values, comparisonType);
+        }
+
+        private sealed class StringArraySearchValues : SearchValues<string>
+        {
+            private readonly string[] _values;
+            private readonly StringComparison _comparison;
+
+            public StringArraySearchValues(ReadOnlySpan<string> values, StringComparison comparison)
+            {
+                _values = values.ToArray();
+                _comparison = comparison;
+            }
+
+            public override bool Contains(string value)
+            {
+                for (int i = 0; i < _values.Length; i++)
+                    if (string.Equals(_values[i], value, _comparison)) return true;
+                return false;
+            }
+
+            internal int IndexOfAnyInChars(ReadOnlySpan<char> span)
+            {
+                int best = -1;
+                for (int i = 0; i < _values.Length; i++)
+                {
+                    string v = _values[i];
+                    if (string.IsNullOrEmpty(v)) return 0;
+                    int idx = span.IndexOf(v.AsSpan(), _comparison);
+                    if (idx >= 0 && (best < 0 || idx < best))
+                        best = idx;
+                }
+                return best;
+            }
+        }
+
+        internal static int IndexOfAnyString(ReadOnlySpan<char> span, SearchValues<string> values)
+        {
+            if (values is StringArraySearchValues sv)
+                return sv.IndexOfAnyInChars(span);
+            return -1;
+        }
+
         private sealed class EmptySearchValues<T> : SearchValues<T>
         {
             public static readonly EmptySearchValues<T> Instance = new EmptySearchValues<T>();
@@ -488,6 +535,18 @@ namespace System
         {
             if (values == null) throw new ArgumentNullException("values");
             return values.IndexOfAnyExcept((ReadOnlySpan<T>)span) >= 0;
+        }
+
+        public static int IndexOfAny(this ReadOnlySpan<char> span, SearchValues<string> values)
+        {
+            if (values == null) throw new ArgumentNullException("values");
+            return SearchValues.IndexOfAnyString(span, values);
+        }
+
+        public static int IndexOfAny(this Span<char> span, SearchValues<string> values)
+        {
+            if (values == null) throw new ArgumentNullException("values");
+            return SearchValues.IndexOfAnyString((ReadOnlySpan<char>)span, values);
         }
     }
 }

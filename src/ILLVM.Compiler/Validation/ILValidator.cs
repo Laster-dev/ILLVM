@@ -46,20 +46,7 @@ public static class ILValidator
             var method = spec.Definition;
             if (!method.HasBody) continue;
 
-            if (method.Body.HasExceptionHandlers)
-            {
-                foreach (var eh in method.Body.ExceptionHandlers)
-                {
-                    if (eh.HandlerType == ExceptionHandlerType.Filter)
-                    {
-                        diagnostics.Add(CreateDiag(
-                            method,
-                            eh.FilterStart,
-                            "ILLVM001",
-                            $"Exception filters ('catch ... when') in '{method.FullName}' are not supported yet in ILLVM."));
-                    }
-                }
-            }
+            // ExceptionHandlerType.Filter ('catch ... when') is natively lowered via TLS EH dispatch + endfilter.
 
             foreach (var instr in method.Body.Instructions)
             {

@@ -19,7 +19,11 @@ public sealed class LlvmIrEmitter
 
     public string Emit(ReachabilityResult reachability)
     {
-        var mod = new IrModuleContext(_emitDebugInfo) { EmitTypeNames = reachability.NeedsTypeNames };
+        var mod = new IrModuleContext(_emitDebugInfo)
+        {
+            EmitTypeNames = reachability.NeedsTypeNames,
+            EmbeddedResources = reachability.EmbeddedResources
+        };
 
         // 1. 计算所有可达特化类型的内存布局与 VTable
         foreach (var specType in reachability.ReachableTypes)

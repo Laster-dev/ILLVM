@@ -177,7 +177,7 @@ namespace System
             }
         }
         public virtual Type BaseType => _baseType;
-        public virtual Reflection.Assembly Assembly => null;
+        public virtual Reflection.Assembly Assembly => Reflection.Assembly.GetExecutingAssembly();
         public virtual RuntimeTypeHandle TypeHandle => default;
 
         public bool IsValueType => (_flags & 1) != 0;

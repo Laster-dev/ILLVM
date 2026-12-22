@@ -85,13 +85,19 @@ namespace System.Runtime.Intrinsics.Arm
 
 namespace System.Reflection
 {
-    /// <summary>编译期占位类型：供第三方库未调用的嵌入资源重载通过编译（运行时反射受 ILLVM 红线禁止，未调用时由树摇剔除）。</summary>
     public abstract class Assembly
     {
+        private static readonly RuntimeAssembly s_executing = new RuntimeAssembly();
+        public static Assembly GetExecutingAssembly() => s_executing;
         public virtual string FullName => string.Empty;
         public virtual IO.Stream GetManifestResourceStream(string name)
-            => throw new NotSupportedException("Assembly.GetManifestResourceStream requires runtime reflection metadata and is not supported in ILLVM.");
+        {
+            byte[] data = Runtime.CompilerServices.CompilerIntrinsics.GetEmbeddedResourceBytes(name);
+            return data != null ? new IO.MemoryStream(data, false) : null;
+        }
     }
+
+    internal sealed class RuntimeAssembly : Assembly { }
 
     public abstract class MethodBase
     {

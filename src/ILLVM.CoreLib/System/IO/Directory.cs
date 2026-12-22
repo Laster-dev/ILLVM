@@ -26,7 +26,16 @@ namespace System.IO
         public static DirectoryInfo CreateDirectory(string path)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentNullException("path");
-            if (!Exists(path)) RuntimeHelpers.DirCreate(path);
+            string trimmed = path.TrimEnd('\\', '/');
+            if (trimmed.Length == 0 || (trimmed.Length == 2 && trimmed[1] == ':'))
+                return new DirectoryInfo(path);
+            if (!Exists(trimmed))
+            {
+                string parent = Path.GetDirectoryName(trimmed);
+                if (!string.IsNullOrEmpty(parent) && parent.Length < trimmed.Length && !Exists(parent))
+                    CreateDirectory(parent);
+                RuntimeHelpers.DirCreate(trimmed);
+            }
             return new DirectoryInfo(path);
         }
 

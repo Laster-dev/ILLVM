@@ -15,6 +15,7 @@ public sealed class ReachabilityResult
     public List<TypeReference> BoxedValueTypes { get; } = new();
     public List<(FieldDefinition Field, TypeReference ConcreteDeclType, TypeReference ConcreteFieldType)> StaticFields { get; } = new();
     public HashSet<string> NativeLibraries { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<(string Name, byte[] Data)> EmbeddedResources { get; } = new();
     public bool NeedsTypeNames { get; set; }
 }
 
@@ -33,6 +34,11 @@ public static class ReachabilityAnalyzer
 
         var entry = new SpecializedMethod(entryDef, [], []);
         var result = new ReachabilityResult { EntryPoint = entry };
+        foreach (var res in mainAssembly.MainModule.Resources)
+        {
+            if (res is EmbeddedResource er)
+                result.EmbeddedResources.Add((er.Name, er.GetResourceData()));
+        }
 
         var visitedMethods = new HashSet<string>();
         var visitedPInvokes = new HashSet<string>();

@@ -62,7 +62,9 @@ namespace System.Text.RegularExpressions
         Alternate,
         Quantifier,
         Group,
-        Backref
+        Backref,
+        Lookahead,
+        Lookbehind
     }
 
     internal enum RxAnchorKind : byte
@@ -101,6 +103,8 @@ namespace System.Text.RegularExpressions
         public readonly string Pattern;
         public readonly RegexOptions Options;
         public readonly RxNode Root;
+        public readonly RxNode[] RootSeq;
+        public readonly string LiteralPrefix;
         public readonly int GroupCount; // includes group 0
         public readonly string[] GroupNames;
         public readonly int[] GroupNumbers;
@@ -111,10 +115,40 @@ namespace System.Text.RegularExpressions
             Options = options;
             var parser = new RxParser(pattern, options);
             Root = parser.Parse();
+            RootSeq = Root.Kind == RxNodeKind.Concat ? Root.Children.ToArray() : new RxNode[] { Root };
+            LiteralPrefix = ExtractLiteralPrefix(Root);
             GroupCount = parser.GroupCount;
             GroupNames = parser.GroupNames.ToArray();
             GroupNumbers = new int[GroupCount];
             for (int i = 0; i < GroupCount; i++) GroupNumbers[i] = i;
+        }
+
+        private static string ExtractLiteralPrefix(RxNode root)
+        {
+            var sb = new StringBuilder();
+            CollectLiteralPrefix(root, sb);
+            return sb.ToString();
+        }
+
+        private static bool CollectLiteralPrefix(RxNode node, StringBuilder sb)
+        {
+            if (node == null) return true;
+            switch (node.Kind)
+            {
+                case RxNodeKind.Empty:
+                    return true;
+                case RxNodeKind.Literal:
+                    sb.Append(node.LiteralChar);
+                    return true;
+                case RxNodeKind.Group:
+                    return CollectLiteralPrefix(node.Inner, sb);
+                case RxNodeKind.Concat:
+                    for (int i = 0; i < node.Children.Count; i++)
+                        if (!CollectLiteralPrefix(node.Children[i], sb)) return false;
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         public int GroupNumberFromName(string name)
@@ -135,7 +169,7 @@ namespace System.Text.RegularExpressions
             for (int i = 0; i < GroupCount; i++) { groupStarts[i] = -1; groupLengths[i] = -1; }
 
             var matcher = new RxMatcher(input, startBound, endBound, Options, groupStarts, groupLengths);
-            if (matcher.MatchNode(Root, pos, out matchEnd))
+            if (matcher.MatchRootSeq(RootSeq, pos, out matchEnd))
             {
                 groupStarts[0] = pos;
                 groupLengths[0] = matchEnd - pos;
@@ -286,6 +320,26 @@ namespace System.Text.RegularExpressions
                 {
                     _pos++;
                     grpNum = 0;
+                }
+                else if (_pos < _p.Length && (_p[_pos] == '=' || _p[_pos] == '!'))
+                {
+                    bool neg = _p[_pos] == '!';
+                    _pos++;
+                    RxNode laInner = ParseAlternation();
+                    if (_pos >= _p.Length || _p[_pos] != ')')
+                        throw new RegexParseException("Unterminated group '('.", _pos);
+                    _pos++;
+                    return new RxNode { Kind = RxNodeKind.Lookahead, Inner = laInner, Negated = neg };
+                }
+                else if (_pos + 1 < _p.Length && _p[_pos] == '<' && (_p[_pos + 1] == '=' || _p[_pos + 1] == '!'))
+                {
+                    bool neg = _p[_pos + 1] == '!';
+                    _pos += 2;
+                    RxNode lbInner = ParseAlternation();
+                    if (_pos >= _p.Length || _p[_pos] != ')')
+                        throw new RegexParseException("Unterminated group '('.", _pos);
+                    _pos++;
+                    return new RxNode { Kind = RxNodeKind.Lookbehind, Inner = lbInner, Negated = neg };
                 }
                 else if (_pos < _p.Length && _p[_pos] == '<')
                 {
@@ -445,7 +499,7 @@ namespace System.Text.RegularExpressions
     {
         private readonly string _input;
         private readonly int _startBound;
-        private readonly int _endBound;
+        private int _endBound;
         private readonly RegexOptions _opts;
         private readonly bool _ignoreCase;
         private readonly bool _multiline;
@@ -469,37 +523,63 @@ namespace System.Text.RegularExpressions
         public bool MatchNode(RxNode node, int pos, out int nextPos)
             => MatchSequence(new RxNode[] { node }, 0, pos, out nextPos);
 
+        public bool MatchRootSeq(RxNode[] seq, int pos, out int nextPos)
+            => MatchSequence(seq, 0, pos, out nextPos);
+
+        private bool MatchSingleAtom(RxNode node, char ch)
+        {
+            if (node.Kind == RxNodeKind.Literal) return CharEquals(ch, node.LiteralChar);
+            if (node.Kind == RxNodeKind.Any) return _singleline || ch != '\n';
+            return MatchCharClass(node, ch);
+        }
+
         private bool MatchSequence(RxNode[] seq, int idx, int pos, out int endPos)
         {
-            if (idx >= seq.Length) { endPos = pos; return true; }
-            RxNode node = seq[idx];
-
-            switch (node.Kind)
+            while (idx < seq.Length)
             {
-                case RxNodeKind.Empty:
-                    return MatchSequence(seq, idx + 1, pos, out endPos);
+                RxNode node = seq[idx];
+                switch (node.Kind)
+                {
+                    case RxNodeKind.Empty:
+                        idx++;
+                        continue;
 
-                case RxNodeKind.Literal:
-                    if (pos < _endBound && CharEquals(_input[pos], node.LiteralChar))
-                        return MatchSequence(seq, idx + 1, pos + 1, out endPos);
-                    endPos = pos; return false;
+                    case RxNodeKind.Literal:
+                        if (pos < _endBound && CharEquals(_input[pos], node.LiteralChar))
+                        {
+                            idx++;
+                            pos++;
+                            continue;
+                        }
+                        endPos = pos; return false;
 
-                case RxNodeKind.Any:
-                    if (pos < _endBound && (_singleline || _input[pos] != '\n'))
-                        return MatchSequence(seq, idx + 1, pos + 1, out endPos);
-                    endPos = pos; return false;
+                    case RxNodeKind.Any:
+                        if (pos < _endBound && (_singleline || _input[pos] != '\n'))
+                        {
+                            idx++;
+                            pos++;
+                            continue;
+                        }
+                        endPos = pos; return false;
 
-                case RxNodeKind.CharClass:
-                    if (pos < _endBound && MatchCharClass(node, _input[pos]))
-                        return MatchSequence(seq, idx + 1, pos + 1, out endPos);
-                    endPos = pos; return false;
+                    case RxNodeKind.CharClass:
+                        if (pos < _endBound && MatchCharClass(node, _input[pos]))
+                        {
+                            idx++;
+                            pos++;
+                            continue;
+                        }
+                        endPos = pos; return false;
 
-                case RxNodeKind.Anchor:
-                    if (MatchAnchor(node.Anchor, pos))
-                        return MatchSequence(seq, idx + 1, pos, out endPos);
-                    endPos = pos; return false;
+                    case RxNodeKind.Anchor:
+                        if (MatchAnchor(node.Anchor, pos))
+                        {
+                            idx++;
+                            continue;
+                        }
+                        endPos = pos; return false;
 
-                case RxNodeKind.Concat:
+                    case RxNodeKind.Concat:
                 {
                     int childCount = node.Children.Count;
                     RxNode[] expanded = new RxNode[childCount + (seq.Length - idx - 1)];
@@ -527,14 +607,6 @@ namespace System.Text.RegularExpressions
 
                 case RxNodeKind.Group:
                 {
-                    int grp = node.GroupNumber;
-                    int prevS = _gStarts[grp], prevL = _gLengths[grp];
-                    // Match inner then continuation via backtracking callback? Simplify: match inner and capture end via sentinel node
-                    int rem = seq.Length - idx - 1;
-                    RxNode[] sub = new RxNode[2 + rem];
-                    sub[0] = node.Inner;
-                    sub[1] = new RxNode { Kind = RxNodeKind.Group, GroupNumber = -grp, Min = pos }; // end-capture marker
-                    for (int i = 0; i < rem; i++) sub[2 + i] = seq[idx + 1 + i];
                     if (node.GroupNumber < 0)
                     {
                         int realGrp = -node.GroupNumber;
@@ -547,6 +619,13 @@ namespace System.Text.RegularExpressions
                         _gLengths[realGrp] = oldL;
                         endPos = pos; return false;
                     }
+                    int grp = node.GroupNumber;
+                    int prevS = _gStarts[grp], prevL = _gLengths[grp];
+                    int rem = seq.Length - idx - 1;
+                    RxNode[] sub = new RxNode[2 + rem];
+                    sub[0] = node.Inner;
+                    sub[1] = new RxNode { Kind = RxNodeKind.Group, GroupNumber = -grp, Min = pos }; // end-capture marker
+                    for (int i = 0; i < rem; i++) sub[2 + i] = seq[idx + 1 + i];
                     if (MatchSequence(sub, 0, pos, out endPos)) return true;
                     _gStarts[grp] = prevS;
                     _gLengths[grp] = prevL;
@@ -566,42 +645,215 @@ namespace System.Text.RegularExpressions
                         if (!CharEquals(_input[pos + i], _input[gs + i])) { endPos = pos; return false; }
                     return MatchSequence(seq, idx + 1, pos + gl, out endPos);
                 }
-            }
 
+                case RxNodeKind.Lookahead:
+                {
+                    int[] savedS = CloneArr(_gStarts);
+                    int[] savedL = CloneArr(_gLengths);
+                    bool matched = MatchSequence(new[] { node.Inner }, 0, pos, out _);
+                    if (node.Negated)
+                    {
+                        RestoreArr(_gStarts, savedS);
+                        RestoreArr(_gLengths, savedL);
+                        if (matched) { endPos = pos; return false; }
+                        return MatchSequence(seq, idx + 1, pos, out endPos);
+                    }
+                    if (!matched)
+                    {
+                        RestoreArr(_gStarts, savedS);
+                        RestoreArr(_gLengths, savedL);
+                        endPos = pos; return false;
+                    }
+                    if (MatchSequence(seq, idx + 1, pos, out endPos)) return true;
+                    RestoreArr(_gStarts, savedS);
+                    RestoreArr(_gLengths, savedL);
+                    endPos = pos; return false;
+                }
+
+                case RxNodeKind.Lookbehind:
+                {
+                    int[] savedS = CloneArr(_gStarts);
+                    int[] savedL = CloneArr(_gLengths);
+                    int savedEnd = _endBound;
+                    _endBound = pos;
+                    bool matched = false;
+                    RxNode[] lbSeq = new[] { node.Inner };
+                    if (TryGetFixedLength(node.Inner, out int fixedLen))
+                    {
+                        int s = pos - fixedLen;
+                        if (s >= 0 && MatchSequence(lbSeq, 0, s, out int mEnd) && mEnd == pos)
+                            matched = true;
+                    }
+                    else
+                    {
+                        for (int s = pos; s >= 0; s--)
+                        {
+                            RestoreArr(_gStarts, savedS);
+                            RestoreArr(_gLengths, savedL);
+                            if (MatchSequence(lbSeq, 0, s, out int mEnd) && mEnd == pos)
+                            {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    _endBound = savedEnd;
+                    if (node.Negated)
+                    {
+                        RestoreArr(_gStarts, savedS);
+                        RestoreArr(_gLengths, savedL);
+                        if (matched) { endPos = pos; return false; }
+                        return MatchSequence(seq, idx + 1, pos, out endPos);
+                    }
+                    if (!matched)
+                    {
+                        RestoreArr(_gStarts, savedS);
+                        RestoreArr(_gLengths, savedL);
+                        endPos = pos; return false;
+                    }
+                    if (MatchSequence(seq, idx + 1, pos, out endPos)) return true;
+                    RestoreArr(_gStarts, savedS);
+                    RestoreArr(_gLengths, savedL);
+                    endPos = pos; return false;
+                }
+                }
+
+                endPos = pos;
+                return false;
+            }
             endPos = pos;
-            return false;
+            return true;
+        }
+
+        private static bool TryGetFixedLength(RxNode node, out int length)
+        {
+            if (node == null) { length = 0; return true; }
+            switch (node.Kind)
+            {
+                case RxNodeKind.Empty:
+                case RxNodeKind.Anchor:
+                case RxNodeKind.Lookahead:
+                case RxNodeKind.Lookbehind:
+                    length = 0; return true;
+                case RxNodeKind.Literal:
+                case RxNodeKind.Any:
+                case RxNodeKind.CharClass:
+                    length = 1; return true;
+                case RxNodeKind.Group:
+                    return TryGetFixedLength(node.Inner, out length);
+                case RxNodeKind.Concat:
+                {
+                    int sum = 0;
+                    for (int i = 0; i < node.Children.Count; i++)
+                    {
+                        if (!TryGetFixedLength(node.Children[i], out int cl)) { length = 0; return false; }
+                        sum += cl;
+                    }
+                    length = sum; return true;
+                }
+                case RxNodeKind.Alternate:
+                {
+                    if (node.Children.Count == 0) { length = 0; return true; }
+                    if (!TryGetFixedLength(node.Children[0], out int first)) { length = 0; return false; }
+                    for (int i = 1; i < node.Children.Count; i++)
+                        if (!TryGetFixedLength(node.Children[i], out int cl) || cl != first) { length = 0; return false; }
+                    length = first; return true;
+                }
+                case RxNodeKind.Quantifier:
+                    if (node.Min == node.Max && node.Max >= 0 && TryGetFixedLength(node.Inner, out int il))
+                    {
+                        length = node.Min * il; return true;
+                    }
+                    length = 0; return false;
+                default:
+                    length = 0; return false;
+            }
         }
 
         private bool MatchQuantifier(RxNode q, RxNode[] seq, int idx, int pos, out int endPos)
         {
-            int maxReps = q.Max < 0 ? (_endBound - pos + 1) : q.Max;
+            int maxReps = q.Max < 0 ? (_endBound - pos) : q.Max;
+            RxNode inner = q.Inner;
+
+            // Fast path for single-character atoms (Literal / Any / CharClass): zero heap allocations!
+            if (inner.Kind == RxNodeKind.Literal || inner.Kind == RxNodeKind.Any || inner.Kind == RxNodeKind.CharClass)
+            {
+                if (q.Lazy)
+                {
+                    int cur = pos;
+                    for (int r = 0; r < q.Min; r++)
+                    {
+                        if (cur >= _endBound || !MatchSingleAtom(inner, _input[cur])) { endPos = pos; return false; }
+                        cur++;
+                    }
+                    int remMax = maxReps - q.Min;
+                    for (int r = 0; r <= remMax; r++)
+                    {
+                        if (MatchSequence(seq, idx + 1, cur, out endPos)) return true;
+                        if (r == remMax || cur >= _endBound || !MatchSingleAtom(inner, _input[cur])) break;
+                        cur++;
+                    }
+                    endPos = pos;
+                    return false;
+                }
+                else
+                {
+                    int cur = pos;
+                    int fastCount = 0;
+                    while (fastCount < maxReps && cur < _endBound && MatchSingleAtom(inner, _input[cur]))
+                    {
+                        cur++;
+                        fastCount++;
+                    }
+                    if (fastCount < q.Min) { endPos = pos; return false; }
+                    for (int r = fastCount; r >= q.Min; r--)
+                    {
+                        if (MatchSequence(seq, idx + 1, pos + r, out endPos)) return true;
+                    }
+                    endPos = pos;
+                    return false;
+                }
+            }
+
+            int genMaxReps = q.Max < 0 ? (_endBound - pos + 1) : q.Max;
+            RxNode[] innerSeq = new RxNode[] { inner };
+            if (q.Lazy)
+            {
+                int cur = pos;
+                for (int r = 0; r < q.Min; r++)
+                {
+                    if (!MatchSequence(innerSeq, 0, cur, out int next)) { endPos = pos; return false; }
+                    cur = next;
+                }
+                for (int r = q.Min; r <= genMaxReps; r++)
+                {
+                    if (MatchSequence(seq, idx + 1, cur, out endPos)) return true;
+                    if (r == genMaxReps) break;
+                    if (!MatchSequence(innerSeq, 0, cur, out int next)) break;
+                    if (next == cur) break; // prevent infinite zero-width loop
+                    cur = next;
+                }
+                endPos = pos;
+                return false;
+            }
+
             var positions = new List<int>();
             positions.Add(pos);
-            int cur = pos;
-            for (int r = 0; r < maxReps; r++)
+            int gcur = pos;
+            for (int r = 0; r < genMaxReps; r++)
             {
-                if (!MatchSequence(new RxNode[] { q.Inner }, 0, cur, out int next)) break;
-                if (next == cur && r >= q.Min) break; // prevent infinite zero-width loop
-                cur = next;
-                positions.Add(cur);
+                if (!MatchSequence(innerSeq, 0, gcur, out int next)) break;
+                if (next == gcur && r >= q.Min) break; // prevent infinite zero-width loop
+                gcur = next;
+                positions.Add(gcur);
             }
 
             int count = positions.Count - 1;
             if (count < q.Min) { endPos = pos; return false; }
 
-            if (q.Lazy)
+            for (int r = count; r >= q.Min; r--)
             {
-                for (int r = q.Min; r <= count; r++)
-                {
-                    if (MatchSequence(seq, idx + 1, positions[r], out endPos)) return true;
-                }
-            }
-            else
-            {
-                for (int r = count; r >= q.Min; r--)
-                {
-                    if (MatchSequence(seq, idx + 1, positions[r], out endPos)) return true;
-                }
+                if (MatchSequence(seq, idx + 1, positions[r], out endPos)) return true;
             }
             endPos = pos;
             return false;
