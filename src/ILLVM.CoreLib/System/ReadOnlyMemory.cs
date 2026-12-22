@@ -36,6 +36,13 @@ namespace System
             return res;
         }
 
+        public override string ToString()
+        {
+            if (typeof(T) == typeof(char))
+                return _array == null || _length == 0 ? string.Empty : new string((char[])(object)_array, _start, _length);
+            return "System.ReadOnlyMemory<" + typeof(T).Name + ">[" + _length.ToString() + "]";
+        }
+
         public static implicit operator ReadOnlyMemory<T>(T[] array) => new ReadOnlyMemory<T>(array);
         public static implicit operator ReadOnlyMemory<T>(ArraySegment<T> segment) => new ReadOnlyMemory<T>(segment.Array, segment.Offset, segment.Count);
     }
