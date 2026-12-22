@@ -482,7 +482,8 @@ public static class ClangDriver
         else
         {
             args.Add("\"-Wl,/OPT:REF\"");
-            args.Add("\"-Wl,/OPT:ICF\"");
+            args.Add("\"-Wl,/OPT:ICF=10\"");
+            args.Add("\"-Wl,/MERGE:.pdata=.rdata\"");
         }
 
         if (thinLto && cache.Enabled)

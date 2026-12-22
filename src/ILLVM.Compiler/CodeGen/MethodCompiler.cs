@@ -40,6 +40,8 @@ public sealed class MethodCompiler
     private int _nextTempId;
     private int _nextLabelId;
     private bool _needsEhUnwind;
+    private bool _useSharedEpilogue;
+    private bool _emittedSharedEpilogueJump;
     private bool _hasCatchHandlers;
     private bool _hasFinallyHandlers;
     private List<int> _savedEhHandlerIndices = new();
@@ -73,6 +75,8 @@ public sealed class MethodCompiler
         _nextTempId = 0;
         _nextLabelId = 0;
         _needsEhUnwind = false;
+        _useSharedEpilogue = false;
+        _emittedSharedEpilogueJump = false;
         _constrainedType = null;
         _isVolatile = false;
         _unalignedAlign = null;
@@ -237,6 +241,17 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  store ptr null, ptr %eh.saved.{hIdx}");
         }
 
+        // 若方法存在多个 ret 且需要释放 ARC 局部/参数/栈对象，启用共享 epilogue 块消除重复清理机器码
+        int retCount = 0;
+        for (int i = 0; i < instructions.Count; i++)
+            if (instructions[i].OpCode.Code == Code.Ret) retCount++;
+        if (retCount > 1 && HasAnyCleanupSlots(method))
+        {
+            _useSharedEpilogue = true;
+            if (retType != "void")
+                _funcs.AppendLine($"  %ret.slot = alloca {retType}");
+        }
+
         // 分配评估栈槽位（按深度 + LLVM 类型去重）
         foreach (var (depth, llvmType) in usedStackSlots
             .Select(x => (x.Depth, x.Slot.LlvmType))
@@ -323,6 +338,25 @@ public sealed class MethodCompiler
             blockTerminated = EmitInstruction(method, instr, currentStack, handlers);
             if (currentDbgLoc >= 0)
                 DebugInfoEmitter.AttachDbgToRange(_funcs, instrStart, currentDbgLoc);
+        }
+
+        if (_emittedSharedEpilogueJump)
+        {
+            _funcs.AppendLine("bb_epilogue:");
+            int epiStart = _funcs.Length;
+            EmitReleaseAllSlots(method);
+            if (retType == "void")
+            {
+                _funcs.AppendLine("  ret void");
+            }
+            else
+            {
+                var rv = NextTemp();
+                _funcs.AppendLine($"  {rv} = load {retType}, ptr %ret.slot");
+                _funcs.AppendLine($"  ret {retType} {rv}");
+            }
+            if (entryDbgLoc >= 0)
+                DebugInfoEmitter.AttachDbgToRange(_funcs, epiStart, entryDbgLoc);
         }
 
         if (_needsEhUnwind)
@@ -1656,7 +1690,18 @@ public sealed class MethodCompiler
             {
                 var concreteRet = ctx.Substitute(def.ReturnType);
                 var retType = _types.MapType(concreteRet);
-                if (retType == "void")
+                if (_useSharedEpilogue)
+                {
+                    _emittedSharedEpilogueJump = true;
+                    if (retType != "void")
+                    {
+                        var (val, valSlot) = Pop(stack);
+                        var coerced = CoerceValue(val, valSlot.LlvmType, retType, LlvmTypeMapper.IsUnsigned(concreteRet));
+                        _funcs.AppendLine($"  store {retType} {coerced}, ptr %ret.slot");
+                    }
+                    _funcs.AppendLine("  br label %bb_epilogue");
+                }
+                else if (retType == "void")
                 {
                     EmitReleaseAllSlots(method);
                     _funcs.AppendLine("  ret void");
@@ -2165,18 +2210,103 @@ public sealed class MethodCompiler
         }
     }
 
+    private bool HasAnyCleanupSlots(SpecializedMethod method)
+    {
+        var def = method.Definition;
+        var ctx = method.Context;
+        for (int i = 0; i < def.Body.Variables.Count; i++)
+        {
+            var vt = ctx.Substitute(def.Body.Variables[i].VariableType);
+            if (TypeLayoutEngine.IsArcManaged(vt)) return true;
+            var lt = _types.MapType(vt);
+            if (LlvmTypeMapper.IsAggregate(lt) && HasStructArcFields(vt)) return true;
+        }
+        int totalArgs = IrModuleContext.GetTotalArgCount(def);
+        for (int i = 0; i < totalArgs; i++)
+        {
+            if (_borrowedArgs[i]) continue;
+            var (pt, isArc, cecilType) = _mod.GetArgInfo(method, i);
+            if (isArc) return true;
+            if (LlvmTypeMapper.IsAggregate(pt) && HasStructArcFields(cecilType)) return true;
+        }
+        if (_hasCatchHandlers || _savedEhHandlerIndices.Count > 0) return true;
+        foreach (var (_, layout) in _stackNewobjSlots)
+            if (_mod.HasDestructorWork(layout)) return true;
+        return false;
+    }
+
+    private bool HasLiveArcStackSlots(List<StackSlot> stack)
+    {
+        for (int i = 0; i < stack.Count; i++)
+            if (stack[i].IsArc) return true;
+        return false;
+    }
+
+    private static bool TryMatchTrivialFieldGetter(MethodDefinition def, out FieldReference? fieldRef)
+    {
+        fieldRef = null;
+        var instrs = def.Body.Instructions;
+        int state = 0;
+        for (int i = 0; i < instrs.Count; i++)
+        {
+            var code = instrs[i].OpCode.Code;
+            if (code == Code.Nop) continue;
+            if (state == 0)
+            {
+                if (code == Code.Ldarg_0 || (code is Code.Ldarg or Code.Ldarg_S && instrs[i].Operand is ParameterDefinition pd && pd.Index == -1))
+                {
+                    state = 1;
+                    continue;
+                }
+                return false;
+            }
+            if (state == 1)
+            {
+                if (code == Code.Ldfld && instrs[i].Operand is FieldReference fr)
+                {
+                    fieldRef = fr;
+                    state = 2;
+                    continue;
+                }
+                return false;
+            }
+            if (state == 2)
+            {
+                if (code == Code.Ret)
+                {
+                    state = 3;
+                    continue;
+                }
+                return false;
+            }
+            return false;
+        }
+        return state == 3 && fieldRef != null;
+    }
+
+    private bool HasEnclosingHandler(int offset, List<ExceptionHandler> handlers)
+    {
+        for (int i = 0; i < handlers.Count; i++)
+            if (IsInsideTry(handlers[i], offset)) return true;
+        return false;
+    }
+
     private void EmitCheckExceptionAfterCall(
         SpecializedMethod method, int instrOffset, List<StackSlot> stack, List<ExceptionHandler> handlers)
     {
         var ehCur = NextTemp();
         var hasEh = NextTemp();
         int id = _nextLabelId++;
+        bool directToUnwind = !HasEnclosingHandler(instrOffset, handlers) && !HasLiveArcStackSlots(stack);
+        string ehTarget = directToUnwind ? "bb_eh_unwind" : $"bb_eh_disp_{id}";
+        if (directToUnwind) _needsEhUnwind = true;
+
         if (_optLevel is "-Oz" or "-Os")
         {
             // 体积优先模式：单条 call @illvm_eh_peek() 仅 10 字节，其内部已具备 illvm_eh_active == 0 1 周期快路径
             _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
             _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
-            _funcs.AppendLine($"  br i1 {hasEh}, label %bb_eh_disp_{id}, label %bb_eh_ok_{id}");
+            _funcs.AppendLine($"  br i1 {hasEh}, label %{ehTarget}, label %bb_eh_ok_{id}");
         }
         else
         {
@@ -2191,10 +2321,13 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"bb_eh_slow_{id}:");
             _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
             _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
-            _funcs.AppendLine($"  br i1 {hasEh}, label %bb_eh_disp_{id}, label %bb_eh_ok_{id}");
+            _funcs.AppendLine($"  br i1 {hasEh}, label %{ehTarget}, label %bb_eh_ok_{id}");
         }
-        _funcs.AppendLine($"bb_eh_disp_{id}:");
-        EmitExceptionDispatch(method, instrOffset, stack, handlers, excludeHandler: null);
+        if (!directToUnwind)
+        {
+            _funcs.AppendLine($"bb_eh_disp_{id}:");
+            EmitExceptionDispatch(method, instrOffset, stack, handlers, excludeHandler: null);
+        }
         _funcs.AppendLine($"bb_eh_ok_{id}:");
     }
 
@@ -2396,6 +2529,43 @@ public sealed class MethodCompiler
         var specCallee = new SpecializedMethod(resolved, typeArgs, methodArgs);
 
         bool isPInvoke = resolved.IsPInvokeImpl || ReachabilityAnalyzer.HasDllImportAttribute(resolved);
+
+        // 轻量自动属性 Getter 直接内联（ldarg.0; ldfld f; ret）：
+        // 消除函数调用开销并将 ARC retain 暴露给调用方 ArcPeepholeOptimizer，使 a.Prop.SubProp 链直接退化为裸 mov 指令
+        if (!isPInvoke &&
+            resolved.HasThis &&
+            !resolved.IsStatic &&
+            resolved.Parameters.Count == 0 &&
+            resolved.HasBody &&
+            !resolved.Body.HasExceptionHandlers &&
+            !resolved.DeclaringType.IsValueType &&
+            !resolved.DeclaringType.IsInterface &&
+            !derefConstrainedRefThis &&
+            boxConstrainedValueType == null &&
+            (!isVirtualCall || resolved.IsFinal || !resolved.IsVirtual || resolved.DeclaringType.IsSealed) &&
+            TryMatchTrivialFieldGetter(resolved, out var getterFieldRef))
+        {
+            var fieldInfo = _types.ResolveField(getterFieldRef!, specCallee.Context);
+            var declLayout = _types.GetOrCreateLayout(specCallee.Context.Substitute(getterFieldRef!.DeclaringType));
+            var (thisVal, thisSlot) = Pop(stack);
+            var objPtr = CoerceValue(thisVal, thisSlot.LlvmType, "ptr", unsigned: true);
+            var fPtr = NextTemp();
+            var loaded = NextTemp();
+            _funcs.AppendLine($"  {fPtr} = getelementptr inbounds {declLayout.LlvmTypeName}, ptr {objPtr}, i32 0, i32 {fieldInfo.LlvmFieldIndex}");
+            _funcs.AppendLine($"  {loaded} = load {fieldInfo.LlvmType}, ptr {fPtr}");
+            if (fieldInfo.IsArcManaged)
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {loaded})");
+            else if (LlvmTypeMapper.IsAggregate(fieldInfo.LlvmType) && HasStructArcFields(fieldInfo.ConcreteFieldType))
+                EmitRetainStructArcFields(fieldInfo.ConcreteFieldType, fPtr);
+            if (thisSlot.IsArc)
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {thisVal})");
+            var gRet = specCallee.Context.Substitute(resolved.ReturnType);
+            var gRetLlvm = _types.MapType(gRet);
+            var stackType = WidenToStackType(gRetLlvm);
+            var coerced = CoerceValue(loaded, fieldInfo.LlvmType, stackType, LlvmTypeMapper.IsUnsigned(gRet));
+            Push(stack, new StackSlot(stackType, TypeLayoutEngine.IsArcManaged(gRet)), coerced);
+            return false;
+        }
 
         // 零反射 Delegate.Method（仅在程序读取 Delegate.Method 时按需发射，返回精确 DeclaringType 的永生 RuntimeMethodInfo）
         if (resolved.Name == "get_Method" &&
