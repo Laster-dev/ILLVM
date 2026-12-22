@@ -830,8 +830,12 @@ public sealed class MethodCompiler
                 if (ILLVM.Compiler.Validation.ILValidator.IsZeroBoxEnumHasFlag(instr))
                     return false;
 
-                // Roslyn 泛型非空探测习语：box T; brtrue/brfalse（零分配常量折叠）
-                if (instr.Operand is GenericParameter &&
+                // Roslyn 泛型非空探测习语：box T; brtrue/brfalse（零分配常量折叠；排除 Nullable<T>，其 HasValue==false 时必须装箱为 null）
+                bool isNullableBox = boxTarget is GenericInstanceType ngCheck &&
+                    ngCheck.ElementType.FullName == "System.Nullable`1" &&
+                    ngCheck.GenericArguments.Count == 1;
+                if (!isNullableBox &&
+                    instr.Operand is GenericParameter &&
                     instr.Next?.OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S)
                 {
                     var (bVal, bSlot) = Pop(stack);
@@ -1750,12 +1754,12 @@ public sealed class MethodCompiler
                 _constrainedType = ctx.Substitute((TypeReference)instr.Operand);
                 return false;
             case Code.Call:
-                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: false) &&
+                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: false, instr) &&
                     !CanElideTailExceptionCheck(instructions, instrIndex, stack, handlers, _types.MapType(ctx.Substitute(def.ReturnType))))
                     EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
             case Code.Callvirt:
-                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: true) &&
+                if (EmitCall((MethodReference)instr.Operand, ctx, stack, isVirtualCall: true, instr) &&
                     !CanElideTailExceptionCheck(instructions, instrIndex, stack, handlers, _types.MapType(ctx.Substitute(def.ReturnType))))
                     EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
@@ -2619,7 +2623,7 @@ public sealed class MethodCompiler
         _funcs.AppendLine("  br label %bb_eh_unwind");
     }
 
-    private bool EmitCall(MethodReference methodRef, GenericContext ctx, List<StackSlot> stack, bool isVirtualCall)
+    private bool EmitCall(MethodReference methodRef, GenericContext ctx, List<StackSlot> stack, bool isVirtualCall, Instruction? instr = null)
     {
         var constrainedType = _constrainedType;
         _constrainedType = null;
@@ -2635,6 +2639,45 @@ public sealed class MethodCompiler
 
         bool derefConstrainedRefThis = false;
         TypeReference? boxConstrainedValueType = null;
+        if (constrainedType == null &&
+            resolved.Name == "HasFlag" &&
+            resolved.DeclaringType.FullName == "System.Enum" &&
+            instr?.Previous?.OpCode.Code == Code.Box &&
+            instr.Previous.Operand is TypeReference rawNonConstrainedEnum)
+        {
+            var enumType = ctx.Substitute(rawNonConstrainedEnum);
+            var enumLlvm = _types.MapType(enumType);
+            string opType = enumLlvm is "i64" ? "i64" : "i32";
+            var (rhsVal, rhsSlot) = Pop(stack);
+            var (lhsVal, lhsSlot) = Pop(stack);
+
+            string UnboxOrCoerceEnum(string val, StackSlot slot)
+            {
+                if (slot.LlvmType == "ptr")
+                {
+                    var boxInfo = _mod.GetOrCreateBoxType(enumType);
+                    var payPtr = NextTemp();
+                    var raw = NextTemp();
+                    _funcs.AppendLine($"  {payPtr} = getelementptr inbounds {boxInfo.BoxLlvmType}, ptr {val}, i32 0, i32 1");
+                    _funcs.AppendLine($"  {raw} = load {boxInfo.PayloadLlvmType}, ptr {payPtr}");
+                    if (slot.IsArc)
+                        _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
+                    return CoerceValue(raw, boxInfo.PayloadLlvmType, opType, unsigned: true);
+                }
+                return CoerceValue(val, slot.LlvmType, opType, unsigned: true);
+            }
+
+            var lhsInt = UnboxOrCoerceEnum(lhsVal, lhsSlot);
+            var rhsInt = UnboxOrCoerceEnum(rhsVal, rhsSlot);
+            var masked = NextTemp();
+            var eq = NextTemp();
+            var res = NextTemp();
+            _funcs.AppendLine($"  {masked} = and {opType} {lhsInt}, {rhsInt}");
+            _funcs.AppendLine($"  {eq} = icmp eq {opType} {masked}, {rhsInt}");
+            _funcs.AppendLine($"  {res} = zext i1 {eq} to i32");
+            Push(stack, new StackSlot("i32", false), res);
+            return false;
+        }
         if (constrainedType != null)
         {
             if (constrainedType.IsValueType)
@@ -4519,7 +4562,10 @@ public sealed class MethodCompiler
                 var boxTarget = ctx.Substitute((TypeReference)instr.Operand);
                 if (boxTarget.IsValueType && !ILLVM.Compiler.Validation.ILValidator.IsZeroBoxEnumHasFlag(instr))
                 {
-                    bool isZeroNull = instr.Operand is GenericParameter &&
+                    bool isNullableSim = boxTarget is GenericInstanceType ngSim &&
+                        ngSim.ElementType.FullName == "System.Nullable`1" &&
+                        ngSim.GenericArguments.Count == 1;
+                    bool isZeroNull = !isNullableSim && instr.Operand is GenericParameter &&
                         instr.Next?.OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S;
                     PopSim();
                     PushSim("ptr", !isZeroNull);

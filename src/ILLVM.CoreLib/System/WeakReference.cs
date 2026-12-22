@@ -29,7 +29,9 @@ namespace System
             System.Runtime.CompilerServices.WeakRefHelpers.ReleaseWeak(old);
         }
 
-        /// <summary>释放弱引用计数（ARC 销毁 WeakReference&lt;T&gt; 时由编译器自动调用）。</summary>
+        /// <summary>释放弱引用计数（ARC 销毁 WeakReference&lt;T&gt; 时由确定性终结器自动调用）。</summary>
+        ~WeakReference() => Dispose();
+
         public void Dispose()
         {
             System.Runtime.CompilerServices.WeakRefHelpers.ReleaseWeak(_target);

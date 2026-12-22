@@ -197,12 +197,9 @@ public static class ReachabilityAnalyzer
                     EnqueueVirtualOverride(spec, "System.Object", "ToString()");
                 }
 
-                if (InterfaceDispatchResolver.ImplementsInterface(spec, "System.IDisposable", []))
-                {
-                    var disposeSpec = InterfaceDispatchResolver.FindDisposeMethod(spec);
-                    if (disposeSpec != null)
-                        EnqueueMethod(disposeSpec);
-                }
+                var finalizeSpec = InterfaceDispatchResolver.FindFinalizeMethod(spec);
+                if (finalizeSpec != null)
+                    EnqueueMethod(finalizeSpec);
 
                 for (int i = 0; i < result.InterfaceCalls.Count; i++)
                 {

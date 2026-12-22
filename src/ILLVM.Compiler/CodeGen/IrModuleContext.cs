@@ -329,8 +329,7 @@ public sealed class IrModuleContext
 
     public bool HasDestructorWork(TypeLayoutInfo layout)
     {
-        if (InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, "System.IDisposable", []) &&
-            InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType) != null)
+        if (InterfaceDispatchResolver.FindFinalizeMethod(layout.SpecType) != null)
             return true;
 
         foreach (var field in layout.InstanceFields)
@@ -364,18 +363,16 @@ public sealed class IrModuleContext
         Funcs.AppendLine($"define internal void @{layout.DestroyFunctionName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
         Funcs.AppendLine("entry:");
 
-        // 实现 IDisposable 的类在释放 ARC 字段前自动调用 Dispose() 实现确定性 RAII（同时支持显式接口实现）
-        if (InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, "System.IDisposable", []))
+        // 遵循标准 C#/.NET 语义：仅在类显式定义了终结器（~T() / Finalize）时在 ARC 归零销毁前确定性调用；
+        // IDisposable.Dispose() 仅由 using / 显式调用触发，避免误销毁 CommandRegistration 等可丢弃令牌对象。
+        var specFinalize = InterfaceDispatchResolver.FindFinalizeMethod(layout.SpecType);
+        if (specFinalize != null)
         {
-            var specDispose = InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType);
-            if (specDispose != null)
-            {
-                Funcs.AppendLine("  %dtor.err = alloca swifterror ptr");
-                Funcs.AppendLine("  store ptr null, ptr %dtor.err");
-                Funcs.AppendLine($"  call void @{ResolveMethodSymbol(specDispose)}(ptr %obj, ptr swifterror %dtor.err)");
-                Funcs.AppendLine("  %dtor.ex = load ptr, ptr %dtor.err");
-                Funcs.AppendLine("  call void @illvm_arc_release(ptr %dtor.ex)");
-            }
+            Funcs.AppendLine("  %dtor.err = alloca swifterror ptr");
+            Funcs.AppendLine("  store ptr null, ptr %dtor.err");
+            Funcs.AppendLine($"  call void @{ResolveMethodSymbol(specFinalize)}(ptr %obj, ptr swifterror %dtor.err)");
+            Funcs.AppendLine("  %dtor.ex = load ptr, ptr %dtor.err");
+            Funcs.AppendLine("  call void @illvm_arc_release(ptr %dtor.ex)");
         }
 
         int idx = 0;

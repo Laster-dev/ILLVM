@@ -91,20 +91,55 @@ public static class ILValidator
         return diagnostics;
     }
 
-    /// <summary>识别 Roslyn 对 enum.HasFlag(flag) 生成的 box TEnum; constrained. TEnum; callvirt Enum::HasFlag 模式。</summary>
+    /// <summary>
+    /// 识别 Roslyn 对 enum.HasFlag(flag) 生成的零装箱模式：
+    /// 1) box TEnum; constrained. TEnum; callvirt Enum::HasFlag（地址化接收者）
+    /// 2) box TEnum; call/callvirt Enum::HasFlag（非受限调用的 rhs 实参）
+    /// 3) box TEnum; &lt;单指令压栈&gt;; box TEnum; call/callvirt Enum::HasFlag（非受限调用的 lhs 接收者）
+    /// </summary>
     internal static bool IsZeroBoxEnumHasFlag(Instruction instr)
     {
-        if (instr.OpCode.Code != Code.Box || instr.Operand is not TypeReference)
+        if (instr.OpCode.Code != Code.Box || instr.Operand is not TypeReference boxType)
             return false;
         var next = instr.Next;
-        if (next?.OpCode.Code != Code.Constrained)
+        if (next == null)
             return false;
-        var call = next.Next;
-        return call?.OpCode.Code == Code.Callvirt &&
-               call.Operand is MethodReference mr &&
-               mr.Name == "HasFlag" &&
-               mr.DeclaringType.FullName == "System.Enum";
+
+        // 模式 1：box TEnum; constrained. TEnum; callvirt Enum::HasFlag
+        if (next.OpCode.Code == Code.Constrained)
+            return IsEnumHasFlagCall(next.Next);
+
+        // 模式 2：box TEnum; call/callvirt Enum::HasFlag（rhs 参数）
+        if (IsEnumHasFlagCall(next))
+            return true;
+
+        // 模式 3：box TEnum; <simple 0-pop 1-push>; box TEnum; call/callvirt Enum::HasFlag（lhs 接收者）
+        if (IsSimpleZeroPopPush(next) &&
+            next.Next?.OpCode.Code == Code.Box &&
+            next.Next.Operand is TypeReference rhsBoxType &&
+            rhsBoxType.FullName == boxType.FullName &&
+            IsEnumHasFlagCall(next.Next.Next))
+        {
+            return true;
+        }
+
+        return false;
     }
+
+    internal static bool IsEnumHasFlagCall(Instruction? instr) =>
+        instr?.OpCode.Code is Code.Call or Code.Callvirt &&
+        instr.Operand is MethodReference mr &&
+        mr.Name == "HasFlag" &&
+        mr.DeclaringType.FullName == "System.Enum";
+
+    private static bool IsSimpleZeroPopPush(Instruction instr) =>
+        instr.OpCode.Code is
+            Code.Ldc_I4_M1 or Code.Ldc_I4_0 or Code.Ldc_I4_1 or Code.Ldc_I4_2 or
+            Code.Ldc_I4_3 or Code.Ldc_I4_4 or Code.Ldc_I4_5 or Code.Ldc_I4_6 or
+            Code.Ldc_I4_7 or Code.Ldc_I4_8 or Code.Ldc_I4_S or Code.Ldc_I4 or Code.Ldc_I8 or
+            Code.Ldloc_0 or Code.Ldloc_1 or Code.Ldloc_2 or Code.Ldloc_3 or Code.Ldloc_S or Code.Ldloc or
+            Code.Ldarg_0 or Code.Ldarg_1 or Code.Ldarg_2 or Code.Ldarg_3 or Code.Ldarg_S or Code.Ldarg or
+            Code.Ldsfld;
 
     /// <summary>扫描可达类型图，返回所有潜在 ARC 强引用循环的 ILLVM010 警告诊断列表。</summary>
     public static List<Diagnostic> ValidateArcCycles(IEnumerable<SpecializedMethod> methods) =>

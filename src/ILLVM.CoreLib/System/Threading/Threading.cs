@@ -449,6 +449,8 @@ namespace System.Threading
             return new Scope(this);
         }
 
+        ~Lock() => Dispose();
+
         public void Dispose()
         {
             RuntimeHelpers.LockDestroy(_handle);

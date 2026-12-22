@@ -631,14 +631,11 @@ public static class EscapeAnalyzer
 
                             // 若类型实现了 IDisposable，退出栈帧析构时会调用 Dispose(this)，需确认 Dispose 不让 this 逃逸
                             var specCtorType = new SpecializedType(ctorDef.DeclaringType, typeArgs);
-                            if (InterfaceDispatchResolver.ImplementsInterface(specCtorType, "System.IDisposable", []))
+                            var specFinalize = InterfaceDispatchResolver.FindFinalizeMethod(specCtorType);
+                            if (specFinalize != null)
                             {
-                                var specDispose = InterfaceDispatchResolver.FindDisposeMethod(specCtorType);
-                                if (specDispose != null)
-                                {
-                                    if (!argEscapesMap.TryGetValue(specDispose.Key, out var dispEsc) || dispEsc.Length == 0 || dispEsc[0])
-                                        escaped[originId] = true;
-                                }
+                                if (!argEscapesMap.TryGetValue(specFinalize.Key, out var finEsc) || finEsc.Length == 0 || finEsc[0])
+                                    escaped[originId] = true;
                             }
 
                             Push(new HashSet<int> { originId });

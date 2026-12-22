@@ -89,7 +89,69 @@ namespace Microsoft.Win32
     {
         public static readonly RegistryKey CurrentUser = new RegistryKey();
         public static readonly RegistryKey LocalMachine = new RegistryKey();
-        public static object GetValue(string keyName, string valueName, object defaultValue) => defaultValue;
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern unsafe int RegGetValueW(
+            System.IntPtr hkey,
+            string lpSubKey,
+            string lpValue,
+            uint dwFlags,
+            out uint pdwType,
+            void* pvData,
+            ref uint pcbData);
+
+        public static unsafe object GetValue(string keyName, string valueName, object defaultValue)
+        {
+            if (string.IsNullOrEmpty(keyName)) return defaultValue;
+            int sep = keyName.IndexOf('\\');
+            string rootName = sep >= 0 ? keyName.Substring(0, sep) : keyName;
+            string subKey = sep >= 0 ? keyName.Substring(sep + 1) : string.Empty;
+
+            System.IntPtr hRoot;
+            if (rootName == "HKEY_CURRENT_USER" || rootName == "HKCU")
+                hRoot = new System.IntPtr(unchecked((int)0x80000001));
+            else if (rootName == "HKEY_LOCAL_MACHINE" || rootName == "HKLM")
+                hRoot = new System.IntPtr(unchecked((int)0x80000002));
+            else if (rootName == "HKEY_CLASSES_ROOT" || rootName == "HKCR")
+                hRoot = new System.IntPtr(unchecked((int)0x80000000));
+            else if (rootName == "HKEY_USERS" || rootName == "HKU")
+                hRoot = new System.IntPtr(unchecked((int)0x80000003));
+            else
+                return defaultValue;
+
+            const uint RRF_RT_ANY = 0x0000FFFFu;
+            uint type = 0;
+            uint size = 0;
+            int err = RegGetValueW(hRoot, subKey, valueName, RRF_RT_ANY, out type, null, ref size);
+            if (err != 0 || size == 0) return defaultValue;
+
+            if (type == 4 && size == 4) // REG_DWORD
+            {
+                int val = 0;
+                err = RegGetValueW(hRoot, subKey, valueName, RRF_RT_ANY, out type, &val, ref size);
+                return err == 0 ? (object)val : defaultValue;
+            }
+            if (type == 11 && size == 8) // REG_QWORD
+            {
+                long val = 0;
+                err = RegGetValueW(hRoot, subKey, valueName, RRF_RT_ANY, out type, &val, ref size);
+                return err == 0 ? (object)val : defaultValue;
+            }
+            if (type == 1 || type == 2) // REG_SZ / REG_EXPAND_SZ
+            {
+                int charCount = (int)(size / 2);
+                char[] buf = new char[charCount];
+                fixed (char* p = buf)
+                {
+                    err = RegGetValueW(hRoot, subKey, valueName, RRF_RT_ANY, out type, p, ref size);
+                    if (err != 0) return defaultValue;
+                }
+                int len = (int)(size / 2);
+                if (len > 0 && buf[len - 1] == '\0') len--;
+                return new string(buf, 0, len);
+            }
+            return defaultValue;
+        }
     }
 }
 

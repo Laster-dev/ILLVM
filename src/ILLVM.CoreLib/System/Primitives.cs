@@ -5,6 +5,7 @@ namespace System
     public class Object
     {
         public Object() { }
+        ~Object() { }
         public virtual string ToString() => "";
         public virtual bool Equals(object obj) => this == obj;
         public virtual int GetHashCode() => 0;

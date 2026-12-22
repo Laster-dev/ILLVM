@@ -38,6 +38,8 @@ namespace System.Threading
 
         public virtual void Close() => Dispose();
 
+        ~WaitHandle() => Dispose();
+
         public virtual void Dispose()
         {
             if (!_disposed)

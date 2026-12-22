@@ -85,14 +85,15 @@ public static class InterfaceDispatchResolver
         return false;
     }
 
-    /// <summary>查找特化类型上的显式接口实现（通过 MethodDefinition.Overrides 精确匹配接口与泛型实参）。</summary>
+    /// <summary>查找特化类型上的显式接口实现（通过 MethodDefinition.Overrides 精确匹配接口、泛型实参与参数签名）。</summary>
     public static SpecializedMethod? FindExplicitInterfaceMethodSpec(
         SpecializedType specType,
         string interfaceFullName,
         TypeReference[] targetTypeArgs,
         TypeReference[] methodArgs,
         string name,
-        int paramCount)
+        int paramCount,
+        string? sigKey = null)
     {
         var curDef = specType.Definition;
         var curArgs = specType.TypeArgs;
@@ -109,9 +110,9 @@ public static class InterfaceDispatchResolver
                     if (ovDecl != null && ovDecl.FullName == interfaceFullName
                         && ov.Name == name && ov.Parameters.Count == paramCount)
                     {
+                        var ovArgs = GenericContext.ExtractTypeArgs(concreteOvDecl);
                         if (targetTypeArgs.Length > 0)
                         {
-                            var ovArgs = GenericContext.ExtractTypeArgs(concreteOvDecl);
                             if (ovArgs.Length != targetTypeArgs.Length) continue;
                             bool allMatch = true;
                             for (int i = 0; i < ovArgs.Length; i++)
@@ -123,6 +124,15 @@ public static class InterfaceDispatchResolver
                                 }
                             }
                             if (!allMatch) continue;
+                        }
+                        if (sigKey != null)
+                        {
+                            var ovDef = ov.Resolve();
+                            var ovCtx = new GenericContext(ovArgs, methodArgs);
+                            var ovSigKey = ovDef != null
+                                ? TypeLayoutEngine.GetVirtualSignatureKey(ovDef, ovCtx)
+                                : FormatMethodRefSignatureKey(ov, ovCtx);
+                            if (ovSigKey != sigKey) continue;
                         }
                         return new SpecializedMethod(m, curArgs, methodArgs);
                     }
@@ -136,9 +146,25 @@ public static class InterfaceDispatchResolver
         return null;
     }
 
-    public static MethodDefinition? FindExplicitInterfaceMethod(
-        TypeDefinition typeDef, string interfaceFullName, string name, int paramCount)
+    private static string FormatMethodRefSignatureKey(MethodReference method, GenericContext ctx)
     {
+        var sb = new System.Text.StringBuilder(method.Name);
+        sb.Append('(');
+        for (int i = 0; i < method.Parameters.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append(GenericContext.FormatTypeKey(ctx.Substitute(method.Parameters[i].ParameterType)));
+        }
+        sb.Append(')');
+        return sb.ToString();
+    }
+
+    public static MethodDefinition? FindExplicitInterfaceMethod(
+        TypeDefinition typeDef, string interfaceFullName, string name, int paramCount, MethodDefinition? targetMethod = null)
+    {
+        string? targetSig = targetMethod != null
+            ? TypeLayoutEngine.GetVirtualSignatureKey(targetMethod, GenericContext.Empty)
+            : null;
         var cur = typeDef;
         while (cur != null && cur.FullName != "System.Object")
         {
@@ -151,6 +177,12 @@ public static class InterfaceDispatchResolver
                     if (ovDecl != null && ovDecl.FullName == interfaceFullName
                         && ov.Name == name && ov.Parameters.Count == paramCount)
                     {
+                        if (targetSig != null)
+                        {
+                            var ovDef = ov.Resolve();
+                            if (ovDef != null && TypeLayoutEngine.GetVirtualSignatureKey(ovDef, GenericContext.Empty) != targetSig)
+                                continue;
+                        }
                         return m;
                     }
                 }
@@ -209,7 +241,7 @@ public static class InterfaceDispatchResolver
         int paramCount,
         TypeLayoutInfo? layout = null)
     {
-        var explicitImpl = FindExplicitInterfaceMethodSpec(specType, interfaceFullName, targetTypeArgs, methodArgs, methodName, paramCount);
+        var explicitImpl = FindExplicitInterfaceMethodSpec(specType, interfaceFullName, targetTypeArgs, methodArgs, methodName, paramCount, sigKey);
         if (explicitImpl != null)
             return explicitImpl;
 
@@ -227,6 +259,27 @@ public static class InterfaceDispatchResolver
             return layout.VTableSlots[slotIdx].Implementation;
 
         return FindInstanceMethodSpec(specType, sigKey, methodName, paramCount, methodArgs);
+    }
+
+    /// <summary>查找具体类及其基类链（不含 System.Object）上的终结器 Finalize() 方法。</summary>
+    public static SpecializedMethod? FindFinalizeMethod(SpecializedType specType)
+    {
+        var curDef = specType.Definition;
+        var curArgs = specType.TypeArgs;
+        while (curDef != null && curDef.FullName != "System.Object")
+        {
+            foreach (var m in curDef.Methods)
+            {
+                if (!m.IsStatic && m.HasBody && m.Name == "Finalize" && m.Parameters.Count == 0)
+                    return new SpecializedMethod(m, curArgs, []);
+            }
+            if (curDef.BaseType == null) break;
+            var curCtx = new GenericContext(curArgs, []);
+            var concreteBase = curCtx.Substitute(curDef.BaseType);
+            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
+            curDef = concreteBase.Resolve();
+        }
+        return null;
     }
 
     /// <summary>查找实现 IDisposable 的具体类的 Dispose() 方法（同时支持显式接口实现与隐式公共实现）。</summary>
@@ -249,7 +302,7 @@ public static class InterfaceDispatchResolver
         if (targetMethod.DeclaringType.IsInterface)
         {
             var explicitImpl = FindExplicitInterfaceMethod(
-                valueTypeDef, targetMethod.DeclaringType.FullName, targetMethod.Name, targetMethod.Parameters.Count);
+                valueTypeDef, targetMethod.DeclaringType.FullName, targetMethod.Name, targetMethod.Parameters.Count, targetMethod);
             if (explicitImpl != null) return explicitImpl;
 
             // 泛型接口（如 IEquatable<T>.Equals(T) / IComparable<T>.CompareTo(T)）：
