@@ -21,6 +21,11 @@ void*   illvm_arc_weak_load(void* obj);
 int64_t illvm_arc_live_count(void);
 void    illvm_arc_enter_multithreaded(void);
 
+/** CWSO 第三层：静态 SCC 群组外部引用计数（SCC Group-RC，零追踪、零 STW） */
+void*   illvm_cwso_alloc(size_t total_size, const IllvmVTable* vtable);
+void    illvm_cwso_store_edge(void* owner, void** field_ptr, void* new_val);
+int64_t illvm_cwso_group_count(void);
+
 #ifdef __cplusplus
 }
 #endif

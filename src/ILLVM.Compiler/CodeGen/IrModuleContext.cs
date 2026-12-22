@@ -61,6 +61,7 @@ public sealed class IrModuleContext
     private readonly StringBuilder _helperFuncs = new();
 
     public bool EmitTypeNames { get; set; }
+    public OwnershipAnalysisResult? Ownership { get; set; }
     public List<(string Name, byte[] Data)> EmbeddedResources { get; set; } = new();
     private bool _emittedEmbeddedResources;
     public StringBuilder HelperFuncs => _helperFuncs;
@@ -79,6 +80,8 @@ public sealed class IrModuleContext
     public void EmitRuntimeDeclarations()
     {
         DeclareRaw("illvm_arc_alloc", "declare ptr @illvm_arc_alloc(i64, ptr)");
+        DeclareRaw("illvm_cwso_alloc", "declare ptr @illvm_cwso_alloc(i64, ptr)");
+        DeclareRaw("illvm_cwso_store_edge", "declare void @illvm_cwso_store_edge(ptr, ptr, ptr)");
         DeclareRaw("illvm_arc_retain", "declare preserve_mostcc void @illvm_arc_retain(ptr)");
         DeclareRaw("illvm_marshal_string_to_utf16", "declare ptr @illvm_marshal_string_to_utf16(ptr)");
         DeclareRaw("illvm_marshal_string_to_ansi", "declare ptr @illvm_marshal_string_to_ansi(ptr)");
@@ -406,6 +409,8 @@ public sealed class IrModuleContext
         {
             if (field.IsArcManaged)
             {
+                if (Ownership != null && Ownership.IsNonOwningField(layout.SpecType, field.Field))
+                    continue;
                 int id = idx++;
                 Funcs.AppendLine($"  %fp.{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr %obj, i32 0, i32 {field.LlvmFieldIndex}");
                 Funcs.AppendLine($"  %fv.{id} = load ptr, ptr %fp.{id}");

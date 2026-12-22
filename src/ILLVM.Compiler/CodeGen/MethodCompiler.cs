@@ -40,6 +40,7 @@ public sealed class MethodCompiler
     private readonly StringBuilder _funcs;
     private readonly EscapeAnalysisResult? _escapeAnalysis;
     private readonly HashSet<string>? _noThrowMethods;
+    private readonly OwnershipAnalysisResult? _ownership;
     private readonly string _optLevel;
     private int _nextTempId;
     private int _nextLabelId;
@@ -67,7 +68,8 @@ public sealed class MethodCompiler
         IrModuleContext moduleContext,
         EscapeAnalysisResult? escapeAnalysis = null,
         HashSet<string>? noThrowMethods = null,
-        string optLevel = "-O2")
+        string optLevel = "-O2",
+        OwnershipAnalysisResult? ownership = null)
     {
         _mod = moduleContext;
         _types = moduleContext.Types;
@@ -75,6 +77,7 @@ public sealed class MethodCompiler
         _escapeAnalysis = escapeAnalysis;
         _noThrowMethods = noThrowMethods;
         _optLevel = optLevel;
+        _ownership = ownership ?? moduleContext.Ownership;
     }
 
     public void EmitMethod(SpecializedMethod method)
@@ -2107,7 +2110,10 @@ public sealed class MethodCompiler
                 obj = NextTemp();
                 _funcs.AppendLine($"  {szPtr} = getelementptr {layout.LlvmTypeName}, ptr null, i32 1");
                 _funcs.AppendLine($"  {sz} = ptrtoint ptr {szPtr} to i64");
-                _funcs.AppendLine($"  {obj} = call ptr @illvm_arc_alloc(i64 {sz}, ptr {layout.VTableGlobalName})");
+                var allocFn = (_ownership != null && _ownership.IsGroupRcType(layout.SpecType))
+                    ? "@illvm_cwso_alloc"
+                    : "@illvm_arc_alloc";
+                _funcs.AppendLine($"  {obj} = call ptr {allocFn}(i64 {sz}, ptr {layout.VTableGlobalName})");
             }
 
             var formattedArgs = new List<string> { $"ptr {obj}" };
@@ -2199,11 +2205,28 @@ public sealed class MethodCompiler
 
         if (fieldInfo.IsArcManaged)
         {
-            EnsureOwned(newVal, newSlot);
-            var oldVal = NextTemp();
-            _funcs.AppendLine($"  {oldVal} = load ptr, ptr {fp}{alignStr}");
-            _funcs.AppendLine($"  store {volStr}ptr {newVal}, ptr {fp}{alignStr}");
-            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldVal})");
+            if (_ownership != null && _ownership.IsNonOwningField(declLayout.SpecType, fieldInfo.Field))
+            {
+                // CWSO Layer 2: 支配证明安全的回边字段（零引用计数存储）
+                _funcs.AppendLine($"  store {volStr}ptr {newVal}, ptr {fp}{alignStr}");
+                if (newSlot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {newVal})");
+            }
+            else if (!declLayout.IsValueType && _ownership != null &&
+                     (_ownership.IsGroupRcType(declLayout.SpecType) || _ownership.IsGroupRcType(fieldInfo.ConcreteFieldType)))
+            {
+                // CWSO Layer 3: SCC 群组外部引用计数（O(1) Union-by-Size 归组，同组免计数）
+                EnsureOwned(newVal, newSlot);
+                _funcs.AppendLine($"  call void @illvm_cwso_store_edge(ptr {targetVal}, ptr {fp}, ptr {newVal})");
+            }
+            else
+            {
+                EnsureOwned(newVal, newSlot);
+                var oldVal = NextTemp();
+                _funcs.AppendLine($"  {oldVal} = load ptr, ptr {fp}{alignStr}");
+                _funcs.AppendLine($"  store {volStr}ptr {newVal}, ptr {fp}{alignStr}");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldVal})");
+            }
         }
         else if (HasStructArcFields(fieldInfo.ConcreteFieldType))
         {
@@ -2859,7 +2882,12 @@ public sealed class MethodCompiler
             TryMatchTrivialFieldSetter(resolved, out var setterFieldRef))
         {
             var fieldInfo = _types.ResolveField(setterFieldRef!, specCallee.Context);
-            if (!LlvmTypeMapper.IsAggregate(fieldInfo.LlvmType) || !HasStructArcFields(fieldInfo.ConcreteFieldType))
+            var setterDeclLayout = _types.GetOrCreateLayout(specCallee.Context.Substitute(setterFieldRef!.DeclaringType));
+            bool skipSetterInline = fieldInfo.IsArcManaged && _ownership != null &&
+                (_ownership.IsNonOwningField(setterDeclLayout.SpecType, fieldInfo.Field) ||
+                 _ownership.IsGroupRcType(setterDeclLayout.SpecType) ||
+                 _ownership.IsGroupRcType(fieldInfo.ConcreteFieldType));
+            if (!skipSetterInline && (!LlvmTypeMapper.IsAggregate(fieldInfo.LlvmType) || !HasStructArcFields(fieldInfo.ConcreteFieldType)))
             {
                 var declLayout = _types.GetOrCreateLayout(specCallee.Context.Substitute(setterFieldRef!.DeclaringType));
                 var (valRaw, valSlot) = Pop(stack);
@@ -3076,7 +3104,10 @@ public sealed class MethodCompiler
                 var objPtr = NextTemp();
                 _funcs.AppendLine($"  {szPtr} = getelementptr {layout.LlvmTypeName}, ptr null, i32 1");
                 _funcs.AppendLine($"  {szVal} = ptrtoint ptr {szPtr} to i64");
-                _funcs.AppendLine($"  {objPtr} = call ptr @illvm_arc_alloc(i64 {szVal}, ptr {layout.VTableGlobalName})");
+                var actAllocFn = (_ownership != null && _ownership.IsGroupRcType(layout.SpecType))
+                    ? "@illvm_cwso_alloc"
+                    : "@illvm_arc_alloc";
+                _funcs.AppendLine($"  {objPtr} = call ptr {actAllocFn}(i64 {szVal}, ptr {layout.VTableGlobalName})");
                 var specCtor = new SpecializedMethod(ctor, GenericContext.ExtractTypeArgs(targetT), []);
                 _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(specCtor)}(ptr {objPtr}, ptr swifterror %eh.err)");
                 Push(stack, new StackSlot("ptr", true), objPtr);

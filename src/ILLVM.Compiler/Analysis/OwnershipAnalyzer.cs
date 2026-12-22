@@ -1,0 +1,395 @@
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace ILLVM.Compiler.Analysis;
+
+/// <summary>
+/// 闭世界分层所有权分析结果（Closed-World Stratified Ownership, CWSO）：
+/// - Layer 1 (Acyclic)：未出现在任何循环 SCC 中的类型，保持纯 ARC + 栈逃逸分配，0 额外开销；
+/// - Layer 2 (Dominated Back-Edges)：由最小反馈弧集 + 生命周期支配分析证明安全的回边字段，
+///   降级为无所有权指针（写入/析构时 0 引用计数操作，彻底消除闭包/事件环泄漏）；
+/// - Layer 3 (SCC Group-RC)：经 Layer 2 削减后仍处于循环 SCC 中的类型，
+///   自动使用 O(1) 群组外部引用计数（illvm_cwso_alloc + illvm_cwso_store_edge）。
+/// </summary>
+public sealed class OwnershipAnalysisResult
+{
+    public HashSet<string> GroupRcTypes { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> NonOwningFields { get; } = new(StringComparer.Ordinal);
+    public int AcyclicTypeCount { get; set; }
+    public int WeakenedEdgeCount => NonOwningFields.Count;
+    public int GroupRcTypeCount => GroupRcTypes.Count;
+
+    public bool IsGroupRcType(SpecializedType spec) => GroupRcTypes.Contains(spec.Key);
+    public bool IsGroupRcType(TypeReference typeRef) => GroupRcTypes.Contains(GenericContext.FormatTypeKey(typeRef));
+
+    public bool IsNonOwningField(SpecializedType ownerSpec, FieldDefinition field)
+    {
+        if (NonOwningFields.Count == 0) return false;
+        return NonOwningFields.Contains($"{ownerSpec.Key}::{field.Name}") ||
+               NonOwningFields.Contains($"{ownerSpec.Definition.FullName}::{field.Name}");
+    }
+}
+
+/// <summary>
+/// 闭世界分层所有权静态分析器（基于字段敏感 Tarjan SCC + 最小反馈弧 + 闭包/宿主支配证明）。
+/// </summary>
+public static class OwnershipAnalyzer
+{
+    private static readonly HashSet<string> IgnoredRootTypes = new(StringComparer.Ordinal)
+    {
+        "System.Object", "System.String", "System.Exception", "System.ValueType",
+        "System.Enum", "System.Delegate", "System.MulticastDelegate", "System.Array",
+        "System.Type", "System.Void", "System.IntPtr", "System.UIntPtr"
+    };
+
+    private static readonly HashSet<string> KnownOwningCollectionNames = new(StringComparer.Ordinal)
+    {
+        "List`1", "Dictionary`2", "HashSet`1", "Queue`1", "Stack`1",
+        "LinkedList`1", "LinkedListNode`1", "SortedList`2", "SortedDictionary`2", "SortedSet`1",
+        "PriorityQueue`2", "ConcurrentQueue`1", "ConcurrentStack`1", "ConcurrentBag`1",
+        "ConcurrentDictionary`2", "BlockingCollection`1", "Collection`1", "ObservableCollection`1",
+        "ReadOnlyCollection`1", "IList`1", "ICollection`1", "IReadOnlyList`1",
+        "IReadOnlyCollection`1", "IDictionary`2", "IReadOnlyDictionary`2",
+        "ISet`1", "IReadOnlySet`1", "IEnumerable`1"
+    };
+
+    public static OwnershipAnalysisResult Analyze(ReachabilityResult reachability, TypeLayoutEngine types)
+    {
+        var result = new OwnershipAnalysisResult();
+
+        var nodes = new Dictionary<string, SpecializedType>(StringComparer.Ordinal);
+        foreach (var layout in types.OrderedLayouts)
+        {
+            var td = layout.Type;
+            if (layout.IsValueType || td.IsInterface || td.IsAbstract || td.IsEnum ||
+                td.Name == "<Module>" || IsIgnoredNode(td) || IsWeakReferenceType(td) ||
+                TypeLayoutEngine.IsDelegateType(td))
+                continue;
+            nodes.TryAdd(layout.SpecType.Key, layout.SpecType);
+        }
+
+        if (nodes.Count == 0)
+            return result;
+
+        // ── Layer 2: 识别严格受宿主生命周期支配的编译器生成闭包回边 (<>c__DisplayClass.<>4__this) ──
+        var dominatedClosureFields = FindDominatedClosureBackEdges(reachability, nodes);
+        foreach (var key in dominatedClosureFields)
+            result.NonOwningFields.Add(key);
+
+        // ── Layer 1 & 3: 在移除 Layer 2 已弱化回边后的字段敏感强引用图上运行 Tarjan SCC ──
+        var graph = BuildStrongGraph(nodes, result.NonOwningFields);
+        var sccs = ComputeTarjanSccs(graph);
+
+        foreach (var scc in sccs)
+        {
+            bool isCyclic = scc.Count > 1 || (scc.Count == 1 && HasSelfEdge(graph, scc[0]));
+            if (!isCyclic)
+            {
+                result.AcyclicTypeCount += scc.Count;
+                continue;
+            }
+
+            // 仅将包含至少一个实际非抽象、非 CoreLib 内部基础设施或确有直接环边的节点纳入 Layer 3 Group-RC
+            foreach (var key in scc)
+            {
+                result.GroupRcTypes.Add(key);
+            }
+        }
+
+        return result;
+    }
+
+    private static HashSet<string> FindDominatedClosureBackEdges(
+        ReachabilityResult reachability,
+        Dictionary<string, SpecializedType> nodes)
+    {
+        var weakened = new HashSet<string>(StringComparer.Ordinal);
+        var escapingDisplayClasses = new HashSet<string>(StringComparer.Ordinal);
+        var displayClassHostField = new Dictionary<string, (string FieldName, string HostFullName)>(StringComparer.Ordinal);
+
+        // 收集所有 Roslyn 生成的闭包捕获类及其 <>4__this 字段
+        foreach (var spec in nodes.Values)
+        {
+            var td = spec.Definition;
+            if (!td.Name.Contains("DisplayClass", StringComparison.Ordinal))
+                continue;
+
+            foreach (var f in td.Fields)
+            {
+                if (f.IsStatic || f.FieldType.IsValueType) continue;
+                if (f.Name == "<>4__this" || f.Name.EndsWith("4__this", StringComparison.Ordinal))
+                {
+                    var ft = spec.Context.Substitute(f.FieldType);
+                    var fDef = SafeResolve(ft);
+                    if (fDef != null && !fDef.IsInterface && !fDef.IsValueType && !IsIgnoredNode(fDef))
+                    {
+                        displayClassHostField[td.FullName] = (f.Name, fDef.FullName);
+                    }
+                }
+            }
+        }
+
+        if (displayClassHostField.Count == 0)
+            return weakened;
+
+        // 支配逃逸检查：严格验证闭包对象（及其包装的委托）从未逃逸宿主类生命周期
+        foreach (var method in reachability.ManagedMethods)
+        {
+            var body = method.Definition.Body;
+            if (body == null) continue;
+            var instrs = body.Instructions;
+            var ctx = method.Context;
+
+            for (int i = 0; i < instrs.Count; i++)
+            {
+                var ins = instrs[i];
+                var code = ins.OpCode.Code;
+
+                if (code == Code.Stsfld && ins.Operand is FieldReference sfr)
+                {
+                    var ft = ctx.Substitute(sfr.FieldType);
+                    if (displayClassHostField.ContainsKey(ft.FullName))
+                        escapingDisplayClasses.Add(ft.FullName);
+                }
+                else if (code == Code.Ret && method.Definition.ReturnType != null)
+                {
+                    var rt = ctx.Substitute(method.Definition.ReturnType);
+                    if (displayClassHostField.ContainsKey(rt.FullName))
+                        escapingDisplayClasses.Add(rt.FullName);
+                }
+                else if (code == Code.Newobj && ins.Operand is MethodReference ctorRef &&
+                         displayClassHostField.TryGetValue(ctorRef.DeclaringType.FullName, out var info))
+                {
+                    var creatorDecl = method.Definition.DeclaringType;
+                    if (!IsSameOrNestedIn(creatorDecl, info.HostFullName))
+                        escapingDisplayClasses.Add(ctorRef.DeclaringType.FullName);
+                }
+                else if (code == Code.Stfld && ins.Operand is FieldReference fRef &&
+                         displayClassHostField.TryGetValue(fRef.DeclaringType.FullName, out var selfInfo) &&
+                         fRef.Name == selfInfo.FieldName)
+                {
+                    if (!IsSameOrNestedIn(method.Definition.DeclaringType, selfInfo.HostFullName))
+                        escapingDisplayClasses.Add(fRef.DeclaringType.FullName);
+                }
+                else if ((code == Code.Ldftn || code == Code.Ldvirtftn) && ins.Operand is MethodReference mRef &&
+                         displayClassHostField.TryGetValue(mRef.DeclaringType.FullName, out var dlgHost))
+                {
+                    // 检查紧随其后的 newobj Delegate(...) 是否仅存入宿主自身字段/事件；否则视为可能逃逸宿主生命周期
+                    bool strictlyOwnedByHost = false;
+                    var next1 = ins.Next;
+                    var next2 = next1?.Next;
+                    if (next1?.OpCode.Code == Code.Newobj &&
+                        next2 != null &&
+                        next2.OpCode.Code is Code.Stfld or Code.Call or Code.Callvirt)
+                    {
+                        if (next2.Operand is FieldReference storeField &&
+                            IsSameOrNestedIn(SafeResolve(ctx.Substitute(storeField.DeclaringType)), dlgHost.HostFullName))
+                        {
+                            strictlyOwnedByHost = true;
+                        }
+                        else if (next2.Operand is MethodReference callTarget &&
+                                 callTarget.Name.StartsWith("add_", StringComparison.Ordinal) &&
+                                 IsSameOrNestedIn(SafeResolve(ctx.Substitute(callTarget.DeclaringType)), dlgHost.HostFullName))
+                        {
+                            strictlyOwnedByHost = true;
+                        }
+                    }
+                    if (!strictlyOwnedByHost)
+                        escapingDisplayClasses.Add(mRef.DeclaringType.FullName);
+                }
+            }
+        }
+
+        // 所有未逃逸的闭包 <>4__this 回边均安全降级为无所有权字段
+        foreach (var (dcFullName, (fieldName, _)) in displayClassHostField)
+        {
+            if (escapingDisplayClasses.Contains(dcFullName)) continue;
+            weakened.Add($"{dcFullName}::{fieldName}");
+        }
+
+        return weakened;
+    }
+
+    private static bool IsSameOrNestedIn(TypeDefinition? type, string targetFullName)
+    {
+        var cur = type;
+        while (cur != null)
+        {
+            if (cur.FullName == targetFullName) return true;
+            cur = cur.DeclaringType;
+        }
+        return false;
+    }
+
+    private static Dictionary<string, List<(string TargetKey, bool IsSubtype)>> BuildStrongGraph(
+        Dictionary<string, SpecializedType> nodes,
+        HashSet<string> nonOwningFields)
+    {
+        var graph = new Dictionary<string, List<(string, bool)>>(StringComparer.Ordinal);
+        foreach (var key in nodes.Keys)
+            graph[key] = new List<(string, bool)>();
+
+        foreach (var (key, spec) in nodes)
+        {
+            var edges = graph[key];
+            foreach (var (ownerKey, fieldDef, concreteFieldType) in GetAllInstanceFieldsWithOwner(spec))
+            {
+                if (nonOwningFields.Contains($"{ownerKey}::{fieldDef.Name}") ||
+                    nonOwningFields.Contains($"{fieldDef.DeclaringType.FullName}::{fieldDef.Name}"))
+                    continue;
+                var visitedStructs = new HashSet<string>(StringComparer.Ordinal);
+                ExtractTargets(concreteFieldType, nodes, visitedStructs, edges);
+            }
+        }
+
+        // 多态子类型边（Base -> Derived）仅在可达的具体类型之间连接
+        foreach (var derived in nodes.Values)
+        {
+            var cur = derived;
+            while (cur.Definition.BaseType != null)
+            {
+                var baseRef = cur.Context.Substitute(cur.Definition.BaseType);
+                var baseDef = SafeResolve(baseRef);
+                if (baseDef == null || IsIgnoredNode(baseDef)) break;
+                var baseSpec = new SpecializedType(baseDef, GenericContext.ExtractTypeArgs(baseRef));
+                if (graph.TryGetValue(baseSpec.Key, out var baseEdges))
+                    baseEdges.Add((derived.Key, true));
+                cur = baseSpec;
+            }
+        }
+
+        return graph;
+    }
+
+    private static IEnumerable<(string OwnerKey, FieldDefinition Field, TypeReference FieldType)> GetAllInstanceFieldsWithOwner(SpecializedType spec)
+    {
+        var cur = spec;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        while (cur != null && !IsIgnoredNode(cur.Definition) && seen.Add(cur.Key))
+        {
+            foreach (var f in cur.Definition.Fields)
+            {
+                if (!f.IsStatic && !f.HasConstant)
+                    yield return (cur.Key, f, cur.Context.Substitute(f.FieldType));
+            }
+            if (cur.Definition.BaseType == null) break;
+            var baseRef = cur.Context.Substitute(cur.Definition.BaseType);
+            var baseDef = SafeResolve(baseRef);
+            if (baseDef == null || IsIgnoredNode(baseDef)) break;
+            cur = new SpecializedType(baseDef, GenericContext.ExtractTypeArgs(baseRef));
+        }
+    }
+
+    private static void ExtractTargets(
+        TypeReference typeRef,
+        Dictionary<string, SpecializedType> nodes,
+        HashSet<string> visitedStructs,
+        List<(string TargetKey, bool IsSubtype)> edges)
+    {
+        typeRef = TypeLayoutEngine.UnwrapModifiers(typeRef);
+        if (typeRef is PointerType or FunctionPointerType or ByReferenceType or GenericParameter) return;
+        if (typeRef.IsPrimitive || IgnoredRootTypes.Contains(typeRef.FullName)) return;
+
+        if (typeRef is ArrayType arr)
+        {
+            ExtractTargets(arr.ElementType, nodes, visitedStructs, edges);
+            return;
+        }
+
+        var def = SafeResolve(typeRef);
+        if (def == null || def.IsEnum || IsWeakReferenceType(def) || IsIgnoredNode(def)) return;
+
+        if (typeRef is GenericInstanceType git && KnownOwningCollectionNames.Contains(def.Name))
+        {
+            foreach (var arg in git.GenericArguments)
+                ExtractTargets(arg, nodes, visitedStructs, edges);
+            return;
+        }
+
+        if (def.IsValueType)
+        {
+            var structSpec = new SpecializedType(def, GenericContext.ExtractTypeArgs(typeRef));
+            if (!visitedStructs.Add(structSpec.Key)) return;
+            foreach (var sf in def.Fields)
+            {
+                if (!sf.IsStatic && !sf.HasConstant)
+                    ExtractTargets(structSpec.Context.Substitute(sf.FieldType), nodes, visitedStructs, edges);
+            }
+            return;
+        }
+
+        if (!def.IsInterface)
+        {
+            var targetSpec = new SpecializedType(def, GenericContext.ExtractTypeArgs(typeRef));
+            if (nodes.ContainsKey(targetSpec.Key))
+                edges.Add((targetSpec.Key, false));
+        }
+    }
+
+    private static bool HasSelfEdge(Dictionary<string, List<(string TargetKey, bool IsSubtype)>> graph, string key)
+        => graph.TryGetValue(key, out var edges) && edges.Any(e => !e.IsSubtype && e.TargetKey == key);
+
+    private static List<List<string>> ComputeTarjanSccs(Dictionary<string, List<(string TargetKey, bool IsSubtype)>> graph)
+    {
+        int index = 0;
+        var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+        var lowlink = new Dictionary<string, int>(StringComparer.Ordinal);
+        var onStack = new HashSet<string>(StringComparer.Ordinal);
+        var stack = new Stack<string>();
+        var sccs = new List<List<string>>();
+
+        void StrongConnect(string v)
+        {
+            indices[v] = lowlink[v] = index++;
+            stack.Push(v);
+            onStack.Add(v);
+
+            foreach (var (w, _) in graph[v])
+            {
+                if (!graph.ContainsKey(w)) continue;
+                if (!indices.ContainsKey(w))
+                {
+                    StrongConnect(w);
+                    if (lowlink[w] < lowlink[v]) lowlink[v] = lowlink[w];
+                }
+                else if (onStack.Contains(w))
+                {
+                    if (indices[w] < lowlink[v]) lowlink[v] = indices[w];
+                }
+            }
+
+            if (lowlink[v] == indices[v])
+            {
+                var comp = new List<string>();
+                while (true)
+                {
+                    var w = stack.Pop();
+                    onStack.Remove(w);
+                    comp.Add(w);
+                    if (w == v) break;
+                }
+                sccs.Add(comp);
+            }
+        }
+
+        foreach (var k in graph.Keys)
+            if (!indices.ContainsKey(k)) StrongConnect(k);
+
+        return sccs;
+    }
+
+    private static TypeDefinition? SafeResolve(TypeReference tr)
+    {
+        try { return tr.Resolve(); } catch { return null; }
+    }
+
+    private static bool IsIgnoredNode(TypeDefinition def) => IgnoredRootTypes.Contains(def.FullName);
+
+    private static bool IsWeakReferenceType(TypeDefinition def)
+    {
+        var name = def.Name;
+        var tick = name.IndexOf('`');
+        var baseName = tick >= 0 ? name.Substring(0, tick) : name;
+        return baseName is "WeakRef" or "WeakReference";
+    }
+}

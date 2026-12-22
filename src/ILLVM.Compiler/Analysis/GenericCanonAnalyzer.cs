@@ -38,7 +38,7 @@ public static class GenericCanonAnalyzer
     /// <summary>
     /// 分析所有可达托管方法，返回映射表：原特化方法符号名 -> 规范代表方法符号名（仅包含被重定向的重复方法）。
     /// </summary>
-    public static Dictionary<string, string> Analyze(ReachabilityResult reachability, HashSet<string>? delegateTargets = null)
+    public static Dictionary<string, string> Analyze(ReachabilityResult reachability, HashSet<string>? delegateTargets = null, OwnershipAnalysisResult? ownership = null)
     {
         var methodBySym = new Dictionary<string, SpecializedMethod>(StringComparer.Ordinal);
         foreach (var m in reachability.ManagedMethods)
@@ -55,6 +55,11 @@ public static class GenericCanonAnalyzer
         {
             if (!HasCanonicalizableGenericArg(spec)) continue;
             if (delegateTargets.Contains(sym)) continue;
+            if (ownership != null && ownership.GroupRcTypes.Count > 0)
+            {
+                var declSpec = new SpecializedType(spec.Definition.DeclaringType, spec.TypeArgs);
+                if (ownership.IsGroupRcType(declSpec)) continue;
+            }
 
             var def = spec.Definition;
             if (!def.HasBody || def.IsPInvokeImpl || ReachabilityAnalyzer.HasDllImportAttribute(def)) continue;

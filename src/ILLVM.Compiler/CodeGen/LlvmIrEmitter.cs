@@ -43,8 +43,13 @@ public sealed class LlvmIrEmitter
         foreach (var specType in reachability.ReachableTypes)
             mod.Types.GetOrCreateLayout(specType);
 
-        // 1.5 闭世界引用类型泛型 __Canon 代码共享分析
-        mod.CanonMethodRedirects = GenericCanonAnalyzer.Analyze(reachability, delegateTargets);
+        // 1.5 闭世界分层所有权分析（CWSO: Layer 1 Acyclic / Layer 2 Dominated Back-Edge / Layer 3 SCC Group-RC）
+        var ownership = OwnershipAnalyzer.Analyze(reachability, mod.Types);
+        mod.Ownership = ownership;
+        Console.WriteLine($"[ILLVM CWSO] Layer1(Acyclic)={ownership.AcyclicTypeCount}, Layer2(AutoWeakenedEdges)={ownership.WeakenedEdgeCount}, Layer3(GroupRC)={ownership.GroupRcTypeCount}");
+
+        // 1.6 闭世界引用类型泛型 __Canon 代码共享分析
+        mod.CanonMethodRedirects = GenericCanonAnalyzer.Analyze(reachability, delegateTargets, ownership);
 
         // 2. 生成类型定义、VTable 全局常量与静态字段
         mod.EmitTypeDefinitions();
@@ -72,7 +77,7 @@ public sealed class LlvmIrEmitter
         var noThrowMethods = NoThrowAnalyzer.Analyze(reachability);
 
         // 5. 编译所有可达的特化托管方法（跳过已合并到 __Canon 规范代表的重复泛型方法）
-        var methodCompiler = new MethodCompiler(mod, escapeAnalysis, noThrowMethods, _optLevel);
+        var methodCompiler = new MethodCompiler(mod, escapeAnalysis, noThrowMethods, _optLevel, ownership);
         foreach (var method in reachability.ManagedMethods)
         {
             if (mod.CanonMethodRedirects != null &&
