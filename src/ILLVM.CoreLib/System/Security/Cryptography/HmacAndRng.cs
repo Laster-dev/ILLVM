@@ -8,43 +8,27 @@ namespace System.Security.Cryptography
     /// <summary>
     /// 标准 HMAC-SHA256 实现（RFC 2104，100% 对齐 .NET 11 System.Security.Cryptography.HMACSHA256，纯 C# 零 CRT 零 GC）。
     /// </summary>
-    public class HMACSHA256 : HashAlgorithm
+    public class HMACSHA256 : HMAC
     {
         public const int HashSizeInBits = 256;
         public const int HashSizeInBytes = 32;
-
-        private byte[] _key;
 
         public HMACSHA256() : this(RandomNumberGenerator.GetBytes(64)) { }
 
         public HMACSHA256(byte[] key)
         {
             if (key == null) throw new ArgumentNullException("key");
+            HashName = "SHA256";
             HashSizeValue = HashSizeInBits;
-            _key = new byte[key.Length];
-            for (int i = 0; i < key.Length; i++) _key[i] = key[i];
+            KeyValue = new byte[key.Length];
+            for (int i = 0; i < key.Length; i++) KeyValue[i] = key[i];
         }
 
-        public byte[] Key
-        {
-            get
-            {
-                byte[] copy = new byte[_key.Length];
-                for (int i = 0; i < _key.Length; i++) copy[i] = _key[i];
-                return copy;
-            }
-            set
-            {
-                if (value == null) throw new ArgumentNullException("value");
-                _key = new byte[value.Length];
-                for (int i = 0; i < value.Length; i++) _key[i] = value[i];
-            }
-        }
-
-        public override void Initialize() { HashValue = null; }
+        public override byte[] Key { get => base.Key; set => base.Key = value; }
+        public override void Initialize() => base.Initialize();
 
         protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source)
-            => HashData(_key, source);
+            => HashData(KeyValue, source);
 
         public static byte[] HashData(byte[] key, byte[] source)
         {

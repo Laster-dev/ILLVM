@@ -59,6 +59,14 @@ namespace System.Text.Json
             _ = innerException;
         }
         public override string Message => base.Message;
+
+        public virtual void GetObjectData(Runtime.Serialization.SerializationInfo info, Runtime.Serialization.StreamingContext context)
+        {
+            if (info == null) throw new ArgumentNullException("info");
+            info.AddValue("LineNumber", LineNumber);
+            info.AddValue("BytePositionInLine", BytePositionInLine);
+            info.AddValue("Path", Path);
+        }
     }
 
     public struct JsonDocumentOptions

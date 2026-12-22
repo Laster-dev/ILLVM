@@ -47,6 +47,7 @@ namespace System.Text.Json.Nodes
 
         public abstract JsonValueKind GetValueKind();
         public abstract void WriteTo(Utf8JsonWriter writer);
+        public virtual void WriteTo(Utf8JsonWriter writer, JsonSerializerOptions options) => WriteTo(writer);
         public abstract JsonNode DeepClone();
 
         public string ToJsonString(bool indented = false)
@@ -55,6 +56,25 @@ namespace System.Text.Json.Nodes
             using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = indented }))
             {
                 WriteTo(writer);
+            }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
+        public string ToJsonString(JsonSerializerOptions options)
+        {
+            var writerOptions = new JsonWriterOptions
+            {
+                Encoder = options != null ? options.Encoder : null,
+                Indented = options != null && options.WriteIndented,
+                IndentCharacter = options != null ? options.IndentCharacter : ' ',
+                IndentSize = options != null ? options.IndentSize : 2,
+                MaxDepth = options != null ? options.MaxDepth : 0,
+                NewLine = options != null ? options.NewLine : null
+            };
+            using var ms = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(ms, writerOptions))
+            {
+                WriteTo(writer, options);
             }
             return Encoding.UTF8.GetString(ms.ToArray());
         }
@@ -549,14 +569,17 @@ namespace System.Text.Json.Nodes
             return copy;
         }
 
-        public override void WriteTo(Utf8JsonWriter writer)
+        public override void WriteTo(Utf8JsonWriter writer) => WriteTo(writer, null);
+
+        public override void WriteTo(Utf8JsonWriter writer, JsonSerializerOptions options)
         {
+            if (writer == null) throw new ArgumentNullException("writer");
             writer.WriteStartObject();
             for (int i = 0; i < _keys.Count; i++)
             {
                 writer.WritePropertyName(_keys[i]);
                 if (_values[i] == null) writer.WriteNullValue();
-                else _values[i].WriteTo(writer);
+                else _values[i].WriteTo(writer, options);
             }
             writer.WriteEndObject();
         }
@@ -707,13 +730,16 @@ namespace System.Text.Json.Nodes
             return copy;
         }
 
-        public override void WriteTo(Utf8JsonWriter writer)
+        public override void WriteTo(Utf8JsonWriter writer) => WriteTo(writer, null);
+
+        public override void WriteTo(Utf8JsonWriter writer, JsonSerializerOptions options)
         {
+            if (writer == null) throw new ArgumentNullException("writer");
             writer.WriteStartArray();
             for (int i = 0; i < _items.Count; i++)
             {
                 if (_items[i] == null) writer.WriteNullValue();
-                else _items[i].WriteTo(writer);
+                else _items[i].WriteTo(writer, options);
             }
             writer.WriteEndArray();
         }
@@ -807,6 +833,27 @@ namespace System.Text.Json.Nodes
         public static JsonValue Create(DateTime? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
         public static JsonValue Create(DateTimeOffset? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
         public static JsonValue Create(JsonElement? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+
+        public static JsonValue Create<T>(T value, Serialization.Metadata.JsonTypeInfo<T> jsonTypeInfo, JsonNodeOptions? options = null)
+        {
+            if (jsonTypeInfo == null) throw new ArgumentNullException("jsonTypeInfo");
+            if (value == null) return null;
+            if (jsonTypeInfo.SerializeHandler != null || jsonTypeInfo.Converter != null)
+            {
+                using var ms = new MemoryStream();
+                using (var writer = new Utf8JsonWriter(ms))
+                {
+                    if (jsonTypeInfo.SerializeHandler != null)
+                        jsonTypeInfo.SerializeHandler(writer, value);
+                    else if (jsonTypeInfo.Converter is Serialization.JsonConverter<T> typedConverter)
+                        typedConverter.Write(writer, value, jsonTypeInfo.Options);
+                }
+                string json = Encoding.UTF8.GetString(ms.ToArray());
+                JsonNode parsed = JsonNode.Parse(json, options);
+                return parsed as JsonValue ?? Create(value, options);
+            }
+            return Create(value, options);
+        }
 
         public static JsonValue Create<T>(T value, JsonNodeOptions? options = null)
         {

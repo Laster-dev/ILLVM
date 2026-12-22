@@ -20,6 +20,14 @@ namespace System
         private bool _isValueCreated;
         private readonly Lock _lock;
 
+        public Lazy() : this(() => Activator.CreateInstance<T>(), LazyThreadSafetyMode.ExecutionAndPublication) { }
+
+        public Lazy(bool isThreadSafe)
+            : this(() => Activator.CreateInstance<T>(), isThreadSafe ? LazyThreadSafetyMode.ExecutionAndPublication : LazyThreadSafetyMode.None) { }
+
+        public Lazy(LazyThreadSafetyMode mode)
+            : this(() => Activator.CreateInstance<T>(), mode) { }
+
         public Lazy(Func<T> valueFactory) : this(valueFactory, LazyThreadSafetyMode.ExecutionAndPublication) { }
 
         public Lazy(Func<T> valueFactory, bool isThreadSafe)
@@ -68,6 +76,11 @@ namespace System
                 }
                 return _value;
             }
+        }
+
+        public override string ToString()
+        {
+            return _isValueCreated ? (_value != null ? _value.ToString() : string.Empty) : "Value is not created.";
         }
     }
 }

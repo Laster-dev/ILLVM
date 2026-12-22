@@ -96,18 +96,18 @@ namespace System.Security.Cryptography
         public byte[] Y;
     }
 
-    public enum ECCurveType
-    {
-        Implicit = 0,
-        PrimeShortWeierstrass = 1,
-        PrimeTwistedEdwards = 2,
-        PrimeMontgomery = 3,
-        Characteristic2 = 4,
-        Named = 5
-    }
-
     public struct ECCurve
     {
+        public enum ECCurveType
+        {
+            Implicit = 0,
+            PrimeShortWeierstrass = 1,
+            PrimeTwistedEdwards = 2,
+            PrimeMontgomery = 3,
+            Characteristic2 = 4,
+            Named = 5
+        }
+
         public byte[] A;
         public byte[] B;
         public ECPoint G;
@@ -443,21 +443,13 @@ namespace System.Security.Cryptography
     /// <summary>
     /// 标准 ECDSA 椭圆曲线数字签名实现（100% 对齐 .NET 11 System.Security.Cryptography.ECDsa，底层 Win32 CNG bcrypt.dll，零 CRT 零 GC）。
     /// </summary>
-    public abstract class ECDsa : IDisposable
+    public abstract class ECDsa : AsymmetricAlgorithm
     {
-        protected int KeySizeValue;
-
         protected ECDsa() { }
 
-        public virtual int KeySize
-        {
-            get => KeySizeValue;
-            set => KeySizeValue = value;
-        }
+        public static new ECDsa Create() => new EcdsaCngImpl(ECCurve.NamedCurves.nistP256);
 
-        public static ECDsa Create() => new EcdsaCngImpl(ECCurve.NamedCurves.nistP256);
-
-        public static ECDsa Create(string algorithm) => new EcdsaCngImpl(ECCurve.NamedCurves.nistP256);
+        public static new ECDsa Create(string algorithm) => new EcdsaCngImpl(ECCurve.NamedCurves.nistP256);
 
         public static ECDsa Create(ECCurve curve) => new EcdsaCngImpl(curve);
 
@@ -468,8 +460,8 @@ namespace System.Security.Cryptography
             return ecdsa;
         }
 
-        public virtual string KeyExchangeAlgorithm => null;
-        public virtual string SignatureAlgorithm => "ECDsa";
+        public override string KeyExchangeAlgorithm => null;
+        public override string SignatureAlgorithm => "ECDsa";
 
         public int GetMaxSignatureSize(DSASignatureFormat signatureFormat)
         {
@@ -600,12 +592,162 @@ namespace System.Security.Cryptography
             return VerifyHash(hash, signature);
         }
 
-        public void Dispose()
+        public virtual byte[] SignHash(byte[] hash, DSASignatureFormat signatureFormat)
         {
-            Dispose(true);
+            if (hash == null) throw new ArgumentNullException("hash");
+            byte[] ieee = SignHash(hash);
+            if (signatureFormat == DSASignatureFormat.IeeeP1363FixedFieldConcatenation) return ieee;
+            if (signatureFormat == DSASignatureFormat.Rfc3279DerSequence) return Asn1Helper.ConvertIeeeP1363ToDer(ieee);
+            throw new ArgumentOutOfRangeException("signatureFormat");
         }
 
-        protected virtual void Dispose(bool disposing) { }
+        public virtual byte[] SignHash(ReadOnlySpan<byte> hash, DSASignatureFormat signatureFormat)
+            => SignHash(hash.ToArray(), signatureFormat);
+
+        public virtual int SignHash(ReadOnlySpan<byte> hash, Span<byte> destination, DSASignatureFormat signatureFormat)
+        {
+            if (!TrySignHash(hash, destination, signatureFormat, out int written))
+                throw new ArgumentException("Destination is too short.", "destination");
+            return written;
+        }
+
+        public virtual bool TrySignHash(ReadOnlySpan<byte> hash, Span<byte> destination, DSASignatureFormat signatureFormat, out int bytesWritten)
+        {
+            byte[] sig = SignHash(hash.ToArray(), signatureFormat);
+            if (destination.Length < sig.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < sig.Length; i++) destination[i] = sig[i];
+            bytesWritten = sig.Length;
+            return true;
+        }
+
+        public virtual bool VerifyHash(byte[] hash, byte[] signature, DSASignatureFormat signatureFormat)
+        {
+            if (hash == null) throw new ArgumentNullException("hash");
+            if (signature == null) throw new ArgumentNullException("signature");
+            if (signatureFormat == DSASignatureFormat.IeeeP1363FixedFieldConcatenation)
+                return VerifyHash(hash, signature);
+            if (signatureFormat == DSASignatureFormat.Rfc3279DerSequence)
+            {
+                int coordSize = (KeySize + 7) / 8;
+                byte[] ieee = Asn1Helper.ConvertDerToIeeeP1363(signature, coordSize);
+                return VerifyHash(hash, ieee);
+            }
+            throw new ArgumentOutOfRangeException("signatureFormat");
+        }
+
+        public virtual bool VerifyHash(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> signature, DSASignatureFormat signatureFormat)
+            => VerifyHash(hash.ToArray(), signature.ToArray(), signatureFormat);
+
+        public virtual byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            return SignData(data, 0, data.Length, hashAlgorithm, signatureFormat);
+        }
+
+        public virtual byte[] SignData(byte[] data, int offset, int count, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            if (offset < 0 || offset > data.Length) throw new ArgumentOutOfRangeException("offset");
+            if (count < 0 || offset + count > data.Length) throw new ArgumentOutOfRangeException("count");
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, new ReadOnlySpan<byte>(data, offset, count));
+            return SignHash(hash, signatureFormat);
+        }
+
+        public virtual byte[] SignData(ReadOnlySpan<byte> data, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return SignHash(hash, signatureFormat);
+        }
+
+        public virtual byte[] SignData(Stream data, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] all = HashAlgorithm.ReadAllStreamBytes(data);
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, (ReadOnlySpan<byte>)all);
+            return SignHash(hash, signatureFormat);
+        }
+
+        public virtual int SignData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (!TrySignData(data, destination, hashAlgorithm, signatureFormat, out int written))
+                throw new ArgumentException("Destination is too short.", "destination");
+            return written;
+        }
+
+        public virtual bool TrySignData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat, out int bytesWritten)
+        {
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return TrySignHash(hash, destination, signatureFormat, out bytesWritten);
+        }
+
+        public virtual bool VerifyData(byte[] data, byte[] signature, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            return VerifyData(data, 0, data.Length, signature, hashAlgorithm, signatureFormat);
+        }
+
+        public virtual bool VerifyData(byte[] data, int offset, int count, byte[] signature, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            if (offset < 0 || offset > data.Length) throw new ArgumentOutOfRangeException("offset");
+            if (count < 0 || offset + count > data.Length) throw new ArgumentOutOfRangeException("count");
+            if (signature == null) throw new ArgumentNullException("signature");
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, new ReadOnlySpan<byte>(data, offset, count));
+            return VerifyHash(hash, signature, signatureFormat);
+        }
+
+        public virtual bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, data);
+            return VerifyHash(hash, signature.ToArray(), signatureFormat);
+        }
+
+        public virtual bool VerifyData(Stream data, byte[] signature, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            if (signature == null) throw new ArgumentNullException("signature");
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+            byte[] all = HashAlgorithm.ReadAllStreamBytes(data);
+            byte[] hash = CryptographicOperations.HashData(hashAlgorithm, (ReadOnlySpan<byte>)all);
+            return VerifyHash(hash, signature, signatureFormat);
+        }
+
+        public override byte[] ExportSubjectPublicKeyInfo()
+            => Asn1Helper.EncodeEcSubjectPublicKeyInfo(ExportParameters(false));
+
+        public override bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten)
+        {
+            byte[] spki = ExportSubjectPublicKeyInfo();
+            if (destination.Length < spki.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < spki.Length; i++) destination[i] = spki[i];
+            bytesWritten = spki.Length;
+            return true;
+        }
+
+        public override void ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ECParameters p = Asn1Helper.DecodeEcSubjectPublicKeyInfo(source, out bytesRead);
+            ImportParameters(p);
+        }
+
+        public override string ToXmlString(bool includePrivateParameters)
+            => throw new PlatformNotSupportedException("ToXmlString is not supported on ECDsa.");
+
+        public override void FromXmlString(string xmlString)
+            => throw new PlatformNotSupportedException("FromXmlString is not supported on ECDsa.");
 
         private sealed class EcdsaCngImpl : ECDsa
         {
@@ -766,6 +908,26 @@ namespace System.Security.Cryptography
             throw new NotSupportedException("ExportParameters is not supported on this ECDiffieHellmanPublicKey implementation.");
         }
 
+        public virtual ECParameters ExportExplicitParameters()
+        {
+            throw new NotSupportedException("ExportExplicitParameters is not supported on this ECDiffieHellmanPublicKey implementation.");
+        }
+
+        public virtual byte[] ExportSubjectPublicKeyInfo()
+            => Asn1Helper.EncodeEcSubjectPublicKeyInfo(ExportParameters());
+
+        public virtual bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten)
+        {
+            byte[] spki = ExportSubjectPublicKeyInfo();
+            if (destination.Length < spki.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < spki.Length; i++) destination[i] = spki[i];
+            bytesWritten = spki.Length;
+            return true;
+        }
+
+        public virtual string ToXmlString()
+            => throw new PlatformNotSupportedException("ToXmlString is not supported on ECDiffieHellmanPublicKey.");
+
         public virtual byte[] ToByteArray()
         {
             ECParameters p = ExportParameters();
@@ -784,21 +946,13 @@ namespace System.Security.Cryptography
     /// <summary>
     /// 标准 ECDH 椭圆曲线密钥协商实现（100% 对齐 .NET 11 System.Security.Cryptography.ECDiffieHellman，底层 Win32 CNG bcrypt.dll，零 CRT 零 GC）。
     /// </summary>
-    public abstract class ECDiffieHellman : IDisposable
+    public abstract class ECDiffieHellman : AsymmetricAlgorithm
     {
-        protected int KeySizeValue;
-
         protected ECDiffieHellman() { }
 
-        public virtual int KeySize
-        {
-            get => KeySizeValue;
-            set => KeySizeValue = value;
-        }
+        public static new ECDiffieHellman Create() => new EcdhCngImpl(ECCurve.NamedCurves.nistP256);
 
-        public static ECDiffieHellman Create() => new EcdhCngImpl(ECCurve.NamedCurves.nistP256);
-
-        public static ECDiffieHellman Create(string algorithm) => new EcdhCngImpl(ECCurve.NamedCurves.nistP256);
+        public static new ECDiffieHellman Create(string algorithm) => new EcdhCngImpl(ECCurve.NamedCurves.nistP256);
 
         public static ECDiffieHellman Create(ECCurve curve) => new EcdhCngImpl(curve);
 
@@ -809,8 +963,8 @@ namespace System.Security.Cryptography
             return ecdh;
         }
 
-        public virtual string KeyExchangeAlgorithm => "ECDiffieHellman";
-        public virtual string SignatureAlgorithm => null;
+        public override string KeyExchangeAlgorithm => "ECDiffieHellman";
+        public override string SignatureAlgorithm => null;
 
         public abstract ECDiffieHellmanPublicKey PublicKey { get; }
         public abstract ECParameters ExportParameters(bool includePrivateParameters);
@@ -837,12 +991,64 @@ namespace System.Security.Cryptography
             byte[] secretPrepend,
             byte[] secretAppend);
 
-        public void Dispose()
+        public virtual byte[] DeriveKeyFromHmac(ECDiffieHellmanPublicKey otherPartyPublicKey, HashAlgorithmName hashAlgorithm, byte[] hmacKey)
+            => DeriveKeyFromHmac(otherPartyPublicKey, hashAlgorithm, hmacKey, null, null);
+
+        public virtual byte[] DeriveKeyFromHmac(ECDiffieHellmanPublicKey otherPartyPublicKey, HashAlgorithmName hashAlgorithm, byte[] hmacKey, byte[] secretPrepend, byte[] secretAppend)
         {
-            Dispose(true);
+            byte[] raw = DeriveRawSecretAgreement(otherPartyPublicKey);
+            byte[] input = CombineSecret(secretPrepend, raw, secretAppend);
+            try
+            {
+                return CryptographicOperations.HmacData(hashAlgorithm, hmacKey ?? Array.Empty<byte>(), (ReadOnlySpan<byte>)input);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(raw);
+                CryptographicOperations.ZeroMemory(input);
+            }
         }
 
-        protected virtual void Dispose(bool disposing) { }
+        public virtual byte[] DeriveKeyTls(ECDiffieHellmanPublicKey otherPartyPublicKey, byte[] prfLabel, byte[] prfSeed)
+            => throw new NotSupportedException("DeriveKeyTls is not supported on this ECDiffieHellman implementation.");
+
+        public virtual byte[] DeriveRawSecretAgreement(ECDiffieHellmanPublicKey otherPartyPublicKey)
+            => throw new NotSupportedException("DeriveRawSecretAgreement is not supported on this ECDiffieHellman implementation.");
+
+        public override byte[] ExportSubjectPublicKeyInfo()
+            => Asn1Helper.EncodeEcSubjectPublicKeyInfo(ExportParameters(false));
+
+        public override bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten)
+        {
+            byte[] spki = ExportSubjectPublicKeyInfo();
+            if (destination.Length < spki.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < spki.Length; i++) destination[i] = spki[i];
+            bytesWritten = spki.Length;
+            return true;
+        }
+
+        public override void ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ECParameters p = Asn1Helper.DecodeEcSubjectPublicKeyInfo(source, out bytesRead);
+            ImportParameters(p);
+        }
+
+        public override string ToXmlString(bool includePrivateParameters)
+            => throw new PlatformNotSupportedException("ToXmlString is not supported on ECDiffieHellman.");
+
+        public override void FromXmlString(string xmlString)
+            => throw new PlatformNotSupportedException("FromXmlString is not supported on ECDiffieHellman.");
+
+        private static byte[] CombineSecret(byte[] prepend, byte[] secret, byte[] append)
+        {
+            int pLen = prepend != null ? prepend.Length : 0;
+            int aLen = append != null ? append.Length : 0;
+            byte[] buf = new byte[pLen + secret.Length + aLen];
+            for (int i = 0; i < pLen; i++) buf[i] = prepend[i];
+            for (int i = 0; i < secret.Length; i++) buf[pLen + i] = secret[i];
+            for (int i = 0; i < aLen; i++) buf[pLen + secret.Length + i] = append[i];
+            return buf;
+        }
 
         private sealed class EcdhPublicKeyImpl : ECDiffieHellmanPublicKey
         {

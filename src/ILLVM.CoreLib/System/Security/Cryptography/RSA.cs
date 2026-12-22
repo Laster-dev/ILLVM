@@ -140,23 +140,15 @@ namespace System.Security.Cryptography
     /// <summary>
     /// 标准 RSA 非对称加密与数字签名实现（100% 对齐 .NET 11 System.Security.Cryptography.RSA，底层 Win32 CNG bcrypt.dll，零 CRT 零 GC）。
     /// </summary>
-    public abstract class RSA : IDisposable
+    public abstract class RSA : AsymmetricAlgorithm
     {
-        protected int KeySizeValue;
-
         protected RSA() { }
 
-        public virtual int KeySize
-        {
-            get => KeySizeValue;
-            set => KeySizeValue = value;
-        }
-
-        public static RSA Create() => new RsaCngImpl(2048);
+        public static new RSA Create() => new RsaCngImpl(2048);
 
         public static RSA Create(int keySizeInBits) => new RsaCngImpl(keySizeInBits);
 
-        public static RSA Create(string algName) => new RsaCngImpl(2048);
+        public static new RSA Create(string algName) => new RsaCngImpl(2048);
 
         public static RSA Create(RSAParameters parameters)
         {
@@ -165,8 +157,8 @@ namespace System.Security.Cryptography
             return rsa;
         }
 
-        public virtual string KeyExchangeAlgorithm => "RSA";
-        public virtual string SignatureAlgorithm => "RSA";
+        public override string KeyExchangeAlgorithm => "RSA";
+        public override string SignatureAlgorithm => "RSA";
         public int GetMaxOutputSize() => (KeySize + 7) / 8;
 
         public abstract byte[] Encrypt(byte[] data, RSAEncryptionPadding padding);
@@ -325,12 +317,207 @@ namespace System.Security.Cryptography
             return VerifyHash(hash, signature, hashAlgorithm, padding);
         }
 
-        public void Dispose()
+        public virtual byte[] DecryptValue(byte[] rgb)
+            => throw new NotSupportedException("DecryptValue is not supported.");
+
+        public virtual byte[] EncryptValue(byte[] rgb)
+            => throw new NotSupportedException("EncryptValue is not supported.");
+
+        public virtual byte[] ExportRSAPrivateKey()
+            => Asn1Helper.EncodeRsaPrivateKeyPkcs1(ExportParameters(true));
+
+        public virtual byte[] ExportRSAPublicKey()
+            => Asn1Helper.EncodeRsaPublicKeyPkcs1(ExportParameters(false));
+
+        public virtual bool TryExportRSAPrivateKey(Span<byte> destination, out int bytesWritten)
         {
-            Dispose(true);
+            byte[] der = ExportRSAPrivateKey();
+            if (destination.Length < der.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < der.Length; i++) destination[i] = der[i];
+            bytesWritten = der.Length;
+            return true;
         }
 
-        protected virtual void Dispose(bool disposing) { }
+        public virtual bool TryExportRSAPublicKey(Span<byte> destination, out int bytesWritten)
+        {
+            byte[] der = ExportRSAPublicKey();
+            if (destination.Length < der.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < der.Length; i++) destination[i] = der[i];
+            bytesWritten = der.Length;
+            return true;
+        }
+
+        public virtual string ExportRSAPrivateKeyPem()
+            => PemEncoding.WriteString("RSA PRIVATE KEY", ExportRSAPrivateKey());
+
+        public virtual string ExportRSAPublicKeyPem()
+            => PemEncoding.WriteString("RSA PUBLIC KEY", ExportRSAPublicKey());
+
+        public virtual bool TryExportRSAPrivateKeyPem(Span<char> destination, out int charsWritten)
+            => PemEncoding.TryWrite("RSA PRIVATE KEY", ExportRSAPrivateKey(), destination, out charsWritten);
+
+        public virtual bool TryExportRSAPublicKeyPem(Span<char> destination, out int charsWritten)
+            => PemEncoding.TryWrite("RSA PUBLIC KEY", ExportRSAPublicKey(), destination, out charsWritten);
+
+        public virtual void ImportRSAPrivateKey(ReadOnlySpan<byte> source, out int bytesRead)
+            => ImportParameters(Asn1Helper.DecodeRsaPrivateKeyPkcs1(source, out bytesRead));
+
+        public virtual void ImportRSAPublicKey(ReadOnlySpan<byte> source, out int bytesRead)
+            => ImportParameters(Asn1Helper.DecodeRsaPublicKeyPkcs1(source, out bytesRead));
+
+        public override byte[] ExportPkcs8PrivateKey()
+            => Asn1Helper.EncodeRsaPkcs8PrivateKey(ExportParameters(true));
+
+        public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten)
+        {
+            byte[] der = ExportPkcs8PrivateKey();
+            if (destination.Length < der.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < der.Length; i++) destination[i] = der[i];
+            bytesWritten = der.Length;
+            return true;
+        }
+
+        public override byte[] ExportSubjectPublicKeyInfo()
+            => Asn1Helper.EncodeRsaSubjectPublicKeyInfo(ExportParameters(false));
+
+        public override bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten)
+        {
+            byte[] der = ExportSubjectPublicKeyInfo();
+            if (destination.Length < der.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < der.Length; i++) destination[i] = der[i];
+            bytesWritten = der.Length;
+            return true;
+        }
+
+        public override void ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            int off = 0;
+            ReadOnlySpan<byte> seq = Asn1Helper.ReadTlvExpect(source, ref off, Asn1Helper.TagSequence);
+            int seqOff = 0;
+            ReadOnlySpan<byte> algId = Asn1Helper.ReadTlvExpect(seq, ref seqOff, Asn1Helper.TagSequence);
+            int algOff = 0;
+            string oid = Asn1Helper.ReadOid(algId, ref algOff);
+            if (oid != Asn1Helper.OidRsaEncryption)
+                throw new CryptographicException("Not an RSA SubjectPublicKeyInfo.");
+            byte[] pkcs1 = Asn1Helper.ReadBitStringBytes(seq, ref seqOff);
+            ImportParameters(Asn1Helper.DecodeRsaPublicKeyPkcs1(pkcs1, out _));
+            bytesRead = off;
+        }
+
+        public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            int off = 0;
+            ReadOnlySpan<byte> seq = Asn1Helper.ReadTlvExpect(source, ref off, Asn1Helper.TagSequence);
+            int seqOff = 0;
+            _ = Asn1Helper.ReadUnsignedInteger(seq, ref seqOff); // version
+            ReadOnlySpan<byte> algId = Asn1Helper.ReadTlvExpect(seq, ref seqOff, Asn1Helper.TagSequence);
+            int algOff = 0;
+            string oid = Asn1Helper.ReadOid(algId, ref algOff);
+            if (oid != Asn1Helper.OidRsaEncryption)
+                throw new CryptographicException("Not an RSA PKCS#8 private key.");
+            ReadOnlySpan<byte> pkcs1 = Asn1Helper.ReadTlvExpect(seq, ref seqOff, Asn1Helper.TagOctetString);
+            ImportParameters(Asn1Helper.DecodeRsaPrivateKeyPkcs1(pkcs1, out _));
+            bytesRead = off;
+        }
+
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters)
+            => base.ExportEncryptedPkcs8PrivateKey(passwordBytes, pbeParameters);
+
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters)
+            => base.ExportEncryptedPkcs8PrivateKey(password, pbeParameters);
+
+        public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten)
+            => base.TryExportEncryptedPkcs8PrivateKey(passwordBytes, pbeParameters, destination, out bytesWritten);
+
+        public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten)
+            => base.TryExportEncryptedPkcs8PrivateKey(password, pbeParameters, destination, out bytesWritten);
+
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead)
+            => base.ImportEncryptedPkcs8PrivateKey(passwordBytes, source, out bytesRead);
+
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
+            => base.ImportEncryptedPkcs8PrivateKey(password, source, out bytesRead);
+
+        public override void ImportFromPem(ReadOnlySpan<char> input)
+        {
+            PemFields fields = PemEncoding.Find(input);
+            ReadOnlySpan<char> label = input[fields.Label];
+            byte[] der = Convert.FromBase64String(new string(input[fields.Base64Data]));
+            if (label.SequenceEqual("RSA PUBLIC KEY".AsSpan()))
+            {
+                ImportRSAPublicKey(der, out _);
+                return;
+            }
+            if (label.SequenceEqual("RSA PRIVATE KEY".AsSpan()))
+            {
+                ImportRSAPrivateKey(der, out _);
+                return;
+            }
+            base.ImportFromPem(input);
+        }
+
+        public override void ImportFromEncryptedPem(ReadOnlySpan<char> input, ReadOnlySpan<char> password)
+            => base.ImportFromEncryptedPem(input, password);
+
+        public override void ImportFromEncryptedPem(ReadOnlySpan<char> input, ReadOnlySpan<byte> passwordBytes)
+            => base.ImportFromEncryptedPem(input, passwordBytes);
+
+        public override string ToXmlString(bool includePrivateParameters)
+        {
+            RSAParameters p = ExportParameters(includePrivateParameters);
+            var sb = new System.Text.StringBuilder();
+            sb.Append("<RSAKeyValue>");
+            AppendXmlElement(sb, "Modulus", p.Modulus);
+            AppendXmlElement(sb, "Exponent", p.Exponent);
+            if (includePrivateParameters)
+            {
+                AppendXmlElement(sb, "P", p.P);
+                AppendXmlElement(sb, "Q", p.Q);
+                AppendXmlElement(sb, "DP", p.DP);
+                AppendXmlElement(sb, "DQ", p.DQ);
+                AppendXmlElement(sb, "InverseQ", p.InverseQ);
+                AppendXmlElement(sb, "D", p.D);
+            }
+            sb.Append("</RSAKeyValue>");
+            return sb.ToString();
+        }
+
+        public override void FromXmlString(string xmlString)
+        {
+            if (xmlString == null) throw new ArgumentNullException("xmlString");
+            RSAParameters p = default;
+            p.Modulus = ReadXmlElement(xmlString, "Modulus");
+            p.Exponent = ReadXmlElement(xmlString, "Exponent");
+            p.P = ReadXmlElement(xmlString, "P");
+            p.Q = ReadXmlElement(xmlString, "Q");
+            p.DP = ReadXmlElement(xmlString, "DP");
+            p.DQ = ReadXmlElement(xmlString, "DQ");
+            p.InverseQ = ReadXmlElement(xmlString, "InverseQ");
+            p.D = ReadXmlElement(xmlString, "D");
+            if (p.Modulus == null || p.Exponent == null)
+                throw new CryptographicException("Invalid RSA XML key.");
+            ImportParameters(p);
+        }
+
+        private static void AppendXmlElement(System.Text.StringBuilder sb, string name, byte[] data)
+        {
+            if (data == null) return;
+            sb.Append('<').Append(name).Append('>')
+              .Append(Convert.ToBase64String(data))
+              .Append("</").Append(name).Append('>');
+        }
+
+        private static byte[] ReadXmlElement(string xml, string name)
+        {
+            string open = "<" + name + ">";
+            string close = "</" + name + ">";
+            int start = xml.IndexOf(open, StringComparison.Ordinal);
+            if (start < 0) return null;
+            start += open.Length;
+            int end = xml.IndexOf(close, start, StringComparison.Ordinal);
+            if (end < 0) return null;
+            return Convert.FromBase64String(xml.Substring(start, end - start));
+        }
 
         private sealed class RsaCngImpl : RSA
         {

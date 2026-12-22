@@ -39,5 +39,13 @@ namespace System
         {
             _str = null;
         }
+
+        public object Clone()
+        {
+            var copy = new CharEnumerator(_str);
+            copy._index = _index;
+            copy._current = _current;
+            return copy;
+        }
     }
 }

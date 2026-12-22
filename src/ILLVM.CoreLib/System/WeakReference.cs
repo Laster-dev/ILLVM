@@ -1,17 +1,22 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
 
 namespace System
 {
     /// <summary>
     /// 标准 .NET 泛型弱引用（在 ILLVM 中基于内联 ARC weak_count 实现，用于打破循环引用）。
     /// </summary>
-    public sealed class WeakReference<T> : IDisposable where T : class
+    public sealed class WeakReference<T> : IDisposable, ISerializable where T : class
     {
         private IntPtr _target;
 
         public WeakReference(T target)
         {
             _target = System.Runtime.CompilerServices.WeakRefHelpers.RetainWeak(target);
+        }
+
+        public WeakReference(T target, bool trackResurrection) : this(target)
+        {
         }
 
         /// <summary>尝试获取目标对象的强引用；若目标已销毁则返回 false 且 target 为 null。</summary>
@@ -36,6 +41,14 @@ namespace System
         {
             System.Runtime.CompilerServices.WeakRefHelpers.ReleaseWeak(_target);
             _target = default(IntPtr);
+        }
+
+        public void GetObjectData(SerializationInfo info, StreamingContext context)
+        {
+            if (info == null) throw new ArgumentNullException("info");
+            TryGetTarget(out T target);
+            info.AddValue("TrackedObject", target);
+            info.AddValue("TrackResurrection", false);
         }
     }
 }

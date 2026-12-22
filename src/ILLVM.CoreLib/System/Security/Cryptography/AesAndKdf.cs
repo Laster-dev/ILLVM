@@ -180,19 +180,18 @@ namespace System.Security.Cryptography
         }
     }
 
-    public class HMACSHA512 : HashAlgorithm
+    public class HMACSHA512 : HMAC
     {
         public const int HashSizeInBits = 512;
         public const int HashSizeInBytes = 64;
-        private byte[] _key;
         private bool _useLegacyHmac;
 
         public HMACSHA512() : this(RandomNumberGenerator.GetBytes(128)) { }
-        public HMACSHA512(byte[] key) { HashSizeValue = HashSizeInBits; _key = key ?? throw new ArgumentNullException("key"); }
-        public byte[] Key { get => _key; set => _key = value ?? throw new ArgumentNullException("value"); }
+        public HMACSHA512(byte[] key) { HashName = "SHA512"; HashSizeValue = HashSizeInBits; KeyValue = key ?? throw new ArgumentNullException("key"); }
         public bool ProduceLegacyHmacValues { get => _useLegacyHmac; set => _useLegacyHmac = value; }
-        public override void Initialize() { HashValue = null; }
-        protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(_key, source);
+        public override byte[] Key { get => base.Key; set => base.Key = value; }
+        public override void Initialize() => base.Initialize();
+        protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(KeyValue, source);
         public static byte[] HashData(byte[] key, byte[] source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source);
         public static byte[] HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source);
         public static int HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination) => CryptographicOperations.HmacData(HashAlgorithmName.SHA512, key, source, destination);
@@ -211,18 +210,17 @@ namespace System.Security.Cryptography
         public static ValueTask<bool> VerifyAsync(ReadOnlyMemory<byte> key, Stream source, ReadOnlyMemory<byte> hash, CancellationToken cancellationToken = default) => CryptographicOperations.VerifyHmacAsync(HashAlgorithmName.SHA512, key, source, hash, cancellationToken);
     }
 
-    public class HMACSHA1 : HashAlgorithm
+    public class HMACSHA1 : HMAC
     {
         public const int HashSizeInBits = 160;
         public const int HashSizeInBytes = 20;
-        private byte[] _key;
 
         public HMACSHA1() : this(RandomNumberGenerator.GetBytes(64)) { }
         public HMACSHA1(byte[] key) : this(key, false) { }
-        public HMACSHA1(byte[] key, bool useManagedSha1) { HashSizeValue = HashSizeInBits; _key = key ?? throw new ArgumentNullException("key"); }
-        public byte[] Key { get => _key; set => _key = value ?? throw new ArgumentNullException("value"); }
-        public override void Initialize() { HashValue = null; }
-        protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(_key, source);
+        public HMACSHA1(byte[] key, bool useManagedSha1) { HashName = "SHA1"; HashSizeValue = HashSizeInBits; KeyValue = key ?? throw new ArgumentNullException("key"); }
+        public override byte[] Key { get => base.Key; set => base.Key = value; }
+        public override void Initialize() => base.Initialize();
+        protected override byte[] ComputeHashCore(ReadOnlySpan<byte> source) => HashData(KeyValue, source);
         public static byte[] HashData(byte[] key, byte[] source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source);
         public static byte[] HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source);
         public static int HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination) => CryptographicOperations.HmacData(HashAlgorithmName.SHA1, key, source, destination);
@@ -244,7 +242,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// 标准 PBKDF2 密钥派生函数（RFC 2898，支持 SHA1/SHA256/SHA384/SHA512，纯 C# 零 CRT）。
     /// </summary>
-    public class Rfc2898DeriveBytes : IDisposable
+    public class Rfc2898DeriveBytes : DeriveBytes
     {
         private readonly byte[] _password;
         private byte[] _salt;
@@ -324,7 +322,7 @@ namespace System.Security.Cryptography
             }
         }
 
-        public byte[] GetBytes(int cb)
+        public override byte[] GetBytes(int cb)
         {
             if (cb < 0) throw new ArgumentOutOfRangeException("cb");
             if (cb == 0) return Array.Empty<byte>();
@@ -336,11 +334,18 @@ namespace System.Security.Cryptography
             return res;
         }
 
-        public void Reset() => _bytesReturned = 0;
+        public override void Reset() => _bytesReturned = 0;
 
-        public void Dispose()
+        public byte[] CryptDeriveKey(string algname, string alghashname, int keySize, byte[] rgbIV)
+            => throw new NotSupportedException("CryptDeriveKey is not supported.");
+
+        protected override void Dispose(bool disposing)
         {
-            CryptographicOperations.ZeroMemory(_password);
+            if (disposing && _password != null)
+            {
+                CryptographicOperations.ZeroMemory(_password);
+            }
+            base.Dispose(disposing);
         }
 
         public static byte[] Pbkdf2(byte[] password, byte[] salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
@@ -472,7 +477,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// 标准 FIPS-197 AES-128/192/256 对称分组加密（支持 CBC/ECB + PKCS7 填充，纯 C# 零 CRT）。
     /// </summary>
-    public sealed class Aes : IDisposable
+    public class Aes : SymmetricAlgorithm
     {
         private static readonly byte[] SBox = new byte[256]
         {
@@ -516,22 +521,176 @@ namespace System.Security.Cryptography
 
         private static readonly byte[] Rcon = new byte[] { 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36 };
 
-        public byte[] Key { get; set; }
-        public byte[] IV { get; set; }
-        public int KeySize { get; set; } = 256;
-        public PaddingMode Padding { get; set; } = PaddingMode.PKCS7;
-        public CipherMode Mode { get; set; } = CipherMode.CBC;
-
-        private Aes()
+        protected Aes()
         {
+            BlockSizeValue = 128;
+            FeedbackSizeValue = 8;
+            KeySizeValue = 256;
+            LegalBlockSizesValue = new KeySizes[] { new KeySizes(128, 128, 0) };
+            LegalKeySizesValue = new KeySizes[] { new KeySizes(128, 256, 64) };
+            ModeValue = CipherMode.CBC;
+            PaddingValue = PaddingMode.PKCS7;
             GenerateKey();
             GenerateIV();
         }
 
-        public static Aes Create() => new Aes();
-        public static Aes Create(string algorithmName) => new Aes();
-        public void GenerateKey() => Key = RandomNumberGenerator.GetBytes(KeySize / 8);
-        public void GenerateIV() => IV = RandomNumberGenerator.GetBytes(16);
+        public static new Aes Create() => new Aes();
+        public static new Aes Create(string algorithmName) => new Aes();
+        public override void GenerateKey() => KeyValue = RandomNumberGenerator.GetBytes(KeySizeValue / 8);
+        public override void GenerateIV() => IVValue = RandomNumberGenerator.GetBytes(16);
+
+        public override ICryptoTransform CreateEncryptor(byte[] rgbKey, byte[] rgbIV)
+            => new AesTransform(rgbKey, rgbIV, ModeValue, PaddingValue, encrypt: true);
+
+        public override ICryptoTransform CreateDecryptor(byte[] rgbKey, byte[] rgbIV)
+            => new AesTransform(rgbKey, rgbIV, ModeValue, PaddingValue, encrypt: false);
+
+        protected override bool TryEncryptEcbCore(ReadOnlySpan<byte> plaintext, Span<byte> destination, PaddingMode paddingMode, out int bytesWritten)
+        {
+            byte[] res = EncryptEcb(plaintext.ToArray(), paddingMode);
+            if (destination.Length < res.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < res.Length; i++) destination[i] = res[i];
+            bytesWritten = res.Length;
+            return true;
+        }
+
+        protected override bool TryDecryptEcbCore(ReadOnlySpan<byte> ciphertext, Span<byte> destination, PaddingMode paddingMode, out int bytesWritten)
+        {
+            byte[] res = DecryptEcb(ciphertext.ToArray(), paddingMode);
+            if (destination.Length < res.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < res.Length; i++) destination[i] = res[i];
+            bytesWritten = res.Length;
+            return true;
+        }
+
+        protected override bool TryEncryptCbcCore(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> iv, Span<byte> destination, PaddingMode paddingMode, out int bytesWritten)
+        {
+            byte[] res = EncryptCbc(plaintext.ToArray(), iv.ToArray(), paddingMode);
+            if (destination.Length < res.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < res.Length; i++) destination[i] = res[i];
+            bytesWritten = res.Length;
+            return true;
+        }
+
+        protected override bool TryDecryptCbcCore(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> iv, Span<byte> destination, PaddingMode paddingMode, out int bytesWritten)
+        {
+            byte[] res = DecryptCbc(ciphertext.ToArray(), iv.ToArray(), paddingMode);
+            if (destination.Length < res.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < res.Length; i++) destination[i] = res[i];
+            bytesWritten = res.Length;
+            return true;
+        }
+
+        protected override bool TryEncryptCfbCore(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> iv, Span<byte> destination, PaddingMode paddingMode, int feedbackSizeInBits, out int bytesWritten)
+        {
+            byte[] res = EncryptCfb(plaintext.ToArray(), iv.ToArray(), paddingMode, feedbackSizeInBits);
+            if (destination.Length < res.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < res.Length; i++) destination[i] = res[i];
+            bytesWritten = res.Length;
+            return true;
+        }
+
+        protected override bool TryDecryptCfbCore(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> iv, Span<byte> destination, PaddingMode paddingMode, int feedbackSizeInBits, out int bytesWritten)
+        {
+            byte[] res = DecryptCfb(ciphertext.ToArray(), iv.ToArray(), paddingMode, feedbackSizeInBits);
+            if (destination.Length < res.Length) { bytesWritten = 0; return false; }
+            for (int i = 0; i < res.Length; i++) destination[i] = res[i];
+            bytesWritten = res.Length;
+            return true;
+        }
+
+        private sealed class AesTransform : ICryptoTransform
+        {
+            private readonly byte[] _roundKeys;
+            private readonly int _nr;
+            private readonly byte[] _iv;
+            private readonly CipherMode _mode;
+            private readonly PaddingMode _padding;
+            private readonly bool _encrypt;
+
+            public AesTransform(byte[] key, byte[] iv, CipherMode mode, PaddingMode padding, bool encrypt)
+            {
+                if (key == null) throw new ArgumentNullException("rgbKey");
+                _roundKeys = ExpandKey(key, out _nr);
+                _mode = mode;
+                _padding = padding;
+                _encrypt = encrypt;
+                _iv = new byte[16];
+                if (iv != null)
+                {
+                    if (iv.Length != 16) throw new CryptographicException("IV must be 16 bytes.");
+                    for (int i = 0; i < 16; i++) _iv[i] = iv[i];
+                }
+            }
+
+            public int InputBlockSize => 16;
+            public int OutputBlockSize => 16;
+            public bool CanTransformMultipleBlocks => true;
+            public bool CanReuseTransform => false;
+
+            public int TransformBlock(byte[] inputBuffer, int inputOffset, int inputCount, byte[] outputBuffer, int outputOffset)
+            {
+                if (inputBuffer == null) throw new ArgumentNullException("inputBuffer");
+                if (outputBuffer == null) throw new ArgumentNullException("outputBuffer");
+                if ((inputCount % 16) != 0) throw new CryptographicException("Input count must be a multiple of block size.");
+
+                byte[] block = new byte[16];
+                for (int off = 0; off < inputCount; off += 16)
+                {
+                    if (_encrypt)
+                    {
+                        for (int i = 0; i < 16; i++)
+                            block[i] = _mode == CipherMode.CBC ? (byte)(inputBuffer[inputOffset + off + i] ^ _iv[i]) : inputBuffer[inputOffset + off + i];
+                        EncryptBlock(block, _roundKeys, _nr);
+                        for (int i = 0; i < 16; i++)
+                        {
+                            outputBuffer[outputOffset + off + i] = block[i];
+                            if (_mode == CipherMode.CBC) _iv[i] = block[i];
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < 16; i++) block[i] = inputBuffer[inputOffset + off + i];
+                        DecryptBlock(block, _roundKeys, _nr);
+                        for (int i = 0; i < 16; i++)
+                        {
+                            byte plain = _mode == CipherMode.CBC ? (byte)(block[i] ^ _iv[i]) : block[i];
+                            if (_mode == CipherMode.CBC) _iv[i] = inputBuffer[inputOffset + off + i];
+                            outputBuffer[outputOffset + off + i] = plain;
+                        }
+                    }
+                }
+                return inputCount;
+            }
+
+            public byte[] TransformFinalBlock(byte[] inputBuffer, int inputOffset, int inputCount)
+            {
+                if (inputBuffer == null) throw new ArgumentNullException("inputBuffer");
+                byte[] slice = new byte[inputCount];
+                for (int i = 0; i < inputCount; i++) slice[i] = inputBuffer[inputOffset + i];
+                if (_encrypt)
+                {
+                    byte[] padded = ApplyPadding(slice, _padding);
+                    byte[] output = new byte[padded.Length];
+                    if (padded.Length > 0) TransformBlock(padded, 0, padded.Length, output, 0);
+                    return output;
+                }
+                else
+                {
+                    if ((inputCount % 16) != 0) throw new CryptographicException("Invalid AES ciphertext length.");
+                    if (inputCount == 0) return Array.Empty<byte>();
+                    byte[] output = new byte[inputCount];
+                    TransformBlock(slice, 0, inputCount, output, 0);
+                    return RemovePadding(output, _padding);
+                }
+            }
+
+            public void Dispose()
+            {
+                CryptographicOperations.ZeroMemory(_roundKeys);
+                CryptographicOperations.ZeroMemory(_iv);
+            }
+        }
 
         // RFC 3394 AES Key Wrap & RFC 5649 AES Key Wrap with Padding
         public static int GetKeyWrapLength(int plaintextLength)
@@ -752,7 +911,7 @@ namespace System.Security.Cryptography
             return true;
         }
 
-        public byte[] EncryptCbc(byte[] plaintext, byte[] iv, PaddingMode paddingMode = PaddingMode.PKCS7)
+        public new byte[] EncryptCbc(byte[] plaintext, byte[] iv, PaddingMode paddingMode = PaddingMode.PKCS7)
         {
             if (plaintext == null) throw new ArgumentNullException("plaintext");
             if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes.", "iv");
@@ -772,7 +931,7 @@ namespace System.Security.Cryptography
             return output;
         }
 
-        public byte[] DecryptCbc(byte[] ciphertext, byte[] iv, PaddingMode paddingMode = PaddingMode.PKCS7)
+        public new byte[] DecryptCbc(byte[] ciphertext, byte[] iv, PaddingMode paddingMode = PaddingMode.PKCS7)
         {
             if (ciphertext == null || (ciphertext.Length % 16) != 0) throw new CryptographicException("Invalid AES ciphertext length.");
             if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes.", "iv");
@@ -795,7 +954,7 @@ namespace System.Security.Cryptography
             return RemovePadding(output, paddingMode);
         }
 
-        public byte[] EncryptEcb(byte[] plaintext, PaddingMode paddingMode = PaddingMode.PKCS7)
+        public new byte[] EncryptEcb(byte[] plaintext, PaddingMode paddingMode = PaddingMode.PKCS7)
         {
             byte[] padded = ApplyPadding(plaintext ?? throw new ArgumentNullException("plaintext"), paddingMode);
             byte[] roundKeys = ExpandKey(Key, out int nr);
@@ -810,7 +969,7 @@ namespace System.Security.Cryptography
             return output;
         }
 
-        public byte[] DecryptEcb(byte[] ciphertext, PaddingMode paddingMode = PaddingMode.PKCS7)
+        public new byte[] DecryptEcb(byte[] ciphertext, PaddingMode paddingMode = PaddingMode.PKCS7)
         {
             if (ciphertext == null || (ciphertext.Length % 16) != 0) throw new CryptographicException("Invalid AES ciphertext length.");
             byte[] roundKeys = ExpandKey(Key, out int nr);
@@ -825,7 +984,7 @@ namespace System.Security.Cryptography
             return RemovePadding(output, paddingMode);
         }
 
-        public byte[] EncryptCfb(byte[] plaintext, byte[] iv, PaddingMode paddingMode = PaddingMode.None, int feedbackSizeInBits = 128)
+        public new byte[] EncryptCfb(byte[] plaintext, byte[] iv, PaddingMode paddingMode = PaddingMode.None, int feedbackSizeInBits = 128)
         {
             if (plaintext == null) throw new ArgumentNullException("plaintext");
             if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes.", "iv");
@@ -867,7 +1026,7 @@ namespace System.Security.Cryptography
             return output;
         }
 
-        public byte[] DecryptCfb(byte[] ciphertext, byte[] iv, PaddingMode paddingMode = PaddingMode.None, int feedbackSizeInBits = 128)
+        public new byte[] DecryptCfb(byte[] ciphertext, byte[] iv, PaddingMode paddingMode = PaddingMode.None, int feedbackSizeInBits = 128)
         {
             if (ciphertext == null) throw new ArgumentNullException("ciphertext");
             if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes.", "iv");
@@ -1076,6 +1235,5 @@ namespace System.Security.Cryptography
             }
         }
 
-        public void Dispose() { }
     }
 }

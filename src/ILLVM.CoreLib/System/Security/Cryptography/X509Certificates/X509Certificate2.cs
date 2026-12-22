@@ -33,54 +33,108 @@ namespace System.Security.Cryptography.X509Certificates
     /// <summary>
     /// 表示 X.509 证书的 X.500 可分辨名称（Distinguished Name）。
     /// </summary>
-    public sealed class X500DistinguishedName
+    public sealed class X500DistinguishedName : AsnEncodedData
     {
         private readonly string _name;
-        private readonly byte[] _rawData;
 
         public X500DistinguishedName(string distinguishedName)
+            : this(distinguishedName, X500DistinguishedNameFlags.Reversed) { }
+
+        public X500DistinguishedName(string distinguishedName, X500DistinguishedNameFlags flag)
+            : base(new Oid("2.5.4", "X500DistinguishedName"), DerEncoder.EncodeDistinguishedName(distinguishedName ?? throw new ArgumentNullException("distinguishedName")))
         {
-            if (distinguishedName == null) throw new ArgumentNullException("distinguishedName");
             _name = distinguishedName;
-            _rawData = DerEncoder.EncodeDistinguishedName(distinguishedName);
         }
 
         public X500DistinguishedName(byte[] encodedDistinguishedName)
+            : base(new Oid("2.5.4", "X500DistinguishedName"), encodedDistinguishedName ?? throw new ArgumentNullException("encodedDistinguishedName"))
         {
-            if (encodedDistinguishedName == null) throw new ArgumentNullException("encodedDistinguishedName");
-            _rawData = CopyBytes(encodedDistinguishedName);
-            _name = string.Empty;
+            _name = Decode(X500DistinguishedNameFlags.Reversed);
+        }
+
+        public X500DistinguishedName(ReadOnlySpan<byte> encodedDistinguishedName)
+            : base(new Oid("2.5.4", "X500DistinguishedName"), encodedDistinguishedName)
+        {
+            _name = Decode(X500DistinguishedNameFlags.Reversed);
+        }
+
+        public X500DistinguishedName(AsnEncodedData encodedDistinguishedName)
+            : base(encodedDistinguishedName ?? throw new ArgumentNullException("encodedDistinguishedName"))
+        {
+            _name = Decode(X500DistinguishedNameFlags.Reversed);
+        }
+
+        public X500DistinguishedName(X500DistinguishedName distinguishedName)
+            : base(distinguishedName ?? throw new ArgumentNullException("distinguishedName"))
+        {
+            _name = distinguishedName._name;
         }
 
         internal X500DistinguishedName(string name, byte[] rawData)
+            : base(new Oid("2.5.4", "X500DistinguishedName"), rawData ?? Array.Empty<byte>())
         {
             _name = name ?? string.Empty;
-            _rawData = rawData != null ? CopyBytes(rawData) : Array.Empty<byte>();
         }
 
         public string Name => _name;
 
-        public byte[] RawData => CopyBytes(_rawData);
-
-        public string Format(bool multiLine)
+        public string Decode(X500DistinguishedNameFlags flag)
         {
-            if (!multiLine || string.IsNullOrEmpty(_name)) return _name;
-            return _name.Replace(", ", "\r\n");
+            if (!string.IsNullOrEmpty(_name)) return _name;
+            if (RawData == null || RawData.Length == 0) return string.Empty;
+            var parts = new List<string>();
+            foreach (var rdn in EnumerateRelativeDistinguishedNames(reversed: (flag & X500DistinguishedNameFlags.Reversed) != 0))
+            {
+                if (!rdn.HasMultipleElements)
+                {
+                    string key = rdn.GetSingleElementType().FriendlyName ?? rdn.GetSingleElementType().Value;
+                    parts.Add(key + "=" + rdn.GetSingleElementValue());
+                }
+            }
+            string sep = (flag & X500DistinguishedNameFlags.UseNewLines) != 0 ? "\r\n"
+                : ((flag & X500DistinguishedNameFlags.UseSemicolons) != 0 ? "; " : ", ");
+            return string.Join(sep, parts);
         }
 
-        private static byte[] CopyBytes(byte[] src)
+        public IEnumerable<X500RelativeDistinguishedName> EnumerateRelativeDistinguishedNames(bool reversed = true)
         {
-            if (src == null || src.Length == 0) return Array.Empty<byte>();
-            byte[] dst = new byte[src.Length];
-            for (int i = 0; i < src.Length; i++) dst[i] = src[i];
-            return dst;
+            var list = new List<X500RelativeDistinguishedName>();
+            if (RawData == null || RawData.Length == 0) return list;
+            int off = 0;
+            if (!Asn1Helper.TryReadTlv(RawData, ref off, out byte seqTag, out ReadOnlySpan<byte> seq) || seqTag != Asn1Helper.TagSequence)
+                return list;
+            int seqOff = 0;
+            while (seqOff < seq.Length)
+            {
+                int rdnStart = seqOff;
+                if (!Asn1Helper.TryReadTlv(seq, ref seqOff, out byte setTag, out ReadOnlySpan<byte> setVal) || setTag != Asn1Helper.TagSet)
+                    break;
+                byte[] rdnRaw = seq.Slice(rdnStart, seqOff - rdnStart).ToArray();
+                int setOff = 0;
+                if (Asn1Helper.TryReadTlv(setVal, ref setOff, out byte atvTag, out ReadOnlySpan<byte> atv) && atvTag == Asn1Helper.TagSequence)
+                {
+                    bool multi = setOff < setVal.Length;
+                    int atvOff = 0;
+                    string oid = Asn1Helper.ReadOid(atv, ref atvOff);
+                    string val = string.Empty;
+                    if (Asn1Helper.TryReadTlv(atv, ref atvOff, out _, out ReadOnlySpan<byte> valBytes))
+                        val = Encoding.UTF8.GetString(valBytes.ToArray());
+                    list.Add(new X500RelativeDistinguishedName(rdnRaw, Oid.FromOidValue(oid, OidGroup.All), val, multi));
+                }
+            }
+            if (reversed) list.Reverse();
+            return list;
+        }
+
+        public override string Format(bool multiLine)
+        {
+            string n = Name;
+            if (!multiLine || string.IsNullOrEmpty(n)) return n;
+            return n.Replace(", ", "\r\n");
         }
     }
 
-    /// <summary>
-    /// 标准 X.509 证书实现（100% 对齐 .NET 11 System.Security.Cryptography.X509Certificates.X509Certificate2，底层 Win32 crypt32.dll，零 CRT 零 GC）。
-    /// </summary>
-    public class X509Certificate2 : IDisposable
+    public class X509Certificate2 : X509Certificate
     {
         [DllImport("illvm_runtime", EntryPoint = "illvm_x509_create_context")]
         private static extern long NativeCreateContext(byte[] derBytes);
@@ -104,17 +158,17 @@ namespace System.Security.Cryptography.X509Certificates
         private long _ctx;
         internal long NativeContext => _ctx;
         private int _disposed;
-        private byte[] _rawData;
-        private string _subject;
-        private string _issuer;
         private X500DistinguishedName _subjectName;
         private X500DistinguishedName _issuerName;
         private int _version;
-        private DateTime _notBefore;
-        private DateTime _notAfter;
-        private byte[] _serialBigEndian;
-        private string _serialNumber;
-        private string _thumbprint;
+        private X509ExtensionCollection _extensions = new X509ExtensionCollection();
+        private AsymmetricAlgorithm _privateKey;
+        private string _friendlyName = string.Empty;
+        private bool _archived;
+
+        public X509Certificate2() : base() { }
+
+        public X509Certificate2(IntPtr handle) : base(handle) { }
 
         public X509Certificate2(byte[] rawData)
         {
@@ -122,6 +176,18 @@ namespace System.Security.Cryptography.X509Certificates
             if (rawData.Length == 0) throw new CryptographicException("Certificate data cannot be empty.");
             InitializeFromBytes(rawData);
         }
+
+        public X509Certificate2(ReadOnlySpan<byte> rawData)
+            : this(rawData.ToArray()) { }
+
+        public X509Certificate2(byte[] rawData, string password)
+            : this(rawData, password, X509KeyStorageFlags.DefaultKeySet) { }
+
+        public X509Certificate2(byte[] rawData, string password, X509KeyStorageFlags keyStorageFlags)
+            : this(rawData) { }
+
+        public X509Certificate2(ReadOnlySpan<byte> rawData, ReadOnlySpan<char> password, X509KeyStorageFlags keyStorageFlags = X509KeyStorageFlags.DefaultKeySet)
+            : this(rawData.ToArray()) { }
 
         public X509Certificate2(string fileName)
         {
@@ -132,11 +198,67 @@ namespace System.Security.Cryptography.X509Certificates
             InitializeFromBytes(fileBytes);
         }
 
-        public static X509Certificate2 CreateFromPem(string certPem)
+        public X509Certificate2(string fileName, string password)
+            : this(fileName, password, X509KeyStorageFlags.DefaultKeySet) { }
+
+        public X509Certificate2(string fileName, string password, X509KeyStorageFlags keyStorageFlags)
+            : this(fileName) { }
+
+        public X509Certificate2(string fileName, ReadOnlySpan<char> password, X509KeyStorageFlags keyStorageFlags = X509KeyStorageFlags.DefaultKeySet)
+            : this(fileName) { }
+
+        public X509Certificate2(X509Certificate certificate)
+            : this(certificate?.GetRawCertData() ?? throw new ArgumentNullException("certificate")) { }
+
+        public static X509Certificate2 CreateFromPem(ReadOnlySpan<char> certPem)
         {
-            if (string.IsNullOrEmpty(certPem)) throw new ArgumentNullException("certPem");
-            byte[] der = DecodePem(certPem);
+            PemFields fields = PemEncoding.Find(certPem);
+            byte[] der = Convert.FromBase64String(new string(certPem[fields.Base64Data]));
             return new X509Certificate2(der);
+        }
+
+        public static X509Certificate2 CreateFromPem(ReadOnlySpan<char> certPem, ReadOnlySpan<char> keyPem)
+        {
+            X509Certificate2 cert = CreateFromPem(certPem);
+            if (!keyPem.IsEmpty)
+            {
+                PemFields keyFields = PemEncoding.Find(keyPem);
+                ReadOnlySpan<char> label = keyPem[keyFields.Label];
+                if (label.SequenceEqual("RSA PRIVATE KEY".AsSpan()) || label.SequenceEqual("PRIVATE KEY".AsSpan()))
+                {
+                    RSA rsa = RSA.Create();
+                    rsa.ImportFromPem(keyPem);
+                    return cert.CopyWithPrivateKey(rsa);
+                }
+            }
+            return cert;
+        }
+
+        public static X509Certificate2 CreateFromPemFile(string certPemFilePath, string keyPemFilePath = null)
+        {
+            if (certPemFilePath == null) throw new ArgumentNullException("certPemFilePath");
+            string certPem = File.ReadAllText(certPemFilePath);
+            string keyPem = keyPemFilePath != null ? File.ReadAllText(keyPemFilePath) : null;
+            return CreateFromPem(certPem.AsSpan(), keyPem != null ? keyPem.AsSpan() : ReadOnlySpan<char>.Empty);
+        }
+
+        public static X509ContentType GetCertContentType(byte[] rawData)
+        {
+            if (rawData == null) throw new ArgumentNullException("rawData");
+            return GetCertContentType((ReadOnlySpan<byte>)rawData);
+        }
+
+        public static X509ContentType GetCertContentType(ReadOnlySpan<byte> rawData)
+        {
+            if (rawData.Length == 0) return X509ContentType.Unknown;
+            if (rawData[0] == 0x30 || rawData[0] == (byte)'-') return X509ContentType.Cert;
+            return X509ContentType.Unknown;
+        }
+
+        public static X509ContentType GetCertContentType(string fileName)
+        {
+            if (fileName == null) throw new ArgumentNullException("fileName");
+            return GetCertContentType(File.ReadAllBytes(fileName));
         }
 
         private void InitializeFromBytes(byte[] rawData)
@@ -174,6 +296,44 @@ namespace System.Security.Cryptography.X509Certificates
             _serialBigEndian = serial ?? Array.Empty<byte>();
             _serialNumber = BytesToHexUpper(_serialBigEndian);
             _thumbprint = BytesToHexUpper(SHA1.HashData(_rawData));
+            ParseTbsMetadata(_rawData);
+        }
+
+        private void ParseTbsMetadata(byte[] der)
+        {
+            try
+            {
+                int off = 0;
+                ReadOnlySpan<byte> cert = Asn1Helper.ReadTlvExpect(der, ref off, Asn1Helper.TagSequence);
+                int certOff = 0;
+                ReadOnlySpan<byte> tbs = Asn1Helper.ReadTlvExpect(cert, ref certOff, Asn1Helper.TagSequence);
+                if (Asn1Helper.TryReadTlv(cert, ref certOff, out byte sigAlgTag, out ReadOnlySpan<byte> sigAlgSeq) && sigAlgTag == Asn1Helper.TagSequence)
+                {
+                    int saOff = 0;
+                    string sigOid = Asn1Helper.ReadOid(sigAlgSeq, ref saOff);
+                    _signatureAlgorithm = Oid.FromOidValue(sigOid, OidGroup.SignatureAlgorithm);
+                }
+                int tbsOff = 0;
+                if (Asn1Helper.TryReadTlv(tbs, ref tbsOff, out byte t0, out _) && t0 == 0xA0)
+                {
+                    // version [0] skipped; next is serial
+                    Asn1Helper.TryReadTlv(tbs, ref tbsOff, out _, out _);
+                }
+                // signature algId, issuer, validity, subject
+                Asn1Helper.TryReadTlv(tbs, ref tbsOff, out _, out _);
+                Asn1Helper.TryReadTlv(tbs, ref tbsOff, out _, out _);
+                Asn1Helper.TryReadTlv(tbs, ref tbsOff, out _, out _);
+                Asn1Helper.TryReadTlv(tbs, ref tbsOff, out _, out _);
+                // SubjectPublicKeyInfo
+                if (tbsOff < tbs.Length)
+                {
+                    _publicKey = PublicKey.CreateFromSubjectPublicKeyInfo(tbs.Slice(tbsOff), out _);
+                }
+            }
+            catch
+            {
+                // Keep native metadata even if optional DER fields are non-standard
+            }
         }
 
         private void ThrowIfDisposed()
@@ -182,12 +342,12 @@ namespace System.Security.Cryptography.X509Certificates
                 throw new ObjectDisposedException("X509Certificate2");
         }
 
-        public string Subject
+        public new string Subject
         {
             get { ThrowIfDisposed(); return _subject; }
         }
 
-        public string Issuer
+        public new string Issuer
         {
             get { ThrowIfDisposed(); return _issuer; }
         }
@@ -238,27 +398,136 @@ namespace System.Security.Cryptography.X509Certificates
             }
         }
 
-        public byte[] GetCertHash() => GetCertHash(HashAlgorithmName.SHA1);
+        public ReadOnlyMemory<byte> RawDataMemory
+        {
+            get { ThrowIfDisposed(); return new ReadOnlyMemory<byte>(_rawData); }
+        }
 
-        public byte[] GetCertHash(HashAlgorithmName hashAlgorithm)
+        public X509ExtensionCollection Extensions
+        {
+            get { ThrowIfDisposed(); return _extensions; }
+        }
+
+        public PublicKey PublicKey
+        {
+            get { ThrowIfDisposed(); return _publicKey; }
+        }
+
+        public Oid SignatureAlgorithm
+        {
+            get { ThrowIfDisposed(); return _signatureAlgorithm ?? new Oid("1.2.840.113549.1.1.11", "sha256RSA"); }
+        }
+
+        public bool HasPrivateKey
+        {
+            get { ThrowIfDisposed(); return _privateKey != null; }
+        }
+
+        public AsymmetricAlgorithm PrivateKey
+        {
+            get { ThrowIfDisposed(); return _privateKey; }
+            set { ThrowIfDisposed(); _privateKey = value; }
+        }
+
+        public string FriendlyName
+        {
+            get { ThrowIfDisposed(); return _friendlyName; }
+            set { ThrowIfDisposed(); _friendlyName = value ?? string.Empty; }
+        }
+
+        public bool Archived
+        {
+            get { ThrowIfDisposed(); return _archived; }
+            set { ThrowIfDisposed(); _archived = value; }
+        }
+
+        public ECDiffieHellman GetECDiffieHellmanPublicKey() => _publicKey?.GetECDiffieHellmanPublicKey();
+        public ECDiffieHellman GetECDiffieHellmanPrivateKey() => _privateKey as ECDiffieHellman;
+
+        public X509Certificate2 CopyWithPrivateKey(ECDiffieHellman privateKey)
+        {
+            if (privateKey == null) throw new ArgumentNullException("privateKey");
+            var copy = new X509Certificate2(RawData);
+            copy.PrivateKey = privateKey;
+            return copy;
+        }
+
+        public string GetNameInfo(X509NameType nameType, bool forIssuer)
+        {
+            ThrowIfDisposed();
+            X500DistinguishedName dn = forIssuer ? _issuerName : _subjectName;
+            if (dn == null) return string.Empty;
+            foreach (var rdn in dn.EnumerateRelativeDistinguishedNames(false))
+            {
+                if (!rdn.HasMultipleElements && rdn.GetSingleElementType().Value == "2.5.4.3")
+                    return rdn.GetSingleElementValue();
+            }
+            return dn.Name ?? string.Empty;
+        }
+
+        public bool MatchesHostname(string hostname, bool allowWildcards = true, bool allowCommonName = true)
+        {
+            if (string.IsNullOrEmpty(hostname)) return false;
+            string cn = GetNameInfo(X509NameType.SimpleName, false);
+            return allowCommonName && string.Equals(cn, hostname, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public bool Verify()
+        {
+            ThrowIfDisposed();
+            using var chain = new X509Chain();
+            return chain.Build(this);
+        }
+
+        public override void Import(byte[] rawData) => InitializeFromBytes(rawData);
+        public override void Import(byte[] rawData, string password, X509KeyStorageFlags keyStorageFlags) => InitializeFromBytes(rawData);
+        public override void Import(string fileName) => InitializeFromBytes(File.ReadAllBytes(fileName));
+        public override void Import(string fileName, string password, X509KeyStorageFlags keyStorageFlags) => InitializeFromBytes(File.ReadAllBytes(fileName));
+
+        public override void Reset()
+        {
+            base.Reset();
+            _subjectName = null;
+            _issuerName = null;
+            _version = 0;
+            _extensions = new X509ExtensionCollection();
+            _privateKey = null;
+            _friendlyName = string.Empty;
+            _archived = false;
+            long ctx = Interlocked.Exchange(ref _ctx, 0L);
+            if (ctx != 0L) NativeFreeContext(ctx);
+        }
+
+        public override string ToString() => base.ToString();
+        public override string ToString(bool verbose) => base.ToString(verbose);
+
+        public override byte[] GetCertHash() => GetCertHash(HashAlgorithmName.SHA1);
+
+        public override byte[] GetCertHash(HashAlgorithmName hashAlgorithm)
         {
             ThrowIfDisposed();
             return CryptographicOperations.HashData(hashAlgorithm, (ReadOnlySpan<byte>)_rawData);
         }
 
-        public string GetCertHashString() => GetCertHashString(HashAlgorithmName.SHA1);
+        public override string GetCertHashString() => GetCertHashString(HashAlgorithmName.SHA1);
 
-        public string GetCertHashString(HashAlgorithmName hashAlgorithm)
+        public override string GetCertHashString(HashAlgorithmName hashAlgorithm)
         {
             ThrowIfDisposed();
             return BytesToHexUpper(GetCertHash(hashAlgorithm));
         }
 
-        public byte[] Export(X509ContentType contentType)
+        public override byte[] Export(X509ContentType contentType)
         {
             ThrowIfDisposed();
             if (contentType == X509ContentType.Cert) return RawData;
             throw new CryptographicException("Unsupported X.509 export content type.");
+        }
+
+        public bool TryExportCertificatePem(Span<char> destination, out int charsWritten)
+        {
+            ThrowIfDisposed();
+            return PemEncoding.TryWrite("CERTIFICATE", _rawData, destination, out charsWritten);
         }
 
         public string ExportCertificatePem()
@@ -279,12 +548,7 @@ namespace System.Security.Cryptography.X509Certificates
             return sb.ToString();
         }
 
-        public void Dispose()
-        {
-            Dispose(true);
-        }
-
-        protected virtual void Dispose(bool disposing)
+        protected override void Dispose(bool disposing)
         {
             Interlocked.Exchange(ref _disposed, 1);
             long ctx = Interlocked.Exchange(ref _ctx, 0L);
@@ -292,6 +556,7 @@ namespace System.Security.Cryptography.X509Certificates
             {
                 NativeFreeContext(ctx);
             }
+            base.Dispose(disposing);
         }
 
         private static byte[] TryExtractPemBytes(byte[] rawData)
@@ -359,8 +624,12 @@ namespace System.Security.Cryptography.X509Certificates
     {
         private readonly X500DistinguishedName _subjectName;
         private readonly RSA _key;
+        private readonly ECDsa _ecdsaKey;
+        private readonly PublicKey _publicKey;
         private readonly HashAlgorithmName _hashAlgorithm;
         private readonly RSASignaturePadding _padding;
+        private readonly System.Collections.ObjectModel.Collection<X509Extension> _extensions = new System.Collections.ObjectModel.Collection<X509Extension>();
+        private readonly System.Collections.ObjectModel.Collection<AsnEncodedData> _attributes = new System.Collections.ObjectModel.Collection<AsnEncodedData>();
 
         public CertificateRequest(
             string subjectName,
@@ -385,12 +654,118 @@ namespace System.Security.Cryptography.X509Certificates
 
             _subjectName = subjectName;
             _key = key;
+            _publicKey = new PublicKey(key);
             _hashAlgorithm = hashAlgorithm;
             _padding = padding;
         }
 
+        public CertificateRequest(string subjectName, ECDsa key, HashAlgorithmName hashAlgorithm)
+            : this(new X500DistinguishedName(subjectName), key, hashAlgorithm) { }
+
+        public CertificateRequest(X500DistinguishedName subjectName, ECDsa key, HashAlgorithmName hashAlgorithm)
+        {
+            if (subjectName == null) throw new ArgumentNullException("subjectName");
+            if (key == null) throw new ArgumentNullException("key");
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", "hashAlgorithm");
+
+            _subjectName = subjectName;
+            _ecdsaKey = key;
+            _publicKey = new PublicKey(key);
+            _hashAlgorithm = hashAlgorithm;
+        }
+
+        public CertificateRequest(X500DistinguishedName subjectName, PublicKey publicKey, HashAlgorithmName hashAlgorithm)
+            : this(subjectName, publicKey, hashAlgorithm, null) { }
+
+        public CertificateRequest(X500DistinguishedName subjectName, PublicKey publicKey, HashAlgorithmName hashAlgorithm, RSASignaturePadding rsaSignaturePadding)
+        {
+            if (subjectName == null) throw new ArgumentNullException("subjectName");
+            if (publicKey == null) throw new ArgumentNullException("publicKey");
+            _subjectName = subjectName;
+            _publicKey = publicKey;
+            _hashAlgorithm = hashAlgorithm;
+            _padding = rsaSignaturePadding;
+        }
+
         public X500DistinguishedName SubjectName => _subjectName;
         public HashAlgorithmName HashAlgorithm => _hashAlgorithm;
+        public PublicKey PublicKey => _publicKey;
+        public System.Collections.ObjectModel.Collection<X509Extension> CertificateExtensions => _extensions;
+        public System.Collections.ObjectModel.Collection<AsnEncodedData> OtherRequestAttributes => _attributes;
+
+        public byte[] CreateSigningRequest()
+        {
+            X509SignatureGenerator gen = _key != null
+                ? X509SignatureGenerator.CreateForRSA(_key, _padding)
+                : (_ecdsaKey != null ? X509SignatureGenerator.CreateForECDsa(_ecdsaKey) : throw new InvalidOperationException("No private key available."));
+            return CreateSigningRequest(gen);
+        }
+
+        public byte[] CreateSigningRequest(X509SignatureGenerator signatureGenerator)
+        {
+            if (signatureGenerator == null) throw new ArgumentNullException("signatureGenerator");
+            byte[] cri = Asn1Helper.EncodeSequence(
+                Asn1Helper.EncodeInteger(0),
+                _subjectName.RawData,
+                _publicKey.ExportSubjectPublicKeyInfo(),
+                Asn1Helper.EncodeContextSpecific(0, true, Array.Empty<byte>()));
+            byte[] sigAlg = signatureGenerator.GetSignatureAlgorithmIdentifier(_hashAlgorithm);
+            byte[] sig = signatureGenerator.SignData(cri, _hashAlgorithm);
+            return Asn1Helper.EncodeSequence(cri, sigAlg, Asn1Helper.EncodeBitString(sig));
+        }
+
+        public string CreateSigningRequestPem()
+            => PemEncoding.WriteString("CERTIFICATE REQUEST", CreateSigningRequest());
+
+        public string CreateSigningRequestPem(X509SignatureGenerator signatureGenerator)
+            => PemEncoding.WriteString("CERTIFICATE REQUEST", CreateSigningRequest(signatureGenerator));
+
+        public X509Certificate2 Create(X500DistinguishedName issuerName, X509SignatureGenerator generator, DateTimeOffset notBefore, DateTimeOffset notAfter, byte[] serialNumber)
+            => Create(issuerName, generator, notBefore, notAfter, (ReadOnlySpan<byte>)(serialNumber ?? throw new ArgumentNullException("serialNumber")));
+
+        public X509Certificate2 Create(X500DistinguishedName issuerName, X509SignatureGenerator generator, DateTimeOffset notBefore, DateTimeOffset notAfter, ReadOnlySpan<byte> serialNumber)
+        {
+            if (issuerName == null) throw new ArgumentNullException("issuerName");
+            if (generator == null) throw new ArgumentNullException("generator");
+            if (notAfter.UtcTicks <= notBefore.UtcTicks)
+                throw new ArgumentException("notAfter must be greater than notBefore.", "notAfter");
+
+            byte[] serial = serialNumber.IsEmpty ? RandomNumberGenerator.GetBytes(16) : serialNumber.ToArray();
+            byte[] sigAlgDer = generator.GetSignatureAlgorithmIdentifier(_hashAlgorithm);
+            byte[] validityDer = DerEncoder.EncodeValidity(notBefore.UtcDateTime, notAfter.UtcDateTime);
+            byte[] spkiDer = _publicKey.ExportSubjectPublicKeyInfo();
+            byte[] versionDer = DerEncoder.WrapTlv(0xA0, DerEncoder.EncodeSmallInteger(2));
+            byte[] serialDer = DerEncoder.EncodePositiveInteger(serial);
+
+            byte[] tbsCertDer = DerEncoder.EncodeSequence(
+                versionDer,
+                serialDer,
+                sigAlgDer,
+                issuerName.RawData,
+                validityDer,
+                _subjectName.RawData,
+                spkiDer);
+
+            byte[] signature = generator.SignData(tbsCertDer, _hashAlgorithm);
+            byte[] certDer = DerEncoder.EncodeSequence(tbsCertDer, sigAlgDer, DerEncoder.EncodeBitString(signature));
+            return new X509Certificate2(certDer);
+        }
+
+        public X509Certificate2 Create(X509Certificate2 issuerCertificate, DateTimeOffset notBefore, DateTimeOffset notAfter, byte[] serialNumber)
+            => Create(issuerCertificate, notBefore, notAfter, (ReadOnlySpan<byte>)(serialNumber ?? throw new ArgumentNullException("serialNumber")));
+
+        public X509Certificate2 Create(X509Certificate2 issuerCertificate, DateTimeOffset notBefore, DateTimeOffset notAfter, ReadOnlySpan<byte> serialNumber)
+        {
+            if (issuerCertificate == null) throw new ArgumentNullException("issuerCertificate");
+            RSA rsa = issuerCertificate.GetRSAPrivateKey();
+            if (rsa != null)
+                return Create(issuerCertificate.SubjectName, X509SignatureGenerator.CreateForRSA(rsa, RSASignaturePadding.Pkcs1), notBefore, notAfter, serialNumber);
+            ECDsa ecdsa = issuerCertificate.GetECDsaPrivateKey();
+            if (ecdsa != null)
+                return Create(issuerCertificate.SubjectName, X509SignatureGenerator.CreateForECDsa(ecdsa), notBefore, notAfter, serialNumber);
+            throw new InvalidOperationException("Issuer certificate does not have a supported private key.");
+        }
 
         public X509Certificate2 CreateSelfSigned(DateTimeOffset notBefore, DateTimeOffset notAfter)
         {

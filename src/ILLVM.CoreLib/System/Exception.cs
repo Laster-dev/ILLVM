@@ -9,6 +9,7 @@ namespace System
     {
         private string _message;
         private Exception _innerException;
+        private int _hresult = unchecked((int)0x80131500);
 
         public Exception()
         {
@@ -34,6 +35,25 @@ namespace System
         /// <summary>获取描述当前异常的消息。</summary>
         public virtual string Message => _message;
         public Exception InnerException => _innerException;
+        public int HResult { get => _hresult; set => _hresult = value; }
+        public virtual string HelpLink { get; set; }
+        public virtual string Source { get; set; }
+        public virtual string StackTrace => null;
+
+        public new Type GetType() => base.GetType();
+
+        public virtual Exception GetBaseException()
+        {
+            Exception inner = _innerException;
+            Exception back = this;
+            while (inner != null)
+            {
+                back = inner;
+                inner = inner._innerException;
+            }
+            return back;
+        }
+
         public override string ToString() => _message ?? "System.Exception";
     }
 
@@ -55,6 +75,17 @@ namespace System
         public ArgumentException(string message, string paramName, Exception innerException) : base(message, innerException) { _paramName = paramName; }
         protected ArgumentException(SerializationInfo info, StreamingContext context) : base(info, context) { }
         public virtual string ParamName => _paramName;
+
+        public override string Message
+        {
+            get
+            {
+                string s = base.Message;
+                if (!string.IsNullOrEmpty(_paramName))
+                    return s + " (Parameter '" + _paramName + "')";
+                return s;
+            }
+        }
 
         public static void ThrowIfNullOrEmpty(string argument, [System.Runtime.CompilerServices.CallerArgumentExpression("argument")] string paramName = null)
         {
@@ -123,6 +154,19 @@ namespace System
         public string ObjectName { get; }
         public ObjectDisposedException(string objectName) : base("Cannot access a disposed object: " + objectName) { ObjectName = objectName; }
         public ObjectDisposedException(string objectName, string message) : base(message) { ObjectName = objectName; }
+        public ObjectDisposedException(string message, Exception innerException) : base(message, innerException) { }
+
+        public override string Message
+        {
+            get
+            {
+                string name = ObjectName;
+                if (string.IsNullOrEmpty(name))
+                    return base.Message;
+                return base.Message + "\nObject name: '" + name + "'.";
+            }
+        }
+
         public static void ThrowIf(bool condition, object instance) { if (condition) throw new ObjectDisposedException(instance != null ? instance.GetType()?.Name : ""); }
         public static void ThrowIf(bool condition, Type type) { if (condition) throw new ObjectDisposedException(type != null ? type.Name : ""); }
     }
