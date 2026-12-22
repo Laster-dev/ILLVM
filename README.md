@@ -129,28 +129,24 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 以下明确列出当前**尚未完成**的部分，区分“已有类的深度重载补齐”、“尚未实现的 BCL 子系统”、“编译器与跨平台增强”以及“永久架构红线”。
 
-### 一、已实现但尚未逐成员 `--strict` 100% 收口的类型
-以下类型已具备核心生产能力，但距离官方 .NET 11 的全部冷门重载、辅助属性及边界类型仍有缺口：
-- [ ] `System.Linq.Enumerable`：补齐其余冷门重载与惰性 `IEnumerable<T>` 管道（`GroupBy`/`Join`/`GroupJoin`/`DistinctBy`/`MinBy`/`MaxBy`/`CountBy`/`AggregateBy`/`Index`/`Order`/`ToLookup` 已完成）
-- [ ] `System.Net.Http.HttpClient` / `HttpHeaders`：补齐 CookieContainer 等（`HttpClientHandler`/`FormUrlEncodedContent`/`MultipartFormDataContent`/`Patch`/`GetStream` 及 `HttpRequestHeaders`/`HttpResponseHeaders`/`HttpContentHeaders` 强类型常用属性已完成）
-- [ ] `System.Uri`：补齐冷门 RFC 3986 边界重载（IPv6 字面量、`UriBuilder`、`MakeRelativeUri`、`UriComponents`/`UriFormat`/`GetComponents` 已完成）
-- [ ] `System.Net.Sockets.Socket` & `System.Net.Dns`：补齐全部同步 Socket 选项、多套接字 `Select`、.NET 11 新版 DNS 记录解析（`ResolveMx`/`ResolveTxt`/`ResolveSrv` 等；`Socket.Poll`/`Available`/`SelectMode`/`SocketError`/`SocketException` 已完成）
-- [ ] `System.Diagnostics.Process` & `System.Threading.Thread`：补齐进程模块/线程列表与高级调度属性（`StandardInput`/`StandardOutput`/`StandardError` 重定向流、进程枚举 `GetProcesses`/`GetProcessById` 与内存/CPU 统计已完成）
-- [ ] `System.IO.Compression.ZipArchive` / `ZipFile`：补齐文件权限位与 ZIP64 扩展字段（`ZipArchiveMode.Update` 原地增量更新与归档/条目 `Comment` 已完成）
-- [x] `System.Security.Cryptography.Aes`：补齐 CFB/CTR 模式（`AesGcm`、`CryptoStream`、`ICryptoTransform`、`EncryptCfb`/`DecryptCfb`、`EncryptCtr`/`DecryptCtr` 已全部完成）
+### 一、尚未逐成员 `--strict` 100% 收口的类型
+以下类型仍存在未实现的冷门重载、辅助属性或边界类型：
+- [ ] `System.Linq.Enumerable`：其余冷门重载与惰性 `IEnumerable<T>` 管道
+- [ ] `System.Net.Http.HttpClient` / `HttpHeaders`：`CookieContainer` 等
+- [ ] `System.Uri`：冷门 RFC 3986 边界重载
+- [ ] `System.Net.Sockets.Socket` & `System.Net.Dns`：全部同步 Socket 选项、多套接字 `Select`、.NET 11 新版 DNS 记录解析（`ResolveMx`/`ResolveTxt`/`ResolveSrv` 等）
+- [ ] `System.Diagnostics.Process` & `System.Threading.Thread`：进程模块/线程列表与高级调度属性
+- [ ] `System.IO.Compression.ZipArchive` / `ZipFile`：文件权限位与 ZIP64 扩展字段
 
-### 二、原版 .NET 11 中尚未实现的子系统与标准库
-- [x] **TLS 流**：`System.Net.Security.SslStream`（客户端 Win32 Schannel `secur32.dll` 动态加载已完成；服务端 `AuthenticateAsServer` 留作后续扩展）
-- [ ] **SIMD 硬件向量化**：`System.Runtime.Intrinsics`（SSE/AVX/NEON 映射至 LLVM 向量指令；`Vector2/3/4`、`Matrix3x2`/`Matrix4x4`、`Plane`、`Quaternion` 与 `TensorPrimitives` 已完成）
-- [ ] **国际化进阶**：完整全球区域文化/时区数据表（`System.Globalization.CultureInfo`、`TextInfo`、`CompareInfo`、`System.Text.Rune`、`SearchValues<T>` 与 `System.Text.Encodings.Web` 已完成）
-- [ ] **诊断进阶**：`StackTrace` 原生符号表回溯（轻量 AOT 兼容 `StackTrace`/`StackFrame` API 及 `Debug`/`Trace`/`Activity`/`ActivitySource`、`Environment.WorkingSet` 已完成）
+### 二、尚未实现的子系统与标准库
+- [ ] **TLS 服务端**：`System.Net.Security.SslStream.AuthenticateAsServer`
+- [ ] **SIMD 硬件向量化**：`System.Runtime.Intrinsics`（SSE/AVX/NEON 映射至 LLVM 向量指令）
+- [ ] **国际化进阶**：完整全球区域文化/时区数据表
+- [ ] **诊断进阶**：`StackTrace` 原生符号表回溯
 
 ### 三、编译器与跨平台运行时增强
-- [ ] **跨平台 PAL**：目前仅实现了 Windows x64 PAL（`runtime/src/pal/win32/`），尚未实现 Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 的原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）
-- [ ] **编译器语言特性补齐**：
-  - [x] 捕获变量的闭包（Lambda Capture + CWSO Layer 2 支配证明自动弱化回边）
-  - [x] 协变/逆变泛型接口分派（`in`/`out` 型变已完整支持）
-  - [ ] 泛型虚方法（Generic Virtual Methods）
+- [ ] **跨平台 PAL**：Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）
+- [ ] **泛型虚方法（Generic Virtual Methods）**
 
 ### 四、永久架构红线（按设计明确放弃，不计划支持）
 以下原版 .NET 特性与 ILLVM“零 GC、零 CRT、零反射、零装箱”的核心设计冲突，已记录在 [docs/api_exclusions.json](docs/api_exclusions.json) 中：
