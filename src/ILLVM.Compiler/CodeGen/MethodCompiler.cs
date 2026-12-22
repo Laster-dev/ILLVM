@@ -19,12 +19,14 @@ public sealed class MethodCompiler
         public bool IsArc { get; }
         public TypeReference? KnownTypeRef { get; }
         public bool IsBorrowed { get; }
-        public StackSlot(string llvmType, bool isArc, TypeReference? knownTypeRef = null, bool isBorrowed = false)
+        public int BorrowedLocalIndex { get; }
+        public StackSlot(string llvmType, bool isArc, TypeReference? knownTypeRef = null, bool isBorrowed = false, int borrowedLocalIndex = -1)
         {
             LlvmType = llvmType;
             IsArc = isArc;
             KnownTypeRef = knownTypeRef;
             IsBorrowed = isBorrowed;
+            BorrowedLocalIndex = borrowedLocalIndex;
         }
         public bool Equals(StackSlot other) => LlvmType == other.LlvmType && IsArc == other.IsArc;
         public override bool Equals(object? obj) => obj is StackSlot other && Equals(other);
@@ -56,6 +58,7 @@ public sealed class MethodCompiler
     private int? _unalignedAlign;
     private bool[] _borrowedArgs = [];
     private bool[] _argHasAlloca = [];
+    private bool[] _addressTakenLocals = [];
 
     private bool ConsumeVolatile() { var v = _isVolatile; _isVolatile = false; return v; }
     private int? ConsumeUnaligned() { var a = _unalignedAlign; _unalignedAlign = null; return a; }
@@ -142,7 +145,9 @@ public sealed class MethodCompiler
         var localNames = CollectLocalVariableNames(def);
 
         // 识别只读借用参数（方法体内无 starg/ldarga 写操作的参数：调用方保证其整个被调期间存活，免除入口 retain 与退出 release）
+        // 以及未被取地址的局部变量（ldloca 未触及的 ARC 局部变量可按借用语义压入评估栈，在 stloc 覆写前再按需物化）
         var mutatedArgs = new bool[totalArgs];
+        _addressTakenLocals = new bool[body.Variables.Count];
         foreach (var instr in instructions)
         {
             if (instr.OpCode.Code is Code.Starg or Code.Starg_S or Code.Ldarga or Code.Ldarga_S)
@@ -152,6 +157,14 @@ public sealed class MethodCompiler
                     : Convert.ToInt32(instr.Operand);
                 if (aIdx >= 0 && aIdx < totalArgs)
                     mutatedArgs[aIdx] = true;
+            }
+            else if (instr.OpCode.Code is Code.Ldloca or Code.Ldloca_S)
+            {
+                int lIdx = instr.Operand is VariableDefinition vd
+                    ? vd.Index
+                    : Convert.ToInt32(instr.Operand);
+                if (lIdx >= 0 && lIdx < _addressTakenLocals.Length)
+                    _addressTakenLocals[lIdx] = true;
             }
         }
         _borrowedArgs = new bool[totalArgs];
@@ -907,7 +920,7 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  br i1 {ok}, label %bb_is_ok_{id}, label %bb_is_no_{id}");
                 _funcs.AppendLine($"bb_is_ok_{id}:");
                 int depth = stack.Count;
-                stack.Add(new StackSlot("ptr", objSlot.IsArc, isBorrowed: objSlot.IsBorrowed));
+                stack.Add(new StackSlot("ptr", objSlot.IsArc, isBorrowed: objSlot.IsBorrowed, borrowedLocalIndex: objSlot.BorrowedLocalIndex));
                 _funcs.AppendLine($"  store ptr {objVal}, ptr {StackSlotName(depth, "ptr")}");
                 _funcs.AppendLine($"  br label %bb_is_end_{id}");
                 _funcs.AppendLine($"bb_is_no_{id}:");
@@ -2987,7 +3000,7 @@ public sealed class MethodCompiler
             if (resolved.Name == "GetTypeFromHandle" && resolved.Parameters.Count == 1)
             {
                 var (hVal, hSlot) = Pop(stack);
-                Push(stack, new StackSlot("ptr", true, hSlot.KnownTypeRef), hVal);
+                Push(stack, new StackSlot("ptr", false, hSlot.KnownTypeRef), hVal);
                 return false;
             }
             if (resolved.Name is "op_Equality" or "op_Inequality" && resolved.Parameters.Count == 2)
@@ -3035,13 +3048,13 @@ public sealed class MethodCompiler
                 if (resolved.Name == "get_Name")
                 {
                     Pop(stack);
-                    Push(stack, new StackSlot("ptr", true), _mod.InternString(kt.Name));
+                    Push(stack, new StackSlot("ptr", false), _mod.InternString(kt.Name));
                     return false;
                 }
                 if (resolved.Name == "get_FullName")
                 {
                     Pop(stack);
-                    Push(stack, new StackSlot("ptr", true), _mod.InternString(kt.FullName));
+                    Push(stack, new StackSlot("ptr", false), _mod.InternString(kt.FullName));
                     return false;
                 }
             }
@@ -3072,7 +3085,7 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {tid} = load i32, ptr {tidAddr}");
             _funcs.AppendLine($"  {res} = call ptr @{helper}(i32 {tid})");
             if (objSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
-            Push(stack, new StackSlot("ptr", true), res);
+            Push(stack, new StackSlot("ptr", false), res);
             return false;
         }
 
@@ -3091,7 +3104,7 @@ public sealed class MethodCompiler
             if (resolved.Name == "As")
             {
                 var (oVal, oSlot) = Pop(stack);
-                Push(stack, new StackSlot("ptr", oSlot.IsArc, oSlot.KnownTypeRef, oSlot.IsBorrowed), oVal);
+                Push(stack, new StackSlot("ptr", oSlot.IsArc, oSlot.KnownTypeRef, oSlot.IsBorrowed, oSlot.BorrowedLocalIndex), oVal);
                 return false;
             }
             if (resolved.Name == "SizeOf")
@@ -4019,6 +4032,20 @@ public sealed class MethodCompiler
         }
     }
 
+    private void MaterializeBorrowedLocal(List<StackSlot> stack, int localIndex)
+    {
+        for (int i = 0; i < stack.Count; i++)
+        {
+            if (stack[i].IsBorrowed && stack[i].BorrowedLocalIndex == localIndex)
+            {
+                var tmp = NextTemp();
+                _funcs.AppendLine($"  {tmp} = load ptr, ptr {StackSlotName(i, stack[i].LlvmType)}");
+                _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+                stack[i] = new StackSlot(stack[i].LlvmType, true, stack[i].KnownTypeRef, isBorrowed: false, borrowedLocalIndex: -1);
+            }
+        }
+    }
+
     private void EmitLoadLocal(SpecializedMethod method, int index, List<StackSlot> stack)
     {
         var varType = method.Context.Substitute(method.Definition.Body.Variables[index].VariableType);
@@ -4026,10 +4053,11 @@ public sealed class MethodCompiler
         bool isArc = TypeLayoutEngine.IsArcManaged(varType);
         var tmp = NextTemp();
         _funcs.AppendLine($"  {tmp} = load {lt}, ptr %l.{index}");
-        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
-        else if (HasStructArcFields(varType)) EmitRetainStructArcFields(varType, $"%l.{index}");
+        bool isBorrowedLocal = isArc && index < _addressTakenLocals.Length && !_addressTakenLocals[index];
+        if (isArc && !isBorrowedLocal) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+        else if (!isArc && HasStructArcFields(varType)) EmitRetainStructArcFields(varType, $"%l.{index}");
         var st = WidenToStackType(lt);
-        Push(stack, new StackSlot(st, isArc), CoerceValue(tmp, lt, st, LlvmTypeMapper.IsUnsigned(varType)));
+        Push(stack, new StackSlot(st, isArc && !isBorrowedLocal, isBorrowed: isBorrowedLocal, borrowedLocalIndex: isBorrowedLocal ? index : -1), CoerceValue(tmp, lt, st, LlvmTypeMapper.IsUnsigned(varType)));
     }
 
     private void EmitStoreLocal(SpecializedMethod method, int index, List<StackSlot> stack)
@@ -4040,6 +4068,8 @@ public sealed class MethodCompiler
         var (val, valSlot) = Pop(stack);
         if (isArc)
         {
+            // 若评估栈上仍有借用自同一局部变量的槽位，覆写前先物化为 +1 所有权防止释放旧值导致悬空
+            MaterializeBorrowedLocal(stack, index);
             EnsureOwned(val, valSlot);
             var old = NextTemp();
             _funcs.AppendLine($"  {old} = load ptr, ptr %l.{index}");
