@@ -131,7 +131,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 17–21（`gemini-bridge` 5 轮并行 12 项任务）完成（`System.Security.Cryptography.dll` 46.8% → **56.4%**、`System.IO.Compression.dll` 70.7% → **80.5%**、`System.Runtime.dll` 44.2% → **46.0%**）；总覆盖率突破 **60%** 达到 **61.3%**（**12,417 / 20,255**，单批 **+503**），累计较初始基线（`6,910`）新增匹配 **+5,507** 个真实签名对齐成员
+> 最近更新：Wave 22（`gemini-bridge` 并行）完成（`System.Security.Cryptography.dll` 56.4% → **59.6%**，新增 `MLDsa`/`MLKem`/`HpkeSender`/`HpkeRecipient`/`PasswordDeriveBytes`/`CryptoConfig` 与 `Utf8Parser`/`Utf8Formatter`）；总覆盖率达到 **61.8%**（**12,513 / 20,255**，单波 **+96**），累计较初始基线（`6,910`）新增匹配 **+5,603** 个真实签名对齐成员
 
 | 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |
 | :--- | ---: | ---: | ---: | ---: |
@@ -152,9 +152,9 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | `System.IO.Compression.dll` | 231 / 287 | **80.5%** | 56 | 12 |
 | `System.Text.Json.dll` | 953 / 1,017 | **93.7%** | 64 | 2 |
 | `System.Runtime.dll` | 5,039 / 10,959 | **46.0%** | 5,920 | 268 |
-| `System.Security.Cryptography.dll` | 1,645 / 2,919 | **56.4%** | 1,274 | 0 |
+| `System.Security.Cryptography.dll` | 1,741 / 2,919 | **59.6%** | 1,178 | 0 |
 | `System.Linq.dll` | 22 / 244 | **9.0%** | 222 | 0 |
-| **合计（19 个核心程序集）** | **12,417 / 20,255** | **61.3%** | **7,838** | **338** |
+| **合计（19 个核心程序集）** | **12,513 / 20,255** | **61.8%** | **7,742** | **338** |
 
 > 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **338 条**排除：其中 **276 条**为合理架构红线（禁止装箱/非泛型集合、APM/BinaryFormatter/DBNull、运行时反射/Emit、GC 钉住/驻留/原子引用），其余约 **62 条**为可延后语言特性或待审视重载（如 `static abstract` Generic Math、`allows ref struct` 泛型参数、`CompositeFormat` / `ReadOnlySequence<T>` 等）。
 
