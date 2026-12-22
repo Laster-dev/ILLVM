@@ -49,6 +49,9 @@ internal static class ArcPeepholeOptimizer
             }
         }
 
+        // 0.5 扫描被取地址的局部变量 %l.<k>（如 ldloca 传给 ref/out 参数）；未被取地址的 %l.<k> 在同块内被覆盖前绝对存活
+        var addressTakenLocals = FindAddressTakenLocals(lines);
+
         // 按基本块边界逐块扫描
         int bbStart = 0;
         while (bbStart < lines.Length)
@@ -57,7 +60,7 @@ internal static class ArcPeepholeOptimizer
             while (bbEnd < lines.Length && !IsBasicBlockHeader(lines[bbEnd]))
                 bbEnd++;
 
-            OptimizeBasicBlock(lines, bbStart, bbEnd, borrowedArgNames, deleted);
+            OptimizeBasicBlock(lines, bbStart, bbEnd, borrowedArgNames, addressTakenLocals, deleted);
             bbStart = bbEnd;
         }
 
@@ -87,19 +90,65 @@ internal static class ArcPeepholeOptimizer
         return line.EndsWith(':') || line.StartsWith("define ", StringComparison.Ordinal);
     }
 
+    private static HashSet<string> FindAddressTakenLocals(string[] lines)
+    {
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i].TrimEnd('\r');
+            int idx = line.IndexOf("%l.", StringComparison.Ordinal);
+            if (idx < 0) continue;
+
+            // 允许的安全形态：
+            // 1) "  %l.N = alloca ..."
+            // 2) "  %tM = load ptr, ptr %l.N" (可选 ", !dbg !...")
+            // 3) "  store ptr <val>, ptr %l.N" (可选 ", !dbg !...")
+            if (line.StartsWith("  %l.", StringComparison.Ordinal) && line.Contains(" = alloca ", StringComparison.Ordinal))
+                continue;
+            if (line.StartsWith("  %", StringComparison.Ordinal) && line.Contains(" = load ptr, ptr %l.", StringComparison.Ordinal))
+                continue;
+            if (line.StartsWith("  store ptr ", StringComparison.Ordinal))
+            {
+                int dstIdx = line.IndexOf(", ptr %l.", StringComparison.Ordinal);
+                if (dstIdx > 0)
+                {
+                    // 确保 %l. 没有作为 store 的值本身出现（只作为目标地址）
+                    var valPart = line.Substring("  store ptr ".Length, dstIdx - "  store ptr ".Length);
+                    if (!valPart.Contains("%l.", StringComparison.Ordinal))
+                        continue;
+                }
+            }
+
+            // 其他任何出现（例如作为 call 参数、gep 基址、store 的值）均视为被取地址
+            int pos = idx;
+            while (pos >= 0 && pos < line.Length)
+            {
+                int end = pos + 3;
+                while (end < line.Length && char.IsDigit(line[end])) end++;
+                if (end > pos + 3)
+                    taken.Add(line.Substring(pos, end - pos));
+                pos = line.IndexOf("%l.", end, StringComparison.Ordinal);
+            }
+        }
+        return taken;
+    }
+
     private static void OptimizeBasicBlock(
         string[] lines,
         int start,
         int end,
         HashSet<string> borrowedArgNames,
+        HashSet<string> addressTakenLocals,
         bool[] deleted)
     {
-        // %s.* 栈槽 -> 当前存入的规范 SSA 值
+        // %s_* 栈槽 -> 当前存入的规范 SSA 值
         var slotValues = new Dictionary<string, string>(StringComparer.Ordinal);
-        // %tN -> 规范 SSA 值（通过 %s.* 栈槽 load 还原）
+        // %tN -> 规范 SSA 值（通过 %s_* 栈槽 load 还原）
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
-        // 规范 SSA 值 -> 未配对的 retain 行号栈（每个元素记录 (lineIdx, isBorrowed)）
-        var pendingRetains = new Dictionary<string, Stack<(int LineIdx, bool IsBorrowed)>>(StringComparer.Ordinal);
+        // %tN -> 来源局部变量 %l.k（仅记录未被取地址的 ptr 局部变量的直接 load）
+        var localSourceOf = new Dictionary<string, string>(StringComparer.Ordinal);
+        // 规范 SSA 值 -> 未配对的 retain 行号栈（OwnerLocal 非空表示由未被覆盖的局部变量持有强引用）
+        var pendingRetains = new Dictionary<string, Stack<(int LineIdx, bool IsBorrowed, string? OwnerLocal)>>(StringComparer.Ordinal);
 
         string Resolve(string operand)
         {
@@ -126,12 +175,13 @@ internal static class ArcPeepholeOptimizer
                         continue;
                     }
                     bool isBorrowed = borrowedArgNames.Contains(canon);
+                    string? ownerLocal = (!isBorrowed && localSourceOf.TryGetValue(canon, out var loc)) ? loc : null;
                     if (!pendingRetains.TryGetValue(canon, out var stk))
                     {
-                        stk = new Stack<(int, bool)>();
+                        stk = new Stack<(int, bool, string?)>();
                         pendingRetains[canon] = stk;
                     }
-                    stk.Push((i, isBorrowed));
+                    stk.Push((i, isBorrowed, ownerLocal));
                     continue;
                 }
             }
@@ -150,24 +200,28 @@ internal static class ArcPeepholeOptimizer
                     }
                     if (pendingRetains.TryGetValue(canon, out var stk) && stk.Count > 0)
                     {
-                        var (retainLine, _) = stk.Pop();
+                        var (retainLine, _, _) = stk.Pop();
                         deleted[retainLine] = true;
                         deleted[i] = true;
                         continue;
                     }
-                    // 外部 release 可能降低非借用对象的引用计数：清空所有非借用的 pending retains
+                    // 外部 release 可能降低非借用/非局部对象的引用计数：清空所有非借用且非局部持有的 pending retains
                     ClearNonBorrowedPending(pendingRetains);
                     continue;
                 }
             }
 
-            // 3. 跟踪栈槽 store ptr <val>, ptr %s.<k>.ptr；若写入非栈槽（如局部/字段/数组），则消费 1 个所有权（弹出不删除）
+            // 3. 跟踪栈槽 store ptr <val>, ptr %s_<k>_ptr；若写入非栈槽（如局部/字段/数组），则消费 1 个所有权（弹出不删除）
             if (line.StartsWith("  store ptr ", StringComparison.Ordinal))
             {
                 if (TryParseStackSlotStore(line, out var val, out var slot))
                 {
                     slotValues[slot] = Resolve(val);
                     continue;
+                }
+                if (TryParseLocalPtrStore(line, out var locDst))
+                {
+                    InvalidateOwnerLocal(pendingRetains, localSourceOf, locDst);
                 }
                 if (TryParseNonStackPtrStoreVal(line, out var storedVal))
                 {
@@ -191,6 +245,16 @@ internal static class ArcPeepholeOptimizer
                 }
             }
 
+            // 4.5 跟踪未被取地址的局部变量加载 %t = load ptr, ptr %l.<k>
+            if (line.StartsWith("  %", StringComparison.Ordinal) && line.Contains(" = load ptr, ptr %l.", StringComparison.Ordinal))
+            {
+                if (TryParseLocalPtrLoad(line, out var dst, out var locName) && !addressTakenLocals.Contains(locName))
+                {
+                    localSourceOf[dst] = locName;
+                    continue;
+                }
+            }
+
             // 5. 跟踪借用参数直接加载 %t = load ptr, ptr %p.<k>（-g 调试模式保留了 %p.<k>）
             if (line.StartsWith("  %", StringComparison.Ordinal) && line.Contains(" = load ptr, ptr %p.", StringComparison.Ordinal))
             {
@@ -201,7 +265,7 @@ internal static class ArcPeepholeOptimizer
                 }
             }
 
-            // 6. 其他任何 call 指令：非借用对象的生命周期可能被被调函数改变，清空非借用的 pending retains
+            // 6. 其他任何 call 指令：非借用且非局部变量持有的对象生命周期可能被被调函数改变，清空之
             //    注：@illvm_eh_peek() 仅读取 TLS 异常指针，不修改任何对象引用计数，可安全跨越。
             if (line.Contains(" call ", StringComparison.Ordinal) &&
                 !line.Contains("@illvm_eh_peek()", StringComparison.Ordinal))
@@ -211,14 +275,67 @@ internal static class ArcPeepholeOptimizer
         }
     }
 
-    private static void ClearNonBorrowedPending(Dictionary<string, Stack<(int LineIdx, bool IsBorrowed)>> pending)
+    private static void ClearNonBorrowedPending(Dictionary<string, Stack<(int LineIdx, bool IsBorrowed, string? OwnerLocal)>> pending)
     {
         foreach (var kv in pending)
         {
             if (kv.Value.Count == 0) continue;
-            if (!kv.Value.Peek().IsBorrowed)
+            var top = kv.Value.Peek();
+            if (!top.IsBorrowed && top.OwnerLocal == null)
                 kv.Value.Clear();
         }
+    }
+
+    private static void InvalidateOwnerLocal(
+        Dictionary<string, Stack<(int LineIdx, bool IsBorrowed, string? OwnerLocal)>> pending,
+        Dictionary<string, string> localSourceOf,
+        string localName)
+    {
+        foreach (var kv in pending)
+        {
+            if (kv.Value.Count == 0) continue;
+            if (kv.Value.Peek().OwnerLocal == localName)
+                kv.Value.Clear();
+        }
+        // 同时移除已过期的 localSourceOf 映射，防止后续 retain 误认
+        List<string>? toRemove = null;
+        foreach (var kv in localSourceOf)
+        {
+            if (kv.Value == localName)
+            {
+                toRemove ??= new List<string>();
+                toRemove.Add(kv.Key);
+            }
+        }
+        if (toRemove != null)
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+                localSourceOf.Remove(toRemove[i]);
+        }
+    }
+
+    private static bool TryParseLocalPtrLoad(string line, out string dst, out string locName)
+    {
+        dst = string.Empty;
+        locName = string.Empty;
+        int eq = line.IndexOf(" = load ptr, ptr %l.", StringComparison.Ordinal);
+        if (eq < 0) return false;
+        dst = line.Substring(2, eq - 2).Trim();
+        int locStart = eq + " = load ptr, ptr ".Length;
+        int locEnd = line.IndexOfAny([',', ' '], locStart);
+        locName = locEnd < 0 ? line.Substring(locStart) : line.Substring(locStart, locEnd - locStart);
+        return locName.StartsWith("%l.", StringComparison.Ordinal);
+    }
+
+    private static bool TryParseLocalPtrStore(string line, out string locName)
+    {
+        locName = string.Empty;
+        int idx = line.IndexOf(", ptr %l.", StringComparison.Ordinal);
+        if (idx < 0) return false;
+        int locStart = idx + ", ptr ".Length;
+        int locEnd = line.IndexOfAny([',', ' '], locStart);
+        locName = locEnd < 0 ? line.Substring(locStart) : line.Substring(locStart, locEnd - locStart);
+        return locName.StartsWith("%l.", StringComparison.Ordinal);
     }
 
     private static bool IsImmortalOrNull(string operand)

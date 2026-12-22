@@ -3025,13 +3025,21 @@ public sealed class MethodCompiler
             Push(stack, new StackSlot(stackType, retIsArc), CoerceValue(resVal, retLlvm, stackType, LlvmTypeMapper.IsUnsigned(concreteRet)));
         }
         if (isPInvoke) return false;
-        bool isDirectCall = !isVirtualCall || resolved.IsFinal || !resolved.IsVirtual ||
-                            resolved.DeclaringType.IsSealed || resolved.DeclaringType.IsValueType;
-        if (isDirectCall && _noThrowMethods != null &&
-            _noThrowMethods.Contains(LlvmTypeMapper.MangleMethodName(specCallee)) &&
-            (resolved.HasThis || _mod.GetCctorEnsureHelper(concreteDecl) == null))
+        if (_noThrowMethods != null)
         {
-            return false;
+            bool isDirectCall = !isVirtualCall || resolved.IsFinal || !resolved.IsVirtual ||
+                                resolved.DeclaringType.IsSealed || resolved.DeclaringType.IsValueType;
+            var calleeMangled = LlvmTypeMapper.MangleMethodName(specCallee);
+            if (isDirectCall)
+            {
+                if (_noThrowMethods.Contains(calleeMangled) &&
+                    (resolved.HasThis || _mod.GetCctorEnsureHelper(concreteDecl) == null))
+                    return false;
+            }
+            else if (_noThrowMethods.Contains("virt:" + calleeMangled))
+            {
+                return false;
+            }
         }
         return true;
     }

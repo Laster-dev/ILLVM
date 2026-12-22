@@ -68,13 +68,13 @@ public static class GenericCanonAnalyzer
             }
             if (badSigOrLocal) continue;
 
-            // 异常捕获块中不得有依赖泛型形参的 CatchType
+            // 异常捕获块中不得有依赖被规范化泛型形参的 CatchType
             if (def.Body.HasExceptionHandlers)
             {
                 bool badEh = false;
                 foreach (var eh in def.Body.ExceptionHandlers)
                 {
-                    if (eh.CatchType != null && MentionsGenericParam(eh.CatchType)) { badEh = true; break; }
+                    if (eh.CatchType != null && MentionsCanonicalizedParam(eh.CatchType, spec.Context)) { badEh = true; break; }
                 }
                 if (badEh) continue;
             }
@@ -94,14 +94,14 @@ public static class GenericCanonAnalyzer
                     continue;
                 }
 
-                // 任何依赖泛型形参运行期类型标识（含装箱 VTable）的操作均不可共享
+                // 任何依赖被规范化泛型形参运行期类型标识（含装箱 VTable）的操作均不可共享
                 if (code is Code.Box or Code.Ldtoken or Code.Isinst or Code.Castclass or Code.Unbox or Code.Unbox_Any or Code.Sizeof)
                 {
-                    if (instr.Operand is TypeReference tr && MentionsGenericParam(tr))
+                    if (instr.Operand is TypeReference tr && MentionsCanonicalizedParam(tr, ctx))
                     {
                         safe = false; break;
                     }
-                    if (instr.Operand is MemberReference mem && MentionsGenericParam(mem.DeclaringType))
+                    if (instr.Operand is MemberReference mem && MentionsCanonicalizedParam(mem.DeclaringType, ctx))
                     {
                         safe = false; break;
                     }
@@ -109,10 +109,10 @@ public static class GenericCanonAnalyzer
                     continue;
                 }
 
-                // 静态字段：泛型类型的静态字段每个实参独立存储
+                // 静态字段：被规范化泛型形参对应的静态字段每个实参独立存储
                 if (code is Code.Ldsfld or Code.Stsfld or Code.Ldsflda)
                 {
-                    if (instr.Operand is FieldReference fr && MentionsGenericParam(fr.DeclaringType))
+                    if (instr.Operand is FieldReference fr && MentionsCanonicalizedParam(fr.DeclaringType, ctx))
                     {
                         safe = false; break;
                     }
@@ -139,7 +139,7 @@ public static class GenericCanonAnalyzer
                 {
                     if (instr.Operand is TypeReference tr &&
                         (ContainsGenericValueType(tr, ctx) ||
-                         (code == Code.Newarr && MentionsGenericParam(tr) && ctx.Substitute(tr).IsValueType)))
+                         (code == Code.Newarr && MentionsCanonicalizedParam(tr, ctx) && ctx.Substitute(tr).IsValueType)))
                     {
                         safe = false; break;
                     }
@@ -147,11 +147,11 @@ public static class GenericCanonAnalyzer
                     continue;
                 }
 
-                // 委托构造/取函数指针依赖泛型目标时保守不共享
+                // 委托构造/取函数指针依赖被规范化泛型目标时保守不共享
                 if (code is Code.Ldftn or Code.Ldvirtftn)
                 {
                     if (instr.Operand is MethodReference mr &&
-                        (MentionsGenericParam(mr.DeclaringType) || (mr is GenericInstanceMethod gim && gim.GenericArguments.Any(MentionsGenericParam))))
+                        (MentionsCanonicalizedParam(mr.DeclaringType, ctx) || (mr is GenericInstanceMethod gim && gim.GenericArguments.Any(a => MentionsCanonicalizedParam(a, ctx)))))
                     {
                         safe = false; break;
                     }
@@ -162,8 +162,8 @@ public static class GenericCanonAnalyzer
                 if (code == Code.Newobj)
                 {
                     var mr = (MethodReference)instr.Operand;
-                    // newobj 泛型类会分配特定 VTable，不可共享；泛型值类型会引入命名 struct，也保守不共享
-                    if (MentionsGenericParam(mr.DeclaringType))
+                    // newobj 涉及被规范化泛型形参会分配特定 VTable，不可共享
+                    if (MentionsCanonicalizedParam(mr.DeclaringType, ctx))
                     {
                         safe = false; break;
                     }
@@ -177,22 +177,22 @@ public static class GenericCanonAnalyzer
                     var activeConstrained = constrained;
                     constrained = null;
 
-                    if (activeConstrained != null && MentionsGenericParam(activeConstrained))
+                    if (activeConstrained != null && MentionsCanonicalizedParam(activeConstrained, ctx))
                     {
-                        // 若 constrained. T 中的 T 被实例化为值类型，或目标在泛型接口上，保守排除
+                        // 若 constrained. T 中的被规范化 T 被实例化为值类型（如枚举），或目标在被规范化泛型接口上，保守排除
                         var subConstrained = ctx.Substitute(activeConstrained);
-                        if (subConstrained.IsValueType || MentionsGenericParam(mr.DeclaringType))
+                        if (subConstrained.IsValueType || MentionsCanonicalizedParam(mr.DeclaringType, ctx))
                         {
                             safe = false; break;
                         }
                         continue;
                     }
 
-                    bool mrMentionsGeneric = MentionsGenericParam(mr.DeclaringType) ||
-                        (mr is GenericInstanceMethod g0 && g0.GenericArguments.Any(MentionsGenericParam));
-                    if (!mrMentionsGeneric) continue;
+                    bool mrMentionsCanon = MentionsCanonicalizedParam(mr.DeclaringType, ctx) ||
+                        (mr is GenericInstanceMethod g0 && g0.GenericArguments.Any(a => MentionsCanonicalizedParam(a, ctx)));
+                    if (!mrMentionsCanon) continue;
 
-                    // 调用依赖泛型形参的方法：若目标本身也是可共享的直接调用，则记录依赖；接口/虚调用保守排除
+                    // 调用依赖被规范化泛型形参的方法：若目标本身也是可共享的直接调用，则记录依赖；接口/虚调用保守排除
                     var resolved = mr.Resolve();
                     if (resolved == null) { safe = false; break; }
                     if (ContainsGenericValueType(mr.DeclaringType, ctx)) { safe = false; break; }
@@ -322,18 +322,27 @@ public static class GenericCanonAnalyzer
         return sb.ToString();
     }
 
-    private static bool MentionsGenericParam(TypeReference? tr)
+    private static bool IsCanonicalizedType(TypeReference t)
+        => !t.IsValueType || TryGetEnumUnderlyingType(t) != null;
+
+    /// <summary>
+    /// 判断类型引用中是否包含在当前上下文中被规范化（__Canon / __Enum_*）的泛型形参。
+    /// 若形参被实例化为具体结构体或基元类型（如 Dictionary&lt;int, __Canon&gt; 中的 TKey=int），
+    /// 则同一规范组内所有特化该形参完全一致，无需视为冲突。
+    /// </summary>
+    private static bool MentionsCanonicalizedParam(TypeReference? tr, GenericContext ctx)
     {
         if (tr == null) return false;
-        if (tr is GenericParameter) return true;
+        if (tr is GenericParameter gp)
+            return IsCanonicalizedType(ctx.Substitute(gp));
         if (tr is GenericInstanceType git)
         {
             foreach (var a in git.GenericArguments)
-                if (MentionsGenericParam(a)) return true;
+                if (MentionsCanonicalizedParam(a, ctx)) return true;
             return false;
         }
         if (tr is TypeSpecification ts)
-            return MentionsGenericParam(ts.ElementType);
+            return MentionsCanonicalizedParam(ts.ElementType, ctx);
         return false;
     }
 
@@ -343,7 +352,7 @@ public static class GenericCanonAnalyzer
         if (rawType is GenericInstanceType git)
         {
             var sub = ctx.Substitute(git);
-            if (sub.IsValueType && MentionsGenericParam(git))
+            if (sub.IsValueType && MentionsCanonicalizedParam(git, ctx))
                 return true;
             foreach (var a in git.GenericArguments)
                 if (ContainsGenericValueType(a, ctx)) return true;

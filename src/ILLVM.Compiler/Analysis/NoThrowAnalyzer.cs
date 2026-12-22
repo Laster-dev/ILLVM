@@ -28,6 +28,87 @@ public static class NoThrowAnalyzer
 
         var mayThrow = new HashSet<string>(StringComparer.Ordinal);
         var directDeps = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var virtCallKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        // 预索引所有可达托管方法，用于闭世界虚方法 / 接口方法目标收集
+        var methodsByNameArity = new Dictionary<(string Name, int ParamCount, int GenCount), List<(string Sym, SpecializedMethod Spec)>>();
+        var explicitOverridesByIface = new Dictionary<(string IfaceFullName, string Name, int ParamCount), List<string>>();
+        foreach (var (mName, spec) in methodByName)
+        {
+            var d = spec.Definition;
+            if (!d.HasThis) continue;
+            var k = (d.Name, d.Parameters.Count, d.GenericParameters.Count);
+            if (!methodsByNameArity.TryGetValue(k, out var list))
+            {
+                list = new List<(string, SpecializedMethod)>();
+                methodsByNameArity[k] = list;
+            }
+            list.Add((mName, spec));
+
+            if (d.HasOverrides)
+            {
+                foreach (var ov in d.Overrides)
+                {
+                    var ovDef = ov.Resolve();
+                    var ovKey = (ovDef?.DeclaringType.FullName ?? ov.DeclaringType.FullName, ov.Name, ov.Parameters.Count);
+                    if (!explicitOverridesByIface.TryGetValue(ovKey, out var ovList))
+                    {
+                        ovList = new List<string>();
+                        explicitOverridesByIface[ovKey] = ovList;
+                    }
+                    ovList.Add(mName);
+                }
+            }
+        }
+
+        string RegisterVirtualOrInterfaceCall(MethodDefinition resolved, SpecializedMethod calleeSpec, string calleeSym)
+        {
+            var virtKey = "virt:" + calleeSym;
+            if (!virtCallKeys.Add(virtKey))
+                return virtKey;
+
+            // System.Object 虚方法（ToString/Equals/GetHashCode）涉及任意装箱值类型，保守视为可能抛出
+            if (resolved.DeclaringType.FullName == "System.Object")
+            {
+                mayThrow.Add(virtKey);
+                return virtKey;
+            }
+
+            // 数组实现泛型集合接口时索引/变更方法可能越界或 NotSupported，保守视为可能抛出
+            if (resolved.DeclaringType.IsInterface &&
+                resolved.DeclaringType.FullName.StartsWith("System.Collections.", StringComparison.Ordinal) &&
+                resolved.Name is "get_Item" or "set_Item" or "Add" or "Remove" or "Insert" or "RemoveAt" or "CopyTo" or "Clear")
+            {
+                mayThrow.Add(virtKey);
+                return virtKey;
+            }
+
+            var implDeps = new List<string>();
+            if (resolved.HasBody && !resolved.IsAbstract && methodByName.ContainsKey(calleeSym))
+                implDeps.Add(calleeSym);
+
+            var targetDeclFull = resolved.DeclaringType.FullName;
+            if (methodsByNameArity.TryGetValue((resolved.Name, resolved.Parameters.Count, resolved.GenericParameters.Count), out var candidates))
+            {
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    var (cSym, cSpec) = candidates[i];
+                    if (cSpec.Definition.IsAbstract) continue;
+                    if (IsSubclassOrImplements(cSpec.Definition.DeclaringType, targetDeclFull))
+                        implDeps.Add(cSym);
+                }
+            }
+            if (resolved.DeclaringType.IsInterface &&
+                explicitOverridesByIface.TryGetValue((targetDeclFull, resolved.Name, resolved.Parameters.Count), out var ovSyms))
+            {
+                for (int i = 0; i < ovSyms.Count; i++)
+                    implDeps.Add(ovSyms[i]);
+            }
+
+            if (implDeps.Count > 0)
+                directDeps[virtKey] = implDeps;
+            return virtKey;
+        }
 
         foreach (var (mName, spec) in methodByName)
         {
@@ -108,7 +189,11 @@ public static class NoThrowAnalyzer
                         break;
                     }
 
-                    // 动态虚分派 / 接口分派保守视为可能抛出
+                    var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
+                    var methodArgs = mr is GenericInstanceMethod g ? g.GenericArguments.Select(ctx.Substitute).ToArray() : [];
+                    var calleeSpec = new SpecializedMethod(resolved, typeArgs, methodArgs);
+                    var calleeSym = CodeGen.LlvmTypeMapper.MangleMethodName(calleeSpec);
+
                     bool isDirect = code != Code.Callvirt ||
                                     resolved.IsFinal ||
                                     !resolved.IsVirtual ||
@@ -116,13 +201,12 @@ public static class NoThrowAnalyzer
                                     resolved.DeclaringType.IsValueType;
                     if (!isDirect)
                     {
-                        localMayThrow = true;
-                        break;
+                        // 闭世界虚分派 / 接口分派：将所有可达具体实现纳入不动点依赖图
+                        var virtKey = RegisterVirtualOrInterfaceCall(resolved, calleeSpec, calleeSym);
+                        deps.Add(virtKey);
+                        continue;
                     }
 
-                    var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
-                    var methodArgs = mr is GenericInstanceMethod g ? g.GenericArguments.Select(ctx.Substitute).ToArray() : [];
-                    var calleeSym = CodeGen.LlvmTypeMapper.MangleMethodName(new SpecializedMethod(resolved, typeArgs, methodArgs));
                     if (methodByName.ContainsKey(calleeSym))
                         deps.Add(calleeSym);
                     continue;
@@ -145,7 +229,7 @@ public static class NoThrowAnalyzer
                 directDeps[mName] = deps;
         }
 
-        // 不动点传播：若某方法调用了 mayThrow 方法，则其自身也标记为 mayThrow
+        // 不动点传播：若某方法（或虚分派键）调用了 mayThrow 方法，则其自身也标记为 mayThrow
         bool changed = true;
         while (changed)
         {
@@ -171,6 +255,31 @@ public static class NoThrowAnalyzer
             if (!mayThrow.Contains(mName))
                 noThrow.Add(mName);
         }
+        foreach (var vk in virtCallKeys)
+        {
+            if (!mayThrow.Contains(vk))
+                noThrow.Add(vk);
+        }
         return noThrow;
+    }
+
+    private static bool IsSubclassOrImplements(TypeDefinition? type, string targetFullName)
+    {
+        var cur = type;
+        while (cur != null)
+        {
+            if (cur.FullName == targetFullName) return true;
+            if (cur.HasInterfaces)
+            {
+                foreach (var iface in cur.Interfaces)
+                {
+                    var iDef = iface.InterfaceType.Resolve();
+                    if ((iDef?.FullName ?? iface.InterfaceType.FullName) == targetFullName)
+                        return true;
+                }
+            }
+            cur = cur.BaseType?.Resolve();
+        }
+        return false;
     }
 }
