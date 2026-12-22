@@ -469,11 +469,30 @@ public sealed class MethodCompiler
         return leaders;
     }
 
-    /// <summary>释放函数内所有局部槽位（含 struct 内部 ARC 字段）与参数槽位的 ARC 引用。</summary>
+    private void EmitBatchReleasePtrs(List<string> ptrs)
+    {
+        int idx = 0;
+        while (ptrs.Count - idx >= 4)
+        {
+            _funcs.AppendLine($"  call void @illvm_arc_release_4(ptr {ptrs[idx]}, ptr {ptrs[idx + 1]}, ptr {ptrs[idx + 2]}, ptr {ptrs[idx + 3]})");
+            idx += 4;
+        }
+        int rem = ptrs.Count - idx;
+        if (rem == 3)
+            _funcs.AppendLine($"  call void @illvm_arc_release_3(ptr {ptrs[idx]}, ptr {ptrs[idx + 1]}, ptr {ptrs[idx + 2]})");
+        else if (rem == 2)
+            _funcs.AppendLine($"  call void @illvm_arc_release_2(ptr {ptrs[idx]}, ptr {ptrs[idx + 1]})");
+        else if (rem == 1)
+            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {ptrs[idx]})");
+        ptrs.Clear();
+    }
+
+    /// <summary>释放函数内所有局部槽位（含 struct 内部 ARC 字段）与参数槽位的 ARC 引用（自动批量合并为 release_2/3/4）。</summary>
     private void EmitReleaseAllSlots(SpecializedMethod method)
     {
         var def = method.Definition;
         var ctx = method.Context;
+        var batch = new List<string>(4);
 
         for (int i = 0; i < def.Body.Variables.Count; i++)
         {
@@ -482,10 +501,12 @@ public sealed class MethodCompiler
             {
                 var tmp = NextTemp();
                 _funcs.AppendLine($"  {tmp} = load ptr, ptr %l.{i}");
-                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+                batch.Add(tmp);
+                if (batch.Count == 4) EmitBatchReleasePtrs(batch);
             }
             else if (TypeLayoutEngine.IsUserStruct(vt))
             {
+                EmitBatchReleasePtrs(batch);
                 EmitReleaseStructArcFields(vt, $"%l.{i}");
             }
         }
@@ -494,14 +515,16 @@ public sealed class MethodCompiler
         {
             var tmp = NextTemp();
             _funcs.AppendLine($"  {tmp} = load ptr, ptr %eh.caught");
-            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+            batch.Add(tmp);
+            if (batch.Count == 4) EmitBatchReleasePtrs(batch);
         }
 
         foreach (var hIdx in _savedEhHandlerIndices)
         {
             var tmp = NextTemp();
             _funcs.AppendLine($"  {tmp} = load ptr, ptr %eh.saved.{hIdx}");
-            _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+            batch.Add(tmp);
+            if (batch.Count == 4) EmitBatchReleasePtrs(batch);
         }
 
         int totalArgs = IrModuleContext.GetTotalArgCount(def);
@@ -514,13 +537,16 @@ public sealed class MethodCompiler
             {
                 var tmp = NextTemp();
                 _funcs.AppendLine($"  {tmp} = load ptr, ptr %p.{i}");
-                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+                batch.Add(tmp);
+                if (batch.Count == 4) EmitBatchReleasePtrs(batch);
             }
             else if (LlvmTypeMapper.IsAggregate(pt) && HasStructArcFields(cecilType))
             {
+                EmitBatchReleasePtrs(batch);
                 EmitReleaseStructArcFields(cecilType, $"%p.{i}");
             }
         }
+        EmitBatchReleasePtrs(batch);
 
         // 确定性析构所有已初始化的栈分配 class 实例（先调 IDisposable.Dispose，再释放其内部 ARC 字段）
         foreach (var (ilOffset, layout) in _stackNewobjSlots)
@@ -2199,15 +2225,18 @@ public sealed class MethodCompiler
 
     private void EmitReleaseActiveStack(List<StackSlot> stack)
     {
+        var batch = new List<string>(4);
         for (int i = stack.Count - 1; i >= 0; i--)
         {
             if (stack[i].IsArc)
             {
                 var tmp = NextTemp();
                 _funcs.AppendLine($"  {tmp} = load ptr, ptr {StackSlotName(i, stack[i].LlvmType)}");
-                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {tmp})");
+                batch.Add(tmp);
+                if (batch.Count == 4) EmitBatchReleasePtrs(batch);
             }
         }
+        EmitBatchReleasePtrs(batch);
     }
 
     private bool HasAnyCleanupSlots(SpecializedMethod method)
@@ -2282,6 +2311,58 @@ public sealed class MethodCompiler
             return false;
         }
         return state == 3 && fieldRef != null;
+    }
+
+    private static bool TryMatchTrivialFieldSetter(MethodDefinition def, out FieldReference? fieldRef)
+    {
+        fieldRef = null;
+        if (def.ReturnType.MetadataType != MetadataType.Void) return false;
+        var instrs = def.Body.Instructions;
+        int state = 0;
+        for (int i = 0; i < instrs.Count; i++)
+        {
+            var code = instrs[i].OpCode.Code;
+            if (code == Code.Nop) continue;
+            if (state == 0)
+            {
+                if (code == Code.Ldarg_0 || (code is Code.Ldarg or Code.Ldarg_S && instrs[i].Operand is ParameterDefinition p0 && p0.Index == -1))
+                {
+                    state = 1;
+                    continue;
+                }
+                return false;
+            }
+            if (state == 1)
+            {
+                if (code == Code.Ldarg_1 || (code is Code.Ldarg or Code.Ldarg_S && instrs[i].Operand is ParameterDefinition p1 && p1.Index == 0))
+                {
+                    state = 2;
+                    continue;
+                }
+                return false;
+            }
+            if (state == 2)
+            {
+                if (code == Code.Stfld && instrs[i].Operand is FieldReference fr)
+                {
+                    fieldRef = fr;
+                    state = 3;
+                    continue;
+                }
+                return false;
+            }
+            if (state == 3)
+            {
+                if (code == Code.Ret)
+                {
+                    state = 4;
+                    continue;
+                }
+                return false;
+            }
+            return false;
+        }
+        return state == 4 && fieldRef != null;
     }
 
     private bool HasEnclosingHandler(int offset, List<ExceptionHandler> handlers)
@@ -2565,6 +2646,48 @@ public sealed class MethodCompiler
             var coerced = CoerceValue(loaded, fieldInfo.LlvmType, stackType, LlvmTypeMapper.IsUnsigned(gRet));
             Push(stack, new StackSlot(stackType, TypeLayoutEngine.IsArcManaged(gRet)), coerced);
             return false;
+        }
+
+        // 轻量自动属性 Setter 直接内联（ldarg.0; ldarg.1; stfld f; ret）：
+        // 消除函数调用与冗余参数所有权传递，所有权直接转入字段并释放旧值
+        if (!isPInvoke &&
+            resolved.HasThis &&
+            !resolved.IsStatic &&
+            resolved.Parameters.Count == 1 &&
+            resolved.HasBody &&
+            !resolved.Body.HasExceptionHandlers &&
+            !resolved.DeclaringType.IsValueType &&
+            !resolved.DeclaringType.IsInterface &&
+            !derefConstrainedRefThis &&
+            boxConstrainedValueType == null &&
+            (!isVirtualCall || resolved.IsFinal || !resolved.IsVirtual || resolved.DeclaringType.IsSealed) &&
+            TryMatchTrivialFieldSetter(resolved, out var setterFieldRef))
+        {
+            var fieldInfo = _types.ResolveField(setterFieldRef!, specCallee.Context);
+            if (!LlvmTypeMapper.IsAggregate(fieldInfo.LlvmType) || !HasStructArcFields(fieldInfo.ConcreteFieldType))
+            {
+                var declLayout = _types.GetOrCreateLayout(specCallee.Context.Substitute(setterFieldRef!.DeclaringType));
+                var (valRaw, valSlot) = Pop(stack);
+                var (thisVal, thisSlot) = Pop(stack);
+                var objPtr = CoerceValue(thisVal, thisSlot.LlvmType, "ptr", unsigned: true);
+                var coercedVal = CoerceValue(valRaw, valSlot.LlvmType, fieldInfo.LlvmType, LlvmTypeMapper.IsUnsigned(fieldInfo.ConcreteFieldType));
+                var fPtr = NextTemp();
+                _funcs.AppendLine($"  {fPtr} = getelementptr inbounds {declLayout.LlvmTypeName}, ptr {objPtr}, i32 0, i32 {fieldInfo.LlvmFieldIndex}");
+                if (fieldInfo.IsArcManaged)
+                {
+                    var oldVal = NextTemp();
+                    _funcs.AppendLine($"  {oldVal} = load ptr, ptr {fPtr}");
+                    _funcs.AppendLine($"  store ptr {coercedVal}, ptr {fPtr}");
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldVal})");
+                }
+                else
+                {
+                    _funcs.AppendLine($"  store {fieldInfo.LlvmType} {coercedVal}, ptr {fPtr}");
+                }
+                if (thisSlot.IsArc)
+                    _funcs.AppendLine($"  call void @illvm_arc_release(ptr {thisVal})");
+                return false;
+            }
         }
 
         // 零反射 Delegate.Method（仅在程序读取 Delegate.Method 时按需发射，返回精确 DeclaringType 的永生 RuntimeMethodInfo）

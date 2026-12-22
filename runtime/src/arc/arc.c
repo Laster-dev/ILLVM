@@ -234,6 +234,24 @@ void illvm_arc_release(void* obj) {
     }
 }
 
+void illvm_arc_release_2(void* a, void* b) {
+    illvm_arc_release(a);
+    illvm_arc_release(b);
+}
+
+void illvm_arc_release_3(void* a, void* b, void* c) {
+    illvm_arc_release(a);
+    illvm_arc_release(b);
+    illvm_arc_release(c);
+}
+
+void illvm_arc_release_4(void* a, void* b, void* c, void* d) {
+    illvm_arc_release(a);
+    illvm_arc_release(b);
+    illvm_arc_release(c);
+    illvm_arc_release(d);
+}
+
 int64_t illvm_arc_live_count(void) {
     return __atomic_load_n(&g_live_objects, __ATOMIC_RELAXED);
 }

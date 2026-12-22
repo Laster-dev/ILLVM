@@ -87,6 +87,9 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_marshal_sb_alloc_utf8", "declare ptr @illvm_marshal_sb_alloc_utf8(ptr, i32)");
         DeclareRaw("illvm_marshal_free", "declare void @illvm_marshal_free(ptr)");
         DeclareRaw("illvm_arc_release", "declare void @illvm_arc_release(ptr)");
+        DeclareRaw("illvm_arc_release_2", "declare void @illvm_arc_release_2(ptr, ptr)");
+        DeclareRaw("illvm_arc_release_3", "declare void @illvm_arc_release_3(ptr, ptr, ptr)");
+        DeclareRaw("illvm_arc_release_4", "declare void @illvm_arc_release_4(ptr, ptr, ptr, ptr)");
         DeclareRaw("illvm_arc_live_count", "declare i64 @illvm_arc_live_count()");
         DeclareRaw("illvm_array_alloc", "declare ptr @illvm_array_alloc(i32, i32, i32)");
         DeclareRaw("illvm_array_length", "declare i32 @illvm_array_length(ptr)");
@@ -359,6 +362,22 @@ public sealed class IrModuleContext
         }
 
         int idx = 0;
+        var pendingPtrs = new List<string>(4);
+        void FlushPendingReleases()
+        {
+            while (pendingPtrs.Count >= 4)
+            {
+                Funcs.AppendLine($"  call void @illvm_arc_release_4(ptr {pendingPtrs[0]}, ptr {pendingPtrs[1]}, ptr {pendingPtrs[2]}, ptr {pendingPtrs[3]})");
+                pendingPtrs.RemoveRange(0, 4);
+            }
+            if (pendingPtrs.Count == 3)
+                Funcs.AppendLine($"  call void @illvm_arc_release_3(ptr {pendingPtrs[0]}, ptr {pendingPtrs[1]}, ptr {pendingPtrs[2]})");
+            else if (pendingPtrs.Count == 2)
+                Funcs.AppendLine($"  call void @illvm_arc_release_2(ptr {pendingPtrs[0]}, ptr {pendingPtrs[1]})");
+            else if (pendingPtrs.Count == 1)
+                Funcs.AppendLine($"  call void @illvm_arc_release(ptr {pendingPtrs[0]})");
+            pendingPtrs.Clear();
+        }
         foreach (var field in layout.InstanceFields)
         {
             if (field.IsArcManaged)
@@ -366,16 +385,19 @@ public sealed class IrModuleContext
                 int id = idx++;
                 Funcs.AppendLine($"  %fp.{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr %obj, i32 0, i32 {field.LlvmFieldIndex}");
                 Funcs.AppendLine($"  %fv.{id} = load ptr, ptr %fp.{id}");
-                Funcs.AppendLine($"  call void @illvm_arc_release(ptr %fv.{id})");
+                pendingPtrs.Add($"%fv.{id}");
+                if (pendingPtrs.Count == 4) FlushPendingReleases();
             }
             else if (field.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(field.LlvmType))
             {
+                FlushPendingReleases();
                 int id = idx++;
                 var subPtr = $"%fp.{id}";
                 Funcs.AppendLine($"  {subPtr} = getelementptr inbounds {layout.LlvmTypeName}, ptr %obj, i32 0, i32 {field.LlvmFieldIndex}");
                 EmitReleaseStructFields(field.ConcreteFieldType, subPtr, ref idx, clearFields: false);
             }
         }
+        FlushPendingReleases();
         Funcs.AppendLine("  ret void");
         Funcs.AppendLine("}");
         Funcs.AppendLine();

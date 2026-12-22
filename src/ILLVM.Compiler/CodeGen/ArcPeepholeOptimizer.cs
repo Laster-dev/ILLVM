@@ -65,9 +65,49 @@ internal static class ArcPeepholeOptimizer
         }
 
         var sb = new StringBuilder(irText.Length);
+        var relBatch = new List<string>(4);
+        void FlushRelBatch()
+        {
+            if (relBatch.Count == 0) return;
+            int idx = 0;
+            while (relBatch.Count - idx >= 4)
+            {
+                sb.Append("  call void @illvm_arc_release_4(ptr ").Append(relBatch[idx])
+                  .Append(", ptr ").Append(relBatch[idx + 1])
+                  .Append(", ptr ").Append(relBatch[idx + 2])
+                  .Append(", ptr ").Append(relBatch[idx + 3]).Append(")\n");
+                idx += 4;
+            }
+            int rem = relBatch.Count - idx;
+            if (rem == 3)
+                sb.Append("  call void @illvm_arc_release_3(ptr ").Append(relBatch[idx])
+                  .Append(", ptr ").Append(relBatch[idx + 1])
+                  .Append(", ptr ").Append(relBatch[idx + 2]).Append(")\n");
+            else if (rem == 2)
+                sb.Append("  call void @illvm_arc_release_2(ptr ").Append(relBatch[idx])
+                  .Append(", ptr ").Append(relBatch[idx + 1]).Append(")\n");
+            else if (rem == 1)
+                sb.Append("  call void @illvm_arc_release(ptr ").Append(relBatch[idx]).Append(")\n");
+            relBatch.Clear();
+        }
+
         for (int i = 0; i < lines.Length; i++)
         {
             if (deleted[i]) continue;
+            var raw = lines[i].TrimEnd('\r');
+            // 仅合并无 !dbg 附注的连续纯 release 行，保持调试行号精确性
+            if (raw.StartsWith(ReleasePrefix, StringComparison.Ordinal) &&
+                !raw.Contains("!dbg", StringComparison.Ordinal))
+            {
+                var arg = ExtractArcArg(raw, ReleasePrefix.Length);
+                if (arg != null)
+                {
+                    relBatch.Add(arg);
+                    if (relBatch.Count == 4) FlushRelBatch();
+                    continue;
+                }
+            }
+            FlushRelBatch();
             sb.Append(lines[i]);
             if (i + 1 < lines.Length) sb.Append('\n');
             if (i == entryLineIdx && hoistedAllocas.Count > 0)
@@ -79,6 +119,7 @@ internal static class ArcPeepholeOptimizer
                 }
             }
         }
+        FlushRelBatch();
         return sb.ToString();
     }
 

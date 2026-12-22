@@ -11,6 +11,9 @@ extern "C" {
 void*   illvm_arc_alloc(size_t total_size, const IllvmVTable* vtable);
 void    illvm_arc_retain(void* obj);
 void    illvm_arc_release(void* obj);
+void    illvm_arc_release_2(void* a, void* b);
+void    illvm_arc_release_3(void* a, void* b, void* c);
+void    illvm_arc_release_4(void* a, void* b, void* c, void* d);
 void    illvm_arc_weak_retain(void* obj);
 void*   illvm_arc_weak_retain_ptr(void* obj);
 void    illvm_arc_weak_release(void* obj);
