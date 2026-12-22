@@ -183,6 +183,8 @@ public sealed class MethodCompiler
         _funcs.Clear();
         string dbgHeader = subprogramId >= 0 ? $" !dbg !{subprogramId}" : "";
         bool isExported = def.CustomAttributes.Any(a => a.AttributeType.Name == "UnmanagedCallersOnlyAttribute");
+        if (!isExported)
+            paramDefs.Add("ptr swifterror %eh.err");
         string linkage = isExported ? "" : "internal ";
         bool canUnnamedAddr = !isExported && (_mod.DelegateTargetSymbols == null || !_mod.DelegateTargetSymbols.Contains(fnName));
         string unnamedAddr = canUnnamedAddr ? " unnamed_addr" : "";
@@ -194,6 +196,11 @@ public sealed class MethodCompiler
         };
         _funcs.AppendLine($"define {linkage}{retType} @{fnName}({string.Join(", ", paramDefs)}){unnamedAddr}{fnAttrs}{dbgHeader} {{");
         _funcs.AppendLine("entry:");
+        if (isExported)
+        {
+            _funcs.AppendLine("  %eh.err = alloca swifterror ptr");
+            _funcs.AppendLine("  store ptr null, ptr %eh.err");
+        }
         int entryBlockStart = _funcs.Length;
 
         // 分配参数槽位（只读借用参数免除入口 retain/退出 release；Release 模式下非聚合借用参数更直接免除 %p.i alloca）
@@ -935,7 +942,7 @@ public sealed class MethodCompiler
             {
                 var (exVal, exSlot) = Pop(stack);
                 EnsureOwned(exVal, exSlot);
-                _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {exVal})");
+                _funcs.AppendLine($"  store ptr {exVal}, ptr %eh.err");
                 EmitExceptionDispatch(method, instr.Offset, stack, handlers, excludeHandler: null);
                 return true;
             }
@@ -945,7 +952,7 @@ public sealed class MethodCompiler
                 var exVal = NextTemp();
                 _funcs.AppendLine($"  {exVal} = load ptr, ptr %eh.caught");
                 _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {exVal})");
-                _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {exVal})");
+                _funcs.AppendLine($"  store ptr {exVal}, ptr %eh.err");
                 EmitExceptionDispatch(method, instr.Offset, stack, handlers, excludeHandler: null);
                 return true;
             }
@@ -1013,7 +1020,7 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  store ptr {saved}, ptr {StackSlotName(0, "ptr")}");
                 _funcs.AppendLine($"  br label %bb_{activeHandler.HandlerStart.Offset:X}");
                 _funcs.AppendLine($"bb_filter_reject_{id}:");
-                _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {saved})");
+                _funcs.AppendLine($"  store ptr {saved}, ptr %eh.err");
                 EmitExceptionDispatch(method, activeHandler.TryStart.Offset, stack, handlers, excludeHandler: activeHandler);
                 return true;
             }
@@ -1040,7 +1047,7 @@ public sealed class MethodCompiler
                     var restored = NextTemp();
                     _funcs.AppendLine($"  {restored} = load ptr, ptr %eh.saved.{handlerIdx}");
                     _funcs.AppendLine($"  store ptr null, ptr %eh.saved.{handlerIdx}");
-                    _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {restored})");
+                    _funcs.AppendLine($"  store ptr {restored}, ptr %eh.err");
                     EmitExceptionDispatch(method, activeHandler.TryStart.Offset, stack, handlers, excludeHandler: activeHandler);
                     return true;
                 }
@@ -1085,7 +1092,7 @@ public sealed class MethodCompiler
                     var restored = NextTemp();
                     _funcs.AppendLine($"  {restored} = load ptr, ptr %eh.saved.{handlerIdx}");
                     _funcs.AppendLine($"  store ptr null, ptr %eh.saved.{handlerIdx}");
-                    _funcs.AppendLine($"  call void @illvm_eh_throw(ptr {restored})");
+                    _funcs.AppendLine($"  store ptr {restored}, ptr %eh.err");
                 }
                 int searchOffset = fin != null ? fin.TryStart.Offset : instr.Offset;
                 EmitExceptionDispatch(method, searchOffset, stack, handlers, excludeHandler: fin);
@@ -1560,7 +1567,7 @@ public sealed class MethodCompiler
                 var decl = ctx.Substitute(fr.DeclaringType);
                 var ensureCctor = _mod.GetCctorEnsureHelper(decl);
                 if (ensureCctor != null)
-                    _funcs.AppendLine($"  call void @{ensureCctor}()");
+                    _funcs.AppendLine($"  call void @{ensureCctor}(ptr swifterror %eh.err)");
                 Push(stack, new StackSlot("ptr", false), LlvmTypeMapper.MangleStaticFieldName(decl, fd));
                 return false;
             }
@@ -1753,8 +1760,8 @@ public sealed class MethodCompiler
                     EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
             case Code.Calli:
-                EmitCalli((CallSite)instr.Operand, ctx, stack);
-                if (!CanElideTailExceptionCheck(instructions, instrIndex, stack, handlers, _types.MapType(ctx.Substitute(def.ReturnType))))
+                if (EmitCalli((CallSite)instr.Operand, ctx, stack) &&
+                    !CanElideTailExceptionCheck(instructions, instrIndex, stack, handlers, _types.MapType(ctx.Substitute(def.ReturnType))))
                     EmitCheckExceptionAfterCall(method, instr.Offset, stack, handlers);
                 return false;
             case Code.Ret:
@@ -1879,7 +1886,7 @@ public sealed class MethodCompiler
         var concreteDecl = ctx.Substitute(ctorRef.DeclaringType);
         var ensureNewCctor = _mod.GetCctorEnsureHelper(concreteDecl);
         if (ensureNewCctor != null)
-            _funcs.AppendLine($"  call void @{ensureNewCctor}()");
+            _funcs.AppendLine($"  call void @{ensureNewCctor}(ptr swifterror %eh.err)");
         var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
         var specCtor = new SpecializedMethod(ctorDef, typeArgs, []);
 
@@ -1960,7 +1967,7 @@ public sealed class MethodCompiler
                 if (helperDef != null)
                 {
                     var sym = LlvmTypeMapper.MangleMethodName(new SpecializedMethod(helperDef, [], []));
-                    _funcs.AppendLine($"  {strObj} = call ptr @{sym}(ptr {p}, i32 {st}, i32 {ln}, ptr {enc})");
+                    _funcs.AppendLine($"  {strObj} = call ptr @{sym}(ptr {p}, i32 {st}, i32 {ln}, ptr {enc}, ptr swifterror %eh.err)");
                 }
                 else
                 {
@@ -2032,6 +2039,7 @@ public sealed class MethodCompiler
                 formattedArgs.Add($"{expected} {coerced}");
             }
 
+            formattedArgs.Add("ptr swifterror %eh.err");
             _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(specCtor)}({string.Join(", ", formattedArgs)})");
             for (int i = 0; i < argCount; i++)
             {
@@ -2104,6 +2112,7 @@ public sealed class MethodCompiler
                 formattedArgs.Add($"{expected} {coerced}");
             }
 
+            formattedArgs.Add("ptr swifterror %eh.err");
             _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(specCtor)}({string.Join(", ", formattedArgs)})");
             for (int i = 0; i < argCount; i++)
             {
@@ -2232,7 +2241,7 @@ public sealed class MethodCompiler
 
         var ensureCctor = _mod.GetCctorEnsureHelper(concreteDecl);
         if (ensureCctor != null)
-            _funcs.AppendLine($"  call void @{ensureCctor}()");
+            _funcs.AppendLine($"  call void @{ensureCctor}(ptr swifterror %eh.err)");
 
         var tmp = NextTemp();
         _funcs.AppendLine($"  {tmp} = load {(isVol ? "volatile " : "")}{lt}, ptr {sym}");
@@ -2258,7 +2267,7 @@ public sealed class MethodCompiler
 
         var ensureCctor = _mod.GetCctorEnsureHelper(concreteDecl);
         if (ensureCctor != null)
-            _funcs.AppendLine($"  call void @{ensureCctor}()");
+            _funcs.AppendLine($"  call void @{ensureCctor}(ptr swifterror %eh.err)");
 
         var (newVal, newSlot) = Pop(stack);
         if (isArc)
@@ -2512,27 +2521,10 @@ public sealed class MethodCompiler
             }
         }
 
-        if (_optLevel is "-Oz" or "-Os")
-        {
-            // 体积优先模式：单条 call @illvm_eh_has() 返回 i1（test al, al 仅 2 字节，比 ptr 版再省 1 字节/调用点）
-            _funcs.AppendLine($"  {hasEh} = call i1 @illvm_eh_has()");
-            _funcs.AppendLine($"  br i1 {hasEh}, label %{ehTarget}, label %bb_eh_ok_{id}");
-        }
-        else
-        {
-            // 性能优先模式：热路径 1 次全局计数器读取，无 call 寄存器破坏，零栈溢出；仅存在在途异常时进入冷路径查 TLS
-            var ehAct = NextTemp();
-            var ehNz = NextTemp();
-            var ehLikely = NextTemp();
-            _funcs.AppendLine($"  {ehAct} = load i32, ptr @illvm_eh_active");
-            _funcs.AppendLine($"  {ehNz} = icmp ne i32 {ehAct}, 0");
-            _funcs.AppendLine($"  {ehLikely} = call i1 @llvm.expect.i1(i1 {ehNz}, i1 false)");
-            _funcs.AppendLine($"  br i1 {ehLikely}, label %bb_eh_slow_{id}, label %bb_eh_ok_{id}");
-            _funcs.AppendLine($"bb_eh_slow_{id}:");
-            _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
-            _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
-            _funcs.AppendLine($"  br i1 {hasEh}, label %{ehTarget}, label %bb_eh_ok_{id}");
-        }
+        // Swift 风格专用错误寄存器（%r12 / swifterror）：热路径仅 1 条 3 字节 test %r12, %r12 + jnz，零函数调用、零内存访问
+        _funcs.AppendLine($"  {ehCur} = load ptr, ptr %eh.err");
+        _funcs.AppendLine($"  {hasEh} = icmp ne ptr {ehCur}, null");
+        _funcs.AppendLine($"  br i1 {hasEh}, label %{ehTarget}, label %bb_eh_ok_{id}");
         _funcs.AppendLine($"bb_eh_ok_{id}:");
     }
 
@@ -2565,17 +2557,18 @@ public sealed class MethodCompiler
         }
 
         var ehCur = NextTemp();
-        _funcs.AppendLine($"  {ehCur} = call ptr @illvm_eh_peek()");
+        _funcs.AppendLine($"  {ehCur} = load ptr, ptr %eh.err");
 
         for (int i = 0; i < enclosing.Count; i++)
         {
             var (eh, hIdx) = enclosing[i];
             if (eh.HandlerType is ExceptionHandlerType.Finally or ExceptionHandlerType.Fault)
             {
-                // 进入 finally / fault 前将当前活动异常暂存并清空 TLS，避免块内方法调用（如 Dispose / <>m__Finally1）误触发异常展开
+                // 进入 finally / fault 前将当前活动异常暂存并清空 %eh.err，避免块内方法调用误触发异常展开
                 var saved = NextTemp();
                 var oldSaved = NextTemp();
-                _funcs.AppendLine($"  {saved} = call ptr @illvm_eh_take()");
+                _funcs.AppendLine($"  {saved} = load ptr, ptr %eh.err");
+                _funcs.AppendLine("  store ptr null, ptr %eh.err");
                 _funcs.AppendLine($"  {oldSaved} = load ptr, ptr %eh.saved.{hIdx}");
                 _funcs.AppendLine($"  store ptr {saved}, ptr %eh.saved.{hIdx}");
                 _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldSaved})");
@@ -2586,10 +2579,11 @@ public sealed class MethodCompiler
             }
             if (eh.HandlerType == ExceptionHandlerType.Filter && eh.FilterStart != null)
             {
-                // 进入 filter 块前暂存当前异常并清空 TLS，使 filter 表达式内可安全调用普通方法
+                // 进入 filter 块前暂存当前异常并清空 %eh.err，使 filter 表达式内可安全调用普通方法
                 var saved = NextTemp();
                 var oldSaved = NextTemp();
-                _funcs.AppendLine($"  {saved} = call ptr @illvm_eh_take()");
+                _funcs.AppendLine($"  {saved} = load ptr, ptr %eh.err");
+                _funcs.AppendLine("  store ptr null, ptr %eh.err");
                 _funcs.AppendLine($"  {oldSaved} = load ptr, ptr %eh.saved.{hIdx}");
                 _funcs.AppendLine($"  store ptr {saved}, ptr %eh.saved.{hIdx}");
                 _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldSaved})");
@@ -2609,7 +2603,8 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"bb_catch_take_{id}:");
                 var taken = NextTemp();
                 var oldCaught = NextTemp();
-                _funcs.AppendLine($"  {taken} = call ptr @illvm_eh_take()");
+                _funcs.AppendLine($"  {taken} = load ptr, ptr %eh.err");
+                _funcs.AppendLine("  store ptr null, ptr %eh.err");
                 _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {taken})");
                 _funcs.AppendLine($"  {oldCaught} = load ptr, ptr %eh.caught");
                 _funcs.AppendLine($"  store ptr {taken}, ptr %eh.caught");
@@ -2898,7 +2893,7 @@ public sealed class MethodCompiler
             {
                 var ensureCctor = _mod.GetCctorEnsureHelper(targetT);
                 if (ensureCctor != null)
-                    _funcs.AppendLine($"  call void @{ensureCctor}()");
+                    _funcs.AppendLine($"  call void @{ensureCctor}(ptr swifterror %eh.err)");
                 var layout = _types.GetOrCreateLayout(targetT);
                 var szPtr = NextTemp();
                 var szVal = NextTemp();
@@ -2907,7 +2902,7 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  {szVal} = ptrtoint ptr {szPtr} to i64");
                 _funcs.AppendLine($"  {objPtr} = call ptr @illvm_arc_alloc(i64 {szVal}, ptr {layout.VTableGlobalName})");
                 var specCtor = new SpecializedMethod(ctor, GenericContext.ExtractTypeArgs(targetT), []);
-                _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(specCtor)}(ptr {objPtr})");
+                _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(specCtor)}(ptr {objPtr}, ptr swifterror %eh.err)");
                 Push(stack, new StackSlot("ptr", true), objPtr);
                 return false;
             }
@@ -3296,8 +3291,8 @@ public sealed class MethodCompiler
                     var capVal = NextTemp();
                     var initStr = NextTemp();
                     var nativeBuf = NextTemp();
-                    _funcs.AppendLine($"  {capVal} = call i32 @{capSym}(ptr {coerced})");
-                    _funcs.AppendLine($"  {initStr} = call ptr @{toStrSym}(ptr {coerced})");
+                    _funcs.AppendLine($"  {capVal} = call i32 @{capSym}(ptr {coerced}, ptr swifterror %eh.err)");
+                    _funcs.AppendLine($"  {initStr} = call ptr @{toStrSym}(ptr {coerced}, ptr swifterror %eh.err)");
                     _funcs.AppendLine($"  {nativeBuf} = call ptr {allocHelper}(ptr {initStr}, i32 {capVal})");
                     _funcs.AppendLine($"  call void @illvm_arc_release(ptr {initStr})");
                     _funcs.AppendLine($"  store ptr {nativeBuf}, ptr {bufSlot}");
@@ -3369,13 +3364,16 @@ public sealed class MethodCompiler
             {
                 var ensureCallCctor = _mod.GetCctorEnsureHelper(concreteDecl);
                 if (ensureCallCctor != null)
-                    _funcs.AppendLine($"  call void @{ensureCallCctor}()");
+                    _funcs.AppendLine($"  call void @{ensureCallCctor}(ptr swifterror %eh.err)");
             }
             string sym = isPInvoke
                 ? ReachabilityAnalyzer.GetPInvokeEntryPoint(resolved)
                 : _mod.ResolveMethodSymbol(specCallee);
             calleeExpr = "@" + sym;
         }
+
+        if (!isPInvoke)
+            formattedArgs.Add("ptr swifterror %eh.err");
 
         string? resVal = null;
         if (isExternalPInvoke && LlvmTypeMapper.IsAggregate(retLlvm))
@@ -3432,9 +3430,9 @@ public sealed class MethodCompiler
                 var clearRet = NextTemp();
                 var appRet = NextTemp();
                 _funcs.AppendLine($"  {newStr} = call ptr {toStrHelper}(ptr {nativeBuf})");
-                _funcs.AppendLine($"  {clearRet} = call ptr @{clearSym}(ptr {sbPtr})");
+                _funcs.AppendLine($"  {clearRet} = call ptr @{clearSym}(ptr {sbPtr}, ptr swifterror %eh.err)");
                 _funcs.AppendLine($"  call void @illvm_arc_release(ptr {clearRet})");
-                _funcs.AppendLine($"  {appRet} = call ptr @{appendSym}(ptr {sbPtr}, ptr {newStr})");
+                _funcs.AppendLine($"  {appRet} = call ptr @{appendSym}(ptr {sbPtr}, ptr {newStr}, ptr swifterror %eh.err)");
                 _funcs.AppendLine($"  call void @illvm_arc_release(ptr {appRet})");
                 _funcs.AppendLine($"  call void @illvm_arc_release(ptr {newStr})");
                 _funcs.AppendLine($"  br label %{lblDone}");
@@ -3513,7 +3511,7 @@ public sealed class MethodCompiler
         return _noThrowMethods != null && _noThrowMethods.Contains(LlvmTypeMapper.MangleMethodName(specCtor));
     }
 
-    private void EmitCalli(CallSite callSite, GenericContext ctx, List<StackSlot> stack)
+    private bool EmitCalli(CallSite callSite, GenericContext ctx, List<StackSlot> stack)
     {
         // ECMA-335: calli 栈顶是函数指针，下方依次为 arg0..argN-1
         var (fnPtrVal, fnPtrSlot) = Pop(stack);
@@ -3579,6 +3577,9 @@ public sealed class MethodCompiler
         var retLlvm = _types.MapType(concreteRet);
         bool retIsArc = TypeLayoutEngine.IsArcManaged(concreteRet);
 
+        if (!isUnmanagedCalli)
+            formattedArgs.Add("ptr swifterror %eh.err");
+
         string? resVal = null;
         if (isUnmanagedCalli && LlvmTypeMapper.IsAggregate(retLlvm))
         {
@@ -3623,6 +3624,7 @@ public sealed class MethodCompiler
             var stackType = WidenToStackType(retLlvm);
             Push(stack, new StackSlot(stackType, retIsArc), CoerceValue(resVal, retLlvm, stackType, LlvmTypeMapper.IsUnsigned(concreteRet)));
         }
+        return !isUnmanagedCalli;
     }
 
     private void EmitIntrinsicHashCode(TypeReference keyType, List<StackSlot> stack)
@@ -3916,8 +3918,10 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {resSlot} = alloca {retLlvm}");
         }
 
-        var instanceArgs = new List<string>(paramCount + 1) { $"ptr {targetVal}" };
+        var instanceArgs = new List<string>(paramCount + 2) { $"ptr {targetVal}" };
         instanceArgs.AddRange(formattedArgs);
+        formattedArgs.Add("ptr swifterror %eh.err");
+        instanceArgs.Add("ptr swifterror %eh.err");
 
         _funcs.AppendLine($"  br i1 {isStatic}, label %bb_dlg_static_{id}, label %bb_dlg_inst_{id}");
         _funcs.AppendLine($"bb_dlg_static_{id}:");

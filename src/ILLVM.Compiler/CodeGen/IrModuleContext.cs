@@ -106,6 +106,7 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_eh_peek", "declare preserve_mostcc ptr @illvm_eh_peek()");
         DeclareRaw("illvm_eh_has", "declare preserve_mostcc i1 @illvm_eh_has()");
         DeclareRaw("illvm_eh_take", "declare ptr @illvm_eh_take()");
+        DeclareRaw("illvm_eh_report_unhandled", "declare void @illvm_eh_report_unhandled(ptr)");
         DeclareRaw("illvm_eh_active", "@illvm_eh_active = external global i32");
         DeclareRaw("illvm_iface_lookup", "declare ptr @illvm_iface_lookup(ptr, ptr, i32, i32) nounwind readonly");
         DeclareRaw("illvm_type_get_name", "declare ptr @illvm_type_get_name(ptr) nounwind");
@@ -369,7 +370,11 @@ public sealed class IrModuleContext
             var specDispose = InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType);
             if (specDispose != null)
             {
-                Funcs.AppendLine($"  call void @{ResolveMethodSymbol(specDispose)}(ptr %obj)");
+                Funcs.AppendLine("  %dtor.err = alloca swifterror ptr");
+                Funcs.AppendLine("  store ptr null, ptr %dtor.err");
+                Funcs.AppendLine($"  call void @{ResolveMethodSymbol(specDispose)}(ptr %obj, ptr swifterror %dtor.err)");
+                Funcs.AppendLine("  %dtor.ex = load ptr, ptr %dtor.err");
+                Funcs.AppendLine("  call void @illvm_arc_release(ptr %dtor.ex)");
             }
         }
 
@@ -424,14 +429,16 @@ public sealed class IrModuleContext
         var retLlvm = Types.MapType(concreteRet);
 
         int totalArgs = GetTotalArgCount(def);
-        var paramDefs = new List<string>(totalArgs);
-        var passArgs = new List<string>(totalArgs);
+        var paramDefs = new List<string>(totalArgs + 1);
+        var passArgs = new List<string>(totalArgs + 1);
         for (int i = 0; i < totalArgs; i++)
         {
             var (pt, _, _) = GetArgInfo(ifaceCall, i);
             paramDefs.Add($"{pt} %arg.{i}");
             passArgs.Add($"{pt} %arg.{i}");
         }
+        paramDefs.Add("ptr swifterror %eh.err");
+        passArgs.Add("ptr swifterror %eh.err");
 
         var ifaceFullName = def.DeclaringType.FullName;
         var sigKey = TypeLayoutEngine.GetVirtualSignatureKey(def, ctx);
@@ -704,7 +711,7 @@ public sealed class IrModuleContext
                 Funcs.AppendLine($"  %bp0.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
                 Funcs.AppendLine($"  %bp1.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.1, i32 0, i32 1");
                 Funcs.AppendLine($"  %bv1.{i} = load {box.PayloadLlvmType}, ptr %bp1.{i}");
-                Funcs.AppendLine($"  %beq.{i} = call i1 @{callee}(ptr %bp0.{i}, {box.PayloadLlvmType} %bv1.{i})");
+                Funcs.AppendLine($"  %beq.{i} = call i1 @{callee}(ptr %bp0.{i}, {box.PayloadLlvmType} %bv1.{i}, ptr swifterror %eh.err)");
                 Funcs.AppendLine($"  ret i1 %beq.{i}");
                 Funcs.AppendLine($"bb_box_eq_f_{i}:");
                 Funcs.AppendLine("  ret i1 false");
@@ -763,13 +770,13 @@ public sealed class IrModuleContext
             _cctorEnsureHelpers[typeKey] = ensureFn;
 
             Globals.AppendLine($"{doneGlobal} = internal global i1 false");
-            _helperFuncs.AppendLine($"define internal void @{ensureFn}() unnamed_addr {HelperFnAttrs} {{");
+            _helperFuncs.AppendLine($"define internal void @{ensureFn}(ptr swifterror %eh.err) unnamed_addr {HelperFnAttrs} {{");
             _helperFuncs.AppendLine("entry:");
             _helperFuncs.AppendLine($"  %done = load i1, ptr {doneGlobal}");
             _helperFuncs.AppendLine("  br i1 %done, label %ret, label %init");
             _helperFuncs.AppendLine("init:");
             _helperFuncs.AppendLine($"  store i1 true, ptr {doneGlobal}");
-            _helperFuncs.AppendLine($"  call void @{cctorSym}()");
+            _helperFuncs.AppendLine($"  call void @{cctorSym}(ptr swifterror %eh.err)");
             _helperFuncs.AppendLine("  ret void");
             _helperFuncs.AppendLine("ret:");
             _helperFuncs.AppendLine("  ret void");
@@ -797,6 +804,8 @@ public sealed class IrModuleContext
 
         Funcs.AppendLine("define i32 @illvm_user_main() {");
         Funcs.AppendLine("entry:");
+        Funcs.AppendLine("  %main.err = alloca swifterror ptr");
+        Funcs.AppendLine("  store ptr null, ptr %main.err");
         int mainParamCount = entryPoint.Definition.Parameters.Count;
         if (mainParamCount > 1)
             throw new NotSupportedException("Main supports 0 parameters or 1 parameter (string[] args).");
@@ -804,13 +813,19 @@ public sealed class IrModuleContext
         // 按 ECMA-335 规范：静态构造函数 (.cctor) 按需懒初始化，仅在入口类自身有 .cctor 时在 Main 前触发
         var entryEnsure = GetCctorEnsureHelper(entryPoint.Definition.DeclaringType);
         if (entryEnsure != null)
-            Funcs.AppendLine($"  call void @{entryEnsure}()");
+        {
+            Funcs.AppendLine($"  call void @{entryEnsure}(ptr swifterror %main.err)");
+            Funcs.AppendLine("  %cctor.ex = load ptr, ptr %main.err");
+            Funcs.AppendLine("  %cctor.has = icmp ne ptr %cctor.ex, null");
+            Funcs.AppendLine("  br i1 %cctor.has, label %main_unhandled, label %main_run");
+            Funcs.AppendLine("main_run:");
+        }
 
-        string callArgs = "";
+        string callArgs = "ptr swifterror %main.err";
         if (mainParamCount == 1)
         {
             Funcs.AppendLine("  %cli_args = call ptr @illvm_get_args()");
-            callArgs = "ptr %cli_args";
+            callArgs = "ptr %cli_args, ptr swifterror %main.err";
         }
 
         string rcVal;
@@ -833,6 +848,15 @@ public sealed class IrModuleContext
         {
             Funcs.AppendLine("  call void @illvm_arc_release(ptr %cli_args)");
         }
+
+        Funcs.AppendLine("  %main.ex = load ptr, ptr %main.err");
+        Funcs.AppendLine("  %main.has = icmp ne ptr %main.ex, null");
+        Funcs.AppendLine("  br i1 %main.has, label %main_unhandled, label %main_done");
+        Funcs.AppendLine("main_unhandled:");
+        Funcs.AppendLine("  %unh.ex = load ptr, ptr %main.err");
+        Funcs.AppendLine("  call void @illvm_eh_report_unhandled(ptr %unh.ex)");
+        Funcs.AppendLine("  ret i32 1");
+        Funcs.AppendLine("main_done:");
 
         if (releaseStaticsOnExit)
         {
@@ -1267,9 +1291,12 @@ public sealed class IrModuleContext
         var retLlvm = Types.MapType(delCtx.Substitute(invokeDef.ReturnType));
         var paramTypes = invokeDef.Parameters.Select(p => Types.MapType(delCtx.Substitute(p.ParameterType))).ToArray();
         var paramDefs = string.Join(", ", paramTypes.Select((t, i) => $"{t} %a{i}"));
+        var staticArgs = paramTypes.Length == 0
+            ? "ptr swifterror %cb.err"
+            : string.Join(", ", paramTypes.Select((t, i) => $"{t} %a{i}")) + ", ptr swifterror %cb.err";
         var instArgs = paramTypes.Length == 0
-            ? "ptr %tgt"
-            : "ptr %tgt, " + string.Join(", ", paramTypes.Select((t, i) => $"{t} %a{i}"));
+            ? "ptr %tgt, ptr swifterror %cb.err"
+            : "ptr %tgt, " + string.Join(", ", paramTypes.Select((t, i) => $"{t} %a{i}")) + ", ptr swifterror %cb.err";
 
         const int PoolSize = 8;
         var slotsSym = $"@__illvm_dlg_cb_slots_{san}";
@@ -1286,12 +1313,28 @@ public sealed class IrModuleContext
             thunkNames.Add($"ptr @{tName}");
             _helperFuncs.AppendLine($"define internal {retLlvm} @{tName}({paramDefs}) {{");
             _helperFuncs.AppendLine("entry:");
+            _helperFuncs.AppendLine("  %cb.err = alloca swifterror ptr");
+            _helperFuncs.AppendLine("  store ptr null, ptr %cb.err");
             _helperFuncs.AppendLine($"  %sp = getelementptr inbounds [{PoolSize} x ptr], ptr {slotsSym}, i32 0, i32 {k}");
             _helperFuncs.AppendLine("  %del = load ptr, ptr %sp");
             _helperFuncs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 1");
             _helperFuncs.AppendLine("  %tgt = load ptr, ptr %tp");
             _helperFuncs.AppendLine("  %fp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 2");
             _helperFuncs.AppendLine("  %fn = load ptr, ptr %fp");
+            _helperFuncs.AppendLine("  %is_st = icmp eq ptr %tgt, null");
+            _helperFuncs.AppendLine("  br i1 %is_st, label %st, label %inst");
+            _helperFuncs.AppendLine("st:");
+            if (retLlvm == "void")
+            {
+                _helperFuncs.AppendLine($"  call void %fn({staticArgs})");
+                _helperFuncs.AppendLine("  ret void");
+            }
+            else
+            {
+                _helperFuncs.AppendLine($"  %rs = call {retLlvm} %fn({staticArgs})");
+                _helperFuncs.AppendLine($"  ret {retLlvm} %rs");
+            }
+            _helperFuncs.AppendLine("inst:");
             if (retLlvm == "void")
             {
                 _helperFuncs.AppendLine($"  call void %fn({instArgs})");
@@ -1311,16 +1354,7 @@ public sealed class IrModuleContext
         _helperFuncs.AppendLine($"define internal ptr @{regFn}(ptr %del) {{");
         _helperFuncs.AppendLine("entry:");
         _helperFuncs.AppendLine("  %isnull = icmp eq ptr %del, null");
-        _helperFuncs.AppendLine("  br i1 %isnull, label %ret_null, label %nonnull");
-        _helperFuncs.AppendLine("nonnull:");
-        _helperFuncs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 1");
-        _helperFuncs.AppendLine("  %tgt = load ptr, ptr %tp");
-        _helperFuncs.AppendLine("  %fp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 2");
-        _helperFuncs.AppendLine("  %fn = load ptr, ptr %fp");
-        _helperFuncs.AppendLine("  %is_static = icmp eq ptr %tgt, null");
-        _helperFuncs.AppendLine("  br i1 %is_static, label %ret_static, label %alloc_slot");
-        _helperFuncs.AppendLine("ret_static:");
-        _helperFuncs.AppendLine("  ret ptr %fn");
+        _helperFuncs.AppendLine("  br i1 %isnull, label %ret_null, label %alloc_slot");
         _helperFuncs.AppendLine("alloc_slot:");
         _helperFuncs.AppendLine($"  %raw_idx = atomicrmw add ptr {nextSym}, i32 1 monotonic");
         _helperFuncs.AppendLine($"  %slot = and i32 %raw_idx, {PoolSize - 1}");

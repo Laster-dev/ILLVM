@@ -17,6 +17,7 @@ ILLVM_PRESERVE_MOST void* illvm_eh_peek(void);
 ILLVM_PRESERVE_MOST uint8_t illvm_eh_has(void);
 void* illvm_eh_take(void);
 void  illvm_eh_check_unhandled(void);
+void  illvm_eh_report_unhandled(void* ex);
 
 #ifdef __cplusplus
 }

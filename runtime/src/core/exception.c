@@ -73,8 +73,7 @@ void* illvm_eh_take(void) {
 }
 
 /** 进程顶层兜底：若存在未捕获异常，输出提示、释放异常对象并以退出码 1 终止 */
-void illvm_eh_check_unhandled(void) {
-    void* ex = illvm_eh_take();
+void illvm_eh_report_unhandled(void* ex) {
     if (ex) {
         const char msg[] = "[ILLVM] Unhandled exception: ";
         illvm_pal_stream_write(ILLVM_STD_ERR, msg, (uint32_t)(sizeof(msg) - 1));
@@ -86,4 +85,9 @@ void illvm_eh_check_unhandled(void) {
         illvm_arc_release(ex);
         illvm_pal_exit(1);
     }
+}
+
+void illvm_eh_check_unhandled(void) {
+    void* ex = illvm_eh_take();
+    if (ex) illvm_eh_report_unhandled(ex);
 }
