@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Text.Json
 {
@@ -307,6 +309,18 @@ namespace System.Text.Json
 
         public static JsonDocument Parse(string json, JsonDocumentOptions options = default)
             => new JsonDocument(JsonParser.Parse(json, options));
+
+        public static JsonDocument Parse(ReadOnlyMemory<byte> utf8Json, JsonDocumentOptions options = default)
+            => new JsonDocument(JsonParser.Parse(Encoding.UTF8.GetString(utf8Json.ToArray()), options));
+
+        public static JsonDocument Parse(ReadOnlyMemory<char> json, JsonDocumentOptions options = default)
+            => new JsonDocument(JsonParser.Parse(new string(json.Span), options));
+
+        public static Task<JsonDocument> ParseAsync(Stream utf8Json, JsonDocumentOptions options = default, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<JsonDocument>(cancellationToken);
+            return Task.FromResult(Parse(utf8Json, options));
+        }
 
         public static JsonDocument Parse(Stream utf8Json, JsonDocumentOptions options = default)
         {

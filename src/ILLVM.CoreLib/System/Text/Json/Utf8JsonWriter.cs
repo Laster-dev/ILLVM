@@ -1,5 +1,8 @@
+using System.Buffers;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Text.Json
 {
@@ -9,6 +12,7 @@ namespace System.Text.Json
     public sealed class Utf8JsonWriter : IDisposable
     {
         private Stream _stream;
+        private IBufferWriter<byte> _output;
         private JsonWriterOptions _options;
         private MemoryStream _buffer;
         private long _bytesCommitted;
@@ -27,6 +31,16 @@ namespace System.Text.Json
             _hasItemsStack = new bool[64];
         }
 
+        public Utf8JsonWriter(IBufferWriter<byte> bufferWriter, JsonWriterOptions options = default)
+        {
+            if (bufferWriter == null) throw new ArgumentNullException("bufferWriter");
+            _output = bufferWriter;
+            _options = options;
+            _buffer = new MemoryStream();
+            _inObjectStack = new bool[64];
+            _hasItemsStack = new bool[64];
+        }
+
         public JsonWriterOptions Options => _options;
         public int CurrentDepth => _depth;
         public int BytesPending => (int)_buffer.Length;
@@ -37,11 +51,33 @@ namespace System.Text.Json
             if (_buffer.Length > 0)
             {
                 byte[] data = _buffer.ToArray();
-                _stream.Write(data, 0, data.Length);
+                if (_output != null)
+                {
+                    Span<byte> dest = _output.GetSpan(data.Length);
+                    new ReadOnlySpan<byte>(data).CopyTo(dest);
+                    _output.Advance(data.Length);
+                }
+                else
+                {
+                    _stream.Write(data, 0, data.Length);
+                }
                 _bytesCommitted += data.Length;
                 _buffer.SetLength(0);
             }
-            _stream.Flush();
+            _stream?.Flush();
+        }
+
+        public Task FlushAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Flush();
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
         }
 
         public void Reset()
@@ -56,6 +92,7 @@ namespace System.Text.Json
         {
             if (utf8Json == null) throw new ArgumentNullException("utf8Json");
             _stream = utf8Json;
+            _output = null;
             Reset();
         }
 
@@ -63,6 +100,20 @@ namespace System.Text.Json
         {
             _options = options;
             Reset(utf8Json);
+        }
+
+        public void Reset(IBufferWriter<byte> bufferWriter)
+        {
+            if (bufferWriter == null) throw new ArgumentNullException("bufferWriter");
+            _output = bufferWriter;
+            _stream = null;
+            Reset();
+        }
+
+        public void Reset(IBufferWriter<byte> bufferWriter, JsonWriterOptions options)
+        {
+            _options = options;
+            Reset(bufferWriter);
         }
 
         public void Dispose()

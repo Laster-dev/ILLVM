@@ -349,6 +349,9 @@ namespace System.Net.Sockets
         public override void Write(ReadOnlySpan<byte> buffer) => base.Write(buffer);
         public override void WriteByte(byte value) => base.WriteByte(value);
         public override void Flush() { }
+        public override Task FlushAsync(CancellationToken cancellationToken) => cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : Task.CompletedTask;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer, cancellationToken);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => base.WriteAsync(buffer, cancellationToken);
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public void Close(int timeout) => Dispose();

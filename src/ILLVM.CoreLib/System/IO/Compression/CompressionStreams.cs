@@ -1,3 +1,6 @@
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace System.IO.Compression
 {
     /// <summary>
@@ -113,6 +116,14 @@ namespace System.IO.Compression
             if (_disposed) throw new ObjectDisposedException("DeflateStream");
             _stream.Flush();
         }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => base.FlushAsync(cancellationToken);
+        public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) => base.CopyToAsync(destination, bufferSize, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.ReadAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer, cancellationToken);
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.WriteAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => base.WriteAsync(buffer, cancellationToken);
+        public override ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
 
         private void EnsureDecompressed()
         {
@@ -259,6 +270,14 @@ namespace System.IO.Compression
             if (_disposed) throw new ObjectDisposedException("GZipStream");
             _stream.Flush();
         }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => base.FlushAsync(cancellationToken);
+        public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) => base.CopyToAsync(destination, bufferSize, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.ReadAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer, cancellationToken);
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.WriteAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => base.WriteAsync(buffer, cancellationToken);
+        public override ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
 
         private void EnsureDecompressed()
         {
@@ -431,6 +450,14 @@ namespace System.IO.Compression
             if (_disposed) throw new ObjectDisposedException("ZLibStream");
             _stream.Flush();
         }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => base.FlushAsync(cancellationToken);
+        public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) => base.CopyToAsync(destination, bufferSize, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.ReadAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer, cancellationToken);
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.WriteAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => base.WriteAsync(buffer, cancellationToken);
+        public override ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
 
         private void EnsureDecompressed()
         {
