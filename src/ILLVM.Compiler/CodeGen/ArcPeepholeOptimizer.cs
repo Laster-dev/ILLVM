@@ -178,8 +178,10 @@ internal static class ArcPeepholeOptimizer
                 }
             }
 
-            // 4. 跟踪栈槽 %t = load ptr, ptr %s.<k>.ptr
-            if (line.StartsWith("  %", StringComparison.Ordinal) && line.Contains(" = load ptr, ptr %s.", StringComparison.Ordinal))
+            // 4. 跟踪栈槽 %t = load ptr, ptr %s_<k>_ptr（兼容 %s.<k>.ptr）
+            if (line.StartsWith("  %", StringComparison.Ordinal) &&
+                (line.Contains(" = load ptr, ptr %s_", StringComparison.Ordinal) ||
+                 line.Contains(" = load ptr, ptr %s.", StringComparison.Ordinal)))
             {
                 if (TryParseStackSlotLoad(line, out var dst, out var slot))
                 {
@@ -200,7 +202,9 @@ internal static class ArcPeepholeOptimizer
             }
 
             // 6. 其他任何 call 指令：非借用对象的生命周期可能被被调函数改变，清空非借用的 pending retains
-            if (line.Contains(" call ", StringComparison.Ordinal))
+            //    注：@illvm_eh_peek() 仅读取 TLS 异常指针，不修改任何对象引用计数，可安全跨越。
+            if (line.Contains(" call ", StringComparison.Ordinal) &&
+                !line.Contains("@illvm_eh_peek()", StringComparison.Ordinal))
             {
                 ClearNonBorrowedPending(pendingRetains);
             }
@@ -221,7 +225,9 @@ internal static class ArcPeepholeOptimizer
     {
         return operand == "null" ||
                operand.StartsWith("@.str.", StringComparison.Ordinal) ||
+               operand.StartsWith("@__illvm_type_", StringComparison.Ordinal) ||
                operand.StartsWith("@illvm_type_", StringComparison.Ordinal) ||
+               operand.StartsWith("@__illvm_mi_", StringComparison.Ordinal) ||
                operand.StartsWith("@illvm_mi_", StringComparison.Ordinal);
     }
 
@@ -234,11 +240,12 @@ internal static class ArcPeepholeOptimizer
 
     private static bool TryParseStackSlotStore(string line, out string val, out string slot)
     {
-        // "  store ptr <val>, ptr %s.<...>" (optional ", !dbg !N")
+        // "  store ptr <val>, ptr %s_<...>" (or %s.<...>, optional ", !dbg !N")
         val = string.Empty;
         slot = string.Empty;
         const string prefix = "  store ptr ";
-        int comma = line.IndexOf(", ptr %s.", prefix.Length, StringComparison.Ordinal);
+        int comma = line.IndexOf(", ptr %s_", prefix.Length, StringComparison.Ordinal);
+        if (comma < 0) comma = line.IndexOf(", ptr %s.", prefix.Length, StringComparison.Ordinal);
         if (comma < 0) return false;
         val = line.Substring(prefix.Length, comma - prefix.Length).Trim();
         int slotStart = comma + ", ptr ".Length;
@@ -259,10 +266,11 @@ internal static class ArcPeepholeOptimizer
 
     private static bool TryParseStackSlotLoad(string line, out string dst, out string slot)
     {
-        // "  %t123 = load ptr, ptr %s.<...>" (optional ", !dbg !N")
+        // "  %t123 = load ptr, ptr %s_<...>" (or %s.<...>, optional ", !dbg !N")
         dst = string.Empty;
         slot = string.Empty;
-        int eq = line.IndexOf(" = load ptr, ptr %s.", StringComparison.Ordinal);
+        int eq = line.IndexOf(" = load ptr, ptr %s_", StringComparison.Ordinal);
+        if (eq < 0) eq = line.IndexOf(" = load ptr, ptr %s.", StringComparison.Ordinal);
         if (eq < 0) return false;
         dst = line.Substring(2, eq - 2).Trim();
         int slotStart = eq + " = load ptr, ptr ".Length;

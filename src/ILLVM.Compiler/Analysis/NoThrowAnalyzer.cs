@@ -86,7 +86,8 @@ public static class NoThrowAnalyzer
                         continue;
 
                     var concreteDecl = ctx.Substitute(mr.DeclaringType);
-                    if (cctorByTypeKey.TryGetValue(GenericContext.FormatTypeKey(concreteDecl), out var cctorSym))
+                    if ((!resolved.HasThis || code == Code.Newobj) &&
+                        cctorByTypeKey.TryGetValue(GenericContext.FormatTypeKey(concreteDecl), out var cctorSym))
                         deps.Add(cctorSym);
 
                     if (code == Code.Callvirt && activeConstrained != null && activeConstrained.IsValueType)

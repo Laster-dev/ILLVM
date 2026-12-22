@@ -601,9 +601,9 @@ public sealed class IrModuleContext
         }
 
         Funcs.AppendLine("bb_default:");
-        if (isObjectVirtual && def.HasBody)
+        if ((isObjectVirtual || def.DeclaringType.IsInterface) && def.HasBody && !def.IsAbstract)
         {
-            var baseSym = LlvmTypeMapper.MangleMethodName(ifaceCall);
+            var baseSym = ResolveMethodSymbol(ifaceCall);
             if (retLlvm == "void")
             {
                 Funcs.AppendLine($"  call void @{baseSym}({string.Join(", ", passArgs)})");
@@ -1019,17 +1019,37 @@ public sealed class IrModuleContext
             cases.Add((box.TypeId, gName));
         }
 
+        int maxTid = 0;
+        for (int i = 0; i < cases.Count; i++)
+            if (cases[i].TypeId > maxTid) maxTid = cases[i].TypeId;
+
+        if (cases.Count == 0)
+        {
+            _helperFuncs.AppendLine($"define internal ptr @{fn}(i32 %tid) {{");
+            _helperFuncs.AppendLine("entry:");
+            _helperFuncs.AppendLine("  ret ptr null");
+            _helperFuncs.AppendLine("}");
+            _helperFuncs.AppendLine();
+            return fn;
+        }
+
+        int tableLen = maxTid + 1;
+        var tableElems = new string[tableLen];
+        Array.Fill(tableElems, "ptr null");
+        for (int i = 0; i < cases.Count; i++)
+            tableElems[cases[i].TypeId] = $"ptr {cases[i].GlobalName}";
+
+        Globals.AppendLine($"@__illvm_type_id_table = internal constant [{tableLen} x ptr] [{string.Join(", ", tableElems)}]");
+
         _helperFuncs.AppendLine($"define internal ptr @{fn}(i32 %tid) {{");
         _helperFuncs.AppendLine("entry:");
-        _helperFuncs.AppendLine("  switch i32 %tid, label %bb_null [");
-        for (int i = 0; i < cases.Count; i++)
-            _helperFuncs.AppendLine($"    i32 {cases[i].TypeId}, label %bb_t_{i}");
-        _helperFuncs.AppendLine("  ]");
-        for (int i = 0; i < cases.Count; i++)
-        {
-            _helperFuncs.AppendLine($"bb_t_{i}:");
-            _helperFuncs.AppendLine($"  ret ptr {cases[i].GlobalName}");
-        }
+        _helperFuncs.AppendLine($"  %ok = icmp ult i32 %tid, {tableLen}");
+        _helperFuncs.AppendLine("  br i1 %ok, label %bb_hit, label %bb_null");
+        _helperFuncs.AppendLine("bb_hit:");
+        _helperFuncs.AppendLine("  %idx = zext i32 %tid to i64");
+        _helperFuncs.AppendLine($"  %slot = getelementptr inbounds [{tableLen} x ptr], ptr @__illvm_type_id_table, i64 0, i64 %idx");
+        _helperFuncs.AppendLine("  %res = load ptr, ptr %slot");
+        _helperFuncs.AppendLine("  ret ptr %res");
         _helperFuncs.AppendLine("bb_null:");
         _helperFuncs.AppendLine("  ret ptr null");
         _helperFuncs.AppendLine("}");
@@ -1223,37 +1243,64 @@ public sealed class IrModuleContext
                 Globals.AppendLine($"{fallbackSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr null }}");
 
                 var entries = new List<(string FnSym, string MiSym)>();
+                var miByTypeGlobal = new Dictionary<string, string>(StringComparer.Ordinal);
                 int miIdx = 0;
                 foreach (var (fnSym, declType) in _delegateTargetDeclTypes)
                 {
                     var (typeGlobal, _) = GetOrCreateTypeGlobal(declType);
-                    var miSym = $"@__illvm_mi_{miIdx++}";
-                    Globals.AppendLine($"{miSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {typeGlobal} }}");
+                    if (!miByTypeGlobal.TryGetValue(typeGlobal, out var miSym))
+                    {
+                        miSym = $"@__illvm_mi_{miIdx++}";
+                        Globals.AppendLine($"{miSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {typeGlobal} }}");
+                        miByTypeGlobal[typeGlobal] = miSym;
+                    }
                     entries.Add((fnSym, miSym));
                 }
 
-                _helperFuncs.AppendLine("define internal ptr @illvm_delegate_get_method(ptr %del) {");
-                _helperFuncs.AppendLine("entry:");
-                _helperFuncs.AppendLine("  %isnull = icmp eq ptr %del, null");
-                _helperFuncs.AppendLine("  br i1 %isnull, label %ret_fb, label %check");
-                _helperFuncs.AppendLine("check:");
-                _helperFuncs.AppendLine("  %fnp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 2");
-                _helperFuncs.AppendLine("  %fn = load ptr, ptr %fnp");
-                for (int i = 0; i < entries.Count; i++)
+                if (entries.Count == 0)
                 {
-                    var (fnSym, miSym) = entries[i];
-                    var nextLbl = (i + 1 < entries.Count) ? $"next_{i}" : "ret_fb";
-                    _helperFuncs.AppendLine($"  %cmp_{i} = icmp eq ptr %fn, {fnSym}");
-                    _helperFuncs.AppendLine($"  br i1 %cmp_{i}, label %hit_{i}, label %{nextLbl}");
-                    _helperFuncs.AppendLine($"hit_{i}:");
-                    _helperFuncs.AppendLine($"  ret ptr {miSym}");
-                    if (i + 1 < entries.Count)
-                        _helperFuncs.AppendLine($"{nextLbl}:");
+                    _helperFuncs.AppendLine("define internal ptr @illvm_delegate_get_method(ptr %del) {");
+                    _helperFuncs.AppendLine("entry:");
+                    _helperFuncs.AppendLine($"  ret ptr {fallbackSym}");
+                    _helperFuncs.AppendLine("}");
+                    _helperFuncs.AppendLine();
                 }
-                _helperFuncs.AppendLine("ret_fb:");
-                _helperFuncs.AppendLine($"  ret ptr {fallbackSym}");
-                _helperFuncs.AppendLine("}");
-                _helperFuncs.AppendLine();
+                else
+                {
+                    var tableElems = new string[entries.Count];
+                    for (int i = 0; i < entries.Count; i++)
+                        tableElems[i] = $"{{ ptr, ptr }} {{ ptr {entries[i].FnSym}, ptr {entries[i].MiSym} }}";
+                    Globals.AppendLine($"@__illvm_del_mi_table = internal constant [{entries.Count} x {{ ptr, ptr }}] [{string.Join(", ", tableElems)}]");
+
+                    _helperFuncs.AppendLine("define internal ptr @illvm_delegate_get_method(ptr %del) {");
+                    _helperFuncs.AppendLine("entry:");
+                    _helperFuncs.AppendLine("  %isnull = icmp eq ptr %del, null");
+                    _helperFuncs.AppendLine("  br i1 %isnull, label %ret_fb, label %check");
+                    _helperFuncs.AppendLine("check:");
+                    _helperFuncs.AppendLine("  %fnp = getelementptr inbounds %IllvmDelegate, ptr %del, i32 0, i32 2");
+                    _helperFuncs.AppendLine("  %fn = load ptr, ptr %fnp");
+                    _helperFuncs.AppendLine("  br label %loop");
+                    _helperFuncs.AppendLine("loop:");
+                    _helperFuncs.AppendLine("  %i = phi i64 [ 0, %check ], [ %i.next, %cont ]");
+                    _helperFuncs.AppendLine($"  %done = icmp uge i64 %i, {entries.Count}");
+                    _helperFuncs.AppendLine("  br i1 %done, label %ret_fb, label %body");
+                    _helperFuncs.AppendLine("body:");
+                    _helperFuncs.AppendLine($"  %ep = getelementptr inbounds [{entries.Count} x {{ ptr, ptr }}], ptr @__illvm_del_mi_table, i64 0, i64 %i, i32 0");
+                    _helperFuncs.AppendLine("  %efn = load ptr, ptr %ep");
+                    _helperFuncs.AppendLine("  %eq = icmp eq ptr %fn, %efn");
+                    _helperFuncs.AppendLine("  br i1 %eq, label %hit, label %cont");
+                    _helperFuncs.AppendLine("hit:");
+                    _helperFuncs.AppendLine($"  %mp = getelementptr inbounds [{entries.Count} x {{ ptr, ptr }}], ptr @__illvm_del_mi_table, i64 0, i64 %i, i32 1");
+                    _helperFuncs.AppendLine("  %mi = load ptr, ptr %mp");
+                    _helperFuncs.AppendLine("  ret ptr %mi");
+                    _helperFuncs.AppendLine("cont:");
+                    _helperFuncs.AppendLine("  %i.next = add nuw nsw i64 %i, 1");
+                    _helperFuncs.AppendLine("  br label %loop");
+                    _helperFuncs.AppendLine("ret_fb:");
+                    _helperFuncs.AppendLine($"  ret ptr {fallbackSym}");
+                    _helperFuncs.AppendLine("}");
+                    _helperFuncs.AppendLine();
+                }
             }
         }
 

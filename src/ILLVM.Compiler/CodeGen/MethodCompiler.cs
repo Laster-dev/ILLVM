@@ -3029,7 +3029,7 @@ public sealed class MethodCompiler
                             resolved.DeclaringType.IsSealed || resolved.DeclaringType.IsValueType;
         if (isDirectCall && _noThrowMethods != null &&
             _noThrowMethods.Contains(LlvmTypeMapper.MangleMethodName(specCallee)) &&
-            _mod.GetCctorEnsureHelper(concreteDecl) == null)
+            (resolved.HasThis || _mod.GetCctorEnsureHelper(concreteDecl) == null))
         {
             return false;
         }

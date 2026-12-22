@@ -364,7 +364,7 @@ public static class ReachabilityAnalyzer
                                         EnqueueMethod(arrHelper);
                                 }
                             }
-                            if (resolved.DeclaringType.FullName == "System.Object" && resolved.HasBody)
+                            if ((resolved.DeclaringType.FullName == "System.Object" || resolved.DeclaringType.IsInterface) && resolved.HasBody && !resolved.IsAbstract)
                                 EnqueueMethod(ifaceCall);
                         }
                         else if (!resolved.IsAbstract)
