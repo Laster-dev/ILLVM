@@ -285,7 +285,11 @@ public sealed class IrModuleContext
                 continue;
             }
             var lt = Types.MapType(fieldType);
-            Globals.AppendLine($"{sym} = internal global {lt} zeroinitializer");
+            bool isThreadStatic = sf.HasCustomAttributes &&
+                sf.CustomAttributes.Any(a => a.AttributeType.FullName == "System.ThreadStaticAttribute");
+            Globals.AppendLine(isThreadStatic
+                ? $"{sym} = internal thread_local global {lt} zeroinitializer"
+                : $"{sym} = internal global {lt} zeroinitializer");
         }
     }
 

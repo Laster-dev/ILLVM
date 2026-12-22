@@ -9,6 +9,47 @@
 #include "illvm/pal.h"
 #include "illvm/string.h"
 
+#ifdef _WIN32
+/*
+ * 零 CRT Windows x64 原生 PE TLS 目录：
+ * 使 LLVM `thread_local` 全局变量（对应 C# [ThreadStatic]）无需链接 MSVC CRT
+ * 即可由 Windows 加载器自动初始化并经由 gs:[0x58] 零开销访问。
+ */
+#pragma section(".tls", read, write)
+#pragma section(".tls$ZZZ", read, write)
+#pragma section(".CRT$XLA", read)
+#pragma section(".CRT$XLZ", read)
+#pragma section(".rdata$T", read)
+
+__attribute__((used)) __declspec(allocate(".tls")) char _tls_start = 0;
+__attribute__((used)) __declspec(allocate(".tls$ZZZ")) char _tls_end = 0;
+__attribute__((used)) __declspec(allocate(".CRT$XLA")) void* __xl_a = (void*)0;
+__attribute__((used)) __declspec(allocate(".CRT$XLZ")) void* __xl_z = (void*)0;
+
+__attribute__((used))
+uint32_t _tls_index = 0;
+
+typedef struct {
+    uint64_t StartAddressOfRawData;
+    uint64_t EndAddressOfRawData;
+    uint64_t AddressOfIndex;
+    uint64_t AddressOfCallBacks;
+    uint32_t SizeOfZeroFill;
+    uint32_t Characteristics;
+} ILLVM_IMAGE_TLS_DIRECTORY64;
+
+__attribute__((used))
+__declspec(allocate(".rdata$T"))
+const ILLVM_IMAGE_TLS_DIRECTORY64 _tls_used = {
+    (uint64_t)&_tls_start,
+    (uint64_t)&_tls_end,
+    (uint64_t)&_tls_index,
+    (uint64_t)&__xl_a,
+    0u,
+    0u
+};
+#endif
+
 extern int32_t illvm_user_main(void);
 
 void illvm_entry(void) {

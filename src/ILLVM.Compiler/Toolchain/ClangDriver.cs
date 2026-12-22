@@ -471,6 +471,8 @@ public static class ClangDriver
 
         args.Add("\"-Wl,/NODEFAULTLIB\"");
         args.Add("\"-Wl,/ENTRY:illvm_entry\"");
+        args.Add("\"-Wl,/INCLUDE:_tls_used\"");
+        args.Add("\"-Wl,/INCLUDE:_tls_index\"");
         args.Add("\"-Wl,/SUBSYSTEM:CONSOLE\"");
 
         if (debugInfo)
