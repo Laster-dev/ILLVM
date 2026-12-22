@@ -127,12 +127,49 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ## 未完成清单与后续路线图（Roadmap）
 
-以下明确列出当前**尚未完成**的部分，区分“已有类的深度重载补齐”、“尚未实现的 BCL 子系统”、“编译器与跨平台增强”以及“永久架构红线”。
+以下基于 `ILLVM.ApiDiff --strict` 对官方 **.NET 11 参考程序集（`Microsoft.NETCore.App.Ref\11.0.1\ref\net11.0`）** 的全量扫描结果持续维护更新，作为后续逐波补全与回归核查的唯一基线。
 
-### 一、编译器与跨平台运行时增强
+### 一、全量 API 对齐度基线（19 个核心程序集）
+
+> 最近更新：commit `90676ec`（已完成 Wave 1–3：移除 155 条过期异步/缓冲排除，并将 `Array`/`File`/`FileStream`/`MemoryStream`/`Stream`/`StreamReader`/`StreamWriter`/`SemaphoreSlim`/`DeflateStream`/`GZipStream`/`ZLibStream`/`NetworkStream`/`JsonDocument`/`Utf8JsonWriter`/`TcpClient`/`TcpListener`/`UdpClient`/`ChannelClosedException`/`ChannelReader<T>`/`ChannelWriter<T>` 等 20 个核心类型拉至 **100.0%**）
+
+| 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |
+| :--- | ---: | ---: | ---: | ---: |
+| `System.Console.dll` | 261 / 261 | **100.0%** | 0 | 15 |
+| `System.Collections.dll` | 275 / 363 | **75.8%** | 88 | 10 |
+| `System.Threading.Channels.dll` | 29 / 42 | **69.0%** | 13 | 0 |
+| `System.Text.RegularExpressions.dll` | 126 / 195 | **64.6%** | 69 | 3 |
+| `System.Threading.dll` | 200 / 360 | **55.6%** | 160 | 6 |
+| `System.Collections.Concurrent.dll` | 65 / 127 | **51.2%** | 62 | 2 |
+| `System.Net.Primitives.dll` | 191 / 418 | **45.7%** | 227 | 2 |
+| `System.Runtime.dll` | 4,716 / 10,959 | **43.0%** | 6,243 | 268 |
+| `System.IO.Compression.dll` | 121 / 287 | **42.2%** | 166 | 12 |
+| `System.Net.Sockets.dll` | 200 / 617 | **32.4%** | 417 | 18 |
+| `System.Text.Json.dll` | 276 / 1,017 | **27.1%** | 741 | 2 |
+| `System.Diagnostics.Process.dll` | 65 / 268 | **24.3%** | 203 | 0 |
+| `System.Xml.XDocument.dll` | 48 / 344 | **14.0%** | 296 | 0 |
+| `System.Net.Http.dll` | 79 / 570 | **13.9%** | 491 | 0 |
+| `System.Collections.Immutable.dll` | 54 / 512 | **10.5%** | 458 | 0 |
+| `System.Security.Cryptography.dll` | 305 / 2,919 | **10.4%** | 2,614 | 0 |
+| `System.Linq.dll` | 22 / 244 | **9.0%** | 222 | 0 |
+| `System.IO.Compression.ZipFile.dll` | 4 / 72 | **5.6%** | 68 | 0 |
+| `System.Net.Security.dll` | 25 / 680 | **3.7%** | 655 | 0 |
+| **合计（19 个核心程序集）** | **7,062 / 20,255** | **34.9%** | **13,193** | **338** |
+
+> 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **338 条**排除：其中 **276 条**为合理架构红线（禁止装箱/非泛型集合、APM/BinaryFormatter/DBNull、运行时反射/Emit、GC 钉住/驻留/原子引用），其余约 **62 条**为可延后语言特性或待审视重载（如 `static abstract` Generic Math、`allows ref struct` 泛型参数、`CompositeFormat` / `ReadOnlySequence<T>` 等）。
+
+### 二、后续分波推进优先级
+- [ ] **Wave 4**：`System.Collections.dll`（75.8% → 100%）与 `System.Threading.Channels.dll`（69.0% → 100%）
+- [ ] **Wave 5**：`System.Linq.Enumerable` 严格 `IEnumerable<T>` 返回/参数签名对齐（解决当前 `List<T>` 签名导致 `ApiDiff` 计分偏低问题）
+- [ ] **Wave 6**：`System.Collections.Immutable.dll`、`System.Collections.Concurrent.dll`、`System.Text.RegularExpressions.dll`、`System.Threading.dll`
+- [ ] **Wave 7**：`System.Net.Http.dll`、`System.Net.Primitives.dll`、`System.Net.Sockets.dll`、`System.Net.Security.dll`
+- [ ] **Wave 8**：`System.Text.Json.dll`、`System.Xml.XDocument.dll`、`System.Diagnostics.Process.dll`、`System.IO.Compression.dll` / `ZipFile.dll`
+- [ ] **Wave 9**：`System.Runtime.dll` 高频核心类型与 `System.Security.Cryptography.dll` 常用 API
+
+### 三、编译器与跨平台运行时增强
 - [ ] **跨平台 PAL**：Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）
 
-### 二、永久架构红线（按设计明确放弃，不计划支持）
+### 四、永久架构红线（按设计明确放弃，不计划支持）
 以下原版 .NET 特性与 ILLVM“零 GC、零 CRT、零反射、零装箱”的核心设计冲突，已记录在 [docs/api_exclusions.json](docs/api_exclusions.json) 中：
 - **运行时反射**：`System.Reflection`、`Type.GetMethod`/`GetProperty`、`Activator.CreateInstance`（非泛型动态重载；泛型 `Activator.CreateInstance<T>()` 与闭世界零反射 `Type` 基础标识已支持）
 - **动态代码生成**：`System.Reflection.Emit`、`Regex.CompileToAssembly`、`Expression.Compile()`
