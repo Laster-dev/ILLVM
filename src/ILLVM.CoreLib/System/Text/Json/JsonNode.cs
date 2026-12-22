@@ -1,15 +1,53 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace System.Text.Json.Nodes
 {
+    public struct JsonNodeOptions
+    {
+        public bool PropertyNameCaseInsensitive { get; set; }
+    }
+
     /// <summary>
     /// 可变 JSON DOM 节点基类（对齐 System.Text.Json.Nodes.JsonNode，零反射、零 GC、全 ARC 托管）。
     /// </summary>
     public abstract class JsonNode
     {
+        private JsonNode _parent;
+        private readonly JsonNodeOptions? _options;
+
+        internal JsonNode(JsonNodeOptions? options = null)
+        {
+            _options = options;
+        }
+
+        public JsonNodeOptions? Options => _options;
+        public JsonNode Parent => _parent;
+
+        public JsonNode Root
+        {
+            get
+            {
+                JsonNode current = this;
+                while (current._parent != null) current = current._parent;
+                return current;
+            }
+        }
+
+        internal void AssignParent(JsonNode parent)
+        {
+            if (_parent != null && _parent != parent)
+                throw new InvalidOperationException("The node already has a parent.");
+            _parent = parent;
+        }
+
+        internal void ClearParent() => _parent = null;
+
         public abstract JsonValueKind GetValueKind();
         public abstract void WriteTo(Utf8JsonWriter writer);
+        public abstract JsonNode DeepClone();
 
         public string ToJsonString(bool indented = false)
         {
@@ -19,6 +57,13 @@ namespace System.Text.Json.Nodes
                 WriteTo(writer);
             }
             return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
+        public override string ToString()
+        {
+            if (this is JsonValue val && val.GetValueKind() == JsonValueKind.String)
+                return val.GetString();
+            return ToJsonString(indented: false);
         }
 
         public JsonObject AsObject()
@@ -39,6 +84,119 @@ namespace System.Text.Json.Nodes
             throw new InvalidOperationException("The node is not a JsonValue.");
         }
 
+        public virtual T GetValue<T>() => AsValue().GetValueInternal<T>();
+
+        public string GetPropertyName()
+        {
+            if (_parent is JsonObject obj)
+            {
+                string name = obj.FindPropertyName(this);
+                if (name != null) return name;
+            }
+            throw new InvalidOperationException("The node parent should be a JsonObject.");
+        }
+
+        public int GetElementIndex()
+        {
+            if (_parent is JsonArray arr)
+            {
+                int idx = arr.IndexOf(this);
+                if (idx >= 0) return idx;
+            }
+            throw new InvalidOperationException("The node parent should be a JsonArray.");
+        }
+
+        public string GetPath()
+        {
+            if (_parent == null) return "$";
+            var parts = new List<string>();
+            JsonNode cur = this;
+            while (cur._parent != null)
+            {
+                if (cur._parent is JsonArray arr)
+                {
+                    parts.Add("[" + arr.IndexOf(cur).ToString() + "]");
+                }
+                else if (cur._parent is JsonObject obj)
+                {
+                    string name = obj.FindPropertyName(cur) ?? string.Empty;
+                    if (NeedsBracketPath(name))
+                        parts.Add("['" + name + "']");
+                    else
+                        parts.Add("." + name);
+                }
+                cur = cur._parent;
+            }
+            var sb = new StringBuilder("$");
+            for (int i = parts.Count - 1; i >= 0; i--) sb.Append(parts[i]);
+            return sb.ToString();
+        }
+
+        private static bool NeedsBracketPath(string name)
+        {
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (c == '.' || c == '[' || c == ']' || c == ' ' || c == '\'') return true;
+            }
+            return false;
+        }
+
+        public void ReplaceWith<T>(T value)
+        {
+            if (_parent == null) return;
+            JsonNode replacement = FromValue(value, _parent._options);
+            if (_parent is JsonObject obj)
+            {
+                string name = obj.FindPropertyName(this);
+                if (name != null) obj[name] = replacement;
+            }
+            else if (_parent is JsonArray arr)
+            {
+                int idx = arr.IndexOf(this);
+                if (idx >= 0) arr[idx] = replacement;
+            }
+        }
+
+        public static bool DeepEquals(JsonNode node1, JsonNode node2)
+        {
+            if (ReferenceEquals(node1, node2)) return true;
+            if (node1 == null || node2 == null) return false;
+            JsonValueKind k1 = node1.GetValueKind();
+            JsonValueKind k2 = node2.GetValueKind();
+            if (k1 != k2) return false;
+
+            if (node1 is JsonObject o1 && node2 is JsonObject o2)
+            {
+                if (o1.Count != o2.Count) return false;
+                foreach (KeyValuePair<string, JsonNode> kv in o1)
+                {
+                    if (!o2.TryGetPropertyValue(kv.Key, out JsonNode other)) return false;
+                    if (!DeepEquals(kv.Value, other)) return false;
+                }
+                return true;
+            }
+            if (node1 is JsonArray a1 && node2 is JsonArray a2)
+            {
+                if (a1.Count != a2.Count) return false;
+                for (int i = 0; i < a1.Count; i++)
+                    if (!DeepEquals(a1[i], a2[i])) return false;
+                return true;
+            }
+            if (node1 is JsonValue v1 && node2 is JsonValue v2)
+            {
+                if (k1 == JsonValueKind.Number)
+                {
+                    if (v1.RawValue == v2.RawValue) return true;
+                    return double.TryParse(v1.RawValue, out double d1)
+                        && double.TryParse(v2.RawValue, out double d2)
+                        && d1 == d2;
+                }
+                return v1.RawValue == v2.RawValue;
+            }
+            return false;
+        }
+
         public virtual JsonNode this[string propertyName]
         {
             get => AsObject()[propertyName];
@@ -51,51 +209,169 @@ namespace System.Text.Json.Nodes
             set => AsArray()[index] = value;
         }
 
-        public static JsonNode Parse(string json, JsonDocumentOptions options = default)
+        public static JsonNode Parse(string json, JsonNodeOptions? nodeOptions = null, JsonDocumentOptions documentOptions = default)
         {
-            using var doc = JsonDocument.Parse(json, options);
-            return FromElement(doc.RootElement);
+            using var doc = JsonDocument.Parse(json, documentOptions);
+            return FromElement(doc.RootElement, nodeOptions);
         }
 
-        private static JsonNode FromElement(JsonElement elem)
+        public static JsonNode Parse(ReadOnlySpan<byte> utf8Json, JsonNodeOptions? nodeOptions = null, JsonDocumentOptions documentOptions = default)
+        {
+            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(utf8Json), documentOptions);
+            return FromElement(doc.RootElement, nodeOptions);
+        }
+
+        public static JsonNode Parse(Stream utf8Json, JsonNodeOptions? nodeOptions = null, JsonDocumentOptions documentOptions = default)
+        {
+            using var doc = JsonDocument.Parse(utf8Json, documentOptions);
+            return FromElement(doc.RootElement, nodeOptions);
+        }
+
+        public static JsonNode Parse(ref Utf8JsonReader reader, JsonNodeOptions? nodeOptions = null)
+        {
+            using var doc = JsonDocument.ParseValue(ref reader);
+            return FromElement(doc.RootElement, nodeOptions);
+        }
+
+        public static Task<JsonNode> ParseAsync(Stream utf8Json, JsonNodeOptions? nodeOptions = null, JsonDocumentOptions documentOptions = default, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<JsonNode>(cancellationToken);
+            return Task.FromResult(Parse(utf8Json, nodeOptions, documentOptions));
+        }
+
+        internal static JsonNode FromElement(JsonElement elem, JsonNodeOptions? options = null)
         {
             switch (elem.ValueKind)
             {
                 case JsonValueKind.Object:
-                    var obj = new JsonObject();
+                    var obj = new JsonObject(options);
                     foreach (JsonProperty p in elem.EnumerateObject())
-                        obj[p.Name] = FromElement(p.Value);
+                        obj[p.Name] = FromElement(p.Value, options);
                     return obj;
                 case JsonValueKind.Array:
-                    var arr = new JsonArray();
+                    var arr = new JsonArray(options);
                     foreach (JsonElement item in elem.EnumerateArray())
-                        arr.Add(FromElement(item));
+                        arr.Add(FromElement(item, options));
                     return arr;
                 case JsonValueKind.String:
-                    return JsonValue.Create(elem.GetString());
+                    return JsonValue.Create(elem.GetString(), options);
                 case JsonValueKind.Number:
-                    return JsonValue.CreateRawNumber(elem.GetRawText());
+                    return JsonValue.CreateRawNumber(elem.GetRawText(), options);
                 case JsonValueKind.True:
-                    return JsonValue.Create(true);
+                    return JsonValue.Create(true, options);
                 case JsonValueKind.False:
-                    return JsonValue.Create(false);
+                    return JsonValue.Create(false, options);
                 case JsonValueKind.Null:
                 default:
                     return null;
             }
         }
 
-        public static implicit operator JsonNode(string value) => value == null ? null : JsonValue.Create(value);
-        public static implicit operator JsonNode(int value) => JsonValue.Create(value);
-        public static implicit operator JsonNode(long value) => JsonValue.Create(value);
-        public static implicit operator JsonNode(double value) => JsonValue.Create(value);
+        internal static JsonNode FromValue<T>(T value, JsonNodeOptions? options = null)
+        {
+            if (value == null) return null;
+            if (value is JsonNode node) return node;
+            return JsonValue.Create(value, options);
+        }
+
+        // Implicit conversions to JsonNode
         public static implicit operator JsonNode(bool value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(byte value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(sbyte value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(short value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(ushort value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(int value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(uint value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(long value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(ulong value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(float value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(double value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(decimal value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(char value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(string value) => value == null ? null : JsonValue.Create(value);
+        public static implicit operator JsonNode(Guid value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(DateTime value) => JsonValue.Create(value);
+        public static implicit operator JsonNode(DateTimeOffset value) => JsonValue.Create(value);
+
+        public static implicit operator JsonNode(bool? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(byte? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(sbyte? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(short? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(ushort? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(int? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(uint? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(long? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(ulong? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(float? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(double? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(decimal? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(char? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(Guid? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(DateTime? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+        public static implicit operator JsonNode(DateTimeOffset? value) => value.HasValue ? JsonValue.Create(value.Value) : null;
+
+        // Explicit conversions from JsonNode
+        public static explicit operator bool(JsonNode value) => value.GetValue<bool>();
+        public static explicit operator byte(JsonNode value) => value.GetValue<byte>();
+        public static explicit operator sbyte(JsonNode value) => value.GetValue<sbyte>();
+        public static explicit operator short(JsonNode value) => value.GetValue<short>();
+        public static explicit operator ushort(JsonNode value) => value.GetValue<ushort>();
+        public static explicit operator int(JsonNode value) => value.GetValue<int>();
+        public static explicit operator uint(JsonNode value) => value.GetValue<uint>();
+        public static explicit operator long(JsonNode value) => value.GetValue<long>();
+        public static explicit operator ulong(JsonNode value) => value.GetValue<ulong>();
+        public static explicit operator float(JsonNode value) => value.GetValue<float>();
+        public static explicit operator double(JsonNode value) => value.GetValue<double>();
+        public static explicit operator decimal(JsonNode value) => value.GetValue<decimal>();
+        public static explicit operator char(JsonNode value) => value.GetValue<char>();
+        public static explicit operator string(JsonNode value) => value == null ? null : value.GetValue<string>();
+        public static explicit operator Guid(JsonNode value) => value.GetValue<Guid>();
+        public static explicit operator DateTime(JsonNode value) => value.GetValue<DateTime>();
+        public static explicit operator DateTimeOffset(JsonNode value) => value.GetValue<DateTimeOffset>();
+
+        public static explicit operator bool?(JsonNode value) => value == null ? (bool?)null : value.GetValue<bool>();
+        public static explicit operator byte?(JsonNode value) => value == null ? (byte?)null : value.GetValue<byte>();
+        public static explicit operator sbyte?(JsonNode value) => value == null ? (sbyte?)null : value.GetValue<sbyte>();
+        public static explicit operator short?(JsonNode value) => value == null ? (short?)null : value.GetValue<short>();
+        public static explicit operator ushort?(JsonNode value) => value == null ? (ushort?)null : value.GetValue<ushort>();
+        public static explicit operator int?(JsonNode value) => value == null ? (int?)null : value.GetValue<int>();
+        public static explicit operator uint?(JsonNode value) => value == null ? (uint?)null : value.GetValue<uint>();
+        public static explicit operator long?(JsonNode value) => value == null ? (long?)null : value.GetValue<long>();
+        public static explicit operator ulong?(JsonNode value) => value == null ? (ulong?)null : value.GetValue<ulong>();
+        public static explicit operator float?(JsonNode value) => value == null ? (float?)null : value.GetValue<float>();
+        public static explicit operator double?(JsonNode value) => value == null ? (double?)null : value.GetValue<double>();
+        public static explicit operator decimal?(JsonNode value) => value == null ? (decimal?)null : value.GetValue<decimal>();
+        public static explicit operator char?(JsonNode value) => value == null ? (char?)null : value.GetValue<char>();
+        public static explicit operator Guid?(JsonNode value) => value == null ? (Guid?)null : value.GetValue<Guid>();
+        public static explicit operator DateTime?(JsonNode value) => value == null ? (DateTime?)null : value.GetValue<DateTime>();
+        public static explicit operator DateTimeOffset?(JsonNode value) => value == null ? (DateTimeOffset?)null : value.GetValue<DateTimeOffset>();
     }
 
     public sealed class JsonObject : JsonNode
     {
         private readonly List<string> _keys = new List<string>();
         private readonly List<JsonNode> _values = new List<JsonNode>();
+
+        public JsonObject(JsonNodeOptions? options = null) : base(options) { }
+
+        public JsonObject(IEnumerable<KeyValuePair<string, JsonNode>> properties, JsonNodeOptions? options = null)
+            : base(options)
+        {
+            if (properties == null) throw new ArgumentNullException("properties");
+            foreach (KeyValuePair<string, JsonNode> kv in properties)
+                Add(kv.Key, kv.Value);
+        }
+
+        public static JsonObject Create(JsonElement element, JsonNodeOptions? options = null)
+        {
+            if (element.ValueKind == JsonValueKind.Null) return null;
+            if (element.ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException("JsonElement is not an Object.");
+            var obj = new JsonObject(options);
+            foreach (JsonProperty p in element.EnumerateObject())
+                obj[p.Name] = FromElement(p.Value, options);
+            return obj;
+        }
 
         public int Count => _keys.Count;
 
@@ -112,8 +388,18 @@ namespace System.Text.Json.Nodes
             {
                 if (propertyName == null) throw new ArgumentNullException("propertyName");
                 int idx = FindIndex(propertyName);
-                if (idx >= 0) _values[idx] = value;
-                else { _keys.Add(propertyName); _values.Add(value); }
+                if (idx >= 0)
+                {
+                    if (_values[idx] != null) _values[idx].ClearParent();
+                    if (value != null) value.AssignParent(this);
+                    _values[idx] = value;
+                }
+                else
+                {
+                    if (value != null) value.AssignParent(this);
+                    _keys.Add(propertyName);
+                    _values.Add(value);
+                }
             }
         }
 
@@ -121,37 +407,146 @@ namespace System.Text.Json.Nodes
         {
             if (propertyName == null) throw new ArgumentNullException("propertyName");
             if (FindIndex(propertyName) >= 0) throw new ArgumentException("Duplicate property name: " + propertyName);
+            if (value != null) value.AssignParent(this);
             _keys.Add(propertyName);
             _values.Add(value);
         }
 
+        public void Add(KeyValuePair<string, JsonNode> property) => Add(property.Key, property.Value);
+
+        public bool TryAdd(string propertyName, JsonNode value)
+            => TryAdd(propertyName, value, out _);
+
+        public bool TryAdd(string propertyName, JsonNode value, out int index)
+        {
+            if (propertyName == null) throw new ArgumentNullException("propertyName");
+            int existing = FindIndex(propertyName);
+            if (existing >= 0)
+            {
+                index = existing;
+                return false;
+            }
+            if (value != null) value.AssignParent(this);
+            index = _keys.Count;
+            _keys.Add(propertyName);
+            _values.Add(value);
+            return true;
+        }
+
         public bool ContainsKey(string propertyName) => FindIndex(propertyName) >= 0;
+        public int IndexOf(string propertyName) => FindIndex(propertyName);
 
         public bool TryGetPropertyValue(string propertyName, out JsonNode jsonNode)
+            => TryGetPropertyValue(propertyName, out jsonNode, out _);
+
+        public bool TryGetPropertyValue(string propertyName, out JsonNode jsonNode, out int index)
         {
             int idx = FindIndex(propertyName);
-            if (idx >= 0) { jsonNode = _values[idx]; return true; }
+            if (idx >= 0)
+            {
+                jsonNode = _values[idx];
+                index = idx;
+                return true;
+            }
             jsonNode = null;
+            index = -1;
             return false;
+        }
+
+        public void Insert(int index, string propertyName, JsonNode value)
+        {
+            if (propertyName == null) throw new ArgumentNullException("propertyName");
+            if (FindIndex(propertyName) >= 0) throw new ArgumentException("Duplicate property name: " + propertyName);
+            if (value != null) value.AssignParent(this);
+            _keys.Insert(index, propertyName);
+            _values.Insert(index, value);
         }
 
         public bool Remove(string propertyName)
         {
             int idx = FindIndex(propertyName);
             if (idx < 0) return false;
-            _keys.RemoveAt(idx);
-            _values.RemoveAt(idx);
+            RemoveAt(idx);
             return true;
         }
 
-        public void Clear() { _keys.Clear(); _values.Clear(); }
+        public void RemoveAt(int index)
+        {
+            if (_values[index] != null) _values[index].ClearParent();
+            _keys.RemoveAt(index);
+            _values.RemoveAt(index);
+        }
+
+        public KeyValuePair<string, JsonNode> GetAt(int index)
+            => new KeyValuePair<string, JsonNode>(_keys[index], _values[index]);
+
+        public void SetAt(int index, JsonNode value)
+        {
+            if (_values[index] != null) _values[index].ClearParent();
+            if (value != null) value.AssignParent(this);
+            _values[index] = value;
+        }
+
+        public void SetAt(int index, string propertyName, JsonNode value)
+        {
+            if (propertyName == null) throw new ArgumentNullException("propertyName");
+            int existing = FindIndex(propertyName);
+            if (existing >= 0 && existing != index)
+                throw new ArgumentException("Duplicate property name: " + propertyName);
+            if (_values[index] != null) _values[index].ClearParent();
+            if (value != null) value.AssignParent(this);
+            _keys[index] = propertyName;
+            _values[index] = value;
+        }
+
+        public void Clear()
+        {
+            for (int i = 0; i < _values.Count; i++)
+                if (_values[i] != null) _values[i].ClearParent();
+            _keys.Clear();
+            _values.Clear();
+        }
+
+        public IEnumerator<KeyValuePair<string, JsonNode>> GetEnumerator()
+        {
+            for (int i = 0; i < _keys.Count; i++)
+                yield return new KeyValuePair<string, JsonNode>(_keys[i], _values[i]);
+        }
+
+        internal string FindPropertyName(JsonNode node)
+        {
+            for (int i = 0; i < _values.Count; i++)
+                if (ReferenceEquals(_values[i], node)) return _keys[i];
+            return null;
+        }
 
         private int FindIndex(string key)
         {
             if (key == null) return -1;
+            bool ci = Options.HasValue && Options.Value.PropertyNameCaseInsensitive;
             for (int i = 0; i < _keys.Count; i++)
-                if (_keys[i] == key) return i;
+            {
+                if (ci ? EqualsIgnoreCase(_keys[i], key) : _keys[i] == key) return i;
+            }
             return -1;
+        }
+
+        private static bool EqualsIgnoreCase(string a, string b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (char.ToUpperInvariant(a[i]) != char.ToUpperInvariant(b[i])) return false;
+            }
+            return true;
+        }
+
+        public override JsonNode DeepClone()
+        {
+            var copy = new JsonObject(Options);
+            for (int i = 0; i < _keys.Count; i++)
+                copy.Add(_keys[i], _values[i] == null ? null : _values[i].DeepClone());
+            return copy;
         }
 
         public override void WriteTo(Utf8JsonWriter writer)
@@ -171,6 +566,45 @@ namespace System.Text.Json.Nodes
     {
         private readonly List<JsonNode> _items = new List<JsonNode>();
 
+        public JsonArray(JsonNodeOptions? options = null) : base(options) { }
+
+        public JsonArray(params JsonNode[] items) : base(null)
+        {
+            if (items != null)
+            {
+                for (int i = 0; i < items.Length; i++) Add(items[i]);
+            }
+        }
+
+        public JsonArray(JsonNodeOptions options, params JsonNode[] items) : base(options)
+        {
+            if (items != null)
+            {
+                for (int i = 0; i < items.Length; i++) Add(items[i]);
+            }
+        }
+
+        public JsonArray(params ReadOnlySpan<JsonNode> items) : base(null)
+        {
+            for (int i = 0; i < items.Length; i++) Add(items[i]);
+        }
+
+        public JsonArray(JsonNodeOptions options, params ReadOnlySpan<JsonNode> items) : base(options)
+        {
+            for (int i = 0; i < items.Length; i++) Add(items[i]);
+        }
+
+        public static JsonArray Create(JsonElement element, JsonNodeOptions? options = null)
+        {
+            if (element.ValueKind == JsonValueKind.Null) return null;
+            if (element.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("JsonElement is not an Array.");
+            var arr = new JsonArray(options);
+            foreach (JsonElement item in element.EnumerateArray())
+                arr.Add(FromElement(item, options));
+            return arr;
+        }
+
         public int Count => _items.Count;
 
         public override JsonValueKind GetValueKind() => JsonValueKind.Array;
@@ -178,13 +612,100 @@ namespace System.Text.Json.Nodes
         public override JsonNode this[int index]
         {
             get => _items[index];
-            set => _items[index] = value;
+            set
+            {
+                if (_items[index] != null) _items[index].ClearParent();
+                if (value != null) value.AssignParent(this);
+                _items[index] = value;
+            }
         }
 
-        public void Add(JsonNode item) => _items.Add(item);
-        public void Insert(int index, JsonNode item) => _items.Insert(index, item);
-        public void RemoveAt(int index) => _items.RemoveAt(index);
-        public void Clear() => _items.Clear();
+        public void Add(JsonNode item)
+        {
+            if (item != null) item.AssignParent(this);
+            _items.Add(item);
+        }
+
+        public void Add<T>(T value) => Add(FromValue(value, Options));
+
+        public void Insert(int index, JsonNode item)
+        {
+            if (item != null) item.AssignParent(this);
+            _items.Insert(index, item);
+        }
+
+        public bool Contains(JsonNode item) => IndexOf(item) >= 0;
+
+        public int IndexOf(JsonNode item)
+        {
+            for (int i = 0; i < _items.Count; i++)
+                if (ReferenceEquals(_items[i], item)) return i;
+            return -1;
+        }
+
+        public bool Remove(JsonNode item)
+        {
+            int idx = IndexOf(item);
+            if (idx < 0) return false;
+            RemoveAt(idx);
+            return true;
+        }
+
+        public void RemoveAt(int index)
+        {
+            if (_items[index] != null) _items[index].ClearParent();
+            _items.RemoveAt(index);
+        }
+
+        public void RemoveRange(int index, int count)
+        {
+            for (int i = index; i < index + count; i++)
+                if (_items[i] != null) _items[i].ClearParent();
+            _items.RemoveRange(index, count);
+        }
+
+        public int RemoveAll(Func<JsonNode, bool> match)
+        {
+            if (match == null) throw new ArgumentNullException("match");
+            int removed = 0;
+            for (int i = _items.Count - 1; i >= 0; i--)
+            {
+                if (match(_items[i]))
+                {
+                    if (_items[i] != null) _items[i].ClearParent();
+                    _items.RemoveAt(i);
+                    removed++;
+                }
+            }
+            return removed;
+        }
+
+        public void Clear()
+        {
+            for (int i = 0; i < _items.Count; i++)
+                if (_items[i] != null) _items[i].ClearParent();
+            _items.Clear();
+        }
+
+        public IEnumerable<T> GetValues<T>()
+        {
+            for (int i = 0; i < _items.Count; i++)
+            {
+                JsonNode item = _items[i];
+                if (item == null) yield return default;
+                else yield return item.GetValue<T>();
+            }
+        }
+
+        public IEnumerator<JsonNode> GetEnumerator() => _items.GetEnumerator();
+
+        public override JsonNode DeepClone()
+        {
+            var copy = new JsonArray(Options);
+            for (int i = 0; i < _items.Count; i++)
+                copy.Add(_items[i] == null ? null : _items[i].DeepClone());
+            return copy;
+        }
 
         public override void WriteTo(Utf8JsonWriter writer)
         {
@@ -203,24 +724,232 @@ namespace System.Text.Json.Nodes
         private readonly JsonValueKind _kind;
         private readonly string _str;
 
-        private JsonValue(JsonValueKind kind, string str) { _kind = kind; _str = str; }
+        private JsonValue(JsonValueKind kind, string str, JsonNodeOptions? options = null)
+            : base(options)
+        {
+            _kind = kind;
+            _str = str;
+        }
+
+        internal string RawValue => _str;
 
         public override JsonValueKind GetValueKind() => _kind;
 
-        public static JsonValue Create(string value) => value == null ? null : new JsonValue(JsonValueKind.String, value);
-        public static JsonValue Create(int value) => new JsonValue(JsonValueKind.Number, value.ToString());
-        public static JsonValue Create(long value) => new JsonValue(JsonValueKind.Number, value.ToString());
-        public static JsonValue Create(double value) => new JsonValue(JsonValueKind.Number, value.ToString());
-        public static JsonValue Create(decimal value) => new JsonValue(JsonValueKind.Number, value.ToString());
-        public static JsonValue Create(bool value) => new JsonValue(value ? JsonValueKind.True : JsonValueKind.False, value ? "true" : "false");
-        public static JsonValue Create(Guid value) => new JsonValue(JsonValueKind.String, value.ToString());
-        internal static JsonValue CreateRawNumber(string raw) => new JsonValue(JsonValueKind.Number, raw);
+        public static JsonValue Create(bool value, JsonNodeOptions? options = null)
+            => new JsonValue(value ? JsonValueKind.True : JsonValueKind.False, value ? "true" : "false", options);
+        public static JsonValue Create(byte value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(sbyte value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(short value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(ushort value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(int value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(uint value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(long value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(ulong value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(float value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(double value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(decimal value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, value.ToString(), options);
+        public static JsonValue Create(char value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.String, value.ToString(), options);
+        public static JsonValue Create(string value, JsonNodeOptions? options = null)
+            => value == null ? null : new JsonValue(JsonValueKind.String, value, options);
+        public static JsonValue Create(Guid value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.String, value.ToString(), options);
+        public static JsonValue Create(DateTime value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.String, value.ToString(), options);
+        public static JsonValue Create(DateTimeOffset value, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.String, value.ToString(), options);
+
+        public static JsonValue Create(JsonElement value, JsonNodeOptions? options = null)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.Null:
+                case JsonValueKind.Undefined:
+                    return null;
+                case JsonValueKind.String:
+                    return new JsonValue(JsonValueKind.String, value.GetString(), options);
+                case JsonValueKind.Number:
+                    return new JsonValue(JsonValueKind.Number, value.GetRawText(), options);
+                case JsonValueKind.True:
+                    return new JsonValue(JsonValueKind.True, "true", options);
+                case JsonValueKind.False:
+                    return new JsonValue(JsonValueKind.False, "false", options);
+                default:
+                    throw new InvalidOperationException("JsonElement must be a primitive value.");
+            }
+        }
+
+        public static JsonValue Create(bool? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(byte? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(sbyte? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(short? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(ushort? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(int? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(uint? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(long? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(ulong? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(float? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(double? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(decimal? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(char? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(Guid? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(DateTime? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(DateTimeOffset? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+        public static JsonValue Create(JsonElement? value, JsonNodeOptions? options = null) => value.HasValue ? Create(value.Value, options) : null;
+
+        public static JsonValue Create<T>(T value, JsonNodeOptions? options = null)
+        {
+            if (value == null) return null;
+            if (value is string s) return Create(s, options);
+            if (value is bool b) return Create(b, options);
+            if (value is byte u8) return Create(u8, options);
+            if (value is sbyte i8) return Create(i8, options);
+            if (value is short i16) return Create(i16, options);
+            if (value is ushort u16) return Create(u16, options);
+            if (value is int i32) return Create(i32, options);
+            if (value is uint u32) return Create(u32, options);
+            if (value is long i64) return Create(i64, options);
+            if (value is ulong u64) return Create(u64, options);
+            if (value is float f32) return Create(f32, options);
+            if (value is double f64) return Create(f64, options);
+            if (value is decimal dec) return Create(dec, options);
+            if (value is char ch) return Create(ch, options);
+            if (value is Guid g) return Create(g, options);
+            if (value is DateTime dt) return Create(dt, options);
+            if (value is DateTimeOffset dto) return Create(dto, options);
+            if (value is JsonElement el) return Create(el, options);
+            return new JsonValue(JsonValueKind.String, value.ToString(), options);
+        }
+
+        internal static JsonValue CreateRawNumber(string raw, JsonNodeOptions? options = null)
+            => new JsonValue(JsonValueKind.Number, raw, options);
 
         public string GetString() => _kind == JsonValueKind.String ? _str : throw new InvalidOperationException("Not a string.");
         public int GetInt32() => int.Parse(_str);
         public long GetInt64() => long.Parse(_str);
         public double GetDouble() => double.Parse(_str);
         public bool GetBoolean() => _kind == JsonValueKind.True ? true : (_kind == JsonValueKind.False ? false : throw new InvalidOperationException("Not a boolean."));
+
+        public bool TryGetValue<T>(out T value)
+        {
+            if (typeof(T) == typeof(string) && _kind == JsonValueKind.String)
+            {
+                value = (T)(object)_str;
+                return true;
+            }
+            if (typeof(T) == typeof(bool) || typeof(T) == typeof(bool?))
+            {
+                if (_kind == JsonValueKind.True) { value = (T)(object)true; return true; }
+                if (_kind == JsonValueKind.False) { value = (T)(object)false; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(byte?))
+            {
+                if (_kind == JsonValueKind.Number && byte.TryParse(_str, out byte v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(sbyte) || typeof(T) == typeof(sbyte?))
+            {
+                if (_kind == JsonValueKind.Number && sbyte.TryParse(_str, out sbyte v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(short) || typeof(T) == typeof(short?))
+            {
+                if (_kind == JsonValueKind.Number && short.TryParse(_str, out short v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(ushort) || typeof(T) == typeof(ushort?))
+            {
+                if (_kind == JsonValueKind.Number && ushort.TryParse(_str, out ushort v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(int) || typeof(T) == typeof(int?))
+            {
+                if (_kind == JsonValueKind.Number && int.TryParse(_str, out int v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(uint) || typeof(T) == typeof(uint?))
+            {
+                if (_kind == JsonValueKind.Number && uint.TryParse(_str, out uint v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(long) || typeof(T) == typeof(long?))
+            {
+                if (_kind == JsonValueKind.Number && long.TryParse(_str, out long v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(ulong) || typeof(T) == typeof(ulong?))
+            {
+                if (_kind == JsonValueKind.Number && ulong.TryParse(_str, out ulong v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(float?))
+            {
+                if (_kind == JsonValueKind.Number && float.TryParse(_str, out float v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(double) || typeof(T) == typeof(double?))
+            {
+                if (_kind == JsonValueKind.Number && double.TryParse(_str, out double v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(decimal) || typeof(T) == typeof(decimal?))
+            {
+                if (_kind == JsonValueKind.Number && decimal.TryParse(_str, out decimal v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(char) || typeof(T) == typeof(char?))
+            {
+                if (_kind == JsonValueKind.String && _str != null && _str.Length == 1) { value = (T)(object)_str[0]; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(Guid) || typeof(T) == typeof(Guid?))
+            {
+                if (_kind == JsonValueKind.String && Guid.TryParse(_str, out Guid v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(DateTime) || typeof(T) == typeof(DateTime?))
+            {
+                if (_kind == JsonValueKind.String && DateTime.TryParse(_str, out DateTime v)) { value = (T)(object)v; return true; }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(DateTimeOffset) || typeof(T) == typeof(DateTimeOffset?))
+            {
+                if (_kind == JsonValueKind.String && DateTime.TryParse(_str, out DateTime dt))
+                {
+                    value = (T)(object)new DateTimeOffset(dt, TimeSpan.Zero);
+                    return true;
+                }
+                value = default; return false;
+            }
+            if (typeof(T) == typeof(JsonElement) || typeof(T) == typeof(JsonElement?))
+            {
+                JsonElement el = JsonElement.Parse(ToJsonString());
+                value = (T)(object)el;
+                return true;
+            }
+            value = default;
+            return false;
+        }
+
+        internal T GetValueInternal<T>()
+        {
+            if (TryGetValue<T>(out T value)) return value;
+            throw new InvalidOperationException("Cannot convert JsonValue of kind " + _kind.ToString() + " to " + typeof(T).Name + ".");
+        }
+
+        public override JsonNode DeepClone() => new JsonValue(_kind, _str, Options);
 
         public override void WriteTo(Utf8JsonWriter writer)
         {

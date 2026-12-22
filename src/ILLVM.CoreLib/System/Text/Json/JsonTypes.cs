@@ -185,26 +185,148 @@ namespace System.Text.Json
         public override string ToString() => "\"" + JsonEscapeHelper.EscapeStringContent(Name) + "\":" + _value.GetRawText();
     }
 
+    public struct JsonReaderOptions
+    {
+        public bool AllowMultipleValues { get; set; }
+        public bool AllowTrailingCommas { get; set; }
+        public JsonCommentHandling CommentHandling { get; set; }
+        public int MaxDepth { get; set; }
+    }
+
+    public readonly struct JsonReaderState
+    {
+        private readonly JsonReaderOptions _options;
+
+        public JsonReaderState(JsonReaderOptions options = default)
+        {
+            _options = options;
+        }
+
+        public JsonReaderOptions Options => _options;
+    }
+
+    public abstract class JsonNamingPolicy
+    {
+        public static JsonNamingPolicy CamelCase { get; } = new CamelCaseNamingPolicy();
+        public static JsonNamingPolicy KebabCaseLower { get; } = new SeparatorNamingPolicy('-', upper: false);
+        public static JsonNamingPolicy KebabCaseUpper { get; } = new SeparatorNamingPolicy('-', upper: true);
+        public static JsonNamingPolicy PascalCase { get; } = new PascalCaseNamingPolicy();
+        public static JsonNamingPolicy SnakeCaseLower { get; } = new SeparatorNamingPolicy('_', upper: false);
+        public static JsonNamingPolicy SnakeCaseUpper { get; } = new SeparatorNamingPolicy('_', upper: true);
+
+        protected JsonNamingPolicy() { }
+
+        public abstract string ConvertName(string name);
+
+        private sealed class CamelCaseNamingPolicy : JsonNamingPolicy
+        {
+            public override string ConvertName(string name)
+            {
+                if (string.IsNullOrEmpty(name) || !char.IsUpper(name[0])) return name;
+                char[] chars = name.ToCharArray();
+                for (int i = 0; i < chars.Length; i++)
+                {
+                    if (i == 1 && !char.IsUpper(chars[i])) break;
+                    bool hasNext = i + 1 < chars.Length;
+                    if (i > 0 && hasNext && !char.IsUpper(chars[i + 1]))
+                    {
+                        if (chars[i + 1] == ' ') chars[i] = char.ToLowerInvariant(chars[i]);
+                        break;
+                    }
+                    chars[i] = char.ToLowerInvariant(chars[i]);
+                }
+                return new string(chars);
+            }
+        }
+
+        private sealed class PascalCaseNamingPolicy : JsonNamingPolicy
+        {
+            public override string ConvertName(string name)
+            {
+                if (string.IsNullOrEmpty(name) || !char.IsLower(name[0])) return name;
+                char[] chars = name.ToCharArray();
+                chars[0] = char.ToUpperInvariant(chars[0]);
+                return new string(chars);
+            }
+        }
+
+        private sealed class SeparatorNamingPolicy : JsonNamingPolicy
+        {
+            private readonly char _separator;
+            private readonly bool _upper;
+
+            public SeparatorNamingPolicy(char separator, bool upper)
+            {
+                _separator = separator;
+                _upper = upper;
+            }
+
+            public override string ConvertName(string name)
+            {
+                if (string.IsNullOrEmpty(name)) return name;
+                var sb = new StringBuilder(name.Length + 4);
+                for (int i = 0; i < name.Length; i++)
+                {
+                    char c = name[i];
+                    if (char.IsUpper(c))
+                    {
+                        if (i > 0)
+                        {
+                            char prev = name[i - 1];
+                            bool nextIsLower = i + 1 < name.Length && char.IsLower(name[i + 1]);
+                            if (char.IsLower(prev) || char.IsDigit(prev) || (char.IsUpper(prev) && nextIsLower))
+                            {
+                                sb.Append(_separator);
+                            }
+                        }
+                        sb.Append(_upper ? c : char.ToLowerInvariant(c));
+                    }
+                    else
+                    {
+                        sb.Append(_upper ? char.ToUpperInvariant(c) : c);
+                    }
+                }
+                return sb.ToString();
+            }
+        }
+    }
+
     /// <summary>
     /// 零分配只进 UTF-8 JSON 词法分析器（支持 RFC 8259 核心 Token 扫描）。
     /// </summary>
     public ref struct Utf8JsonReader
     {
         private readonly ReadOnlySpan<byte> _buffer;
+        private readonly bool _isFinalBlock;
+        private readonly JsonReaderState _state;
         private int _pos;
         private int _tokenStart;
         private int _tokenLen;
         private JsonTokenType _tokenType;
         private int _depth;
+        private bool _valueIsEscaped;
 
         public Utf8JsonReader(ReadOnlySpan<byte> jsonData, bool isFinalBlock = true)
+            : this(jsonData, isFinalBlock, default)
+        {
+        }
+
+        public Utf8JsonReader(ReadOnlySpan<byte> jsonData, JsonReaderOptions options)
+            : this(jsonData, true, new JsonReaderState(options))
+        {
+        }
+
+        public Utf8JsonReader(ReadOnlySpan<byte> jsonData, bool isFinalBlock, JsonReaderState state)
         {
             _buffer = jsonData;
+            _isFinalBlock = isFinalBlock;
+            _state = state;
             _pos = 0;
             _tokenStart = 0;
             _tokenLen = 0;
             _tokenType = JsonTokenType.None;
             _depth = 0;
+            _valueIsEscaped = false;
         }
 
         public JsonTokenType TokenType => _tokenType;
@@ -212,25 +334,34 @@ namespace System.Text.Json
         public long BytesConsumed => _pos;
         public long TokenStartIndex => _tokenStart;
         public ReadOnlySpan<byte> ValueSpan => _buffer.Slice(_tokenStart, _tokenLen);
+        public JsonReaderState CurrentState => _state;
+        public bool HasValueSequence => false;
+        public bool IsFinalBlock => _isFinalBlock;
+        public bool ValueIsEscaped => _valueIsEscaped;
 
         public bool Read()
         {
-            SkipWhitespace();
-            if (_pos >= _buffer.Length) return false;
+            _valueIsEscaped = false;
+            if (!SkipTriviaAndComments(out bool readComment)) return false;
+            if (readComment) return true;
 
             byte b = _buffer[_pos];
             if (b == (byte)',')
             {
                 _pos++;
-                SkipWhitespace();
-                if (_pos >= _buffer.Length) throw new JsonException("Unexpected end of JSON after comma.");
+                if (!SkipTriviaAndComments(out readComment))
+                    throw new JsonException("Unexpected end of JSON after comma.");
+                if (readComment) return true;
                 b = _buffer[_pos];
+                if ((b == (byte)'}' || b == (byte)']') && !_state.Options.AllowTrailingCommas)
+                    throw new JsonException("Trailing comma is not allowed.");
             }
             if (b == (byte)':')
             {
                 _pos++;
-                SkipWhitespace();
-                if (_pos >= _buffer.Length) throw new JsonException("Unexpected end of JSON after colon.");
+                if (!SkipTriviaAndComments(out readComment))
+                    throw new JsonException("Unexpected end of JSON after colon.");
+                if (readComment) return true;
                 b = _buffer[_pos];
             }
 
@@ -307,13 +438,80 @@ namespace System.Text.Json
             }
         }
 
+        public bool TrySkip()
+        {
+            try
+            {
+                if (_tokenType == JsonTokenType.PropertyName && !Read()) return false;
+                if (_tokenType == JsonTokenType.StartObject || _tokenType == JsonTokenType.StartArray)
+                {
+                    int targetDepth = _depth - 1;
+                    while (_depth > targetDepth)
+                    {
+                        if (!Read()) return false;
+                    }
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public string GetString()
         {
             if (_tokenType == JsonTokenType.Null) return null;
             if (_tokenType != JsonTokenType.String && _tokenType != JsonTokenType.PropertyName)
                 throw new InvalidOperationException("Current token is not a string.");
-            return JsonParser.UnescapeString(Encoding.UTF8.GetString(ValueSpan));
+            string raw = Encoding.UTF8.GetString(ValueSpan);
+            return _valueIsEscaped ? JsonParser.UnescapeString(raw) : raw;
         }
+
+        public string GetComment()
+        {
+            if (_tokenType != JsonTokenType.Comment)
+                throw new InvalidOperationException("Current token is not a comment.");
+            return Encoding.UTF8.GetString(ValueSpan);
+        }
+
+        public int CopyString(Span<byte> utf8Destination)
+        {
+            if (_tokenType != JsonTokenType.String && _tokenType != JsonTokenType.PropertyName)
+                throw new InvalidOperationException("Current token is not a string.");
+            byte[] bytes = _valueIsEscaped
+                ? Encoding.UTF8.GetBytes(JsonParser.UnescapeString(Encoding.UTF8.GetString(ValueSpan)))
+                : ValueSpan.ToArray();
+            if (bytes.Length > utf8Destination.Length)
+                throw new ArgumentException("Destination buffer is too short.", "utf8Destination");
+            for (int i = 0; i < bytes.Length; i++) utf8Destination[i] = bytes[i];
+            return bytes.Length;
+        }
+
+        public int CopyString(Span<char> destination)
+        {
+            if (_tokenType != JsonTokenType.String && _tokenType != JsonTokenType.PropertyName)
+                throw new InvalidOperationException("Current token is not a string.");
+            string s = GetString();
+            if (s.Length > destination.Length)
+                throw new ArgumentException("Destination buffer is too short.", "destination");
+            for (int i = 0; i < s.Length; i++) destination[i] = s[i];
+            return s.Length;
+        }
+
+        public bool ValueTextEquals(string text)
+        {
+            if (text == null) return _tokenType == JsonTokenType.Null;
+            if (_tokenType != JsonTokenType.String && _tokenType != JsonTokenType.PropertyName)
+                throw new InvalidOperationException("Current token is not a string or property name.");
+            return GetString() == text;
+        }
+
+        public bool ValueTextEquals(ReadOnlySpan<char> text)
+            => ValueTextEquals(new string(text));
+
+        public bool ValueTextEquals(ReadOnlySpan<byte> utf8Text)
+            => ValueTextEquals(Encoding.UTF8.GetString(utf8Text));
 
         public bool GetBoolean()
         {
@@ -322,16 +520,119 @@ namespace System.Text.Json
             throw new InvalidOperationException("Current token is not a boolean.");
         }
 
-        public int GetInt32() => int.Parse(Encoding.UTF8.GetString(ValueSpan));
-        public long GetInt64() => long.Parse(Encoding.UTF8.GetString(ValueSpan));
-        public double GetDouble() => double.Parse(Encoding.UTF8.GetString(ValueSpan));
-        public decimal GetDecimal() => decimal.Parse(Encoding.UTF8.GetString(ValueSpan));
+        public byte GetByte() => TryGetByte(out byte v) ? v : throw new FormatException("Invalid byte JSON number.");
+        public sbyte GetSByte() => TryGetSByte(out sbyte v) ? v : throw new FormatException("Invalid sbyte JSON number.");
+        public short GetInt16() => TryGetInt16(out short v) ? v : throw new FormatException("Invalid Int16 JSON number.");
+        public ushort GetUInt16() => TryGetUInt16(out ushort v) ? v : throw new FormatException("Invalid UInt16 JSON number.");
+        public int GetInt32() => TryGetInt32(out int v) ? v : throw new FormatException("Invalid Int32 JSON number.");
+        public uint GetUInt32() => TryGetUInt32(out uint v) ? v : throw new FormatException("Invalid UInt32 JSON number.");
+        public long GetInt64() => TryGetInt64(out long v) ? v : throw new FormatException("Invalid Int64 JSON number.");
+        public ulong GetUInt64() => TryGetUInt64(out ulong v) ? v : throw new FormatException("Invalid UInt64 JSON number.");
+        public float GetSingle() => TryGetSingle(out float v) ? v : throw new FormatException("Invalid Single JSON number.");
+        public double GetDouble() => TryGetDouble(out double v) ? v : throw new FormatException("Invalid Double JSON number.");
+        public decimal GetDecimal() => TryGetDecimal(out decimal v) ? v : throw new FormatException("Invalid Decimal JSON number.");
+        public Guid GetGuid() => TryGetGuid(out Guid v) ? v : throw new FormatException("Invalid Guid JSON string.");
+        public DateTime GetDateTime() => TryGetDateTime(out DateTime v) ? v : throw new FormatException("Invalid DateTime JSON string.");
+        public DateTimeOffset GetDateTimeOffset() => TryGetDateTimeOffset(out DateTimeOffset v) ? v : throw new FormatException("Invalid DateTimeOffset JSON string.");
+        public byte[] GetBytesFromBase64() => TryGetBytesFromBase64(out byte[] v) ? v : throw new FormatException("Invalid Base64 JSON string.");
+
+        public bool TryGetByte(out byte value) { EnsureNumber(); return byte.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetSByte(out sbyte value) { EnsureNumber(); return sbyte.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetInt16(out short value) { EnsureNumber(); return short.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetUInt16(out ushort value) { EnsureNumber(); return ushort.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetInt32(out int value) { EnsureNumber(); return int.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetUInt32(out uint value) { EnsureNumber(); return uint.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetInt64(out long value) { EnsureNumber(); return long.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetUInt64(out ulong value) { EnsureNumber(); return ulong.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetSingle(out float value) { EnsureNumber(); return float.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetDouble(out double value) { EnsureNumber(); return double.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+        public bool TryGetDecimal(out decimal value) { EnsureNumber(); return decimal.TryParse(Encoding.UTF8.GetString(ValueSpan), out value); }
+
+        public bool TryGetGuid(out Guid value) { EnsureString(); return Guid.TryParse(GetString(), out value); }
+        public bool TryGetDateTime(out DateTime value) { EnsureString(); return DateTime.TryParse(GetString(), out value); }
+        public bool TryGetDateTimeOffset(out DateTimeOffset value)
+        {
+            EnsureString();
+            if (DateTime.TryParse(GetString(), out DateTime dt))
+            {
+                value = new DateTimeOffset(dt, TimeSpan.Zero);
+                return true;
+            }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetBytesFromBase64(out byte[] value)
+        {
+            EnsureString();
+            try { value = Convert.FromBase64String(GetString()); return true; }
+            catch { value = null; return false; }
+        }
+
+        private void EnsureNumber()
+        {
+            if (_tokenType != JsonTokenType.Number)
+                throw new InvalidOperationException("Current token is not a number.");
+        }
+
+        private void EnsureString()
+        {
+            if (_tokenType != JsonTokenType.String && _tokenType != JsonTokenType.PropertyName)
+                throw new InvalidOperationException("Current token is not a string.");
+        }
 
         internal ReadOnlySpan<byte> RemainingFromTokenStart => _buffer.Slice(_tokenStart);
 
-        private void SkipWhitespace()
+        private bool SkipTriviaAndComments(out bool readComment)
         {
-            while (_pos < _buffer.Length && IsWs(_buffer[_pos])) _pos++;
+            readComment = false;
+            JsonCommentHandling handling = _state.Options.CommentHandling;
+            while (_pos < _buffer.Length)
+            {
+                byte b = _buffer[_pos];
+                if (IsWs(b)) { _pos++; continue; }
+                if (b == (byte)'/' && _pos + 1 < _buffer.Length)
+                {
+                    if (handling == JsonCommentHandling.Disallow)
+                        throw new JsonException("Comments are not allowed.");
+                    byte next = _buffer[_pos + 1];
+                    if (next == (byte)'/')
+                    {
+                        _pos += 2;
+                        int start = _pos;
+                        while (_pos < _buffer.Length && _buffer[_pos] != (byte)'\n' && _buffer[_pos] != (byte)'\r') _pos++;
+                        if (handling == JsonCommentHandling.Allow)
+                        {
+                            _tokenStart = start;
+                            _tokenLen = _pos - start;
+                            _tokenType = JsonTokenType.Comment;
+                            readComment = true;
+                            return true;
+                        }
+                        continue;
+                    }
+                    if (next == (byte)'*')
+                    {
+                        _pos += 2;
+                        int start = _pos;
+                        while (_pos + 1 < _buffer.Length && !(_buffer[_pos] == (byte)'*' && _buffer[_pos + 1] == (byte)'/')) _pos++;
+                        if (_pos + 1 >= _buffer.Length) throw new JsonException("Unterminated block comment.");
+                        int len = _pos - start;
+                        _pos += 2;
+                        if (handling == JsonCommentHandling.Allow)
+                        {
+                            _tokenStart = start;
+                            _tokenLen = len;
+                            _tokenType = JsonTokenType.Comment;
+                            readComment = true;
+                            return true;
+                        }
+                        continue;
+                    }
+                }
+                return true;
+            }
+            return false;
         }
 
         private static bool IsWs(byte b) => b == (byte)' ' || b == (byte)'\t' || b == (byte)'\r' || b == (byte)'\n';
@@ -340,10 +641,11 @@ namespace System.Text.Json
         {
             _pos++; // skip opening quote
             _tokenStart = _pos;
+            _valueIsEscaped = false;
             while (_pos < _buffer.Length)
             {
                 byte c = _buffer[_pos];
-                if (c == (byte)'\\') { _pos += 2; continue; }
+                if (c == (byte)'\\') { _valueIsEscaped = true; _pos += 2; continue; }
                 if (c == (byte)'"')
                 {
                     _tokenLen = _pos - _tokenStart;

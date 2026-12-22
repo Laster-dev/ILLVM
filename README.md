@@ -131,30 +131,30 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 10（swarm 并行）完成（`System.Text.RegularExpressions.dll` **94.4%**、`System.Xml.XDocument.dll` **67.2%**、`System.Security.Cryptography.dll` **17.5%**）；累计较初始基线（`6,910`）新增匹配 **+807** 个真实签名对齐成员，移除 155 条过期异步/缓冲排除
+> 最近更新：Wave 11（swarm 并行）完成（`System.Collections.Immutable.dll` **99.2%**、`System.Net.Http.dll` **86.5%**、`System.Text.Json.dll` **47.3%**）；累计较初始基线（`6,910`）新增匹配 **+1,867** 个真实签名对齐成员，移除 155 条过期异步/缓冲排除
 
 | 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |
 | :--- | ---: | ---: | ---: | ---: |
 | `System.Console.dll` | 261 / 261 | **100.0%** | 0 | 15 |
 | `System.Threading.Channels.dll` | 42 / 42 | **100.0%** | 0 | 0 |
+| `System.Collections.Immutable.dll` | 508 / 512 | **99.2%** | 4 | 0 |
 | `System.Text.RegularExpressions.dll` | 184 / 195 | **94.4%** | 11 | 3 |
 | `System.Collections.dll` | 317 / 363 | **87.3%** | 46 | 10 |
+| `System.Net.Http.dll` | 493 / 570 | **86.5%** | 77 | 0 |
 | `System.Xml.XDocument.dll` | 231 / 344 | **67.2%** | 113 | 0 |
 | `System.Threading.dll` | 238 / 360 | **66.1%** | 122 | 6 |
 | `System.Net.Primitives.dll` | 263 / 418 | **62.9%** | 155 | 2 |
 | `System.Collections.Concurrent.dll` | 65 / 127 | **51.2%** | 62 | 2 |
+| `System.Text.Json.dll` | 481 / 1,017 | **47.3%** | 536 | 2 |
 | `System.IO.Compression.dll` | 129 / 287 | **44.9%** | 158 | 12 |
 | `System.Runtime.dll` | 4,727 / 10,959 | **43.1%** | 6,232 | 268 |
 | `System.Net.Sockets.dll` | 200 / 617 | **32.4%** | 417 | 18 |
 | `System.Diagnostics.Process.dll` | 77 / 268 | **28.7%** | 191 | 0 |
-| `System.Text.Json.dll` | 286 / 1,017 | **28.1%** | 731 | 2 |
 | `System.Security.Cryptography.dll` | 510 / 2,919 | **17.5%** | 2,409 | 0 |
-| `System.Net.Http.dll` | 82 / 570 | **14.4%** | 488 | 0 |
-| `System.Collections.Immutable.dll` | 54 / 512 | **10.5%** | 458 | 0 |
 | `System.Linq.dll` | 22 / 244 | **9.0%** | 222 | 0 |
 | `System.IO.Compression.ZipFile.dll` | 4 / 72 | **5.6%** | 68 | 0 |
 | `System.Net.Security.dll` | 25 / 680 | **3.7%** | 655 | 0 |
-| **合计（19 个核心程序集）** | **7,717 / 20,255** | **38.1%** | **12,538** | **338** |
+| **合计（19 个核心程序集）** | **8,777 / 20,255** | **43.3%** | **11,478** | **338** |
 
 > 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **338 条**排除：其中 **276 条**为合理架构红线（禁止装箱/非泛型集合、APM/BinaryFormatter/DBNull、运行时反射/Emit、GC 钉住/驻留/原子引用），其余约 **62 条**为可延后语言特性或待审视重载（如 `static abstract` Generic Math、`allows ref struct` 泛型参数、`CompositeFormat` / `ReadOnlySequence<T>` 等）。
 

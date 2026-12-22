@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -257,9 +258,19 @@ namespace System.Net.Http
     public class HttpRequestException : Exception
     {
         public HttpStatusCode? StatusCode { get; }
+        public HttpRequestError HttpRequestError { get; }
+
         public HttpRequestException() : base("An error occurred while sending the request.") { }
         public HttpRequestException(string message) : base(message) { }
+        public HttpRequestException(string message, Exception inner) : base(message, inner) { }
         public HttpRequestException(string message, HttpStatusCode? statusCode) : base(message) { StatusCode = statusCode; }
+        public HttpRequestException(string message, Exception inner, HttpStatusCode? statusCode) : base(message, inner) { StatusCode = statusCode; }
+        public HttpRequestException(HttpRequestError httpRequestError, string message = null, Exception inner = null, HttpStatusCode? statusCode = null)
+            : base(message ?? "An error occurred while sending the request.", inner)
+        {
+            HttpRequestError = httpRequestError;
+            StatusCode = statusCode;
+        }
     }
 
     public sealed class HttpMethod : IEquatable<HttpMethod>
@@ -298,223 +309,64 @@ namespace System.Net.Http
         public override string ToString() => Method;
     }
 
-    public abstract class HttpHeaders : IEnumerable<KeyValuePair<string, IEnumerable<string>>>
-    {
-        private readonly List<string> _names = new List<string>();
-        private readonly List<List<string>> _values = new List<List<string>>();
-
-        public void Add(string name, string value)
-        {
-            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Header name cannot be empty.", "name");
-            int idx = FindIndex(name);
-            if (idx >= 0) _values[idx].Add(value ?? string.Empty);
-            else
-            {
-                _names.Add(name);
-                var list = new List<string>();
-                list.Add(value ?? string.Empty);
-                _values.Add(list);
-            }
-        }
-
-        public bool TryAddWithoutValidation(string name, string value)
-        {
-            if (string.IsNullOrWhiteSpace(name)) return false;
-            Add(name, value);
-            return true;
-        }
-
-        public bool Contains(string name) => FindIndex(name) >= 0;
-
-        public bool Remove(string name)
-        {
-            int idx = FindIndex(name);
-            if (idx < 0) return false;
-            _names.RemoveAt(idx);
-            _values.RemoveAt(idx);
-            return true;
-        }
-
-        public void Clear() { _names.Clear(); _values.Clear(); }
-
-        public bool TryGetValues(string name, out IEnumerable<string> values)
-        {
-            int idx = FindIndex(name);
-            if (idx >= 0) { values = _values[idx]; return true; }
-            values = null;
-            return false;
-        }
-
-        public IEnumerable<string> GetValues(string name)
-        {
-            if (!TryGetValues(name, out IEnumerable<string> vals))
-                throw new InvalidOperationException("Header not found: " + name);
-            return vals;
-        }
-
-        internal string FormatForWinHttp()
-        {
-            if (_names.Count == 0) return string.Empty;
-            var sb = new StringBuilder();
-            for (int i = 0; i < _names.Count; i++)
-            {
-                sb.Append(_names[i]);
-                sb.Append(": ");
-                List<string> vals = _values[i];
-                for (int j = 0; j < vals.Count; j++)
-                {
-                    if (j > 0) sb.Append(", ");
-                    sb.Append(vals[j]);
-                }
-                sb.Append("\r\n");
-            }
-            return sb.ToString();
-        }
-
-        internal string GetSingleHeader(string name)
-        {
-            int idx = FindIndex(name);
-            if (idx < 0 || _values[idx].Count == 0) return null;
-            return _values[idx][0];
-        }
-
-        internal void SetSingleHeader(string name, string value)
-        {
-            Remove(name);
-            if (value != null)
-                Add(name, value);
-        }
-
-        private int FindIndex(string name)
-        {
-            if (name == null) return -1;
-            for (int i = 0; i < _names.Count; i++)
-                if (string.Equals(_names[i], name, StringComparison.OrdinalIgnoreCase)) return i;
-            return -1;
-        }
-
-        public IEnumerator<KeyValuePair<string, IEnumerable<string>>> GetEnumerator()
-        {
-            var list = new List<KeyValuePair<string, IEnumerable<string>>>(_names.Count);
-            for (int i = 0; i < _names.Count; i++)
-                list.Add(new KeyValuePair<string, IEnumerable<string>>(_names[i], _values[i]));
-            return ((IEnumerable<KeyValuePair<string, IEnumerable<string>>>)list).GetEnumerator();
-        }
-    }
-
-    public sealed class HttpRequestHeaders : HttpHeaders
-    {
-        public string Host
-        {
-            get => GetSingleHeader("Host");
-            set => SetSingleHeader("Host", value);
-        }
-
-        public string UserAgent
-        {
-            get => GetSingleHeader("User-Agent");
-            set => SetSingleHeader("User-Agent", value);
-        }
-
-        public string Authorization
-        {
-            get => GetSingleHeader("Authorization");
-            set => SetSingleHeader("Authorization", value);
-        }
-
-        public string Accept
-        {
-            get => GetSingleHeader("Accept");
-            set => SetSingleHeader("Accept", value);
-        }
-
-        public string CacheControl
-        {
-            get => GetSingleHeader("Cache-Control");
-            set => SetSingleHeader("Cache-Control", value);
-        }
-    }
-
-    public sealed class HttpResponseHeaders : HttpHeaders
-    {
-        public Uri Location
-        {
-            get
-            {
-                string val = GetSingleHeader("Location");
-                if (string.IsNullOrEmpty(val)) return null;
-                return new Uri(val, UriKind.RelativeOrAbsolute);
-            }
-            set => SetSingleHeader("Location", value != null ? value.OriginalString : null);
-        }
-
-        public string ETag
-        {
-            get => GetSingleHeader("ETag");
-            set => SetSingleHeader("ETag", value);
-        }
-
-        public string Server
-        {
-            get => GetSingleHeader("Server");
-            set => SetSingleHeader("Server", value);
-        }
-
-        public string WwwAuthenticate
-        {
-            get => GetSingleHeader("WWW-Authenticate");
-            set => SetSingleHeader("WWW-Authenticate", value);
-        }
-    }
-
-    public sealed class HttpContentHeaders : HttpHeaders
-    {
-        public long? ContentLength
-        {
-            get
-            {
-                string val = GetSingleHeader("Content-Length");
-                if (val != null && long.TryParse(val, out long parsed)) return parsed;
-                return null;
-            }
-            set => SetSingleHeader("Content-Length", value.HasValue ? value.Value.ToString() : null);
-        }
-
-        public string ContentType
-        {
-            get => GetSingleHeader("Content-Type");
-            set => SetSingleHeader("Content-Type", value);
-        }
-
-        public string ContentDisposition
-        {
-            get => GetSingleHeader("Content-Disposition");
-            set => SetSingleHeader("Content-Disposition", value);
-        }
-
-        public string ContentEncoding
-        {
-            get => GetSingleHeader("Content-Encoding");
-            set => SetSingleHeader("Content-Encoding", value);
-        }
-
-        public string Allow
-        {
-            get => GetSingleHeader("Allow");
-            set => SetSingleHeader("Allow", value);
-        }
-    }
-
     public abstract class HttpContent : IDisposable
     {
+        private byte[] _bufferedBytes;
+
         public HttpContentHeaders Headers { get; } = new HttpContentHeaders();
         public abstract byte[] ReadAsByteArray();
         public virtual string ReadAsString() => Encoding.UTF8.GetString(ReadAsByteArray());
         public virtual Stream ReadAsStream() => new MemoryStream(ReadAsByteArray(), writable: false);
+        public virtual Stream ReadAsStream(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ReadAsStream();
+        }
         public virtual Task<byte[]> ReadAsByteArrayAsync() => Task.FromResult(ReadAsByteArray());
+        public virtual Task<byte[]> ReadAsByteArrayAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(ReadAsByteArray());
+        }
         public virtual Task<string> ReadAsStringAsync() => Task.FromResult(ReadAsString());
+        public virtual Task<string> ReadAsStringAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(ReadAsString());
+        }
         public virtual Task<Stream> ReadAsStreamAsync() => Task.FromResult(ReadAsStream());
-        public virtual void Dispose() { }
+        public virtual Task<Stream> ReadAsStreamAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(ReadAsStream(cancellationToken));
+        }
+
+        public Task CopyToAsync(Stream stream) => CopyToAsync(stream, CancellationToken.None);
+        public Task CopyToAsync(Stream stream, CancellationToken cancellationToken)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] data = _bufferedBytes ?? ReadAsByteArray();
+            if (data != null && data.Length > 0)
+                stream.Write(data, 0, data.Length);
+            return Task.CompletedTask;
+        }
+
+        public Task LoadIntoBufferAsync() => LoadIntoBufferAsync(int.MaxValue, CancellationToken.None);
+        public Task LoadIntoBufferAsync(CancellationToken cancellationToken) => LoadIntoBufferAsync(int.MaxValue, cancellationToken);
+        public Task LoadIntoBufferAsync(long maxBufferSize) => LoadIntoBufferAsync(maxBufferSize, CancellationToken.None);
+        public Task LoadIntoBufferAsync(long maxBufferSize, CancellationToken cancellationToken)
+        {
+            if (maxBufferSize < 0) throw new ArgumentOutOfRangeException("maxBufferSize");
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] data = _bufferedBytes ?? ReadAsByteArray();
+            if (data != null && data.Length > maxBufferSize)
+                throw new HttpRequestException("Cannot write more bytes to the buffer than the configured maximum buffer size: " + maxBufferSize.ToString() + ".");
+            _bufferedBytes = data;
+            return Task.CompletedTask;
+        }
+
+        public virtual void Dispose() { _bufferedBytes = null; }
     }
 
     public class ByteArrayContent : HttpContent
@@ -545,6 +397,16 @@ namespace System.Net.Http
             : base((encoding ?? Encoding.UTF8).GetBytes(content ?? string.Empty))
         {
             Headers.Add("Content-Type", (mediaType ?? "text/plain") + "; charset=utf-8");
+        }
+        public StringContent(string content, MediaTypeHeaderValue mediaType)
+            : this(content, Encoding.UTF8, mediaType) { }
+        public StringContent(string content, Encoding encoding, MediaTypeHeaderValue mediaType)
+            : base((encoding ?? Encoding.UTF8).GetBytes(content ?? string.Empty))
+        {
+            if (mediaType != null)
+                Headers.ContentType = mediaType;
+            else
+                Headers.Add("Content-Type", "text/plain; charset=utf-8");
         }
     }
 
@@ -681,16 +543,22 @@ namespace System.Net.Http
     public class StreamContent : HttpContent
     {
         private readonly Stream _stream;
-        public StreamContent(Stream content)
+        private readonly int _bufferSize;
+
+        public StreamContent(Stream content) : this(content, 4096) { }
+
+        public StreamContent(Stream content, int bufferSize)
         {
             if (content == null) throw new ArgumentNullException("content");
+            if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
             _stream = content;
+            _bufferSize = bufferSize;
         }
 
         public override byte[] ReadAsByteArray()
         {
             using var ms = new MemoryStream();
-            byte[] buf = new byte[4096];
+            byte[] buf = new byte[_bufferSize];
             int n;
             while ((n = _stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
             return ms.ToArray();
@@ -699,11 +567,17 @@ namespace System.Net.Http
 
     public class HttpRequestMessage : IDisposable
     {
+        private HttpRequestOptions _options;
+
         public HttpMethod Method { get; set; }
         public Uri RequestUri { get; set; }
         public HttpContent Content { get; set; }
         public HttpRequestHeaders Headers { get; } = new HttpRequestHeaders();
         public Version Version { get; set; } = new Version(1, 1);
+        public HttpVersionPolicy VersionPolicy { get; set; } = HttpVersionPolicy.RequestVersionOrLower;
+        public long? ConnectionId { get; set; }
+        public HttpRequestOptions Options => _options ?? (_options = new HttpRequestOptions());
+        public IDictionary<string, object> Properties => Options;
 
         public HttpRequestMessage() : this(HttpMethod.Get, (Uri)null) { }
         public HttpRequestMessage(HttpMethod method, string requestUri) : this(method, requestUri != null ? new Uri(requestUri, UriKind.RelativeOrAbsolute) : null) { }
@@ -713,14 +587,29 @@ namespace System.Net.Http
             RequestUri = requestUri;
         }
 
+        public override string ToString()
+        {
+            var sb = new StringBuilder();
+            sb.Append("Method: ");
+            sb.Append(Method.ToString());
+            sb.Append(", RequestUri: '");
+            sb.Append(RequestUri != null ? RequestUri.OriginalString : "<null>");
+            sb.Append("', Version: ");
+            sb.Append(Version != null ? Version.ToString() : "<null>");
+            return sb.ToString();
+        }
+
         public void Dispose() { Content?.Dispose(); }
     }
 
     public class HttpResponseMessage : IDisposable
     {
+        private HttpResponseHeaders _trailingHeaders;
+
         public HttpStatusCode StatusCode { get; set; }
         public string ReasonPhrase { get; set; }
         public HttpResponseHeaders Headers { get; } = new HttpResponseHeaders();
+        public HttpResponseHeaders TrailingHeaders => _trailingHeaders ?? (_trailingHeaders = new HttpResponseHeaders());
         public HttpContent Content { get; set; }
         public HttpRequestMessage RequestMessage { get; set; }
         public Version Version { get; set; } = new Version(1, 1);
@@ -744,9 +633,27 @@ namespace System.Net.Http
         public void Dispose() { Content?.Dispose(); }
     }
 
-    public class HttpClientHandler : IDisposable
+    public class HttpClientHandler : HttpMessageHandler
     {
+        [DllImport("illvm_runtime", EntryPoint = "illvm_http_send")]
+        internal static extern bool NativeHttpSend(
+            string method,
+            string host,
+            int port,
+            int isHttps,
+            string pathAndQuery,
+            string reqHeaders,
+            byte[] reqBody,
+            int timeoutMs,
+            out int outStatusCode,
+            out string outRespHeaders,
+            out byte[] outRespBody);
+
         private int _maxAutomaticRedirections = 50;
+        private int _maxConnectionsPerServer = int.MaxValue;
+        private int _maxResponseHeadersLength = 64;
+        private long _maxRequestContentBufferSize;
+        private IDictionary<string, object> _properties;
 
         public bool AllowAutoRedirect { get; set; } = true;
 
@@ -763,65 +670,58 @@ namespace System.Net.Http
 
         public bool UseProxy { get; set; } = true;
         public bool UseCookies { get; set; } = true;
+        public bool UseDefaultCredentials { get; set; }
+        public bool PreAuthenticate { get; set; }
+        public bool CheckCertificateRevocationList { get; set; }
+        public ClientCertificateOption ClientCertificateOptions { get; set; } = ClientCertificateOption.Manual;
         public CookieContainer CookieContainer { get; set; } = new CookieContainer();
+        public virtual bool SupportsAutomaticDecompression => true;
+        public virtual bool SupportsProxy => true;
+        public virtual bool SupportsRedirectConfiguration => true;
+        public IDictionary<string, object> Properties => _properties ?? (_properties = new Dictionary<string, object>(StringComparer.Ordinal));
 
-        public virtual void Dispose() { }
-    }
-
-    /// <summary>
-    /// 标准同步 HTTP/HTTPS 客户端（基于 Win32 WinHTTP PAL，支持原生 TLS 1.2/1.3，零 CRT、零 GC、全 ARC 托管）。
-    /// </summary>
-    public class HttpClient : IDisposable
-    {
-        [DllImport("illvm_runtime", EntryPoint = "illvm_http_send")]
-        private static extern bool NativeHttpSend(
-            string method,
-            string host,
-            int port,
-            int isHttps,
-            string pathAndQuery,
-            string reqHeaders,
-            byte[] reqBody,
-            int timeoutMs,
-            out int outStatusCode,
-            out string outRespHeaders,
-            out byte[] outRespBody);
-
-        private readonly HttpClientHandler _handler;
-        private readonly bool _disposeHandler;
-
-        public Uri BaseAddress { get; set; }
-        public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(100);
-        public HttpRequestHeaders DefaultRequestHeaders { get; } = new HttpRequestHeaders();
-        public long MaxResponseContentBufferSize { get; set; } = int.MaxValue;
-
-        public HttpClient() : this(new HttpClientHandler(), disposeHandler: true) { }
-
-        public HttpClient(HttpClientHandler handler) : this(handler, disposeHandler: true) { }
-
-        public HttpClient(HttpClientHandler handler, bool disposeHandler)
+        public int MaxConnectionsPerServer
         {
-            if (handler == null) throw new ArgumentNullException("handler");
-            _handler = handler;
-            _disposeHandler = disposeHandler;
+            get => _maxConnectionsPerServer;
+            set
+            {
+                if (value < 1) throw new ArgumentOutOfRangeException("value");
+                _maxConnectionsPerServer = value;
+            }
         }
 
-        public HttpResponseMessage Send(HttpRequestMessage request) => Send(request, CancellationToken.None);
+        public int MaxResponseHeadersLength
+        {
+            get => _maxResponseHeadersLength;
+            set
+            {
+                if (value <= 0) throw new ArgumentOutOfRangeException("value");
+                _maxResponseHeadersLength = value;
+            }
+        }
 
-        public HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+        public long MaxRequestContentBufferSize
+        {
+            get => _maxRequestContentBufferSize;
+            set
+            {
+                if (value < 0) throw new ArgumentOutOfRangeException("value");
+                _maxRequestContentBufferSize = value;
+            }
+        }
+
+        protected internal override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request == null) throw new ArgumentNullException("request");
             cancellationToken.ThrowIfCancellationRequested();
 
             Uri uri = request.RequestUri;
-            if (uri == null) uri = BaseAddress;
-            else if (!uri.IsAbsoluteUri && BaseAddress != null) uri = new Uri(BaseAddress, uri.OriginalString);
             if (uri == null || !uri.IsAbsoluteUri)
                 throw new InvalidOperationException("An invalid request URI was provided.");
 
             string method = request.Method.Method;
             HttpContent content = request.Content;
-            int redirectsRemaining = _handler.AllowAutoRedirect ? _handler.MaxAutomaticRedirections : 0;
+            int redirectsRemaining = AllowAutoRedirect ? MaxAutomaticRedirections : 0;
 
             while (true)
             {
@@ -829,11 +729,10 @@ namespace System.Net.Http
 
                 bool isHttps = uri.Scheme == "https";
                 var hdrSb = new StringBuilder();
-                hdrSb.Append(DefaultRequestHeaders.FormatForWinHttp());
                 hdrSb.Append(request.Headers.FormatForWinHttp());
-                if (_handler.UseCookies && _handler.CookieContainer != null)
+                if (UseCookies && CookieContainer != null)
                 {
-                    string cookieHdr = _handler.CookieContainer.GetCookieHeader(uri);
+                    string cookieHdr = CookieContainer.GetCookieHeader(uri);
                     if (!string.IsNullOrEmpty(cookieHdr))
                     {
                         hdrSb.Append("Cookie: ");
@@ -848,9 +747,6 @@ namespace System.Net.Http
                     body = content.ReadAsByteArray();
                 }
 
-                int timeoutMs = (int)Timeout.TotalMilliseconds;
-                if (timeoutMs <= 0) timeoutMs = 100000;
-
                 if (!NativeHttpSend(
                     method,
                     uri.DnsSafeHost,
@@ -859,7 +755,7 @@ namespace System.Net.Http
                     uri.PathAndQuery,
                     hdrSb.ToString(),
                     body,
-                    timeoutMs,
+                    100000,
                     out int statusCode,
                     out string respHeadersRaw,
                     out byte[] respBody))
@@ -896,10 +792,10 @@ namespace System.Net.Http
                             string k = line.Substring(0, colon).Trim();
                             string v = line.Substring(colon + 1).Trim();
                             resp.Headers.TryAddWithoutValidation(k, v);
-                            if (_handler.UseCookies && _handler.CookieContainer != null &&
+                            if (UseCookies && CookieContainer != null &&
                                 string.Equals(k, "Set-Cookie", StringComparison.OrdinalIgnoreCase))
                             {
-                                _handler.CookieContainer.SetCookies(uri, v);
+                                CookieContainer.SetCookies(uri, v);
                             }
                         }
                     }
@@ -926,6 +822,188 @@ namespace System.Net.Http
 
                 return resp;
             }
+        }
+
+        protected internal override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.Run(() => Send(request, cancellationToken), cancellationToken);
+
+        private static bool IsRedirectStatusCode(int statusCode)
+            => statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308;
+    }
+
+    /// <summary>
+    /// 标准同步 HTTP/HTTPS 客户端（基于 Win32 WinHTTP PAL，支持原生 TLS 1.2/1.3，零 CRT、零 GC、全 ARC 托管）。
+    /// </summary>
+    public class HttpClient : HttpMessageInvoker
+    {
+        private readonly HttpMessageHandler _handler;
+        private readonly HttpClientHandler _clientHandler;
+        private CancellationTokenSource _pendingRequestsCts = new CancellationTokenSource();
+
+        public Uri BaseAddress { get; set; }
+        public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(100);
+        public HttpRequestHeaders DefaultRequestHeaders { get; } = new HttpRequestHeaders();
+        public Version DefaultRequestVersion { get; set; } = new Version(1, 1);
+        public HttpVersionPolicy DefaultVersionPolicy { get; set; } = HttpVersionPolicy.RequestVersionOrLower;
+        public long MaxResponseContentBufferSize { get; set; } = int.MaxValue;
+
+        public HttpClient() : this(new HttpClientHandler(), disposeHandler: true) { }
+
+        public HttpClient(HttpMessageHandler handler) : this(handler, disposeHandler: true) { }
+
+        public HttpClient(HttpMessageHandler handler, bool disposeHandler) : base(handler, disposeHandler)
+        {
+            _handler = handler;
+            _clientHandler = handler as HttpClientHandler;
+        }
+
+        public void CancelPendingRequests()
+        {
+            CancellationTokenSource oldCts = _pendingRequestsCts;
+            _pendingRequestsCts = new CancellationTokenSource();
+            oldCts.Cancel();
+            oldCts.Dispose();
+        }
+
+        public HttpResponseMessage Send(HttpRequestMessage request) => Send(request, HttpCompletionOption.ResponseContentRead, CancellationToken.None);
+
+        public override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Send(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        public HttpResponseMessage Send(HttpRequestMessage request, HttpCompletionOption completionOption)
+            => Send(request, completionOption, CancellationToken.None);
+
+        public HttpResponseMessage Send(HttpRequestMessage request, HttpCompletionOption completionOption, CancellationToken cancellationToken)
+        {
+            if (request == null) throw new ArgumentNullException("request");
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _pendingRequestsCts.Token);
+            CancellationToken token = linkedCts.Token;
+            token.ThrowIfCancellationRequested();
+
+            Uri uri = request.RequestUri;
+            if (uri == null) uri = BaseAddress;
+            else if (!uri.IsAbsoluteUri && BaseAddress != null) uri = new Uri(BaseAddress, uri.OriginalString);
+            if (uri == null || !uri.IsAbsoluteUri)
+                throw new InvalidOperationException("An invalid request URI was provided.");
+
+            request.RequestUri = uri;
+            foreach (var kv in DefaultRequestHeaders)
+            {
+                if (!request.Headers.Contains(kv.Key))
+                    request.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+            }
+
+            if (_clientHandler != null)
+            {
+                string method = request.Method.Method;
+                HttpContent content = request.Content;
+                int redirectsRemaining = _clientHandler.AllowAutoRedirect ? _clientHandler.MaxAutomaticRedirections : 0;
+
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+
+                    bool isHttps = uri.Scheme == "https";
+                    var hdrSb = new StringBuilder();
+                    hdrSb.Append(request.Headers.FormatForWinHttp());
+                    if (_clientHandler.UseCookies && _clientHandler.CookieContainer != null)
+                    {
+                        string cookieHdr = _clientHandler.CookieContainer.GetCookieHeader(uri);
+                        if (!string.IsNullOrEmpty(cookieHdr))
+                        {
+                            hdrSb.Append("Cookie: ");
+                            hdrSb.Append(cookieHdr);
+                            hdrSb.Append("\r\n");
+                        }
+                    }
+                    byte[] body = null;
+                    if (content != null)
+                    {
+                        hdrSb.Append(content.Headers.FormatForWinHttp());
+                        body = content.ReadAsByteArray();
+                    }
+
+                    int timeoutMs = (int)Timeout.TotalMilliseconds;
+                    if (timeoutMs <= 0) timeoutMs = 100000;
+
+                    if (!HttpClientHandler.NativeHttpSend(
+                        method,
+                        uri.DnsSafeHost,
+                        uri.Port,
+                        isHttps ? 1 : 0,
+                        uri.PathAndQuery,
+                        hdrSb.ToString(),
+                        body,
+                        timeoutMs,
+                        out int statusCode,
+                        out string respHeadersRaw,
+                        out byte[] respBody))
+                    {
+                        throw new HttpRequestException("WinHTTP request failed for " + uri.OriginalString);
+                    }
+
+                    var resp = new HttpResponseMessage((HttpStatusCode)statusCode)
+                    {
+                        RequestMessage = request,
+                        Content = new ByteArrayContent(respBody ?? Array.Empty<byte>())
+                    };
+
+                    if (!string.IsNullOrEmpty(respHeadersRaw))
+                    {
+                        string[] lines = respHeadersRaw.Split('\n');
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            string line = lines[i].Trim();
+                            if (line.Length == 0) continue;
+                            if (i == 0 && line.StartsWith("HTTP/"))
+                            {
+                                int sp1 = line.IndexOf(' ');
+                                if (sp1 > 0)
+                                {
+                                    int sp2 = line.IndexOf(' ', sp1 + 1);
+                                    if (sp2 > 0) resp.ReasonPhrase = line.Substring(sp2 + 1);
+                                }
+                                continue;
+                            }
+                            int colon = line.IndexOf(':');
+                            if (colon > 0)
+                            {
+                                string k = line.Substring(0, colon).Trim();
+                                string v = line.Substring(colon + 1).Trim();
+                                resp.Headers.TryAddWithoutValidation(k, v);
+                                if (_clientHandler.UseCookies && _clientHandler.CookieContainer != null &&
+                                    string.Equals(k, "Set-Cookie", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _clientHandler.CookieContainer.SetCookies(uri, v);
+                                }
+                            }
+                        }
+                    }
+
+                    if (redirectsRemaining > 0 && IsRedirectStatusCode(statusCode) &&
+                        resp.Headers.TryGetValues("Location", out IEnumerable<string> locations))
+                    {
+                        string location = null;
+                        foreach (string loc in locations) { location = loc; break; }
+                        if (!string.IsNullOrEmpty(location))
+                        {
+                            resp.Dispose();
+                            uri = new Uri(uri, location);
+                            if (statusCode == 303 || ((statusCode == 301 || statusCode == 302) && string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                method = "GET";
+                                content = null;
+                            }
+                            redirectsRemaining--;
+                            continue;
+                        }
+                    }
+
+                    return resp;
+                }
+            }
+
+            return base.Send(request, token);
         }
 
         private static bool IsRedirectStatusCode(int statusCode)
@@ -1001,33 +1079,109 @@ namespace System.Net.Http
             => Send(new HttpRequestMessage(HttpMethod.Delete, requestUri));
 
         public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)
-            => Task.Run(() => Send(request));
-        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.Run(() => Send(request), cancellationToken);
-        public Task<HttpResponseMessage> GetAsync(string requestUri)
-            => Task.Run(() => Get(requestUri));
-        public Task<HttpResponseMessage> GetAsync(Uri requestUri)
-            => Task.Run(() => Get(requestUri));
-        public Task<string> GetStringAsync(string requestUri)
-            => Task.Run(() => GetString(requestUri));
-        public Task<string> GetStringAsync(Uri requestUri)
-            => Task.Run(() => GetString(requestUri));
-        public Task<byte[]> GetByteArrayAsync(string requestUri)
-            => Task.Run(() => GetByteArray(requestUri));
-        public Task<byte[]> GetByteArrayAsync(Uri requestUri)
-            => Task.Run(() => GetByteArray(requestUri));
-        public Task<HttpResponseMessage> PostAsync(string requestUri, HttpContent content)
-            => Task.Run(() => Post(requestUri, content));
-        public Task<HttpResponseMessage> PostAsync(Uri requestUri, HttpContent content)
-            => Task.Run(() => Post(requestUri, content));
-        public Task<HttpResponseMessage> PutAsync(string requestUri, HttpContent content)
-            => Task.Run(() => Put(requestUri, content));
-        public Task<HttpResponseMessage> DeleteAsync(string requestUri)
-            => Task.Run(() => Delete(requestUri));
+            => SendAsync(request, HttpCompletionOption.ResponseContentRead, CancellationToken.None);
+        public override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
+        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, HttpCompletionOption completionOption)
+            => SendAsync(request, completionOption, CancellationToken.None);
+        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, HttpCompletionOption completionOption, CancellationToken cancellationToken)
+            => Task.Run(() => Send(request, completionOption, cancellationToken), cancellationToken);
 
-        public void Dispose()
+        public Task<HttpResponseMessage> GetAsync(string requestUri)
+            => GetAsync(requestUri, HttpCompletionOption.ResponseContentRead, CancellationToken.None);
+        public Task<HttpResponseMessage> GetAsync(string requestUri, CancellationToken cancellationToken)
+            => GetAsync(requestUri, HttpCompletionOption.ResponseContentRead, cancellationToken);
+        public Task<HttpResponseMessage> GetAsync(string requestUri, HttpCompletionOption completionOption)
+            => GetAsync(requestUri, completionOption, CancellationToken.None);
+        public Task<HttpResponseMessage> GetAsync(string requestUri, HttpCompletionOption completionOption, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), completionOption, cancellationToken);
+
+        public Task<HttpResponseMessage> GetAsync(Uri requestUri)
+            => GetAsync(requestUri, HttpCompletionOption.ResponseContentRead, CancellationToken.None);
+        public Task<HttpResponseMessage> GetAsync(Uri requestUri, CancellationToken cancellationToken)
+            => GetAsync(requestUri, HttpCompletionOption.ResponseContentRead, cancellationToken);
+        public Task<HttpResponseMessage> GetAsync(Uri requestUri, HttpCompletionOption completionOption)
+            => GetAsync(requestUri, completionOption, CancellationToken.None);
+        public Task<HttpResponseMessage> GetAsync(Uri requestUri, HttpCompletionOption completionOption, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), completionOption, cancellationToken);
+
+        public Task<string> GetStringAsync(string requestUri)
+            => GetStringAsync(requestUri, CancellationToken.None);
+        public Task<string> GetStringAsync(string requestUri, CancellationToken cancellationToken)
+            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsString(); }, cancellationToken);
+
+        public Task<string> GetStringAsync(Uri requestUri)
+            => GetStringAsync(requestUri, CancellationToken.None);
+        public Task<string> GetStringAsync(Uri requestUri, CancellationToken cancellationToken)
+            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsString(); }, cancellationToken);
+
+        public Task<byte[]> GetByteArrayAsync(string requestUri)
+            => GetByteArrayAsync(requestUri, CancellationToken.None);
+        public Task<byte[]> GetByteArrayAsync(string requestUri, CancellationToken cancellationToken)
+            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsByteArray(); }, cancellationToken);
+
+        public Task<byte[]> GetByteArrayAsync(Uri requestUri)
+            => GetByteArrayAsync(requestUri, CancellationToken.None);
+        public Task<byte[]> GetByteArrayAsync(Uri requestUri, CancellationToken cancellationToken)
+            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsByteArray(); }, cancellationToken);
+
+        public Task<Stream> GetStreamAsync(string requestUri)
+            => GetStreamAsync(requestUri, CancellationToken.None);
+        public Task<Stream> GetStreamAsync(string requestUri, CancellationToken cancellationToken)
+            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsStream(cancellationToken); }, cancellationToken);
+
+        public Task<Stream> GetStreamAsync(Uri requestUri)
+            => GetStreamAsync(requestUri, CancellationToken.None);
+        public Task<Stream> GetStreamAsync(Uri requestUri, CancellationToken cancellationToken)
+            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsStream(cancellationToken); }, cancellationToken);
+
+        public Task<HttpResponseMessage> PostAsync(string requestUri, HttpContent content)
+            => PostAsync(requestUri, content, CancellationToken.None);
+        public Task<HttpResponseMessage> PostAsync(string requestUri, HttpContent content, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Post, requestUri) { Content = content }, HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        public Task<HttpResponseMessage> PostAsync(Uri requestUri, HttpContent content)
+            => PostAsync(requestUri, content, CancellationToken.None);
+        public Task<HttpResponseMessage> PostAsync(Uri requestUri, HttpContent content, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Post, requestUri) { Content = content }, HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        public Task<HttpResponseMessage> PutAsync(string requestUri, HttpContent content)
+            => PutAsync(requestUri, content, CancellationToken.None);
+        public Task<HttpResponseMessage> PutAsync(string requestUri, HttpContent content, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Put, requestUri) { Content = content }, HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        public Task<HttpResponseMessage> PutAsync(Uri requestUri, HttpContent content)
+            => PutAsync(requestUri, content, CancellationToken.None);
+        public Task<HttpResponseMessage> PutAsync(Uri requestUri, HttpContent content, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Put, requestUri) { Content = content }, HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        public Task<HttpResponseMessage> PatchAsync(string requestUri, HttpContent content)
+            => PatchAsync(requestUri, content, CancellationToken.None);
+        public Task<HttpResponseMessage> PatchAsync(string requestUri, HttpContent content, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Patch, requestUri) { Content = content }, HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        public Task<HttpResponseMessage> PatchAsync(Uri requestUri, HttpContent content)
+            => PatchAsync(requestUri, content, CancellationToken.None);
+        public Task<HttpResponseMessage> PatchAsync(Uri requestUri, HttpContent content, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Patch, requestUri) { Content = content }, HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        public Task<HttpResponseMessage> DeleteAsync(string requestUri)
+            => DeleteAsync(requestUri, CancellationToken.None);
+        public Task<HttpResponseMessage> DeleteAsync(string requestUri, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Delete, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        public Task<HttpResponseMessage> DeleteAsync(Uri requestUri)
+            => DeleteAsync(requestUri, CancellationToken.None);
+        public Task<HttpResponseMessage> DeleteAsync(Uri requestUri, CancellationToken cancellationToken)
+            => SendAsync(new HttpRequestMessage(HttpMethod.Delete, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken);
+
+        protected override void Dispose(bool disposing)
         {
-            if (_disposeHandler) _handler?.Dispose();
+            if (disposing)
+            {
+                _pendingRequestsCts?.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 }
