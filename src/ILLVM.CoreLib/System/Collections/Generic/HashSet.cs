@@ -52,6 +52,101 @@ namespace System.Collections.Generic
         bool ICollection<T>.IsReadOnly => false;
         void ICollection<T>.Add(T item) => Add(item);
 
+        public AlternateLookup<TAlternate> GetAlternateLookup<TAlternate>() where TAlternate : allows ref struct
+        {
+            if (_comparer is not IAlternateEqualityComparer<TAlternate, T>)
+                throw new InvalidOperationException("The set's comparer does not implement IAlternateEqualityComparer.");
+            return new AlternateLookup<TAlternate>(this);
+        }
+
+        public bool TryGetAlternateLookup<TAlternate>(out AlternateLookup<TAlternate> lookup) where TAlternate : allows ref struct
+        {
+            if (_comparer is IAlternateEqualityComparer<TAlternate, T>)
+            {
+                lookup = new AlternateLookup<TAlternate>(this);
+                return true;
+            }
+            lookup = default;
+            return false;
+        }
+
+        public readonly struct AlternateLookup<TAlternate> where TAlternate : allows ref struct
+        {
+            private readonly HashSet<T> _set;
+
+            internal AlternateLookup(HashSet<T> set) => _set = set;
+
+            public HashSet<T> Set => _set;
+
+            private IAlternateEqualityComparer<TAlternate, T> GetComparer()
+            {
+                if (_set is null || _set._comparer is not IAlternateEqualityComparer<TAlternate, T> comparer)
+                    throw new InvalidOperationException("The set's comparer does not implement IAlternateEqualityComparer.");
+                return comparer;
+            }
+
+            private int FindIndex(TAlternate item, IAlternateEqualityComparer<TAlternate, T> comparer)
+            {
+                int mask = _set._items.Length - 1;
+                int idx = comparer.GetHashCode(item) & mask;
+                while (_set._states[idx] != 0)
+                {
+                    if (_set._states[idx] == 1 && comparer.Equals(item, _set._items[idx]))
+                        return idx;
+                    idx = (idx + 1) & mask;
+                }
+                return -1;
+            }
+
+            public bool Contains(TAlternate item) => FindIndex(item, GetComparer()) >= 0;
+
+            public bool TryGetValue(TAlternate equalValue, out T actualValue)
+            {
+                int idx = FindIndex(equalValue, GetComparer());
+                if (idx >= 0)
+                {
+                    actualValue = _set._items[idx];
+                    return true;
+                }
+                actualValue = default;
+                return false;
+            }
+
+            public bool Add(TAlternate item)
+            {
+                var comparer = GetComparer();
+                int mask = _set._items.Length - 1;
+                int idx = comparer.GetHashCode(item) & mask;
+                int firstTomb = -1;
+                while (_set._states[idx] != 0)
+                {
+                    if (_set._states[idx] == 1 && comparer.Equals(item, _set._items[idx]))
+                        return false;
+                    if (_set._states[idx] == 2 && firstTomb == -1) firstTomb = idx;
+                    idx = (idx + 1) & mask;
+                }
+                T createdItem = comparer.Create(item);
+                if ((_set._used + 1) * 4 >= _set._items.Length * 3)
+                    return _set.Add(createdItem);
+                int target = firstTomb != -1 ? firstTomb : idx;
+                if (_set._states[target] == 0) _set._used++;
+                _set._states[target] = 1;
+                _set._items[target] = createdItem;
+                _set._count++;
+                return true;
+            }
+
+            public bool Remove(TAlternate item)
+            {
+                int idx = FindIndex(item, GetComparer());
+                if (idx < 0) return false;
+                _set._states[idx] = 2;
+                _set._items[idx] = default;
+                _set._count--;
+                return true;
+            }
+        }
+
         public int EnsureCapacity(int capacity)
         {
             if (capacity < 0) throw new ArgumentOutOfRangeException("capacity");

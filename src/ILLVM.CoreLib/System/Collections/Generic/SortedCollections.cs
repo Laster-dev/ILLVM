@@ -164,14 +164,18 @@ namespace System.Collections.Generic
         bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> item) => ((ICollection<KeyValuePair<TKey, TValue>>)_inner).Contains(item);
         void ICollection<KeyValuePair<TKey, TValue>>.CopyTo(KeyValuePair<TKey, TValue>[] array, int arrayIndex) => ((ICollection<KeyValuePair<TKey, TValue>>)_inner).CopyTo(array, arrayIndex);
         bool ICollection<KeyValuePair<TKey, TValue>>.Remove(KeyValuePair<TKey, TValue> item) => ((ICollection<KeyValuePair<TKey, TValue>>)_inner).Remove(item);
-        public TValue this[TKey key] { get => _inner[key]; set => _inner[key] = value; }
+        public TValue this[TKey key]
+        {
+            get { if (key == null) throw new ArgumentNullException(nameof(key)); return _inner[key]; }
+            set { if (key == null) throw new ArgumentNullException(nameof(key)); _inner[key] = value; }
+        }
 
-        public void Add(TKey key, TValue value) => _inner.Add(key, value);
-        public bool TryAdd(TKey key, TValue value) => _inner.TryAdd(key, value);
-        public bool ContainsKey(TKey key) => _inner.ContainsKey(key);
+        public void Add(TKey key, TValue value) { if (key == null) throw new ArgumentNullException(nameof(key)); _inner.Add(key, value); }
+        public bool TryAdd(TKey key, TValue value) { if (key == null) throw new ArgumentNullException(nameof(key)); return _inner.TryAdd(key, value); }
+        public bool ContainsKey(TKey key) { if (key == null) throw new ArgumentNullException(nameof(key)); return _inner.ContainsKey(key); }
         public bool ContainsValue(TValue value) => _inner.ContainsValue(value);
-        public bool TryGetValue(TKey key, out TValue value) => _inner.TryGetValue(key, out value);
-        public bool Remove(TKey key) => _inner.Remove(key);
+        public bool TryGetValue(TKey key, out TValue value) { if (key == null) throw new ArgumentNullException(nameof(key)); return _inner.TryGetValue(key, out value); }
+        public bool Remove(TKey key) { if (key == null) throw new ArgumentNullException(nameof(key)); return _inner.Remove(key); }
         public void Clear() => _inner.Clear();
 
         public Enumerator GetEnumerator() => new Enumerator(this);

@@ -536,6 +536,12 @@ namespace Xunit
             throw new Xunit.Sdk.XunitException($"Assert.IsType() Failure: expected {typeof(T).Name}, got {@object?.GetType().Name ?? "null"}");
         }
 
+        public static void IsType(Type expectedType, object? @object)
+        {
+            if (@object == null || !expectedType.Equals(@object.GetType()))
+                throw new Xunit.Sdk.XunitException($"Assert.IsType() Failure: expected {expectedType.Name}, got {@object?.GetType().Name ?? "null"}");
+        }
+
         public static T IsAssignableFrom<T>(object? @object)
         {
             if (@object is T typed) return typed;

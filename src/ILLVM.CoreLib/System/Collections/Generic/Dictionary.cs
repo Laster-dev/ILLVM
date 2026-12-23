@@ -69,6 +69,185 @@ namespace System.Collections.Generic
         IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => Keys;
         IEnumerable<TValue> IReadOnlyDictionary<TKey, TValue>.Values => Values;
 
+        public AlternateLookup<TAlternate> GetAlternateLookup<TAlternate>() where TAlternate : allows ref struct
+        {
+            if (_comparer is not IAlternateEqualityComparer<TAlternate, TKey>)
+                throw new InvalidOperationException("The dictionary's comparer does not implement IAlternateEqualityComparer.");
+            return new AlternateLookup<TAlternate>(this);
+        }
+
+        public bool TryGetAlternateLookup<TAlternate>(out AlternateLookup<TAlternate> lookup) where TAlternate : allows ref struct
+        {
+            if (_comparer is IAlternateEqualityComparer<TAlternate, TKey>)
+            {
+                lookup = new AlternateLookup<TAlternate>(this);
+                return true;
+            }
+            lookup = default;
+            return false;
+        }
+
+        public readonly struct AlternateLookup<TAlternate> where TAlternate : allows ref struct
+        {
+            private readonly Dictionary<TKey, TValue> _dictionary;
+
+            internal AlternateLookup(Dictionary<TKey, TValue> dictionary) => _dictionary = dictionary;
+
+            public Dictionary<TKey, TValue> Dictionary => _dictionary;
+
+            private IAlternateEqualityComparer<TAlternate, TKey> GetComparer()
+            {
+                if (_dictionary is null || _dictionary._comparer is not IAlternateEqualityComparer<TAlternate, TKey> comparer)
+                    throw new InvalidOperationException("The dictionary's comparer does not implement IAlternateEqualityComparer.");
+                return comparer;
+            }
+
+            private int FindIndex(TAlternate key, IAlternateEqualityComparer<TAlternate, TKey> comparer)
+            {
+                int mask = _dictionary._keys.Length - 1;
+                int idx = comparer.GetHashCode(key) & mask;
+                while (_dictionary._states[idx] != 0)
+                {
+                    if (_dictionary._states[idx] == 1 && comparer.Equals(key, _dictionary._keys[idx]))
+                        return idx;
+                    idx = (idx + 1) & mask;
+                }
+                return -1;
+            }
+
+            public TValue this[TAlternate key]
+            {
+                get
+                {
+                    var comparer = GetComparer();
+                    int idx = FindIndex(key, comparer);
+                    if (idx < 0) throw new KeyNotFoundException();
+                    return _dictionary._values[idx];
+                }
+                set
+                {
+                    var comparer = GetComparer();
+                    int mask = _dictionary._keys.Length - 1;
+                    int idx = comparer.GetHashCode(key) & mask;
+                    int firstTombstone = -1;
+                    while (_dictionary._states[idx] != 0)
+                    {
+                        if (_dictionary._states[idx] == 1 && comparer.Equals(key, _dictionary._keys[idx]))
+                        {
+                            _dictionary._values[idx] = value;
+                            return;
+                        }
+                        if (_dictionary._states[idx] == 2 && firstTombstone == -1) firstTombstone = idx;
+                        idx = (idx + 1) & mask;
+                    }
+                    TKey createdKey = comparer.Create(key);
+                    if (createdKey == null) throw new ArgumentNullException(nameof(key));
+                    if ((_dictionary._used + 1) * 4 >= _dictionary._keys.Length * 3)
+                    {
+                        _dictionary.InsertInternal(createdKey, value, overwrite: true);
+                        return;
+                    }
+                    int target = firstTombstone != -1 ? firstTombstone : idx;
+                    if (_dictionary._states[target] == 0) _dictionary._used++;
+                    _dictionary._states[target] = 1;
+                    _dictionary._keys[target] = createdKey;
+                    _dictionary._values[target] = value;
+                    _dictionary._count++;
+                }
+            }
+
+            public bool ContainsKey(TAlternate key)
+            {
+                var comparer = GetComparer();
+                return FindIndex(key, comparer) >= 0;
+            }
+
+            public bool TryGetValue(TAlternate key, out TValue value)
+            {
+                var comparer = GetComparer();
+                int idx = FindIndex(key, comparer);
+                if (idx >= 0)
+                {
+                    value = _dictionary._values[idx];
+                    return true;
+                }
+                value = default;
+                return false;
+            }
+
+            public bool TryGetValue(TAlternate key, out TKey actualKey, out TValue value)
+            {
+                var comparer = GetComparer();
+                int idx = FindIndex(key, comparer);
+                if (idx >= 0)
+                {
+                    actualKey = _dictionary._keys[idx];
+                    value = _dictionary._values[idx];
+                    return true;
+                }
+                actualKey = default;
+                value = default;
+                return false;
+            }
+
+            public bool TryAdd(TAlternate key, TValue value)
+            {
+                var comparer = GetComparer();
+                int mask = _dictionary._keys.Length - 1;
+                int idx = comparer.GetHashCode(key) & mask;
+                int firstTombstone = -1;
+                while (_dictionary._states[idx] != 0)
+                {
+                    if (_dictionary._states[idx] == 1 && comparer.Equals(key, _dictionary._keys[idx]))
+                        return false;
+                    if (_dictionary._states[idx] == 2 && firstTombstone == -1) firstTombstone = idx;
+                    idx = (idx + 1) & mask;
+                }
+                TKey createdKey = comparer.Create(key);
+                if (createdKey == null) throw new ArgumentNullException(nameof(key));
+                if ((_dictionary._used + 1) * 4 >= _dictionary._keys.Length * 3)
+                    return _dictionary.InsertInternal(createdKey, value, overwrite: false);
+                int target = firstTombstone != -1 ? firstTombstone : idx;
+                if (_dictionary._states[target] == 0) _dictionary._used++;
+                _dictionary._states[target] = 1;
+                _dictionary._keys[target] = createdKey;
+                _dictionary._values[target] = value;
+                _dictionary._count++;
+                return true;
+            }
+
+            public bool Remove(TAlternate key)
+            {
+                var comparer = GetComparer();
+                int idx = FindIndex(key, comparer);
+                if (idx < 0) return false;
+                _dictionary._states[idx] = 2;
+                _dictionary._keys[idx] = default;
+                _dictionary._values[idx] = default;
+                _dictionary._count--;
+                return true;
+            }
+
+            public bool Remove(TAlternate key, out TKey actualKey, out TValue value)
+            {
+                var comparer = GetComparer();
+                int idx = FindIndex(key, comparer);
+                if (idx < 0)
+                {
+                    actualKey = default;
+                    value = default;
+                    return false;
+                }
+                actualKey = _dictionary._keys[idx];
+                value = _dictionary._values[idx];
+                _dictionary._states[idx] = 2;
+                _dictionary._keys[idx] = default;
+                _dictionary._values[idx] = default;
+                _dictionary._count--;
+                return true;
+            }
+        }
+
         public int EnsureCapacity(int capacity)
         {
             if (capacity < 0) throw new ArgumentOutOfRangeException("capacity");
@@ -104,6 +283,7 @@ namespace System.Collections.Generic
 
         private bool InsertInternal(TKey key, TValue value, bool overwrite)
         {
+            if (key == null) throw new ArgumentNullException(nameof(key));
             if ((_used + 1) * 4 >= _keys.Length * 3) Resize(_keys.Length * 2);
             int mask = _keys.Length - 1;
             int idx = HashKey(key) & mask;
@@ -137,6 +317,7 @@ namespace System.Collections.Generic
 
         public bool ContainsKey(TKey key)
         {
+            if (key == null) throw new ArgumentNullException(nameof(key));
             int mask = _keys.Length - 1;
             int idx = HashKey(key) & mask;
             while (_states[idx] != 0)
@@ -156,6 +337,7 @@ namespace System.Collections.Generic
 
         public bool TryGetValue(TKey key, out TValue value)
         {
+            if (key == null) throw new ArgumentNullException(nameof(key));
             int mask = _keys.Length - 1;
             int idx = HashKey(key) & mask;
             while (_states[idx] != 0)
@@ -175,6 +357,7 @@ namespace System.Collections.Generic
 
         public bool Remove(TKey key, out TValue value)
         {
+            if (key == null) throw new ArgumentNullException(nameof(key));
             int mask = _keys.Length - 1;
             int idx = HashKey(key) & mask;
             while (_states[idx] != 0)
