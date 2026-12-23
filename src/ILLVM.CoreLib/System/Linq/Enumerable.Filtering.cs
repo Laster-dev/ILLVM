@@ -223,7 +223,7 @@ namespace System.Linq
 
         private static IEnumerable<TSource> TakeLastIterator<TSource>(IEnumerable<TSource> source, int count)
         {
-            var queue = new Queue<TSource>(count);
+            var queue = new Queue<TSource>(count > 16 ? 16 : count);
             foreach (TSource item in source)
             {
                 if (queue.Count == count) queue.Dequeue();

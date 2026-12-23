@@ -448,8 +448,16 @@ namespace System
         public static Collections.IEnumerator GetNonGenericEnumerator(Array array) => throw new NotSupportedException("Non-generic IEnumerable.GetEnumerator on array is forbidden in ILLVM.");
         public static int GetCount<T>(T[] array) => array.Length;
         public static bool GetIsReadOnly<T>(T[] array) => true;
-        public static T GetItem<T>(T[] array, int index) => array[index];
-        public static void SetItem<T>(T[] array, int index, T value) => array[index] = value;
+        public static T GetItem<T>(T[] array, int index)
+        {
+            if ((uint)index >= (uint)array.Length) throw new IndexOutOfRangeException();
+            return array[index];
+        }
+        public static void SetItem<T>(T[] array, int index, T value)
+        {
+            if ((uint)index >= (uint)array.Length) throw new IndexOutOfRangeException();
+            array[index] = value;
+        }
         public static bool Contains<T>(T[] array, T item) => Array.IndexOf(array, item) >= 0;
         public static int IndexOf<T>(T[] array, T item) => Array.IndexOf(array, item);
         public static void CopyTo<T>(T[] array, T[] destination, int arrayIndex) => Array.Copy(array, 0, destination, arrayIndex, array.Length);

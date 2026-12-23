@@ -16,7 +16,14 @@ namespace System.Collections.Immutable
         public bool IsDefaultOrEmpty => IsEmpty;
         public int Length => _array == null ? 0 : _array.Length;
         int IReadOnlyCollection<T>.Count => Length;
-        public T this[int index] => _array[index];
+        public T this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)Length) throw new IndexOutOfRangeException();
+                return _array[index];
+            }
+        }
 
         public ref readonly T ItemRef(int index) => ref _array[index];
 

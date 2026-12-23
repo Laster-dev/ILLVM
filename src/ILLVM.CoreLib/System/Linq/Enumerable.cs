@@ -353,25 +353,204 @@ namespace System.Linq
         public static IEnumerable<TSource> Append<TSource>(this IEnumerable<TSource> source, TSource element)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
-            return AppendIterator(source, element);
-        }
-
-        private static IEnumerable<TSource> AppendIterator<TSource>(IEnumerable<TSource> source, TSource element)
-        {
-            foreach (TSource item in source) yield return item;
-            yield return element;
+            if (source is AppendPrependNIterator<TSource> ap)
+                return ap.Append(element);
+            return new AppendPrependNIterator<TSource>(source, null, 0, new AppendPrependNode<TSource>(element, null), 1);
         }
 
         public static IEnumerable<TSource> Prepend<TSource>(this IEnumerable<TSource> source, TSource element)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
-            return PrependIterator(source, element);
+            if (source is AppendPrependNIterator<TSource> ap)
+                return ap.Prepend(element);
+            return new AppendPrependNIterator<TSource>(source, new AppendPrependNode<TSource>(element, null), 1, null, 0);
         }
 
-        private static IEnumerable<TSource> PrependIterator<TSource>(IEnumerable<TSource> source, TSource element)
+        private sealed class AppendPrependNode<T>
         {
-            yield return element;
-            foreach (TSource item in source) yield return item;
+            public readonly T Value;
+            public readonly AppendPrependNode<T> Next;
+            public AppendPrependNode(T value, AppendPrependNode<T> next) { Value = value; Next = next; }
+        }
+
+        private sealed class AppendPrependNIterator<TSource> : IEnumerable<TSource>, IIListProvider<TSource>
+        {
+            private readonly IEnumerable<TSource> _source;
+            private readonly AppendPrependNode<TSource> _prepends;
+            private readonly int _prependCount;
+            private readonly AppendPrependNode<TSource> _appends;
+            private readonly int _appendCount;
+
+            public AppendPrependNIterator(
+                IEnumerable<TSource> source,
+                AppendPrependNode<TSource> prepends, int prependCount,
+                AppendPrependNode<TSource> appends, int appendCount)
+            {
+                _source = source;
+                _prepends = prepends;
+                _prependCount = prependCount;
+                _appends = appends;
+                _appendCount = appendCount;
+            }
+
+            public AppendPrependNIterator<TSource> Append(TSource element)
+                => new AppendPrependNIterator<TSource>(_source, _prepends, _prependCount, new AppendPrependNode<TSource>(element, _appends), _appendCount + 1);
+
+            public AppendPrependNIterator<TSource> Prepend(TSource element)
+                => new AppendPrependNIterator<TSource>(_source, new AppendPrependNode<TSource>(element, _prepends), _prependCount + 1, _appends, _appendCount);
+
+            public int GetCount(bool onlyIfCheap)
+            {
+                int sc;
+                if (_source is ICollection<TSource> col) sc = col.Count;
+                else if (_source is IReadOnlyCollection<TSource> rcol) sc = rcol.Count;
+                else if (_source is IIListProvider<TSource> lp) sc = lp.GetCount(onlyIfCheap);
+                else if (onlyIfCheap) return -1;
+                else sc = Enumerable.Count(_source);
+                if (sc < 0) return -1;
+                long total = (long)_prependCount + sc + _appendCount;
+                if (total > int.MaxValue) throw new OverflowException();
+                return (int)total;
+            }
+
+            public bool TryElementAt(int index, out TSource element)
+            {
+                if (index < 0) { element = default; return false; }
+                if (index < _prependCount)
+                {
+                    var node = _prepends;
+                    for (int i = 0; i < index; i++) node = node.Next;
+                    element = node.Value;
+                    return true;
+                }
+
+                int rem = index - _prependCount;
+                int sc = _source is ICollection<TSource> col ? col.Count
+                       : _source is IReadOnlyCollection<TSource> rcol ? rcol.Count
+                       : _source is IIListProvider<TSource> lp ? lp.GetCount(onlyIfCheap: true)
+                       : -1;
+                if (sc >= 0)
+                {
+                    if (rem < sc)
+                    {
+                        if (_source is IIListProvider<TSource> lp2) return lp2.TryElementAt(rem, out element);
+                        if (_source is IList<TSource> list) { element = list[rem]; return true; }
+                        if (_source is IReadOnlyList<TSource> rlist) { element = rlist[rem]; return true; }
+                    }
+                    rem -= sc;
+                }
+                else
+                {
+                    foreach (TSource item in _source)
+                    {
+                        if (rem == 0) { element = item; return true; }
+                        rem--;
+                    }
+                }
+
+                if (rem < _appendCount)
+                {
+                    int steps = _appendCount - 1 - rem;
+                    var node = _appends;
+                    for (int i = 0; i < steps; i++) node = node.Next;
+                    element = node.Value;
+                    return true;
+                }
+
+                element = default;
+                return false;
+            }
+
+            public IEnumerator<TSource> GetEnumerator()
+                => new Enumerator(_source, _prepends, _appends, _appendCount);
+
+            Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+            private sealed class Enumerator : IEnumerator<TSource>
+            {
+                private readonly IEnumerable<TSource> _source;
+                private AppendPrependNode<TSource> _prependCur;
+                private readonly AppendPrependNode<TSource> _appends;
+                private readonly int _appendCount;
+                private IEnumerator<TSource> _sourceEnum;
+                private TSource[] _appendTail;
+                private int _appendIdx;
+                private int _state; // 0 = prepends, 1 = source, 2 = appends, 3 = done
+                private TSource _current;
+
+                public Enumerator(IEnumerable<TSource> source, AppendPrependNode<TSource> prepends, AppendPrependNode<TSource> appends, int appendCount)
+                {
+                    _source = source;
+                    _prependCur = prepends;
+                    _appends = appends;
+                    _appendCount = appendCount;
+                    _state = 0;
+                }
+
+                public TSource Current => _current;
+                object Collections.IEnumerator.Current => _current;
+
+                public bool MoveNext()
+                {
+                    if (_state == 0)
+                    {
+                        if (_prependCur != null)
+                        {
+                            _current = _prependCur.Value;
+                            _prependCur = _prependCur.Next;
+                            return true;
+                        }
+                        _sourceEnum = _source.GetEnumerator();
+                        _state = 1;
+                    }
+                    if (_state == 1)
+                    {
+                        if (_sourceEnum.MoveNext())
+                        {
+                            _current = _sourceEnum.Current;
+                            return true;
+                        }
+                        _sourceEnum.Dispose();
+                        _sourceEnum = null;
+                        if (_appendCount > 0)
+                        {
+                            _appendTail = new TSource[_appendCount];
+                            var a = _appends;
+                            for (int i = _appendCount - 1; i >= 0; i--)
+                            {
+                                _appendTail[i] = a.Value;
+                                a = a.Next;
+                            }
+                            _appendIdx = 0;
+                            _state = 2;
+                        }
+                        else
+                        {
+                            _state = 3;
+                            return false;
+                        }
+                    }
+                    if (_state == 2)
+                    {
+                        if (_appendIdx < _appendCount)
+                        {
+                            _current = _appendTail[_appendIdx++];
+                            return true;
+                        }
+                        _state = 3;
+                    }
+                    return false;
+                }
+
+                public void Reset() => throw new NotSupportedException();
+
+                public void Dispose()
+                {
+                    _sourceEnum?.Dispose();
+                    _sourceEnum = null;
+                    _state = 3;
+                }
+            }
         }
 
         public static IEnumerable<TSource> Concat<TSource>(this IEnumerable<TSource> first, IEnumerable<TSource> second)

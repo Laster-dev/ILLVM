@@ -43,6 +43,7 @@ public sealed class IrModuleContext
     private readonly Dictionary<string, string> _utf8TypeNames = new();
     private readonly HashSet<string> _declaredSymbols = new();
     private readonly Dictionary<string, string> _isInstanceHelpers = new();
+    private readonly List<(string FnName, TypeReference TargetType)> _pendingIsInstanceHelpers = new();
     private readonly Dictionary<string, string> _enumToStringHelpers = new();
     private readonly Dictionary<string, (string TableSym, int Count)> _enumParseTables = new();
     private readonly Dictionary<string, string> _enumIsDefinedHelpers = new();
@@ -1453,7 +1454,12 @@ public sealed class IrModuleContext
 
         var fnName = "illvm_isinst_" + LlvmTypeMapper.SanitizeIdentifier(key);
         _isInstanceHelpers[key] = fnName;
+        _pendingIsInstanceHelpers.Add((fnName, targetType));
+        return fnName;
+    }
 
+    private void EmitIsInstanceHelper(string fnName, TypeReference targetType)
+    {
         _helperFuncs.AppendLine($"define internal i1 @{fnName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
         _helperFuncs.AppendLine("entry:");
         _helperFuncs.AppendLine("  %isnull = icmp eq ptr %obj, null");
@@ -1463,7 +1469,7 @@ public sealed class IrModuleContext
             _helperFuncs.AppendLine("  ret i1 %not_null");
             _helperFuncs.AppendLine("}");
             _helperFuncs.AppendLine();
-            return fnName;
+            return;
         }
 
         var matchingTypeIds = new List<int>();
@@ -1486,6 +1492,42 @@ public sealed class IrModuleContext
         else if (effectiveTarget.FullName is "System.Delegate" or "System.MulticastDelegate")
         {
             matchingTypeIds.Add(-20);
+        }
+        else if (targetIsInterface)
+        {
+            string ifaceFullName = targetDef!.FullName;
+            // 1D 数组（-11 非 ARC 元素 / -12 ARC 元素）实现的非泛型与泛型集合接口
+            if (ifaceFullName is "System.Collections.IEnumerable"
+                or "System.Collections.ICollection"
+                or "System.Collections.IList"
+                or "System.Collections.IStructuralComparable"
+                or "System.Collections.IStructuralEquatable"
+                or "System.ICloneable")
+            {
+                matchingTypeIds.Add(-11);
+                matchingTypeIds.Add(-12);
+            }
+            else if (effectiveTarget is GenericInstanceType arrIfaceGit && arrIfaceGit.GenericArguments.Count == 1
+                && ifaceFullName is "System.Collections.Generic.IEnumerable`1"
+                    or "System.Collections.Generic.ICollection`1"
+                    or "System.Collections.Generic.IList`1"
+                    or "System.Collections.Generic.IReadOnlyCollection`1"
+                    or "System.Collections.Generic.IReadOnlyList`1")
+            {
+                var elemType = arrIfaceGit.GenericArguments[0];
+                matchingTypeIds.Add(TypeLayoutEngine.IsArcManaged(elemType) ? -12 : -11);
+            }
+
+            // System.String (-10) 实现的基础接口
+            if (ifaceFullName is "System.Collections.IEnumerable"
+                or "System.IComparable"
+                or "System.ICloneable"
+                || (effectiveTarget is GenericInstanceType strIfaceGit && strIfaceGit.GenericArguments.Count == 1
+                    && ((ifaceFullName == "System.Collections.Generic.IEnumerable`1" && strIfaceGit.GenericArguments[0].MetadataType == MetadataType.Char)
+                        || (ifaceFullName is "System.IEquatable`1" or "System.IComparable`1" && strIfaceGit.GenericArguments[0].MetadataType == MetadataType.String))))
+            {
+                matchingTypeIds.Add(-10);
+            }
         }
 
         foreach (var layout in Types.OrderedLayouts)
@@ -1542,7 +1584,6 @@ public sealed class IrModuleContext
         _helperFuncs.AppendLine("  ret i1 false");
         _helperFuncs.AppendLine("}");
         _helperFuncs.AppendLine();
-        return fnName;
     }
 
     /// <summary>
@@ -1875,6 +1916,9 @@ public sealed class IrModuleContext
 
     public void FinalizeTypeHelpers()
     {
+        foreach (var (fnName, targetType) in _pendingIsInstanceHelpers)
+            EmitIsInstanceHelper(fnName, targetType);
+
         if (_emittedEmbeddedResources)
         {
             DeclareRaw("memcpy", "declare ptr @memcpy(ptr, ptr, i64)");

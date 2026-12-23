@@ -79,7 +79,7 @@ namespace System.Text.Json
         public int MaxDepth { get; set; }
     }
 
-    public struct JsonWriterOptions
+    public struct JsonWriterOptions : IEquatable<JsonWriterOptions>
     {
         private int _maxDepth;
         private int _indentSizePlusOne;
@@ -126,6 +126,20 @@ namespace System.Text.Json
                 _newLine = value;
             }
         }
+
+        public bool Equals(JsonWriterOptions other)
+            => ReferenceEquals(Encoder, other.Encoder)
+            && Indented == other.Indented
+            && IndentCharacter == other.IndentCharacter
+            && IndentSize == other.IndentSize
+            && SkipValidation == other.SkipValidation
+            && MaxDepth == other.MaxDepth
+            && NewLine == other.NewLine;
+
+        public override bool Equals(object obj) => obj is JsonWriterOptions other && Equals(other);
+
+        public override int GetHashCode()
+            => HashCode.Combine(Encoder, Indented, IndentCharacter, IndentSize, SkipValidation, MaxDepth, NewLine);
     }
 
     public readonly struct JsonEncodedText : IEquatable<JsonEncodedText>
@@ -272,17 +286,7 @@ namespace System.Text.Json
             {
                 if (string.IsNullOrEmpty(name) || !char.IsUpper(name[0])) return name;
                 char[] chars = name.ToCharArray();
-                for (int i = 0; i < chars.Length; i++)
-                {
-                    if (i == 1 && !char.IsUpper(chars[i])) break;
-                    bool hasNext = i + 1 < chars.Length;
-                    if (i > 0 && hasNext && !char.IsUpper(chars[i + 1]))
-                    {
-                        if (chars[i + 1] == ' ') chars[i] = char.ToLowerInvariant(chars[i]);
-                        break;
-                    }
-                    chars[i] = char.ToLowerInvariant(chars[i]);
-                }
+                chars[0] = char.ToLowerInvariant(chars[0]);
                 return new string(chars);
             }
         }
@@ -318,14 +322,9 @@ namespace System.Text.Json
                     char c = name[i];
                     if (char.IsUpper(c))
                     {
-                        if (i > 0)
+                        if (i > 0 && char.IsLetterOrDigit(name[i - 1]))
                         {
-                            char prev = name[i - 1];
-                            bool nextIsLower = i + 1 < name.Length && char.IsLower(name[i + 1]);
-                            if (char.IsLower(prev) || char.IsDigit(prev) || (char.IsUpper(prev) && nextIsLower))
-                            {
-                                sb.Append(_separator);
-                            }
+                            sb.Append(_separator);
                         }
                         sb.Append(_upper ? c : char.ToLowerInvariant(c));
                     }

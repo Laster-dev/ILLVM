@@ -332,9 +332,14 @@ namespace System.Linq
         public static TSource ElementAt<TSource>(this IEnumerable<TSource> source, int index)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
-            if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
+            if (source is TSource[] array)
+            {
+                if ((uint)index >= (uint)array.Length) throw new ArgumentOutOfRangeException(nameof(index));
+                return array[index];
+            }
             if (source is IList<TSource> list) return list[index];
             if (source is IReadOnlyList<TSource> rlist) return rlist[index];
+            if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
             if (source is IIListProvider<TSource> lp)
             {
                 if (lp.TryElementAt(index, out TSource foundItem)) return foundItem;
@@ -356,9 +361,9 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (!index.IsFromEnd) return ElementAt(source, index.Value);
             int fromEnd = index.Value;
-            if (fromEnd == 0) throw new ArgumentOutOfRangeException(nameof(index));
             if (TryGetNonEnumeratedCount(source, out int count))
                 return ElementAt(source, count - fromEnd);
+            if (fromEnd == 0) throw new ArgumentOutOfRangeException(nameof(index));
             var queue = new Queue<TSource>(fromEnd > 16 ? 16 : fromEnd);
             foreach (TSource item in source)
             {

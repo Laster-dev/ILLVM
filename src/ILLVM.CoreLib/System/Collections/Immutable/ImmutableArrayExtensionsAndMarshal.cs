@@ -194,10 +194,7 @@ namespace System.Linq
         }
 
         public static T ElementAt<T>(this ImmutableArray<T> immutableArray, int index)
-        {
-            if ((uint)index >= (uint)immutableArray.Length) throw new ArgumentOutOfRangeException("index");
-            return immutableArray[index];
-        }
+            => immutableArray[index];
 
         public static T ElementAtOrDefault<T>(this ImmutableArray<T> immutableArray, int index)
             => (uint)index < (uint)immutableArray.Length ? immutableArray[index] : default;
