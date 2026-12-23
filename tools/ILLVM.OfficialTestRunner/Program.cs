@@ -20,6 +20,7 @@ internal static class Program
         bool stripNewtonsoft = false;
         bool fixUnsafe = false;
         string[]? onlyFiles = null;
+        string[]? extraFiles = null;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--suite-dir" && i + 1 < args.Length) suiteDir = args[++i];
@@ -28,6 +29,7 @@ internal static class Program
             else if (args[i] == "--strip-newtonsoft") stripNewtonsoft = true;
             else if (args[i] == "--fix-unsafe") fixUnsafe = true;
             else if (args[i] == "--files" && i + 1 < args.Length) onlyFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            else if (args[i] == "--extra-files" && i + 1 < args.Length) extraFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
         if (string.IsNullOrEmpty(suiteDir) || string.IsNullOrEmpty(outDir))
@@ -57,6 +59,15 @@ internal static class Program
         else
         {
             selectedFiles = allCsFiles;
+        }
+        if (extraFiles is { Length: > 0 })
+        {
+            foreach (var ef in extraFiles)
+            {
+                string full = Path.GetFullPath(ef);
+                if (File.Exists(full) && !selectedFiles.Contains(full, StringComparer.OrdinalIgnoreCase))
+                    selectedFiles.Add(full);
+            }
         }
 
         // Copy selected files + XunitShim.cs to outDir

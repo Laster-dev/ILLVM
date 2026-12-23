@@ -163,6 +163,7 @@ public static class PlatformDetection
     public static bool IsOSX => false;
     public static bool Is64BitProcess => true;
     public static bool Is32BitProcess => false;
+    public static bool IsArmProcess => false;
     public static bool IsNotBrowser => true;
     public static bool IsBrowser => false;
     public static bool IsNetCore => true;

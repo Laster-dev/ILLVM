@@ -137,6 +137,12 @@ namespace System.Runtime.Intrinsics
         public static Vector128<short> AsInt16<T>(this Vector128<T> vector) where T : struct => new Vector128<short>(vector._e0, vector._e1);
         public static Vector128<int> AsInt32<T>(this Vector128<T> vector) where T : struct => new Vector128<int>(vector._e0, vector._e1);
         public static Vector128<uint> AsUInt32<T>(this Vector128<T> vector) where T : struct => new Vector128<uint>(vector._e0, vector._e1);
+        public static System.Numerics.Vector2 AsVector2(this Vector128<float> vector)
+            => new System.Numerics.Vector2(vector.GetElement(0), vector.GetElement(1));
+        public static System.Numerics.Vector3 AsVector3(this Vector128<float> vector)
+            => new System.Numerics.Vector3(vector.GetElement(0), vector.GetElement(1), vector.GetElement(2));
+        public static System.Numerics.Vector4 AsVector4(this Vector128<float> vector)
+            => new System.Numerics.Vector4(vector.GetElement(0), vector.GetElement(1), vector.GetElement(2), vector.GetElement(3));
 
         public static Vector128<float> Add(Vector128<float> left, Vector128<float> right)
             => Create(
