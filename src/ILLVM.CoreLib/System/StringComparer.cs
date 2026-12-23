@@ -75,7 +75,7 @@ namespace System
             return obj.GetHashCode();
         }
 
-        private sealed class OrdinalStringComparer : StringComparer
+        private sealed class OrdinalStringComparer : StringComparer, IAlternateEqualityComparer<ReadOnlySpan<char>, string>
         {
             private readonly bool _ignoreCase;
             public OrdinalStringComparer(bool ignoreCase) { _ignoreCase = ignoreCase; }
@@ -91,9 +91,18 @@ namespace System
                 if (obj == null) return 0;
                 return _ignoreCase ? obj.ToUpperInvariant().GetHashCode() : obj.GetHashCode();
             }
+
+            public bool Equals(ReadOnlySpan<char> alternate, string other)
+                => other != null && alternate.Equals(other.AsSpan(), _ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+            public int GetHashCode(ReadOnlySpan<char> alternate)
+                => string.GetHashCode(alternate, _ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+            public string Create(ReadOnlySpan<char> alternate)
+                => alternate.ToString();
         }
 
-        private sealed class CultureStringComparer : StringComparer
+        private sealed class CultureStringComparer : StringComparer, IAlternateEqualityComparer<ReadOnlySpan<char>, string>
         {
             private readonly CultureInfo _culture;
             private readonly bool _ignoreCase;
@@ -114,6 +123,15 @@ namespace System
                 if (obj == null) return 0;
                 return _ignoreCase ? _culture.TextInfo.ToUpper(obj).GetHashCode() : obj.GetHashCode();
             }
+
+            public bool Equals(ReadOnlySpan<char> alternate, string other)
+                => other != null && Compare(alternate.ToString(), other) == 0;
+
+            public int GetHashCode(ReadOnlySpan<char> alternate)
+                => ((StringComparer)this).GetHashCode(alternate.ToString());
+
+            public string Create(ReadOnlySpan<char> alternate)
+                => alternate.ToString();
         }
     }
 

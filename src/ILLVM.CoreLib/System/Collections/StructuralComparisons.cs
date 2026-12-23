@@ -29,6 +29,11 @@ namespace System.Collections
                     return 1;
                 }
 
+                if (x is IStructuralComparable sc)
+                {
+                    return sc.CompareTo(y, this);
+                }
+
                 if (x is IList xList && y is IList yList)
                 {
                     int minLen = xList.Count < yList.Count ? xList.Count : yList.Count;
@@ -67,6 +72,11 @@ namespace System.Collections
                     return true;
                 }
 
+                if (x is IStructuralEquatable se)
+                {
+                    return se.Equals(y, this);
+                }
+
                 if (x is IList xList && y is IList yList)
                 {
                     if (xList.Count != yList.Count)
@@ -93,6 +103,11 @@ namespace System.Collections
                 if (obj is null)
                 {
                     return 0;
+                }
+
+                if (obj is IStructuralEquatable se)
+                {
+                    return se.GetHashCode(this);
                 }
 
                 if (obj is IList list)

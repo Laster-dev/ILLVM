@@ -86,6 +86,9 @@ public static class NoThrowAnalyzer
             var implDeps = new List<string>();
             if (resolved.HasBody && !resolved.IsAbstract && methodByName.ContainsKey(calleeSym))
                 implDeps.Add(calleeSym);
+            var arrHelper = ReachabilityAnalyzer.ResolveArrayInterfaceHelper(calleeSpec);
+            if (arrHelper != null)
+                implDeps.Add(ILLVM.Compiler.CodeGen.LlvmTypeMapper.MangleMethodName(arrHelper));
 
             var targetDeclFull = resolved.DeclaringType.FullName;
             if (methodsByNameArity.TryGetValue((resolved.Name, resolved.Parameters.Count, resolved.GenericParameters.Count), out var candidates))

@@ -174,6 +174,7 @@ public static class PlatformDetection
     public static bool IsThreadingSupported => true;
     public static bool IsMultithreadingSupported => true;
     public static bool IsPreciseGcSupported => false;
+    public static bool IsBinaryFormatterSupported => false;
     public static bool IsReflectionEmitSupported => false;
     public static bool IsInvokingStaticMethodsSupported => false;
     public static bool IsNotBuiltWithAggressiveTrimming => true;
@@ -611,6 +612,12 @@ namespace Xunit
 
     public static class AssertExtensions
     {
+        public static TException Throws<TException>(Action testCode) where TException : Exception
+            => Assert.Throws<TException>(testCode);
+
+        public static TException Throws<TException>(Func<object?> testCode) where TException : Exception
+            => Assert.Throws<TException>(testCode);
+
         public static TException Throws<TException>(string? paramName, Action testCode) where TException : ArgumentException
         {
             var ex = Assert.Throws<TException>(testCode);

@@ -671,6 +671,12 @@ public sealed class IrModuleContext
                             m.Parameters[0].ParameterType.Resolve()?.FullName == vtDef.FullName);
                         if (eqT != null)
                             boxCases.Add((box, new SpecializedMethod(eqT, vtArgs, []), "equatable_equals"));
+                        else
+                        {
+                            var vtLayout = Types.GetOrCreateLayout(box.ValueType);
+                            if (vtLayout != null && vtLayout.InstanceFields.All(f => !LlvmTypeMapper.IsAggregate(f.LlvmType)))
+                                boxCases.Add((box, null, "struct_equals"));
+                        }
                     }
                 }
                 else if (def.Name == "GetHashCode" && totalArgs == 1 &&
@@ -913,6 +919,67 @@ public sealed class IrModuleContext
                 Funcs.AppendLine($"bb_box_eq_f_{i}:");
                 Funcs.AppendLine("  ret i1 false");
             }
+            else if (kind == "struct_equals")
+            {
+                var vtLayout = Types.GetOrCreateLayout(box.ValueType)!;
+                Funcs.AppendLine($"  %bn.{i} = icmp eq ptr %arg.1, null");
+                Funcs.AppendLine($"  br i1 %bn.{i}, label %bb_box_eq_f_{i}, label %bb_box_eq_t_{i}");
+                Funcs.AppendLine($"bb_box_eq_t_{i}:");
+                Funcs.AppendLine($"  %bvt1a.{i} = getelementptr inbounds %IllvmObjectHeader, ptr %arg.1, i32 0, i32 0");
+                Funcs.AppendLine($"  %bvt1.{i} = load ptr, ptr %bvt1a.{i}");
+                Funcs.AppendLine($"  %btid1a.{i} = getelementptr inbounds %IllvmVTable, ptr %bvt1.{i}, i32 0, i32 1");
+                Funcs.AppendLine($"  %btid1.{i} = load i32, ptr %btid1a.{i}");
+                Funcs.AppendLine($"  %btok.{i} = icmp eq i32 %btid1.{i}, {box.TypeId}");
+                Funcs.AppendLine($"  br i1 %btok.{i}, label %bb_box_eq_c_{i}, label %bb_box_eq_f_{i}");
+                Funcs.AppendLine($"bb_box_eq_c_{i}:");
+                if (vtLayout.InstanceFields.Count == 0)
+                {
+                    Funcs.AppendLine("  ret i1 true");
+                }
+                else
+                {
+                    Funcs.AppendLine($"  %bp0.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
+                    Funcs.AppendLine($"  %bp1.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.1, i32 0, i32 1");
+                    string? acc = null;
+                    for (int fi = 0; fi < vtLayout.InstanceFields.Count; fi++)
+                    {
+                        var f = vtLayout.InstanceFields[fi];
+                        Funcs.AppendLine($"  %fp0.{i}_{fi} = getelementptr inbounds {box.PayloadLlvmType}, ptr %bp0.{i}, i32 0, i32 {f.LlvmFieldIndex}");
+                        Funcs.AppendLine($"  %fp1.{i}_{fi} = getelementptr inbounds {box.PayloadLlvmType}, ptr %bp1.{i}, i32 0, i32 {f.LlvmFieldIndex}");
+                        Funcs.AppendLine($"  %fv0.{i}_{fi} = load {f.LlvmType}, ptr %fp0.{i}_{fi}");
+                        Funcs.AppendLine($"  %fv1.{i}_{fi} = load {f.LlvmType}, ptr %fp1.{i}_{fi}");
+                        string feq = $"%feq.{i}_{fi}";
+                        if (f.LlvmType is "float" or "double")
+                        {
+                            Funcs.AppendLine($"  %feq0.{i}_{fi} = fcmp oeq {f.LlvmType} %fv0.{i}_{fi}, %fv1.{i}_{fi}");
+                            Funcs.AppendLine($"  %fnan0.{i}_{fi} = fcmp uno {f.LlvmType} %fv0.{i}_{fi}, %fv0.{i}_{fi}");
+                            Funcs.AppendLine($"  %fnan1.{i}_{fi} = fcmp uno {f.LlvmType} %fv1.{i}_{fi}, %fv1.{i}_{fi}");
+                            Funcs.AppendLine($"  %fbnan.{i}_{fi} = and i1 %fnan0.{i}_{fi}, %fnan1.{i}_{fi}");
+                            Funcs.AppendLine($"  {feq} = or i1 %feq0.{i}_{fi}, %fbnan.{i}_{fi}");
+                        }
+                        else if (f.LlvmType == "ptr" && f.ConcreteFieldType.MetadataType == MetadataType.String)
+                        {
+                            DeclareRaw("illvm_string_equals", "declare i32 @illvm_string_equals(ptr, ptr)");
+                            Funcs.AppendLine($"  %fseq.{i}_{fi} = call i32 @illvm_string_equals(ptr %fv0.{i}_{fi}, ptr %fv1.{i}_{fi})");
+                            Funcs.AppendLine($"  {feq} = icmp ne i32 %fseq.{i}_{fi}, 0");
+                        }
+                        else
+                        {
+                            Funcs.AppendLine($"  {feq} = icmp eq {f.LlvmType} %fv0.{i}_{fi}, %fv1.{i}_{fi}");
+                        }
+                        if (acc == null) acc = feq;
+                        else
+                        {
+                            string nextAcc = $"%facc.{i}_{fi}";
+                            Funcs.AppendLine($"  {nextAcc} = and i1 {acc}, {feq}");
+                            acc = nextAcc;
+                        }
+                    }
+                    Funcs.AppendLine($"  ret i1 {acc}");
+                }
+                Funcs.AppendLine($"bb_box_eq_f_{i}:");
+                Funcs.AppendLine("  ret i1 false");
+            }
             else if (kind == "equatable_equals")
             {
                 var callee = ResolveMethodSymbol(bImpl!);
@@ -931,6 +998,67 @@ public sealed class IrModuleContext
                 Funcs.AppendLine($"  %bv1.{i} = load {box.PayloadLlvmType}, ptr %bp1.{i}");
                 Funcs.AppendLine($"  %beq.{i} = call i1 @{callee}(ptr %bp0.{i}, {box.PayloadLlvmType} %bv1.{i}, ptr swifterror %eh.err)");
                 Funcs.AppendLine($"  ret i1 %beq.{i}");
+                Funcs.AppendLine($"bb_box_eq_f_{i}:");
+                Funcs.AppendLine("  ret i1 false");
+            }
+            else if (kind == "struct_equals")
+            {
+                var vtLayout = Types.GetOrCreateLayout(box.ValueType)!;
+                Funcs.AppendLine($"  %bn.{i} = icmp eq ptr %arg.1, null");
+                Funcs.AppendLine($"  br i1 %bn.{i}, label %bb_box_eq_f_{i}, label %bb_box_eq_t_{i}");
+                Funcs.AppendLine($"bb_box_eq_t_{i}:");
+                Funcs.AppendLine($"  %bvt1a.{i} = getelementptr inbounds %IllvmObjectHeader, ptr %arg.1, i32 0, i32 0");
+                Funcs.AppendLine($"  %bvt1.{i} = load ptr, ptr %bvt1a.{i}");
+                Funcs.AppendLine($"  %btid1a.{i} = getelementptr inbounds %IllvmVTable, ptr %bvt1.{i}, i32 0, i32 1");
+                Funcs.AppendLine($"  %btid1.{i} = load i32, ptr %btid1a.{i}");
+                Funcs.AppendLine($"  %btok.{i} = icmp eq i32 %btid1.{i}, {box.TypeId}");
+                Funcs.AppendLine($"  br i1 %btok.{i}, label %bb_box_eq_c_{i}, label %bb_box_eq_f_{i}");
+                Funcs.AppendLine($"bb_box_eq_c_{i}:");
+                if (vtLayout.InstanceFields.Count == 0)
+                {
+                    Funcs.AppendLine("  ret i1 true");
+                }
+                else
+                {
+                    Funcs.AppendLine($"  %bp0.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.0, i32 0, i32 1");
+                    Funcs.AppendLine($"  %bp1.{i} = getelementptr inbounds {box.BoxLlvmType}, ptr %arg.1, i32 0, i32 1");
+                    string? acc = null;
+                    for (int fi = 0; fi < vtLayout.InstanceFields.Count; fi++)
+                    {
+                        var f = vtLayout.InstanceFields[fi];
+                        Funcs.AppendLine($"  %fp0.{i}_{fi} = getelementptr inbounds {box.PayloadLlvmType}, ptr %bp0.{i}, i32 0, i32 {f.LlvmFieldIndex}");
+                        Funcs.AppendLine($"  %fp1.{i}_{fi} = getelementptr inbounds {box.PayloadLlvmType}, ptr %bp1.{i}, i32 0, i32 {f.LlvmFieldIndex}");
+                        Funcs.AppendLine($"  %fv0.{i}_{fi} = load {f.LlvmType}, ptr %fp0.{i}_{fi}");
+                        Funcs.AppendLine($"  %fv1.{i}_{fi} = load {f.LlvmType}, ptr %fp1.{i}_{fi}");
+                        string feq = $"%feq.{i}_{fi}";
+                        if (f.LlvmType is "float" or "double")
+                        {
+                            Funcs.AppendLine($"  %feq0.{i}_{fi} = fcmp oeq {f.LlvmType} %fv0.{i}_{fi}, %fv1.{i}_{fi}");
+                            Funcs.AppendLine($"  %fnan0.{i}_{fi} = fcmp uno {f.LlvmType} %fv0.{i}_{fi}, %fv0.{i}_{fi}");
+                            Funcs.AppendLine($"  %fnan1.{i}_{fi} = fcmp uno {f.LlvmType} %fv1.{i}_{fi}, %fv1.{i}_{fi}");
+                            Funcs.AppendLine($"  %fbnan.{i}_{fi} = and i1 %fnan0.{i}_{fi}, %fnan1.{i}_{fi}");
+                            Funcs.AppendLine($"  {feq} = or i1 %feq0.{i}_{fi}, %fbnan.{i}_{fi}");
+                        }
+                        else if (f.LlvmType == "ptr" && f.ConcreteFieldType.MetadataType == MetadataType.String)
+                        {
+                            DeclareRaw("illvm_string_equals", "declare i32 @illvm_string_equals(ptr, ptr)");
+                            Funcs.AppendLine($"  %fseq.{i}_{fi} = call i32 @illvm_string_equals(ptr %fv0.{i}_{fi}, ptr %fv1.{i}_{fi})");
+                            Funcs.AppendLine($"  {feq} = icmp ne i32 %fseq.{i}_{fi}, 0");
+                        }
+                        else
+                        {
+                            Funcs.AppendLine($"  {feq} = icmp eq {f.LlvmType} %fv0.{i}_{fi}, %fv1.{i}_{fi}");
+                        }
+                        if (acc == null) acc = feq;
+                        else
+                        {
+                            string nextAcc = $"%facc.{i}_{fi}";
+                            Funcs.AppendLine($"  {nextAcc} = and i1 {acc}, {feq}");
+                            acc = nextAcc;
+                        }
+                    }
+                    Funcs.AppendLine($"  ret i1 {acc}");
+                }
                 Funcs.AppendLine($"bb_box_eq_f_{i}:");
                 Funcs.AppendLine("  ret i1 false");
             }

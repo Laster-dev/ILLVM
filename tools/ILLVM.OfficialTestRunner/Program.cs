@@ -20,6 +20,7 @@ internal static class Program
         bool stripNewtonsoft = false;
         bool fixUnsafe = false;
         bool stripEnumGetValues = false;
+        bool stripBinaryFormatter = false;
         string[]? onlyFiles = null;
         string[]? extraFiles = null;
         for (int i = 0; i < args.Length; i++)
@@ -30,6 +31,7 @@ internal static class Program
             else if (args[i] == "--strip-newtonsoft") stripNewtonsoft = true;
             else if (args[i] == "--fix-unsafe") fixUnsafe = true;
             else if (args[i] == "--strip-enum-getvalues") stripEnumGetValues = true;
+            else if (args[i] == "--strip-binaryformatter") stripBinaryFormatter = true;
             else if (args[i] == "--files" && i + 1 < args.Length) onlyFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             else if (args[i] == "--extra-files" && i + 1 < args.Length) extraFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
@@ -102,6 +104,12 @@ internal static class Program
                 src = src.Replace(
                     "((IEnumerable<EnumerableType>)Enum.GetValues(typeof(EnumerableType))).SelectMany(GetEnumerableTestData);",
                     "GetEnumerableTestData(EnumerableType.List);");
+            }
+            if (stripBinaryFormatter)
+            {
+                var tree = CSharpSyntaxTree.ParseText(src);
+                var rewritten = new BinaryFormatterStripper().Visit(tree.GetRoot());
+                src = rewritten.ToFullString();
             }
             File.WriteAllText(dest, src);
             trees.Add(CSharpSyntaxTree.ParseText(src, parseOpts, path: Path.GetFileName(file)));
@@ -233,10 +241,10 @@ internal static class Program
                             if (inline.ConstructorArguments.Length == 1)
                             {
                                 var argsList = new List<string>();
-                                var vals = inline.ConstructorArguments[0].Kind == TypedConstantKind.Array
+                                var vals = inline.ConstructorArguments[0].Kind == TypedConstantKind.Array && !inline.ConstructorArguments[0].IsNull
                                     ? inline.ConstructorArguments[0].Values
                                     : inline.ConstructorArguments;
-                                for (int p = 0; p < m.Parameters.Length && p < vals.Length; p++)
+                                for (int p = 0; !vals.IsDefault && p < m.Parameters.Length && p < vals.Length; p++)
                                 {
                                     argsList.Add(FormatTypedConstant(vals[p], m.Parameters[p].Type));
                                 }
@@ -451,5 +459,27 @@ internal static class Program
         using var p = Process.Start(psi)!;
         p.WaitForExit();
         return p.ExitCode;
+    }
+
+    private sealed class BinaryFormatterStripper : CSharpSyntaxRewriter
+    {
+        public override SyntaxNode? VisitUsingDirective(UsingDirectiveSyntax node)
+        {
+            if (node.Name != null && node.Name.ToString().Contains("Formatters", StringComparison.Ordinal))
+                return null;
+            return base.VisitUsingDirective(node);
+        }
+
+        public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
+        {
+            var text = node.ToFullString();
+            if (text.Contains("FormatterConverter", StringComparison.Ordinal) ||
+                text.Contains("GetObjectData", StringComparison.Ordinal) ||
+                text.Contains("BinaryFormatter", StringComparison.Ordinal))
+            {
+                return null;
+            }
+            return base.VisitMethodDeclaration(node);
+        }
     }
 }

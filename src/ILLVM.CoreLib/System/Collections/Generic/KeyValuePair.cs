@@ -1,7 +1,8 @@
+using System.Runtime.CompilerServices;
+
 namespace System.Collections.Generic
 {
-    /// <summary>表示不可变键值对（栈分配值类型，供 Dictionary foreach 使用）。</summary>
-    public struct KeyValuePair<TKey, TValue>
+    public readonly struct KeyValuePair<TKey, TValue> : IEquatable<KeyValuePair<TKey, TValue>>
     {
         public TKey Key { get; }
         public TValue Value { get; }
@@ -17,6 +18,15 @@ namespace System.Collections.Generic
             key = Key;
             value = Value;
         }
+
+        public bool Equals(KeyValuePair<TKey, TValue> other)
+            => CompilerIntrinsics.GenericEquals(Key, other.Key) && CompilerIntrinsics.GenericEquals(Value, other.Value);
+
+        public override bool Equals(object obj)
+            => obj is KeyValuePair<TKey, TValue> other && Equals(other);
+
+        public override int GetHashCode()
+            => HashCode.Combine(Key, Value);
 
         public override string ToString() => $"[{Key}, {Value}]";
     }

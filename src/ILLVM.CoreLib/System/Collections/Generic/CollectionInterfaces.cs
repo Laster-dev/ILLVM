@@ -211,7 +211,13 @@ namespace System.Collections.Generic
         {
             get
             {
-                if (s_default == null) s_default = new DefaultEqualityComparer();
+                if (s_default == null)
+                {
+                    if (typeof(T) == typeof(string))
+                        s_default = (EqualityComparer<T>)(object)new StringEqualityComparer();
+                    else
+                        s_default = new DefaultEqualityComparer();
+                }
                 return s_default;
             }
         }
@@ -272,5 +278,20 @@ namespace System.Collections.Generic
                 return key == null ? 0 : _comparer.GetHashCode(key);
             }
         }
+    }
+
+    internal sealed class StringEqualityComparer : EqualityComparer<string>, IAlternateEqualityComparer<ReadOnlySpan<char>, string>
+    {
+        public override bool Equals(string x, string y) => string.Equals(x, y);
+        public override int GetHashCode(string obj) => obj == null ? 0 : obj.GetHashCode();
+
+        public bool Equals(ReadOnlySpan<char> alternate, string other)
+            => other != null && alternate.SequenceEqual(other.AsSpan());
+
+        public int GetHashCode(ReadOnlySpan<char> alternate)
+            => string.GetHashCode(alternate);
+
+        public string Create(ReadOnlySpan<char> alternate)
+            => alternate.ToString();
     }
 }

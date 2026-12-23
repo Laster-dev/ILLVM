@@ -78,5 +78,11 @@ namespace System.Runtime.InteropServices
     {
         public static Span<T> AsSpan<T>(List<T> list)
             => list == null ? Span<T>.Empty : list.AsSpanInternal();
+
+        public static ref TValue GetValueRefOrAddDefault<TKey, TValue>(Dictionary<TKey, TValue> dictionary, TKey key, out bool exists)
+        {
+            if (dictionary == null) throw new ArgumentNullException(nameof(dictionary));
+            return ref dictionary.GetValueRefOrAddDefaultInternal(key, out exists);
+        }
     }
 }

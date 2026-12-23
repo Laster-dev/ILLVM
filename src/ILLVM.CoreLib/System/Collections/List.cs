@@ -401,11 +401,13 @@ namespace System.Collections.Generic
         public Enumerator GetEnumerator() => new Enumerator(this);
 
         IEnumerator<T> IEnumerable<T>.GetEnumerator() => _count == 0 ? EmptyEnumerator.Instance : new RefEnumerator(this);
+        IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<T>)this).GetEnumerator();
 
         private sealed class EmptyEnumerator : IEnumerator<T>
         {
             public static readonly EmptyEnumerator Instance = new EmptyEnumerator();
             public T Current => throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+            object IEnumerator.Current => Current;
             public bool MoveNext() => false;
             public void Reset() { }
             public void Dispose() { }
@@ -427,6 +429,15 @@ namespace System.Collections.Generic
             }
 
             public T Current => _current;
+            object IEnumerator.Current
+            {
+                get
+                {
+                    if (_index == 0 || _index == _list._count + 1)
+                        throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                    return _current;
+                }
+            }
 
             public bool MoveNext()
             {
@@ -475,6 +486,15 @@ namespace System.Collections.Generic
             public void Dispose() { }
 
             public T Current => _current;
+            object IEnumerator.Current
+            {
+                get
+                {
+                    if (_index == 0 || _index == _list._count + 1)
+                        throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                    return _current;
+                }
+            }
 
             public bool MoveNext()
             {
