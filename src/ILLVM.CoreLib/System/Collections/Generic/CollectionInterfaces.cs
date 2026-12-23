@@ -154,7 +154,8 @@ namespace System.Collections.Generic
 
         public static void InsertRange<T>(this List<T> list, int index, ReadOnlySpan<T> source)
         {
-            if (list == null) throw new ArgumentNullException("list");
+            if (list == null) throw new ArgumentNullException(nameof(list));
+            if ((uint)index > (uint)list.Count) throw new ArgumentOutOfRangeException(nameof(index));
             for (int i = 0; i < source.Length; i++) list.Insert(index + i, source[i]);
         }
 

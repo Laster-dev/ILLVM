@@ -76,6 +76,8 @@ public static class ILValidator
                     case Code.Ldtoken:
                         if (instr.Operand is TypeReference)
                             break; // 第一层闭世界静态 Type 标识（typeof(T)，按需零开销）
+                        if (instr.Operand is FieldReference fr && fr.Resolve() is { HasFieldRVA: true })
+                            break; // 编译期静态只读数据段（InitializeArray / RuntimeHelpers.CreateSpan<T>）
                         diagnostics.Add(CreateDiag(
                             method, instr, "ILLVM004",
                             $"Runtime reflection / metadata token ('ldtoken') for non-type member is forbidden in ILLVM."));

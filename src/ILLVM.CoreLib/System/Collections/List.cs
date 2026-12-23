@@ -10,6 +10,7 @@ namespace System.Collections.Generic
     {
         private T[] _items;
         private int _count;
+        private int _version;
 
         public bool IsReadOnly => false;
 
@@ -17,21 +18,21 @@ namespace System.Collections.Generic
 
         public List()
         {
-            _items = new T[4];
+            _items = Array.Empty<T>();
             _count = 0;
         }
 
         public List(int capacity)
         {
             if (capacity < 0) throw new ArgumentOutOfRangeException("capacity");
-            _items = new T[capacity < 4 ? 4 : capacity];
+            _items = capacity == 0 ? Array.Empty<T>() : new T[capacity];
             _count = 0;
         }
 
         public List(IEnumerable<T> collection)
         {
             if (collection == null) throw new ArgumentNullException("collection");
-            _items = new T[4];
+            _items = Array.Empty<T>();
             _count = 0;
             AddRange(collection);
         }
@@ -44,9 +45,10 @@ namespace System.Collections.Generic
             set
             {
                 if (value < _count) throw new ArgumentOutOfRangeException("value");
+                if (value > 0x7FFFFFC7) throw new OutOfMemoryException();
                 if (value != _items.Length)
                 {
-                    T[] next = new T[value];
+                    T[] next = value == 0 ? Array.Empty<T>() : new T[value];
                     for (int i = 0; i < _count; i++) next[i] = _items[i];
                     _items = next;
                 }
@@ -64,6 +66,7 @@ namespace System.Collections.Generic
             {
                 if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException("index");
                 _items[index] = value;
+                _version++;
             }
         }
 
@@ -72,9 +75,11 @@ namespace System.Collections.Generic
             if (capacity < 0) throw new ArgumentOutOfRangeException("capacity");
             if (_items.Length < capacity)
             {
-                int newCap = _items.Length == 0 ? 4 : _items.Length * 2;
-                if (newCap < capacity) newCap = capacity;
-                Capacity = newCap;
+                uint newCap = _items.Length == 0 ? 4u : (uint)_items.Length * 2u;
+                if (newCap > 0x7FFFFFC7u) newCap = 0x7FFFFFC7u;
+                if (newCap < (uint)capacity) newCap = (uint)capacity;
+                if (newCap > 0x7FFFFFC7u) throw new OutOfMemoryException();
+                Capacity = (int)newCap;
             }
             return _items.Length;
         }
@@ -83,16 +88,31 @@ namespace System.Collections.Generic
         {
             EnsureCapacity(_count + 1);
             _items[_count++] = item;
+            _version++;
         }
 
         public void AddRange(IEnumerable<T> collection)
         {
             if (collection == null) throw new ArgumentNullException("collection");
+            if (collection is ICollection<T> c)
+            {
+                int count = c.Count;
+                if (count > 0)
+                {
+                    if (count > int.MaxValue - _count) throw new OverflowException();
+                    int newCount = _count + count;
+                    EnsureCapacity(newCount);
+                    c.CopyTo(_items, _count);
+                    _count = newCount;
+                    _version++;
+                }
+                return;
+            }
             using var e = collection.GetEnumerator();
             while (e.MoveNext()) Add(e.Current);
         }
 
-        public ReadOnlyCollection<T> AsReadOnly() => new ReadOnlyCollection<T>(ToArray());
+        public ReadOnlyCollection<T> AsReadOnly() => new ReadOnlyCollection<T>(this);
 
         public List<TOutput> ConvertAll<TOutput>(Converter<T, TOutput> converter)
         {
@@ -104,15 +124,25 @@ namespace System.Collections.Generic
 
         public void Clear()
         {
-            for (int i = 0; i < _count; i++) _items[i] = default(T);
-            _count = 0;
+            if (_count > 0)
+            {
+                for (int i = 0; i < _count; i++) _items[i] = default(T);
+                _count = 0;
+            }
+            _version++;
         }
 
         public int IndexOf(T item) => IndexOf(item, 0, _count);
-        public int IndexOf(T item, int index) => IndexOf(item, index, _count - index);
+        public int IndexOf(T item, int index)
+        {
+            if ((uint)index > (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+            return IndexOf(item, index, _count - index);
+        }
 
         public int IndexOf(T item, int index, int count)
         {
+            if ((uint)index > (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+            if (count < 0 || index + count > _count) throw new ArgumentOutOfRangeException(nameof(count));
             int end = index + count;
             for (int i = index; i < end; i++)
                 if (CompilerIntrinsics.GenericEquals(_items[i], item)) return i;
@@ -120,10 +150,18 @@ namespace System.Collections.Generic
         }
 
         public int LastIndexOf(T item) => _count == 0 ? -1 : LastIndexOf(item, _count - 1, _count);
-        public int LastIndexOf(T item, int index) => _count == 0 ? -1 : LastIndexOf(item, index, index + 1);
+        public int LastIndexOf(T item, int index)
+        {
+            if (index >= _count) throw new ArgumentOutOfRangeException(nameof(index));
+            return LastIndexOf(item, index, index + 1);
+        }
         public int LastIndexOf(T item, int index, int count)
         {
+            if (_count != 0 && index < 0) throw new ArgumentOutOfRangeException(nameof(index));
+            if (_count != 0 && count < 0) throw new ArgumentOutOfRangeException(nameof(count));
             if (_count == 0) return -1;
+            if (index >= _count) throw new ArgumentOutOfRangeException(nameof(index));
+            if (count > index + 1) throw new ArgumentOutOfRangeException(nameof(count));
             int stop = index - count + 1;
             for (int i = index; i >= stop; i--)
                 if (CompilerIntrinsics.GenericEquals(_items[i], item)) return i;
@@ -146,6 +184,7 @@ namespace System.Collections.Generic
             for (int i = index; i < _count - 1; i++) _items[i] = _items[i + 1];
             _count--;
             _items[_count] = default(T);
+            _version++;
         }
 
         public int RemoveAll(Predicate<T> match)
@@ -160,6 +199,7 @@ namespace System.Collections.Generic
             int removed = _count - write;
             for (int i = write; i < _count; i++) _items[i] = default(T);
             _count = write;
+            if (removed > 0) _version++;
             return removed;
         }
 
@@ -170,19 +210,45 @@ namespace System.Collections.Generic
             for (int i = _count; i > index; i--) _items[i] = _items[i - 1];
             _items[index] = item;
             _count++;
+            _version++;
         }
 
         public void InsertRange(int index, IEnumerable<T> collection)
         {
             if (collection == null) throw new ArgumentNullException("collection");
             if ((uint)index > (uint)_count) throw new ArgumentOutOfRangeException("index");
+            if (collection is ICollection<T> c)
+            {
+                int count = c.Count;
+                if (count > 0)
+                {
+                    if (count > int.MaxValue - _count) throw new OverflowException();
+                    EnsureCapacity(_count + count);
+                    if (index < _count)
+                        Array.Copy(_items, index, _items, index + count, _count - index);
+                    if (ReferenceEquals(this, c))
+                    {
+                        Array.Copy(_items, 0, _items, index, index);
+                        Array.Copy(_items, index + count, _items, index * 2, _count - index);
+                    }
+                    else
+                    {
+                        c.CopyTo(_items, index);
+                    }
+                    _count += count;
+                    _version++;
+                }
+                return;
+            }
             var tmp = new List<T>(collection);
             int addCount = tmp.Count;
             if (addCount == 0) return;
+            if (addCount > int.MaxValue - _count) throw new OverflowException();
             EnsureCapacity(_count + addCount);
             for (int i = _count - 1; i >= index; i--) _items[i + addCount] = _items[i];
             for (int i = 0; i < addCount; i++) _items[index + i] = tmp[i];
             _count += addCount;
+            _version++;
         }
 
         public void RemoveRange(int index, int count)
@@ -192,25 +258,50 @@ namespace System.Collections.Generic
             for (int i = index + count; i < _count; i++) _items[i - count] = _items[i];
             for (int i = _count - count; i < _count; i++) _items[i] = default(T);
             _count -= count;
+            _version++;
         }
 
-        public void Reverse() => Array.Reverse(_items, 0, _count);
-        public void Reverse(int index, int count) => Array.Reverse(_items, index, count);
+        public void Reverse() { if (_count > 1) Array.Reverse(_items, 0, _count); _version++; }
+        public void Reverse(int index, int count)
+        {
+            if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
+            if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            if (_count - index < count) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+            if (count > 1) Array.Reverse(_items, index, count);
+            _version++;
+        }
 
-        public void Sort() => Array.Sort(_items, 0, _count);
-        public void Sort(IComparer<T> comparer) => Array.Sort(_items, 0, _count, comparer);
-        public void Sort(int index, int count, IComparer<T> comparer) => Array.Sort(_items, index, count, comparer);
+        public void Sort() { Sort(0, _count, null); }
+        public void Sort(IComparer<T> comparer) { Sort(0, _count, comparer); }
+        public void Sort(int index, int count, IComparer<T> comparer)
+        {
+            if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
+            if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            if (_count - index < count) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+            if (count > 1) Array.Sort(_items, index, count, comparer);
+            _version++;
+        }
         public void Sort(Comparison<T> comparison)
         {
-            if (_count <= 1) return;
-            T[] tmp = ToArray();
-            Array.Sort(tmp, comparison);
-            for (int i = 0; i < _count; i++) _items[i] = tmp[i];
+            if (comparison == null) throw new ArgumentNullException(nameof(comparison));
+            if (_count > 1)
+            {
+                T[] tmp = ToArray();
+                Array.Sort(tmp, comparison);
+                for (int i = 0; i < _count; i++) _items[i] = tmp[i];
+            }
+            _version++;
         }
 
-        public int BinarySearch(T item) => Array.BinarySearch(_items, 0, _count, item);
-        public int BinarySearch(T item, IComparer<T> comparer) => Array.BinarySearch(_items, 0, _count, item, comparer);
-        public int BinarySearch(int index, int count, T item, IComparer<T> comparer) => Array.BinarySearch(_items, index, count, item, comparer);
+        public int BinarySearch(T item) => BinarySearch(0, _count, item, null);
+        public int BinarySearch(T item, IComparer<T> comparer) => BinarySearch(0, _count, item, comparer);
+        public int BinarySearch(int index, int count, T item, IComparer<T> comparer)
+        {
+            if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
+            if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            if (_count - index < count) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+            return Array.BinarySearch(_items, index, count, item, comparer);
+        }
 
         public bool Exists(Predicate<T> match) => FindIndex(match) >= 0;
 
@@ -239,21 +330,30 @@ namespace System.Collections.Generic
         public int FindIndex(int startIndex, Predicate<T> match) => FindIndex(startIndex, _count - startIndex, match);
         public int FindIndex(int startIndex, int count, Predicate<T> match)
         {
-            if (match == null) throw new ArgumentNullException("match");
-            if (startIndex < 0 || count < 0 || startIndex + count > _count) throw new ArgumentOutOfRangeException("count");
+            if ((uint)startIndex > (uint)_count) throw new ArgumentOutOfRangeException(nameof(startIndex));
+            if (count < 0 || startIndex > _count - count) throw new ArgumentOutOfRangeException(nameof(count));
+            if (match == null) throw new ArgumentNullException(nameof(match));
             int end = startIndex + count;
             for (int i = startIndex; i < end; i++) if (match(_items[i])) return i;
             return -1;
         }
 
-        public int FindLastIndex(Predicate<T> match) => _count == 0 ? -1 : FindLastIndex(_count - 1, _count, match);
-        public int FindLastIndex(int startIndex, Predicate<T> match) => _count == 0 ? -1 : FindLastIndex(startIndex, startIndex + 1, match);
+        public int FindLastIndex(Predicate<T> match) => FindLastIndex(_count - 1, _count, match);
+        public int FindLastIndex(int startIndex, Predicate<T> match) => FindLastIndex(startIndex, startIndex + 1, match);
         public int FindLastIndex(int startIndex, int count, Predicate<T> match)
         {
-            if (match == null) throw new ArgumentNullException("match");
-            if (_count == 0) return -1;
-            int stop = startIndex - count + 1;
-            for (int i = startIndex; i >= stop; i--) if (match(_items[i])) return i;
+            if (match == null) throw new ArgumentNullException(nameof(match));
+            if (_count == 0)
+            {
+                if (startIndex != -1) throw new ArgumentOutOfRangeException(nameof(startIndex));
+            }
+            else
+            {
+                if ((uint)startIndex >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(startIndex));
+            }
+            if (count < 0 || startIndex - count + 1 < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            int stop = startIndex - count;
+            for (int i = startIndex; i > stop; i--) if (match(_items[i])) return i;
             return -1;
         }
 
@@ -300,28 +400,54 @@ namespace System.Collections.Generic
         /// <summary>返回零堆分配的值类型枚举器，供 C# foreach 使用。</summary>
         public Enumerator GetEnumerator() => new Enumerator(this);
 
-        IEnumerator<T> IEnumerable<T>.GetEnumerator() => new RefEnumerator(this);
+        IEnumerator<T> IEnumerable<T>.GetEnumerator() => _count == 0 ? EmptyEnumerator.Instance : new RefEnumerator(this);
+
+        private sealed class EmptyEnumerator : IEnumerator<T>
+        {
+            public static readonly EmptyEnumerator Instance = new EmptyEnumerator();
+            public T Current => throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+            public bool MoveNext() => false;
+            public void Reset() { }
+            public void Dispose() { }
+        }
 
         private sealed class RefEnumerator : IEnumerator<T>
         {
             private readonly List<T> _list;
             private int _index;
+            private readonly int _version;
+            private T _current;
 
             public RefEnumerator(List<T> list)
             {
                 _list = list;
-                _index = -1;
+                _index = 0;
+                _version = list._version;
+                _current = default(T);
             }
 
-            public T Current => _list[_index];
+            public T Current => _current;
 
             public bool MoveNext()
             {
-                _index++;
-                return _index < _list._count;
+                if (_version != _list._version) throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                if ((uint)_index < (uint)_list._count)
+                {
+                    _current = _list._items[_index];
+                    _index++;
+                    return true;
+                }
+                _index = _list._count + 1;
+                _current = default(T);
+                return false;
             }
 
-            public void Reset() => _index = -1;
+            public void Reset()
+            {
+                if (_version != _list._version) throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                _index = 0;
+                _current = default(T);
+            }
             public void Dispose() { }
         }
 
@@ -329,22 +455,39 @@ namespace System.Collections.Generic
         {
             private List<T> _list;
             private int _index;
+            private readonly int _version;
+            private T _current;
 
             public Enumerator(List<T> list)
             {
                 _list = list;
-                _index = -1;
+                _index = 0;
+                _version = list._version;
+                _current = default(T);
             }
 
-            public void Reset() => _index = -1;
+            public void Reset()
+            {
+                if (_version != _list._version) throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                _index = 0;
+                _current = default(T);
+            }
             public void Dispose() { }
 
-            public T Current => _list[_index];
+            public T Current => _current;
 
             public bool MoveNext()
             {
-                _index++;
-                return _index < _list._count;
+                if (_version != _list._version) throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                if ((uint)_index < (uint)_list._count)
+                {
+                    _current = _list._items[_index];
+                    _index++;
+                    return true;
+                }
+                _index = _list._count + 1;
+                _current = default(T);
+                return false;
             }
         }
     }

@@ -12,7 +12,7 @@ public static class LlvmTypeMapper
         type = TypeLayoutEngine.UnwrapModifiers(type);
         if (type.IsPointer || type is FunctionPointerType)
             return true;
-        if (type.MetadataType == MetadataType.ValueType && type.Resolve() is { IsEnum: true } enumDef)
+        if ((type.MetadataType == MetadataType.ValueType || type is GenericInstanceType) && type.Resolve() is { IsEnum: true } enumDef)
         {
             var valField = enumDef.Fields.FirstOrDefault(f => !f.IsStatic);
             if (valField != null)

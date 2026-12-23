@@ -61,6 +61,7 @@ namespace System.Linq
     {
         private readonly List<Grouping<TKey, TElement>> _groups;
         private readonly Dictionary<TKey, int> _keyToIndex;
+        private Grouping<TKey, TElement> _nullGroup;
 
         internal Lookup(IEqualityComparer<TKey> comparer)
         {
@@ -76,6 +77,16 @@ namespace System.Linq
 
         internal void Add(TKey key, TElement element)
         {
+            if (key == null)
+            {
+                if (_nullGroup == null)
+                {
+                    _nullGroup = new Grouping<TKey, TElement>(key);
+                    _groups.Add(_nullGroup);
+                }
+                _nullGroup.Add(element);
+                return;
+            }
             if (_keyToIndex.TryGetValue(key, out int idx))
             {
                 _groups[idx].Add(element);
@@ -95,13 +106,15 @@ namespace System.Linq
         {
             get
             {
+                if (key == null)
+                    return _nullGroup ?? Enumerable.Empty<TElement>();
                 if (_keyToIndex.TryGetValue(key, out int idx))
                     return _groups[idx];
                 return Enumerable.Empty<TElement>();
             }
         }
 
-        public bool Contains(TKey key) => _keyToIndex.ContainsKey(key);
+        public bool Contains(TKey key) => key == null ? _nullGroup != null : _keyToIndex.ContainsKey(key);
 
         public IEnumerable<TResult> ApplyResultSelector<TResult>(Func<TKey, IEnumerable<TElement>, TResult> resultSelector)
         {

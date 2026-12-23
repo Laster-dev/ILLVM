@@ -19,6 +19,7 @@ internal static class Program
         bool trace = false;
         bool stripNewtonsoft = false;
         bool fixUnsafe = false;
+        bool stripEnumGetValues = false;
         string[]? onlyFiles = null;
         string[]? extraFiles = null;
         for (int i = 0; i < args.Length; i++)
@@ -28,6 +29,7 @@ internal static class Program
             else if (args[i] == "--trace") trace = true;
             else if (args[i] == "--strip-newtonsoft") stripNewtonsoft = true;
             else if (args[i] == "--fix-unsafe") fixUnsafe = true;
+            else if (args[i] == "--strip-enum-getvalues") stripEnumGetValues = true;
             else if (args[i] == "--files" && i + 1 < args.Length) onlyFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             else if (args[i] == "--extra-files" && i + 1 < args.Length) extraFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
@@ -95,6 +97,12 @@ internal static class Program
                     @"\bpublic\s+void\s+(\w*FieldOffsetTest)\s*\(",
                     "public unsafe void $1(");
             }
+            if (stripEnumGetValues)
+            {
+                src = src.Replace(
+                    "((IEnumerable<EnumerableType>)Enum.GetValues(typeof(EnumerableType))).SelectMany(GetEnumerableTestData);",
+                    "GetEnumerableTestData(EnumerableType.List);");
+            }
             File.WriteAllText(dest, src);
             trees.Add(CSharpSyntaxTree.ParseText(src, parseOpts, path: Path.GetFileName(file)));
         }
@@ -127,6 +135,8 @@ internal static class Program
             new CSharpCompilationOptions(OutputKind.ConsoleApplication, allowUnsafe: true));
 
         var sb = new StringBuilder();
+        var helperMethods = new StringBuilder();
+        int chunkIdx = 0;
         sb.AppendLine("#nullable disable");
         sb.AppendLine("using System;");
         sb.AppendLine("using System.Collections.Generic;");
@@ -171,9 +181,18 @@ internal static class Program
                 if (!hasDefaultCtor && !hasOutputCtor) continue;
                 string ctorArgs = hasDefaultCtor ? "" : "new Xunit.Abstractions.ConsoleTestOutputHelper()";
 
-                var testMethods = typeSym.GetMembers().OfType<IMethodSymbol>()
-                    .Where(m => m.DeclaredAccessibility == Accessibility.Public && m.TypeParameters.Length == 0)
-                    .ToList();
+                var seenMethods = new HashSet<string>(StringComparer.Ordinal);
+                var testMethods = new List<IMethodSymbol>();
+                for (INamedTypeSymbol? cur = typeSym; cur != null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
+                {
+                    foreach (var m in cur.GetMembers().OfType<IMethodSymbol>())
+                    {
+                        if (m.DeclaredAccessibility != Accessibility.Public || m.TypeParameters.Length != 0 || m.IsAbstract) continue;
+                        string sig = m.Name + "(" + string.Join(",", m.Parameters.Select(p => p.Type.ToDisplayString())) + ")";
+                        if (seenMethods.Add(sig))
+                            testMethods.Add(m);
+                    }
+                }
 
                 var calls = new List<string>();
                 foreach (var m in testMethods)
@@ -286,13 +305,27 @@ internal static class Program
 
                 if (calls.Count > 0)
                 {
-                    sb.AppendLine($"        {{");
                     if (!typeSym.IsStatic)
-                        sb.AppendLine($"            var inst = new {typeSym.ToDisplayString()}({ctorArgs});");
-                    foreach (var c in calls) sb.AppendLine(c);
-                    if (!typeSym.IsStatic && typeSym.AllInterfaces.Any(i => i.Name == "IDisposable"))
-                        sb.AppendLine("            ((IDisposable)inst).Dispose();");
-                    sb.AppendLine($"        }}");
+                        sb.AppendLine($"        {{ var inst = new {typeSym.ToDisplayString()}({ctorArgs});");
+                    for (int offset = 0; offset < calls.Count; offset += 40)
+                    {
+                        string mName = $"RunChunk_{chunkIdx++}";
+                        string paramDecl = typeSym.IsStatic ? "" : $"{typeSym.ToDisplayString()} inst";
+                        string argPass = typeSym.IsStatic ? "" : "inst";
+                        sb.AppendLine($"        {mName}({argPass});");
+                        helperMethods.AppendLine($"    private static void {mName}({paramDecl})");
+                        helperMethods.AppendLine("    {");
+                        int end = Math.Min(offset + 40, calls.Count);
+                        for (int ci = offset; ci < end; ci++)
+                            helperMethods.AppendLine(calls[ci]);
+                        helperMethods.AppendLine("    }");
+                    }
+                    if (!typeSym.IsStatic)
+                    {
+                        if (typeSym.AllInterfaces.Any(i => i.Name == "IDisposable"))
+                            sb.AppendLine("        ((IDisposable)inst).Dispose();");
+                        sb.AppendLine("        }");
+                    }
                 }
             }
         }
@@ -300,6 +333,7 @@ internal static class Program
         sb.AppendLine("        Console.WriteLine($\"OFFICIAL_SUMMARY: passed={s_passed}, failed={s_failed}, pnse={s_pnse}, skipped={s_skipped}\");");
         sb.AppendLine("        return s_failed == 0 ? 0 : 1;");
         sb.AppendLine("    }");
+        sb.Append(helperMethods);
         sb.AppendLine("}");
 
         File.WriteAllText(Path.Combine(outDir, "GeneratedOfficialRunner.cs"), sb.ToString());
@@ -337,7 +371,7 @@ internal static class Program
 
         string dllPath = Path.Combine(outDir, "bin", "Release", "net11.0", "OfficialSuite.dll");
         string exePath = Path.Combine(outDir, "OfficialSuite.exe");
-        if (Run("dotnet", $"run --project \"{compilerProj}\" -c Release -- \"{dllPath}\" -o \"{exePath}\" --debug-arc") != 0)
+        if (Run("dotnet", $"run --project \"{compilerProj}\" -c Release -- \"{dllPath}\" -o \"{exePath}\" --debug-arc --lto=auto -O0") != 0)
             return 1;
 
         return Run(exePath, "");

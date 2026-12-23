@@ -140,6 +140,11 @@ public sealed class TypeLayoutEngine
                 ?? throw new InvalidOperationException($"Cannot resolve generic type '{git.FullName}'.");
             if (!resolved.IsValueType)
                 return "ptr";
+            if (resolved.IsEnum)
+            {
+                var valField = resolved.Fields.FirstOrDefault(f => !f.IsStatic);
+                return valField != null ? MapType(valField.FieldType) : "i32";
+            }
             var spec = new SpecializedType(resolved, git.GenericArguments.ToArray());
             return GetOrCreateLayout(spec).LlvmTypeName;
         }

@@ -173,6 +173,7 @@ public static class PlatformDetection
     public static bool IsDebuggerTypeProxyAttributeSupported => false;
     public static bool IsThreadingSupported => true;
     public static bool IsMultithreadingSupported => true;
+    public static bool IsPreciseGcSupported => false;
     public static bool IsReflectionEmitSupported => false;
     public static bool IsInvokingStaticMethodsSupported => false;
     public static bool IsNotBuiltWithAggressiveTrimming => true;
@@ -299,6 +300,9 @@ namespace Xunit
         }
 
         public static void Equal<T>(T[]? expected, T[]? actual)
+            => Equal((IEnumerable<T>?)expected, (IEnumerable<T>?)actual);
+
+        public static void Equal<T>(List<T>? expected, List<T>? actual)
             => Equal((IEnumerable<T>?)expected, (IEnumerable<T>?)actual);
 
         public static void Equal<T>(T[][]? expected, T[][]? actual)
@@ -573,6 +577,20 @@ namespace Xunit
         public static TException Throws<TException>(string? paramName, Func<object?> testCode) where TException : ArgumentException
             => Throws<TException>(paramName, () => { _ = testCode(); });
 
+        public static Exception Throws(Type exceptionType, Action testCode)
+        {
+            try { testCode(); }
+            catch (Exception ex) when (exceptionType.Equals(ex.GetType())) { return ex; }
+            catch (Exception ex)
+            {
+                throw new Xunit.Sdk.XunitException($"Assert.Throws({exceptionType.Name}) Failure: threw {ex.GetType().Name}: {ex.Message}");
+            }
+            throw new Xunit.Sdk.XunitException($"Assert.Throws({exceptionType.Name}) Failure: no exception thrown");
+        }
+
+        public static Exception Throws(Type exceptionType, Func<object?> testCode)
+            => Throws(exceptionType, () => { _ = testCode(); });
+
         public static TException ThrowsAny<TException>(Action testCode) where TException : Exception
             => Throws<TException>(testCode);
 
@@ -603,6 +621,20 @@ namespace Xunit
 
         public static TException Throws<TException>(string? paramName, Func<object?> testCode) where TException : ArgumentException
             => Throws<TException>(paramName, () => { _ = testCode(); });
+
+        public static Exception Throws(Type exceptionType, Action testCode)
+        {
+            try { testCode(); }
+            catch (Exception ex) when (exceptionType.Equals(ex.GetType())) { return ex; }
+            catch (Exception ex)
+            {
+                throw new Xunit.Sdk.XunitException($"Assert.Throws({exceptionType.Name}) Failure: threw {ex.GetType().Name}: {ex.Message}");
+            }
+            throw new Xunit.Sdk.XunitException($"Assert.Throws({exceptionType.Name}) Failure: no exception thrown");
+        }
+
+        public static Exception Throws(Type exceptionType, Func<object?> testCode)
+            => Throws(exceptionType, () => { _ = testCode(); });
 
         public static TException Throws<TException>(string? netCoreParamName, string? netFxParamName, Action testCode) where TException : ArgumentException
             => Throws<TException>(netCoreParamName, testCode);

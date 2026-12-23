@@ -88,9 +88,11 @@ namespace System
         {
             if (sourceArray == null) throw new ArgumentNullException("sourceArray");
             if (destinationArray == null) throw new ArgumentNullException("destinationArray");
-            if (sourceIndex < 0 || destinationIndex < 0 || length < 0 ||
-                sourceIndex + length > sourceArray.Length || destinationIndex + length > destinationArray.Length)
-                throw new ArgumentOutOfRangeException("length");
+            if (sourceIndex < 0) throw new ArgumentOutOfRangeException("sourceIndex");
+            if (destinationIndex < 0) throw new ArgumentOutOfRangeException("destinationIndex");
+            if (length < 0) throw new ArgumentOutOfRangeException("length");
+            if (sourceIndex + length > sourceArray.Length) throw new ArgumentException("Source array was not long enough.");
+            if (destinationIndex + length > destinationArray.Length) throw new ArgumentException("Destination array was not long enough.");
             if (sourceArray == destinationArray && destinationIndex > sourceIndex && destinationIndex < sourceIndex + length)
             {
                 for (int i = length - 1; i >= 0; i--)
@@ -471,10 +473,17 @@ namespace System
         {
             private readonly T[] _array;
             private int _index;
-            public ArrayEnumerator(T[] array) { _array = array; _index = -1; }
-            public T Current => _array[_index];
-            public bool MoveNext() { _index++; return _index < _array.Length; }
-            public void Reset() => _index = -1;
+            private T _current;
+            public ArrayEnumerator(T[] array) { _array = array; _index = -1; _current = default(T); }
+            public T Current => _current;
+            public bool MoveNext()
+            {
+                _index++;
+                if (_index < _array.Length) { _current = _array[_index]; return true; }
+                _current = default(T);
+                return false;
+            }
+            public void Reset() { _index = -1; _current = default(T); }
             public void Dispose() { }
         }
     }
