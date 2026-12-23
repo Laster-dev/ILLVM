@@ -157,30 +157,55 @@ namespace System.Text.Json
         public ReadOnlySpan<byte> EncodedUtf8Bytes => _utf8 == null ? ReadOnlySpan<byte>.Empty : new ReadOnlySpan<byte>(_utf8);
 
         public static JsonEncodedText Encode(string value)
+            => Encode(value, Text.Encodings.Web.JavaScriptEncoder.Default);
+
+        public static JsonEncodedText Encode(string value, Text.Encodings.Web.JavaScriptEncoder encoder)
         {
             if (value == null) throw new ArgumentNullException("value");
-            string escaped = JsonEscapeHelper.EscapeStringContent(value);
+            ValidateUtf16(value.AsSpan());
+            var enc = encoder ?? Text.Encodings.Web.JavaScriptEncoder.Default;
+            string escaped = enc.Encode(value);
             return new JsonEncodedText(escaped, Encoding.UTF8.GetBytes(escaped));
         }
 
-        public static JsonEncodedText Encode(string value, Text.Encodings.Web.JavaScriptEncoder encoder)
-            => Encode(value);
-
         public static JsonEncodedText Encode(ReadOnlySpan<char> value)
-            => Encode(new string(value));
+            => Encode(value, Text.Encodings.Web.JavaScriptEncoder.Default);
 
         public static JsonEncodedText Encode(ReadOnlySpan<char> value, Text.Encodings.Web.JavaScriptEncoder encoder)
-            => Encode(new string(value));
+        {
+            ValidateUtf16(value);
+            var enc = encoder ?? Text.Encodings.Web.JavaScriptEncoder.Default;
+            string escaped = enc.Encode(new string(value));
+            return new JsonEncodedText(escaped, Encoding.UTF8.GetBytes(escaped));
+        }
+
+        private static void ValidateUtf16(ReadOnlySpan<char> value)
+        {
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
+                        throw new ArgumentException("Invalid UTF-16 surrogate.", nameof(value));
+                    i++;
+                }
+                else if (char.IsLowSurrogate(c))
+                {
+                    throw new ArgumentException("Invalid UTF-16 surrogate.", nameof(value));
+                }
+            }
+        }
 
         public static JsonEncodedText Encode(ReadOnlySpan<byte> utf8Value)
             => Encode(Encoding.UTF8.GetString(utf8Value));
 
         public static JsonEncodedText Encode(ReadOnlySpan<byte> utf8Value, Text.Encodings.Web.JavaScriptEncoder encoder)
-            => Encode(Encoding.UTF8.GetString(utf8Value));
+            => Encode(Encoding.UTF8.GetString(utf8Value), encoder);
 
-        public bool Equals(JsonEncodedText other) => Value == other.Value;
+        public bool Equals(JsonEncodedText other) => _value == other._value;
         public override bool Equals(object obj) => obj is JsonEncodedText other && Equals(other);
-        public override int GetHashCode() => Value.GetHashCode();
+        public override int GetHashCode() => _value == null ? 0 : _value.GetHashCode();
         public override string ToString() => Value;
     }
 

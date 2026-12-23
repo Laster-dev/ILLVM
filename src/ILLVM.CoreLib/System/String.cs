@@ -9,7 +9,7 @@ namespace System
     /// <summary>
     /// 不可变字符串（与官方 .NET 11 System.String 100% 对齐；字面量为零分配常驻对象，动态结果由 ARC 自动回收）。
     /// </summary>
-    public sealed class String : Object, IEnumerable<char>, Collections.IEnumerable
+    public sealed class String : Object, IEnumerable<char>, Collections.IEnumerable, IComparable, IComparable<string>, IEquatable<string>, ICloneable
     {
         /// <summary>表示空字符串（只读字段）。</summary>
         public static readonly string Empty = "";
@@ -347,6 +347,13 @@ namespace System
         }
 
         public int CompareTo(string strB) => Compare(this, strB, StringComparison.Ordinal);
+
+        public int CompareTo(object value)
+        {
+            if (value == null) return 1;
+            if (value is string s) return CompareTo(s);
+            throw new ArgumentException("Object must be of type String.");
+        }
 
         public static int Compare(string strA, string strB) => Compare(strA, strB, StringComparison.Ordinal);
         public static int Compare(string strA, string strB, bool ignoreCase)

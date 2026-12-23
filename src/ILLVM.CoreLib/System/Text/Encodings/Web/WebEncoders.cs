@@ -19,12 +19,16 @@ namespace System.Text.Encodings.Web
         public abstract bool WillEncode(int unicodeScalar);
 
         /// <summary>对字符串进行编码；若无需编码则零分配直接返回原字符串。</summary>
-        public virtual string Encode(string value)
+        public virtual unsafe string Encode(string value)
         {
             if (value == null) throw new ArgumentNullException("value");
             if (value.Length == 0) return string.Empty;
 
-            int firstIndex = FindFirstCharacterToEncode(value, 0, value.Length);
+            int firstIndex;
+            fixed (char* ptr = value)
+            {
+                firstIndex = FindFirstCharacterToEncode(ptr, value.Length);
+            }
             if (firstIndex < 0)
                 return value;
 
@@ -217,11 +221,68 @@ namespace System.Text.Encodings.Web
             }
         }
 
+        /// <summary>在非托管字符缓冲区中查找首个需要编码的字符索引；若全部无需编码则返回 -1。</summary>
+        public abstract unsafe int FindFirstCharacterToEncode(char* text, int textLength);
+
+        /// <summary>尝试将单个 Unicode 标量值编码写入目标字符缓冲区。</summary>
+        public abstract unsafe bool TryEncodeUnicodeScalar(int unicodeScalar, char* buffer, int bufferLength, out int numberOfCharactersWritten);
+
+        internal protected unsafe int FindFirstCharacterToEncodeCore(char* text, int textLength)
+        {
+            for (int i = 0; i < textLength; i++)
+            {
+                char c = text[i];
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 < textLength && char.IsLowSurrogate(text[i + 1]))
+                    {
+                        int scalar = char.ConvertToUtf32(c, text[i + 1]);
+                        if (WillEncode(scalar)) return i;
+                        i++;
+                        continue;
+                    }
+                    return i;
+                }
+                if (char.IsLowSurrogate(c) || WillEncode(c))
+                    return i;
+            }
+            return -1;
+        }
+
+        internal static unsafe bool CopyEncodedToBuffer(string encoded, char* buffer, int bufferLength, out int written)
+        {
+            if (encoded.Length > bufferLength)
+            {
+                written = 0;
+                return false;
+            }
+            for (int i = 0; i < encoded.Length; i++)
+                buffer[i] = encoded[i];
+            written = encoded.Length;
+            return true;
+        }
+
         /// <summary>将单个 Unicode 标量编码后追加到 <see cref="StringBuilder"/>。</summary>
-        protected abstract void AppendEncodedScalar(StringBuilder sb, int unicodeScalar);
+        protected virtual unsafe void AppendEncodedScalar(StringBuilder sb, int unicodeScalar)
+        {
+            char* buf = stackalloc char[64];
+            if (TryEncodeUnicodeScalar(unicodeScalar, buf, 64, out int written))
+            {
+                for (int i = 0; i < written; i++)
+                    sb.Append(buf[i]);
+            }
+        }
 
         /// <summary>将单个 Unicode 标量编码后写入 <see cref="TextWriter"/>。</summary>
-        protected abstract void WriteEncodedScalar(TextWriter output, int unicodeScalar);
+        protected virtual unsafe void WriteEncodedScalar(TextWriter output, int unicodeScalar)
+        {
+            char* buf = stackalloc char[64];
+            if (TryEncodeUnicodeScalar(unicodeScalar, buf, 64, out int written))
+            {
+                for (int i = 0; i < written; i++)
+                    output.Write(buf[i]);
+            }
+        }
     }
 
     /// <summary>
@@ -262,6 +323,16 @@ namespace System.Text.Encodings.Web
                     default:
                         return false;
                 }
+            }
+
+            public override unsafe int FindFirstCharacterToEncode(char* text, int textLength)
+                => FindFirstCharacterToEncodeCore(text, textLength);
+
+            public override unsafe bool TryEncodeUnicodeScalar(int unicodeScalar, char* buffer, int bufferLength, out int numberOfCharactersWritten)
+            {
+                var sb = new StringBuilder(16);
+                AppendEncodedScalar(sb, unicodeScalar);
+                return CopyEncodedToBuffer(sb.ToString(), buffer, bufferLength, out numberOfCharactersWritten);
             }
 
             protected override void AppendEncodedScalar(StringBuilder sb, int unicodeScalar)
@@ -373,6 +444,16 @@ namespace System.Text.Encodings.Web
                 return true;
             }
 
+            public override unsafe int FindFirstCharacterToEncode(char* text, int textLength)
+                => FindFirstCharacterToEncodeCore(text, textLength);
+
+            public override unsafe bool TryEncodeUnicodeScalar(int unicodeScalar, char* buffer, int bufferLength, out int numberOfCharactersWritten)
+            {
+                var sb = new StringBuilder(16);
+                AppendEncodedScalar(sb, unicodeScalar);
+                return CopyEncodedToBuffer(sb.ToString(), buffer, bufferLength, out numberOfCharactersWritten);
+            }
+
             protected override void AppendEncodedScalar(StringBuilder sb, int unicodeScalar)
             {
                 if (unicodeScalar < 0x80)
@@ -457,16 +538,25 @@ namespace System.Text.Encodings.Web
         /// <summary>创建默认的 <see cref="JavaScriptEncoder"/> 实例。</summary>
         public static JavaScriptEncoder Create() => DefaultJavaScriptEncoder.DefaultSingleton;
 
+        /// <summary>创建仅允许指定 Unicode 范围免转义的 <see cref="JavaScriptEncoder"/> 实例。</summary>
+        public static JavaScriptEncoder Create(params Text.Unicode.UnicodeRange[] allowedRanges)
+        {
+            if (allowedRanges == null) throw new ArgumentNullException(nameof(allowedRanges));
+            return new DefaultJavaScriptEncoder(escapeHtmlSensitive: true, allowedRanges);
+        }
+
         private sealed class DefaultJavaScriptEncoder : JavaScriptEncoder
         {
-            public static readonly DefaultJavaScriptEncoder DefaultSingleton = new DefaultJavaScriptEncoder(escapeHtmlSensitive: true);
-            public static readonly DefaultJavaScriptEncoder RelaxedSingleton = new DefaultJavaScriptEncoder(escapeHtmlSensitive: false);
+            public static readonly DefaultJavaScriptEncoder DefaultSingleton = new DefaultJavaScriptEncoder(escapeHtmlSensitive: true, null);
+            public static readonly DefaultJavaScriptEncoder RelaxedSingleton = new DefaultJavaScriptEncoder(escapeHtmlSensitive: false, null);
 
             private readonly bool _escapeHtmlSensitive;
+            private readonly Text.Unicode.UnicodeRange[] _allowedRanges;
 
-            private DefaultJavaScriptEncoder(bool escapeHtmlSensitive)
+            internal DefaultJavaScriptEncoder(bool escapeHtmlSensitive, Text.Unicode.UnicodeRange[] allowedRanges)
             {
                 _escapeHtmlSensitive = escapeHtmlSensitive;
+                _allowedRanges = allowedRanges;
             }
 
             public override int MaxOutputCharactersPerInputCharacter => 12;
@@ -494,7 +584,28 @@ namespace System.Text.Encodings.Web
                     }
                 }
 
-                return false;
+                if (_allowedRanges != null)
+                {
+                    for (int i = 0; i < _allowedRanges.Length; i++)
+                    {
+                        var r = _allowedRanges[i];
+                        if (r != null && unicodeScalar >= r.FirstCodePoint && unicodeScalar < r.FirstCodePoint + r.Length)
+                            return false;
+                    }
+                    return true;
+                }
+
+                return _escapeHtmlSensitive && unicodeScalar >= 0x7F;
+            }
+
+            public override unsafe int FindFirstCharacterToEncode(char* text, int textLength)
+                => FindFirstCharacterToEncodeCore(text, textLength);
+
+            public override unsafe bool TryEncodeUnicodeScalar(int unicodeScalar, char* buffer, int bufferLength, out int numberOfCharactersWritten)
+            {
+                var sb = new StringBuilder(16);
+                AppendEncodedScalar(sb, unicodeScalar);
+                return CopyEncodedToBuffer(sb.ToString(), buffer, bufferLength, out numberOfCharactersWritten);
             }
 
             protected override void AppendEncodedScalar(StringBuilder sb, int unicodeScalar)

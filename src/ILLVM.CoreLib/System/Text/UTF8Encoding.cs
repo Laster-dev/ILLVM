@@ -95,6 +95,86 @@ namespace System.Text
             return pos;
         }
 
+        private static unsafe int DecodeStep(byte* bytes, int count, int i, out uint codePoint, out bool invalid)
+        {
+            byte b = bytes[i];
+            invalid = false;
+            if (b < 0x80)
+            {
+                codePoint = b;
+                return 1;
+            }
+            if (b >= 0xC2 && b <= 0xDF)
+            {
+                if (i + 1 < count && (bytes[i + 1] & 0xC0) == 0x80)
+                {
+                    codePoint = ((uint)(b & 0x1F) << 6) | (uint)(bytes[i + 1] & 0x3F);
+                    return 2;
+                }
+                invalid = true;
+                codePoint = 0xFFFD;
+                return 1;
+            }
+            if (b >= 0xE0 && b <= 0xEF)
+            {
+                if (i + 1 < count)
+                {
+                    byte b2 = bytes[i + 1];
+                    bool b2Valid = b == 0xE0 ? (b2 >= 0xA0 && b2 <= 0xBF)
+                                 : b == 0xED ? (b2 >= 0x80 && b2 <= 0x9F)
+                                 : (b2 >= 0x80 && b2 <= 0xBF);
+                    if (b2Valid)
+                    {
+                        if (i + 2 < count && (bytes[i + 2] & 0xC0) == 0x80)
+                        {
+                            codePoint = ((uint)(b & 0x0F) << 12) | ((uint)(b2 & 0x3F) << 6) | (uint)(bytes[i + 2] & 0x3F);
+                            return 3;
+                        }
+                        invalid = true;
+                        codePoint = 0xFFFD;
+                        return 2;
+                    }
+                }
+                invalid = true;
+                codePoint = 0xFFFD;
+                return 1;
+            }
+            if (b >= 0xF0 && b <= 0xF4)
+            {
+                if (i + 1 < count)
+                {
+                    byte b2 = bytes[i + 1];
+                    bool b2Valid = b == 0xF0 ? (b2 >= 0x90 && b2 <= 0xBF)
+                                 : b == 0xF4 ? (b2 >= 0x80 && b2 <= 0x8F)
+                                 : (b2 >= 0x80 && b2 <= 0xBF);
+                    if (b2Valid)
+                    {
+                        if (i + 2 < count && (bytes[i + 2] & 0xC0) == 0x80)
+                        {
+                            if (i + 3 < count && (bytes[i + 3] & 0xC0) == 0x80)
+                            {
+                                codePoint = ((uint)(b & 0x07) << 18) | ((uint)(b2 & 0x3F) << 12)
+                                          | ((uint)(bytes[i + 2] & 0x3F) << 6) | (uint)(bytes[i + 3] & 0x3F);
+                                return 4;
+                            }
+                            invalid = true;
+                            codePoint = 0xFFFD;
+                            return 3;
+                        }
+                        invalid = true;
+                        codePoint = 0xFFFD;
+                        return 2;
+                    }
+                }
+                invalid = true;
+                codePoint = 0xFFFD;
+                return 1;
+            }
+            invalid = true;
+            codePoint = 0xFFFD;
+            return 1;
+        }
+
         public override unsafe int GetCharCount(byte* bytes, int count)
         {
             if (count < 0) throw new ArgumentOutOfRangeException("count");
@@ -103,12 +183,9 @@ namespace System.Text
             int i = 0;
             while (i < count)
             {
-                byte b = bytes[i];
-                if (b < 0x80) { i += 1; chars++; }
-                else if ((b & 0xE0) == 0xC0 && i + 1 < count) { i += 2; chars++; }
-                else if ((b & 0xF0) == 0xE0 && i + 2 < count) { i += 3; chars++; }
-                else if ((b & 0xF8) == 0xF0 && i + 3 < count) { i += 4; chars += 2; }
-                else { i += 1; chars++; }
+                i += DecodeStep(bytes, count, i, out uint cp, out bool invalid);
+                if (invalid && _throwOnInvalid) throw new FormatException("Invalid UTF-8 byte sequence.");
+                chars += cp >= 0x10000U ? 2 : 1;
             }
             return chars;
         }
@@ -122,50 +199,19 @@ namespace System.Text
             int pos = 0;
             while (i < byteCount)
             {
-                byte b = bytes[i];
-                if (b < 0x80)
-                {
-                    if (pos >= charCount) throw new ArgumentException("Destination buffer too small.");
-                    chars[pos++] = (char)b;
-                    i += 1;
-                }
-                else if ((b & 0xE0) == 0xC0 && i + 1 < byteCount)
-                {
-                    if (pos >= charCount) throw new ArgumentException("Destination buffer too small.");
-                    uint cp = ((uint)(b & 0x1F) << 6) | (uint)(bytes[i + 1] & 0x3F);
-                    chars[pos++] = (char)cp;
-                    i += 2;
-                }
-                else if ((b & 0xF0) == 0xE0 && i + 2 < byteCount)
-                {
-                    if (pos >= charCount) throw new ArgumentException("Destination buffer too small.");
-                    uint cp = ((uint)(b & 0x0F) << 12) | ((uint)(bytes[i + 1] & 0x3F) << 6) | (uint)(bytes[i + 2] & 0x3F);
-                    chars[pos++] = (char)cp;
-                    i += 3;
-                }
-                else if ((b & 0xF8) == 0xF0 && i + 3 < byteCount)
+                i += DecodeStep(bytes, byteCount, i, out uint cp, out bool invalid);
+                if (invalid && _throwOnInvalid) throw new FormatException("Invalid UTF-8 byte sequence.");
+                if (cp >= 0x10000U)
                 {
                     if (pos + 1 >= charCount) throw new ArgumentException("Destination buffer too small.");
-                    uint cp = ((uint)(b & 0x07) << 18) | ((uint)(bytes[i + 1] & 0x3F) << 12)
-                            | ((uint)(bytes[i + 2] & 0x3F) << 6) | (uint)(bytes[i + 3] & 0x3F);
-                    if (cp >= 0x10000U && cp <= 0x10FFFFU)
-                    {
-                        uint v = cp - 0x10000U;
-                        chars[pos++] = (char)(0xD800U + (v >> 10));
-                        chars[pos++] = (char)(0xDC00U + (v & 0x3FFU));
-                    }
-                    else
-                    {
-                        chars[pos++] = '\uFFFD';
-                    }
-                    i += 4;
+                    uint v = cp - 0x10000U;
+                    chars[pos++] = (char)(0xD800U + (v >> 10));
+                    chars[pos++] = (char)(0xDC00U + (v & 0x3FFU));
                 }
                 else
                 {
-                    if (_throwOnInvalid) throw new FormatException("Invalid UTF-8 byte sequence.");
                     if (pos >= charCount) throw new ArgumentException("Destination buffer too small.");
-                    chars[pos++] = '\uFFFD';
-                    i += 1;
+                    chars[pos++] = (char)cp;
                 }
             }
             return pos;

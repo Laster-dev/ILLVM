@@ -5,6 +5,14 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
+namespace Microsoft.DotNet.XUnitExtensions
+{
+    public sealed class SkipTestException : Exception
+    {
+        public SkipTestException(string? reason = null) : base(reason) { }
+    }
+}
+
 namespace Xunit.Abstractions
 {
     public interface ITestOutputHelper
@@ -166,6 +174,33 @@ public static class PlatformDetection
     public static bool IsMultithreadingSupported => true;
     public static bool IsReflectionEmitSupported => false;
     public static bool IsInvokingStaticMethodsSupported => false;
+    public static bool IsNotBuiltWithAggressiveTrimming => true;
+}
+
+namespace System.Tests
+{
+    public sealed class ThreadCultureChange : IDisposable
+    {
+        private readonly System.Globalization.CultureInfo _origCulture;
+        private readonly System.Globalization.CultureInfo _origUICulture;
+
+        public ThreadCultureChange(string? cultureName)
+            : this(cultureName is null ? null : new System.Globalization.CultureInfo(cultureName), null) { }
+
+        public ThreadCultureChange(System.Globalization.CultureInfo? newCulture, System.Globalization.CultureInfo? newUICulture = null)
+        {
+            _origCulture = System.Globalization.CultureInfo.CurrentCulture;
+            _origUICulture = System.Globalization.CultureInfo.CurrentUICulture;
+            if (newCulture is not null) System.Globalization.CultureInfo.CurrentCulture = newCulture;
+            if (newUICulture is not null) System.Globalization.CultureInfo.CurrentUICulture = newUICulture;
+        }
+
+        public void Dispose()
+        {
+            System.Globalization.CultureInfo.CurrentCulture = _origCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = _origUICulture;
+        }
+    }
 }
 
 namespace Xunit
@@ -399,11 +434,25 @@ namespace Xunit
             throw new Xunit.Sdk.XunitException($"Assert.Contains() Failure: [{expected}] not found");
         }
 
+        public static void Contains<T>(IEnumerable<T> collection, Predicate<T> filter)
+        {
+            foreach (var item in collection)
+                if (filter(item)) return;
+            throw new Xunit.Sdk.XunitException("Assert.Contains(predicate) Failure: no matching item found");
+        }
+
         public static void DoesNotContain<T>(T expected, IEnumerable<T> collection)
         {
             foreach (var item in collection)
                 if (EqualityComparer<T>.Default.Equals(expected, item))
                     throw new Xunit.Sdk.XunitException($"Assert.DoesNotContain() Failure: [{expected}] was found");
+        }
+
+        public static void DoesNotContain<T>(IEnumerable<T> collection, Predicate<T> filter)
+        {
+            foreach (var item in collection)
+                if (filter(item))
+                    throw new Xunit.Sdk.XunitException("Assert.DoesNotContain(predicate) Failure: matching item found");
         }
 
         public static void Contains(string expectedSubstring, string? actualString)

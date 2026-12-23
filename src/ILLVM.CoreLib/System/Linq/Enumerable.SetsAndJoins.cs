@@ -336,7 +336,7 @@ namespace System.Linq
             return JoinIterator(outer, inner, outerKeySelector, innerKeySelector, resultSelector, comparer);
         }
 
-        public static IEnumerable<(TOuter, TInner)> Join<TOuter, TInner, TKey>(
+        public static IEnumerable<(TOuter Outer, TInner Inner)> Join<TOuter, TInner, TKey>(
             this IEnumerable<TOuter> outer,
             IEnumerable<TInner> inner,
             Func<TOuter, TKey> outerKeySelector,
@@ -352,11 +352,11 @@ namespace System.Linq
             Func<TOuter, TInner, TResult> resultSelector,
             IEqualityComparer<TKey> comparer)
         {
-            Lookup<TKey, TInner> lookup = CreateLookup(inner, innerKeySelector, static x => x, comparer);
+            Lookup<TKey, TInner> lookup = CreateLookup(inner, innerKeySelector, static x => x, comparer, skipNullKeys: true);
             foreach (TOuter o in outer)
             {
                 TKey key = outerKeySelector(o);
-                if (lookup.Contains(key))
+                if (key != null && lookup.Contains(key))
                 {
                     foreach (TInner i in lookup[key])
                         yield return resultSelector(o, i);
@@ -409,12 +409,12 @@ namespace System.Linq
             Func<TInner, TKey> innerKeySelector,
             IEqualityComparer<TKey> comparer)
         {
-            Lookup<TKey, TInner> lookup = CreateLookup(inner, innerKeySelector, static x => x, comparer);
+            Lookup<TKey, TInner> lookup = CreateLookup(inner, innerKeySelector, static x => x, comparer, skipNullKeys: true);
             foreach (TOuter o in outer)
             {
                 var g = new Grouping<TOuter, TInner>(o);
                 TKey key = outerKeySelector(o);
-                if (lookup.Contains(key))
+                if (key != null && lookup.Contains(key))
                 {
                     foreach (TInner i in lookup[key]) g.Add(i);
                 }
@@ -430,9 +430,12 @@ namespace System.Linq
             Func<TOuter, IEnumerable<TInner>, TResult> resultSelector,
             IEqualityComparer<TKey> comparer)
         {
-            Lookup<TKey, TInner> lookup = CreateLookup(inner, innerKeySelector, static x => x, comparer);
+            Lookup<TKey, TInner> lookup = CreateLookup(inner, innerKeySelector, static x => x, comparer, skipNullKeys: true);
             foreach (TOuter o in outer)
-                yield return resultSelector(o, lookup[outerKeySelector(o)]);
+            {
+                TKey key = outerKeySelector(o);
+                yield return resultSelector(o, key != null ? lookup[key] : Enumerable.Empty<TInner>());
+            }
         }
 
         public static IEnumerable<TResult> LeftJoin<TOuter, TInner, TKey, TResult>(
@@ -459,7 +462,7 @@ namespace System.Linq
             return LeftJoinIterator(outer, inner, outerKeySelector, innerKeySelector, resultSelector, comparer);
         }
 
-        public static IEnumerable<(TOuter, TInner)> LeftJoin<TOuter, TInner, TKey>(
+        public static IEnumerable<(TOuter Outer, TInner Inner)> LeftJoin<TOuter, TInner, TKey>(
             this IEnumerable<TOuter> outer,
             IEnumerable<TInner> inner,
             Func<TOuter, TKey> outerKeySelector,
@@ -475,11 +478,11 @@ namespace System.Linq
             Func<TOuter, TInner, TResult> resultSelector,
             IEqualityComparer<TKey> comparer)
         {
-            Lookup<TKey, TInner> lookup = CreateLookup(inner, innerKeySelector, static x => x, comparer);
+            Lookup<TKey, TInner> lookup = CreateLookup(inner, innerKeySelector, static x => x, comparer, skipNullKeys: true);
             foreach (TOuter o in outer)
             {
                 TKey key = outerKeySelector(o);
-                if (lookup.Contains(key))
+                if (key != null && lookup.Contains(key))
                 {
                     foreach (TInner i in lookup[key])
                         yield return resultSelector(o, i);
@@ -515,7 +518,7 @@ namespace System.Linq
             return RightJoinIterator(outer, inner, outerKeySelector, innerKeySelector, resultSelector, comparer);
         }
 
-        public static IEnumerable<(TOuter, TInner)> RightJoin<TOuter, TInner, TKey>(
+        public static IEnumerable<(TOuter Outer, TInner Inner)> RightJoin<TOuter, TInner, TKey>(
             this IEnumerable<TOuter> outer,
             IEnumerable<TInner> inner,
             Func<TOuter, TKey> outerKeySelector,
@@ -531,11 +534,11 @@ namespace System.Linq
             Func<TOuter, TInner, TResult> resultSelector,
             IEqualityComparer<TKey> comparer)
         {
-            Lookup<TKey, TOuter> lookup = CreateLookup(outer, outerKeySelector, static x => x, comparer);
+            Lookup<TKey, TOuter> lookup = CreateLookup(outer, outerKeySelector, static x => x, comparer, skipNullKeys: true);
             foreach (TInner i in inner)
             {
                 TKey key = innerKeySelector(i);
-                if (lookup.Contains(key))
+                if (key != null && lookup.Contains(key))
                 {
                     foreach (TOuter o in lookup[key])
                         yield return resultSelector(o, i);
@@ -563,7 +566,7 @@ namespace System.Linq
             return FullJoinIterator(outer, inner, outerKeySelector, innerKeySelector, resultSelector, comparer);
         }
 
-        public static IEnumerable<(TOuter, TInner)> FullJoin<TOuter, TInner, TKey>(
+        public static IEnumerable<(TOuter Outer, TInner Inner)> FullJoin<TOuter, TInner, TKey>(
             this IEnumerable<TOuter> outer,
             IEnumerable<TInner> inner,
             Func<TOuter, TKey> outerKeySelector,
@@ -579,12 +582,12 @@ namespace System.Linq
             Func<TOuter, TInner, TResult> resultSelector,
             IEqualityComparer<TKey> comparer)
         {
-            Lookup<TKey, TInner> innerLookup = CreateLookup(inner, innerKeySelector, static x => x, comparer);
+            Lookup<TKey, TInner> innerLookup = CreateLookup(inner, innerKeySelector, static x => x, comparer, skipNullKeys: true);
             var matchedKeys = new HashSet<TKey>(comparer);
             foreach (TOuter o in outer)
             {
                 TKey key = outerKeySelector(o);
-                if (innerLookup.Contains(key))
+                if (key != null && innerLookup.Contains(key))
                 {
                     matchedKeys.Add(key);
                     foreach (TInner i in innerLookup[key])
@@ -729,11 +732,16 @@ namespace System.Linq
             IEnumerable<TSource> source,
             Func<TSource, TKey> keySelector,
             Func<TSource, TElement> elementSelector,
-            IEqualityComparer<TKey> comparer)
+            IEqualityComparer<TKey> comparer,
+            bool skipNullKeys = false)
         {
             var lookup = new Lookup<TKey, TElement>(comparer);
             foreach (TSource item in source)
-                lookup.Add(keySelector(item), elementSelector(item));
+            {
+                TKey key = keySelector(item);
+                if (!skipNullKeys || key != null)
+                    lookup.Add(key, elementSelector(item));
+            }
             return lookup;
         }
     }

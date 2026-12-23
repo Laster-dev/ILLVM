@@ -271,6 +271,7 @@ internal static class Program
                 <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
                 <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
                 <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+                <LangVersion>preview</LangVersion>
                 <DebugType>portable</DebugType>
                 <NoWarn>CS0162;CS0219;CS0414;CS8632;CS1998;CS0618</NoWarn>
               </PropertyGroup>
