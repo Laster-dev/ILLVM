@@ -67,6 +67,7 @@ internal static class Program
         TestWave32DateOnlyTimeOnly();
         TestWave33CalendarsISOWeek();
         TestWave34CollectionsBuffersBase64();
+        TestWave35LazyLinq();
         TestSwarmWave3();
         TestSwarmWave4();
         TestSwarmWave5();
@@ -1676,7 +1677,7 @@ internal static class Program
                     int min = query.Min();
                     int max = query.Max();
                     int[] dup = new int[] { 5, 2, 5, 1, 2, 4 };
-                    var sortedUnique = dup.Distinct().OrderBy(static x => x);
+                    var sortedUnique = dup.Distinct().OrderBy(static x => x).ToList();
                     Console.WriteLine($"Linq={sum},{min},{max},Uniq={sortedUnique.Count},{sortedUnique[0]}..{sortedUnique[3]}");
                     return 0;
                 }
@@ -2622,7 +2623,7 @@ internal static class Program
                     var b = Enumerable.Range(3, 4); // 3,4,5,6
                     var inter = a.Intersect(b); // 3,4
                     var chunks = a.Chunk(2);
-                    Console.WriteLine($"LINQ2={inter.Count},{inter.Sum()},{chunks.Count},{a.TakeLast(2).Sum()}");
+                    Console.WriteLine($"LINQ2={inter.Count()},{inter.Sum()},{chunks.Count()},{a.TakeLast(2).Sum()}");
                 }
 
                 public static int Main()
@@ -3225,6 +3226,30 @@ internal static class Program
                     try { Base64Url.TryDecodeFromUtf8(new byte[] { (byte)'!' }, udec, out _); Console.WriteLine("U9=ok"); } catch (Exception e) { Console.WriteLine("U9=" + e.GetType().Name); }
                     byte[] paddedWs = Encoding.ASCII.GetBytes(" aG Vs\tbG8 ");
                     Console.WriteLine("U10=" + Ex(() => Base64Url.DecodeFromUtf8(paddedWs, udec)) + "|" + Encoding.ASCII.GetString(udec, 0, 5));
+                    byte[] udec2 = new byte[20];
+                    st = Base64Url.DecodeFromUtf8(Encoding.ASCII.GetBytes("aGVsbG8="), udec2, out int ubc1, out int ubw1, true);
+                    Console.WriteLine("U11=" + st + "|" + ubc1 + "|" + ubw1);
+                    st = Base64Url.DecodeFromUtf8(Encoding.ASCII.GetBytes("aGVsbG8="), udec2, out int ubc2, out int ubw2, false);
+                    Console.WriteLine("U12=" + st + "|" + ubc2 + "|" + ubw2);
+                    byte[] uws = Encoding.ASCII.GetBytes("aGVs bG8");
+                    st = Base64Url.DecodeFromUtf8(uws, udec2, out int uwbc, out int uwbw, false);
+                    Console.WriteLine("U13=" + st + "|" + uwbc + "|" + uwbw);
+                    st = Base64Url.DecodeFromUtf8(uws, udec2, out int uwbc2, out int uwbw2, true);
+                    Console.WriteLine("U14=" + st + "|" + uwbc2 + "|" + uwbw2);
+                    byte[] upad = Encoding.ASCII.GetBytes("aGVsbG8=");
+                    Console.WriteLine("U15=" + Base64Url.DecodeFromChars("aGVsbG8=".ToCharArray(), new byte[20]) + "|" + Encoding.ASCII.GetString(Base64Url.DecodeFromChars("aGVsbG8=".ToCharArray())));
+                    Console.WriteLine("U16=" + Encoding.ASCII.GetString(Base64Url.DecodeFromUtf8(Encoding.ASCII.GetBytes("aGVsbG8="))));
+                    Console.WriteLine("U17=" + Base64Url.IsValid("aGVsbG8=".AsSpan()) + "|" + Base64Url.IsValid(Encoding.ASCII.GetBytes(" aG Vs\tbG8 ").AsSpan()));
+                    Console.WriteLine("U18=" + Base64Url.IsValid("aGVsbG8h=".AsSpan()) + "|" + Base64Url.IsValid(Encoding.ASCII.GetBytes("aGVsbG8h=").AsSpan()));
+                    byte[] uinp2 = Encoding.ASCII.GetBytes("aGVsbG8=");
+                    Console.WriteLine("U19=" + Base64Url.DecodeFromUtf8InPlace(uinp2) + "|" + Encoding.ASCII.GetString(uinp2, 0, 5));
+                    st = Base64Url.DecodeFromUtf8(Encoding.ASCII.GetBytes("aGVsbG8hIQ=="), udec2, out int up2c, out int up2w, true);
+                    Console.WriteLine("U20=" + st + "|" + up2c + "|" + up2w);
+                    st = Base64Url.DecodeFromUtf8(Encoding.ASCII.GetBytes("aGVsbG8=aGVs"), udec2, out int umc, out int umw, true);
+                    Console.WriteLine("U21=" + st + "|" + umc + "|" + umw);
+                    st = Base64Url.DecodeFromUtf8(Encoding.ASCII.GetBytes("a=Vs"), udec2, out int ubpc, out int ubpw, true);
+                    Console.WriteLine("U22=" + st + "|" + ubpc + "|" + ubpw);
+                    Console.WriteLine("U23=" + Base64Url.TryDecodeFromChars("aGVsbG8=".ToCharArray(), new byte[20], out int utw) + "|" + utw);
 
                     HashSet<int> hs = new HashSet<int>();
                     hs.Add(1); hs.Add(2);
@@ -3278,9 +3303,76 @@ internal static class Program
         Assert("Wave34 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
         Assert("Wave34 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
         Assert("Base64 length/UTF8/char/partial APIs", rOut.Contains("B1=0,4,4,4|3") && rOut.Contains("B2=4|YWJj|True,4") && rOut.Contains("B3=True,4|YWJj") && rOut.Contains("B4=3|abc|True,3") && rOut.Contains("B5=FormatException") && rOut.Contains("B6=YWJj|abc") && rOut.Contains("B7=NeedMoreData|3|4|YWJj") && rOut.Contains("B8=DestinationTooSmall|3|4|YWJj") && rOut.Contains("B9=DestinationTooSmall|0|0") && rOut.Contains("B10=Done|8|4|abcd") && rOut.Contains("B11=DestinationTooSmall|0|0") && rOut.Contains("B12=NeedMoreData|4|3") && rOut.Contains("B13=InvalidData|4|3"), rOut);
-        Assert("Base64Url UTF8/char/in-place/padding/whitespace APIs", rOut.Contains("U1=16|aGVsbG8td29ybGRf") && rOut.Contains("U2=True,16") && rOut.Contains("U3=True,16|aGVsbG8td29ybGRf") && rOut.Contains("U4=5|hello") && rOut.Contains("U5=5|hello") && rOut.Contains("U6=5|hello") && rOut.Contains("U7=Done|7|5|hello") && rOut.Contains("U8=DestinationTooSmall|0|0") && rOut.Contains("U9=FormatException") && rOut.Contains("U10=ok|hello"), rOut);
+        Assert("Base64Url UTF8/char/in-place/padding/whitespace APIs", rOut.Contains("U1=16|aGVsbG8td29ybGRf") && rOut.Contains("U2=True,16") && rOut.Contains("U3=True,16|aGVsbG8td29ybGRf") && rOut.Contains("U4=5|hello") && rOut.Contains("U5=5|hello") && rOut.Contains("U6=5|hello") && rOut.Contains("U7=Done|7|5|hello") && rOut.Contains("U8=DestinationTooSmall|0|0") && rOut.Contains("U9=FormatException") && rOut.Contains("U10=ok|hello") && rOut.Contains("U11=Done|8|5") && rOut.Contains("U12=InvalidData|4|3") && rOut.Contains("U13=NeedMoreData|5|3") && rOut.Contains("U14=Done|8|5") && rOut.Contains("U15=5|hello") && rOut.Contains("U16=hello") && rOut.Contains("U17=True|True") && rOut.Contains("U18=False|False") && rOut.Contains("U19=5|hello") && rOut.Contains("U20=Done|12|7") && rOut.Contains("U21=InvalidData|4|3") && rOut.Contains("U22=InvalidData|0|0") && rOut.Contains("U23=True|5"), rOut);
         Assert("Set interfaces/Empty/KeyNotFound/Comparer serialization", rOut.Contains("S1=2,True,True") && rOut.Contains("S2=True|True|True|True") && rOut.Contains("S3=0|True") && rOut.Contains("S4=0") && rOut.Contains("S5=m|True") && rOut.Contains("S6=ok"), rOut);
         Assert("MemoryManager/IPinnable/MemoryHandle/Memory/ReadOnlyMemory", rOut.Contains("M1=3|20|20|3") && rOut.Contains("M2=3|30") && rOut.Contains("M3=1|1") && rOut.Contains("M4=1"), rOut);
+    }
+
+    private static void TestWave35LazyLinq()
+    {
+        Console.WriteLine("\n[Test] Wave 35: System.Linq Lazy Evaluation, .NET 11 Operators & Zero-Leak (--debug-arc)");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            internal sealed class Row
+            {
+                public string K;
+                public int V;
+                public Row(string k, int v) { K = k; V = v; }
+            }
+
+            internal static class Program
+            {
+                private static int Main()
+                {
+                    int evalCount = 0;
+                    var lazy = Enumerable.InfiniteSequence(1, 1)
+                        .Where(x => { evalCount++; return x % 2 == 0; })
+                        .Select(x => x * 10);
+                    int before = evalCount;
+                    var first3 = lazy.Take(3).ToArray();
+                    Console.WriteLine($"LAZY={before},{evalCount},{first3[0]},{first3[1]},{first3[2]}");
+
+                    var seq = Enumerable.Sequence(10, 2, -3).ToArray();
+                    Console.WriteLine($"SEQ={seq.Length},{seq[0]},{seq[1]},{seq[2]}");
+
+                    var rows = new Row[] { new Row("b", 2), new Row("a", 1), new Row("b", 5), new Row("a", 3) };
+                    var ordered = rows.OrderBy(r => r.K).ThenByDescending(r => r.V).Select(r => r.K + r.V.ToString()).ToArray();
+                    Console.WriteLine($"ORD={string.Join(",", ordered)}");
+
+                    var left = new[] { 1, 2 };
+                    var right = new[] { 2, 3 };
+                    var lj = left.LeftJoin(right, x => x, y => y, (x, y) => x.ToString() + ":" + y.ToString()).ToArray();
+                    var rj = left.RightJoin(right, x => x, y => y, (x, y) => x.ToString() + ":" + y.ToString()).ToArray();
+                    var fj = left.FullJoin(right, x => x, y => y, (x, y) => x.ToString() + ":" + y.ToString()).ToArray();
+                    Console.WriteLine($"JOIN={string.Join(",", lj)}|{string.Join(",", rj)}|{string.Join(",", fj)}");
+
+                    var agg = rows.AggregateBy(r => r.K, 0, (acc, r) => acc + r.V).ToDictionary();
+                    Console.WriteLine($"AGG={agg["a"]},{agg["b"]}");
+
+                    var nanArr = new double[] { 1.0, double.NaN, 5.0 };
+                    Console.WriteLine($"NAN={double.IsNaN(nanArr.Min())},{double.IsNaN(nanArr.Max())}");
+                    Console.WriteLine($"TAIL={Enumerable.Range(1, 5).Take(1..^1).ElementAt(^1)}");
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "illvm_wave35_linq");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "Wave35LinqTest", code);
+        var exe = Path.Combine(dir, "Wave35LinqTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("Wave35 LazyLinq compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("Wave35 LazyLinq native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("Wave35 LazyLinq zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("Wave35 Lazy evaluation on InfiniteSequence", rOut.Contains("LAZY=0,6,20,40,60"), rOut);
+        Assert("Wave35 Sequence/OrderBy+ThenByDescending", rOut.Contains("SEQ=3,10,7,4") && rOut.Contains("ORD=a3,a1,b5,b2"), rOut);
+        Assert("Wave35 LeftJoin/RightJoin/FullJoin/AggregateBy/NaN/Range", rOut.Contains("JOIN=1:0,2:2|2:2,0:3|1:0,2:2,0:3") && rOut.Contains("AGG=4,7") && rOut.Contains("NAN=True,True") && rOut.Contains("TAIL=4"), rOut);
     }
 
     private static void TestSwarmWave3()
@@ -3381,11 +3473,11 @@ internal static class Program
                     items.Add(new Item(4, "B", 20));
                     items.Add(new Item(5, "C", 40));
 
-                    var grouped = items.GroupBy(x => x.Group);
+                    var grouped = items.GroupBy(x => x.Group).ToList();
                     int groupACount = 0;
                     for (int i = 0; i < grouped.Count; i++)
                     {
-                        if (grouped[i].Key == "A") groupACount = grouped[i].Count;
+                        if (grouped[i].Key == "A") groupACount = grouped[i].Count();
                     }
 
                     var labels = new List<KeyValuePair<string, string>>();
@@ -3396,20 +3488,20 @@ internal static class Program
                     var distinct = items.DistinctBy(x => x.Group);
                     var minItem = items.MinBy(x => x.Value);
                     var maxItem = items.MaxBy(x => x.Value);
-                    var counts = items.CountBy(x => x.Group);
+                    var counts = items.CountBy(x => x.Group).ToList();
                     int countB = 0;
                     for (int i = 0; i < counts.Count; i++)
                     {
                         if (counts[i].Key == "B") countB = counts[i].Value;
                     }
 
-                    var ordered = new int[] { 5, 1, 4, 2, 3 }.Order();
-                    var orderedDesc = new int[] { 5, 1, 4, 2, 3 }.OrderDescending();
+                    var ordered = new int[] { 5, 1, 4, 2, 3 }.Order().ToList();
+                    var orderedDesc = new int[] { 5, 1, 4, 2, 3 }.OrderDescending().ToList();
                     var lookup = items.ToLookup(x => x.Group, x => x.Value);
                     int lookupASum = 0;
                     foreach (int lv in lookup["A"]) lookupASum += lv;
 
-                    Console.WriteLine($"LINQ={grouped.Count},{groupACount},{joined.Count},{distinct.Count},{minItem.Id},{maxItem.Id},{countB},{ordered[0]},{orderedDesc[0]},{lookup.Contains("B")},{lookupASum}");
+                    Console.WriteLine($"LINQ={grouped.Count},{groupACount},{joined.Count()},{distinct.Count()},{minItem.Id},{maxItem.Id},{countB},{ordered[0]},{orderedDesc[0]},{lookup.Contains("B")},{lookupASum}");
 
                     // 3. BigInteger bitwise + byte round-trip + hex ToString("X") + CryptoStream
                     BigInteger a = BigInteger.Parse("123456789012345678901234567890");

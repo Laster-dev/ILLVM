@@ -131,7 +131,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 34 完成（`ISet<T>`/`IReadOnlySet<T>` 接口、`ReadOnlySet<T>.Empty`/`ReadOnlyDictionary<TKey,TValue>.Empty`、`KeyNotFoundException(string, Exception)`、`Comparer.GetObjectData`、`IPinnable`/`MemoryHandle`/`MemoryManager<T>`/`ReadOnlySpanAction<T,TArg>`、`Base64` 与 `Base64Url` 新重载，共 +54 成员；`System.Runtime.dll` 达 **5,712 / 10,955（52.1%）**，官方 19 程序集基线 **13,608 / 20,118（67.6%）**，Missing=**6,510**，Excluded=**475**（另有 Pending=**3**））
+> 最近更新：Wave 35 完成（`System.Linq` 全面重构为标准 `IEnumerable<T>` 延迟求值，补齐 `IOrderedEnumerable<T>`/`Order`/`OrderDescending`/`ThenBy`/`Sequence`/`InfiniteSequence`/`LeftJoin`/`RightJoin`/`FullJoin`/`AggregateBy`/`CountBy` 等全部 .NET 11 算子，`System.Linq.dll` 达 **244 / 244（100.0%）**，官方 19 程序集基线 **13,830 / 20,118（68.7%）**，Missing=**6,288**，Excluded=**475**（另有 Pending=**3**））
 > 上一波（Wave 28）：`System.IO.Pipelines` **65/65（100.0%）**；`System.Diagnostics.Metrics`/`ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator` 全部 **100.0%**；`System.Net.Http` 收口至 **568/568（100.0%）**；`System.Text.Json` 补齐 16 个 Pipe 重载达 **975/978（99.7%）**。
 > 再上一波（Wave 26）：`System.IO.Compression.dll` 收口至 **100.0%**（`ZstandardStream`、Zstandard 选项/字典/编解码器），`System.Collections`、`System.Collections.Immutable`、`System.Threading`、`System.Diagnostics.Process`、`System.Text.RegularExpressions`、`System.Net.Sockets` 全部收口至 **100.0%**
 
@@ -155,8 +155,8 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | `System.Xml.XDocument.dll` | 336 / 344 | **97.7%** | 8 | 0 |
 | `System.Security.Cryptography.dll` | 1,885 / 2,919 | **64.6%** | 1,034 | 0 |
 | `System.Runtime.dll` | 5,712 / 10,955 | **52.1%** | 5,243 | 272 |
-| `System.Linq.dll` | 22 / 244 | **9.0%** | 222 | 0 |
-| **合计（19 个核心程序集）** | **13,608 / 20,118** | **67.6%** | **6,510** | **475** |
+| `System.Linq.dll` | 244 / 244 | **100.0%** | 0 | 0 |
+| **合计（19 个核心程序集）** | **13,830 / 20,118** | **68.7%** | **6,288** | **475** |
 
 > 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **475 条**永久/红线排除；另有 **3 条** `Pending`（待实现依赖：`System.Numerics.Decimal32/64/128` 转换器属性），这些条目**不计入 Excluded**，仍作为 Missing 统计。Wave 29 另行实测（不计入 19 程序集基线）：`System.IO.Pipelines.dll` **65/65（100.0%）**、`System.Diagnostics.DiagnosticSource.dll` **358/358（100.0%）**。
 
@@ -174,6 +174,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [x] **Wave 32**：`System.DateOnly`（63/63）、`System.TimeOnly`（74/74）全部 **100.0%**；修复外部值类型装箱映射与受限虚调用重载匹配
 - [x] **Wave 33**：`System.Globalization` 日历族（`Calendar`/`GregorianCalendar`/`ISOWeek` 及相关类型）与 `ICloneable` 全部 **100.0%**（共 +101 成员）
 - [x] **Wave 34**：`ISet<T>`/`IReadOnlySet<T>`/`ReadOnlySet<T>`/`ReadOnlyDictionary<TKey,TValue>` 全部 **100.0%**，`IPinnable`/`MemoryHandle`/`MemoryManager<T>`/`ReadOnlySpanAction<T,TArg>`、`Base64`/`Base64Url` 新重载及集合补充成员（共 +54 成员）
+- [x] **Wave 35**：`System.Linq.dll` 全面重构为标准 `IEnumerable<T>` 延迟求值，补齐全部 .NET 11 算子与 `IOrderedEnumerable<T>`（**244/244，100.0%**）
 
 ### 三、编译器与跨平台运行时增强
 - [ ] **跨平台 PAL**：Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）

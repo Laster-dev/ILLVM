@@ -1260,108 +1260,7 @@ namespace System.Buffers.Text
             out int bytesWritten,
             bool isFinalBlock = true)
         {
-            ReadOnlySpan<sbyte> map = DecodingMap;
-            int srcLen = source.Length;
-            int dstLen = destination.Length;
-            int srcIndex = 0;
-            int dstIndex = 0;
-
-            int fullQuadLimit = srcLen & ~3;
-            while (srcIndex < fullQuadLimit)
-            {
-                int i0 = map[source[srcIndex]];
-                int i1 = map[source[srcIndex + 1]];
-                int i2 = map[source[srcIndex + 2]];
-                int i3 = map[source[srcIndex + 3]];
-
-                if ((i0 | i1 | i2 | i3) < 0)
-                {
-                    bytesConsumed = srcIndex;
-                    bytesWritten = dstIndex;
-                    return OperationStatus.InvalidData;
-                }
-
-                if (dstIndex + 3 > dstLen)
-                {
-                    bytesConsumed = srcIndex;
-                    bytesWritten = dstIndex;
-                    return OperationStatus.DestinationTooSmall;
-                }
-
-                destination[dstIndex] = (byte)((i0 << 2) | (i1 >> 4));
-                destination[dstIndex + 1] = (byte)(((i1 & 0x0F) << 4) | (i2 >> 2));
-                destination[dstIndex + 2] = (byte)(((i2 & 0x03) << 6) | i3);
-
-                srcIndex += 4;
-                dstIndex += 3;
-            }
-
-            int remaining = srcLen - srcIndex;
-            if (remaining == 0)
-            {
-                bytesConsumed = srcIndex;
-                bytesWritten = dstIndex;
-                return OperationStatus.Done;
-            }
-
-            if (!isFinalBlock)
-            {
-                bytesConsumed = srcIndex;
-                bytesWritten = dstIndex;
-                return OperationStatus.NeedMoreData;
-            }
-
-            if (remaining == 1)
-            {
-                bytesConsumed = srcIndex;
-                bytesWritten = dstIndex;
-                return OperationStatus.InvalidData;
-            }
-
-            int d0 = map[source[srcIndex]];
-            int d1 = map[source[srcIndex + 1]];
-            if ((d0 | d1) < 0)
-            {
-                bytesConsumed = srcIndex;
-                bytesWritten = dstIndex;
-                return OperationStatus.InvalidData;
-            }
-
-            if (remaining == 2)
-            {
-                if (dstIndex + 1 > dstLen)
-                {
-                    bytesConsumed = srcIndex;
-                    bytesWritten = dstIndex;
-                    return OperationStatus.DestinationTooSmall;
-                }
-
-                destination[dstIndex] = (byte)((d0 << 2) | (d1 >> 4));
-                bytesConsumed = srcIndex + 2;
-                bytesWritten = dstIndex + 1;
-                return OperationStatus.Done;
-            }
-
-            int d2 = map[source[srcIndex + 2]];
-            if (d2 < 0)
-            {
-                bytesConsumed = srcIndex;
-                bytesWritten = dstIndex;
-                return OperationStatus.InvalidData;
-            }
-
-            if (dstIndex + 2 > dstLen)
-            {
-                bytesConsumed = srcIndex;
-                bytesWritten = dstIndex;
-                return OperationStatus.DestinationTooSmall;
-            }
-
-            destination[dstIndex] = (byte)((d0 << 2) | (d1 >> 4));
-            destination[dstIndex + 1] = (byte)(((d1 & 0x0F) << 4) | (d2 >> 2));
-            bytesConsumed = srcIndex + 3;
-            bytesWritten = dstIndex + 2;
-            return OperationStatus.Done;
+            return DecodeUrlBytesCore(source, destination, out bytesConsumed, out bytesWritten, isFinalBlock);
         }
 
         public static byte[] DecodeFromUtf8(ReadOnlySpan<byte> source)
@@ -1656,6 +1555,9 @@ namespace System.Buffers.Text
             int padCount = 0;
             bool paddingSeen = false;
             int quadStart = 0;
+            int padQuadStart = 0;
+            int padQuadWritten = 0;
+            bool paddedQuadSeen = false;
 
             while (i < len)
             {
@@ -1664,6 +1566,13 @@ namespace System.Buffers.Text
                 {
                     i++;
                     continue;
+                }
+
+                if (paddedQuadSeen)
+                {
+                    bytesConsumed = padQuadStart;
+                    bytesWritten = padQuadWritten;
+                    return OperationStatus.InvalidData;
                 }
 
                 if (qCount == 0) quadStart = i;
@@ -1710,6 +1619,13 @@ namespace System.Buffers.Text
 
                 if (qCount == 4)
                 {
+                    if (padCount != 0 && !isFinalBlock)
+                    {
+                        bytesConsumed = quadStart;
+                        bytesWritten = dstIndex;
+                        return OperationStatus.InvalidData;
+                    }
+
                     int needed = padCount == 0 ? 3 : (padCount == 1 ? 2 : 1);
                     if (dstIndex + needed > dstLen)
                     {
@@ -1721,14 +1637,37 @@ namespace System.Buffers.Text
                     destination[dstIndex] = (byte)((q0 << 2) | (q1 >> 4));
                     if (needed >= 2) destination[dstIndex + 1] = (byte)(((q1 & 0x0F) << 4) | (q2 >> 2));
                     if (needed >= 3) destination[dstIndex + 2] = (byte)(((q2 & 0x03) << 6) | q3);
+
+                    int writtenBefore = dstIndex;
                     dstIndex += needed;
                     qCount = 0;
-                    padCount = 0;
                     i++;
+
+                    if (padCount != 0)
+                    {
+                        padQuadStart = quadStart;
+                        padQuadWritten = writtenBefore;
+                        paddedQuadSeen = true;
+                        padCount = 0;
+                    }
                     continue;
                 }
 
                 i++;
+            }
+
+            if (!isFinalBlock)
+            {
+                bytesConsumed = qCount == 0 ? i : quadStart;
+                bytesWritten = dstIndex;
+                return qCount == 0 ? OperationStatus.Done : OperationStatus.NeedMoreData;
+            }
+
+            if (paddedQuadSeen)
+            {
+                bytesConsumed = i;
+                bytesWritten = dstIndex;
+                return OperationStatus.Done;
             }
 
             if (qCount == 0)
@@ -1738,14 +1677,7 @@ namespace System.Buffers.Text
                 return OperationStatus.Done;
             }
 
-            if (!isFinalBlock)
-            {
-                bytesConsumed = quadStart;
-                bytesWritten = dstIndex;
-                return OperationStatus.NeedMoreData;
-            }
-
-            if (padCount != 0 || qCount == 1)
+            if (qCount == 1 || padCount != 0)
             {
                 bytesConsumed = quadStart;
                 bytesWritten = dstIndex;
@@ -1781,6 +1713,9 @@ namespace System.Buffers.Text
             int padCount = 0;
             bool paddingSeen = false;
             int quadStart = 0;
+            int padQuadStart = 0;
+            int padQuadWritten = 0;
+            bool paddedQuadSeen = false;
 
             while (i < len)
             {
@@ -1789,6 +1724,13 @@ namespace System.Buffers.Text
                 {
                     i++;
                     continue;
+                }
+
+                if (paddedQuadSeen)
+                {
+                    charsConsumed = padQuadStart;
+                    bytesWritten = padQuadWritten;
+                    return OperationStatus.InvalidData;
                 }
 
                 if (qCount == 0) quadStart = i;
@@ -1835,6 +1777,13 @@ namespace System.Buffers.Text
 
                 if (qCount == 4)
                 {
+                    if (padCount != 0 && !isFinalBlock)
+                    {
+                        charsConsumed = quadStart;
+                        bytesWritten = dstIndex;
+                        return OperationStatus.InvalidData;
+                    }
+
                     int needed = padCount == 0 ? 3 : (padCount == 1 ? 2 : 1);
                     if (dstIndex + needed > dstLen)
                     {
@@ -1846,14 +1795,37 @@ namespace System.Buffers.Text
                     destination[dstIndex] = (byte)((q0 << 2) | (q1 >> 4));
                     if (needed >= 2) destination[dstIndex + 1] = (byte)(((q1 & 0x0F) << 4) | (q2 >> 2));
                     if (needed >= 3) destination[dstIndex + 2] = (byte)(((q2 & 0x03) << 6) | q3);
+
+                    int writtenBefore = dstIndex;
                     dstIndex += needed;
                     qCount = 0;
-                    padCount = 0;
                     i++;
+
+                    if (padCount != 0)
+                    {
+                        padQuadStart = quadStart;
+                        padQuadWritten = writtenBefore;
+                        paddedQuadSeen = true;
+                        padCount = 0;
+                    }
                     continue;
                 }
 
                 i++;
+            }
+
+            if (!isFinalBlock)
+            {
+                charsConsumed = qCount == 0 ? i : quadStart;
+                bytesWritten = dstIndex;
+                return qCount == 0 ? OperationStatus.Done : OperationStatus.NeedMoreData;
+            }
+
+            if (paddedQuadSeen)
+            {
+                charsConsumed = i;
+                bytesWritten = dstIndex;
+                return OperationStatus.Done;
             }
 
             if (qCount == 0)
@@ -1863,14 +1835,7 @@ namespace System.Buffers.Text
                 return OperationStatus.Done;
             }
 
-            if (!isFinalBlock)
-            {
-                charsConsumed = quadStart;
-                bytesWritten = dstIndex;
-                return OperationStatus.NeedMoreData;
-            }
-
-            if (padCount != 0 || qCount == 1)
+            if (qCount == 1 || padCount != 0)
             {
                 charsConsumed = quadStart;
                 bytesWritten = dstIndex;
@@ -1895,7 +1860,7 @@ namespace System.Buffers.Text
 
         public static int DecodeFromChars(ReadOnlySpan<char> source, Span<byte> destination)
         {
-            OperationStatus status = DecodeFromCharsCore(source, destination, out int bytesWritten);
+            OperationStatus status = DecodeUrlCharsCore(source, destination, out int _, out int bytesWritten, true);
             if (status == OperationStatus.DestinationTooSmall)
             {
                 ThrowArgumentException("Destination span is too small.", nameof(destination));
@@ -1910,7 +1875,7 @@ namespace System.Buffers.Text
 
         public static bool TryDecodeFromChars(ReadOnlySpan<char> source, Span<byte> destination, out int bytesWritten)
         {
-            OperationStatus status = DecodeFromCharsCore(source, destination, out bytesWritten);
+            OperationStatus status = DecodeUrlCharsCore(source, destination, out _, out bytesWritten, true);
             if (status != OperationStatus.Done)
             {
                 bytesWritten = 0;
@@ -1933,7 +1898,7 @@ namespace System.Buffers.Text
             }
 
             byte[] result = new byte[decodedLength];
-            OperationStatus status = DecodeFromCharsCore(source, result, out _);
+            OperationStatus status = DecodeUrlCharsCore(source, result, out _, out _, true);
             if (status != OperationStatus.Done)
             {
                 ThrowFormatException("The input is not a valid Base-64 URL string.");
@@ -1952,6 +1917,8 @@ namespace System.Buffers.Text
             ReadOnlySpan<sbyte> map = DecodingMap;
             int len = base64UrlText.Length;
             int nonWhiteSpaceCount = 0;
+            int paddingCount = 0;
+            bool paddingSeen = false;
 
             for (int i = 0; i < len; i++)
             {
@@ -1961,7 +1928,21 @@ namespace System.Buffers.Text
                     continue;
                 }
 
-                if (ch > 127 || map[ch] < 0)
+                if (ch == PaddingChar)
+                {
+                    paddingSeen = true;
+                    paddingCount++;
+                    if (paddingCount > 2)
+                    {
+                        decodedLength = 0;
+                        return false;
+                    }
+
+                    nonWhiteSpaceCount++;
+                    continue;
+                }
+
+                if (paddingSeen || ch > 127 || map[ch] < 0)
                 {
                     decodedLength = 0;
                     return false;
@@ -1970,13 +1951,20 @@ namespace System.Buffers.Text
                 nonWhiteSpaceCount++;
             }
 
-            if ((nonWhiteSpaceCount & 3) == 1)
+            if (nonWhiteSpaceCount == 0)
+            {
+                decodedLength = 0;
+                return true;
+            }
+
+            int remainder = nonWhiteSpaceCount & 3;
+            if (remainder == 1 || (paddingCount != 0 && remainder != 0))
             {
                 decodedLength = 0;
                 return false;
             }
 
-            decodedLength = GetMaxDecodedLength(nonWhiteSpaceCount);
+            decodedLength = ((nonWhiteSpaceCount >> 2) * 3) + (remainder == 0 ? 0 : remainder - 1) - paddingCount;
             return true;
         }
 
@@ -1990,6 +1978,8 @@ namespace System.Buffers.Text
             ReadOnlySpan<sbyte> map = DecodingMap;
             int len = base64UrlTextUtf8.Length;
             int nonWhiteSpaceCount = 0;
+            int paddingCount = 0;
+            bool paddingSeen = false;
 
             for (int i = 0; i < len; i++)
             {
@@ -1999,7 +1989,21 @@ namespace System.Buffers.Text
                     continue;
                 }
 
-                if (map[b] < 0)
+                if (b == PaddingByte)
+                {
+                    paddingSeen = true;
+                    paddingCount++;
+                    if (paddingCount > 2)
+                    {
+                        decodedLength = 0;
+                        return false;
+                    }
+
+                    nonWhiteSpaceCount++;
+                    continue;
+                }
+
+                if (paddingSeen || map[b] < 0)
                 {
                     decodedLength = 0;
                     return false;
@@ -2008,104 +2012,21 @@ namespace System.Buffers.Text
                 nonWhiteSpaceCount++;
             }
 
-            if ((nonWhiteSpaceCount & 3) == 1)
+            if (nonWhiteSpaceCount == 0)
+            {
+                decodedLength = 0;
+                return true;
+            }
+
+            int remainder = nonWhiteSpaceCount & 3;
+            if (remainder == 1 || (paddingCount != 0 && remainder != 0))
             {
                 decodedLength = 0;
                 return false;
             }
 
-            decodedLength = GetMaxDecodedLength(nonWhiteSpaceCount);
+            decodedLength = ((nonWhiteSpaceCount >> 2) * 3) + (remainder == 0 ? 0 : remainder - 1) - paddingCount;
             return true;
-        }
-
-        private static OperationStatus DecodeFromCharsCore(ReadOnlySpan<char> source, Span<byte> destination, out int bytesWritten)
-        {
-            ReadOnlySpan<sbyte> map = DecodingMap;
-            int len = source.Length;
-            int dstLen = destination.Length;
-            int dstIndex = 0;
-
-            int q0 = 0, q1 = 0, q2 = 0, q3 = 0;
-            int qCount = 0;
-
-            for (int i = 0; i < len; i++)
-            {
-                char ch = source[i];
-                if (IsWhiteSpace(ch))
-                {
-                    continue;
-                }
-
-                if (ch > 127)
-                {
-                    bytesWritten = dstIndex;
-                    return OperationStatus.InvalidData;
-                }
-
-                int val = map[ch];
-                if (val < 0)
-                {
-                    bytesWritten = dstIndex;
-                    return OperationStatus.InvalidData;
-                }
-
-                switch (qCount)
-                {
-                    case 0: q0 = val; break;
-                    case 1: q1 = val; break;
-                    case 2: q2 = val; break;
-                    case 3: q3 = val; break;
-                }
-
-                qCount++;
-                if (qCount == 4)
-                {
-                    if (dstIndex + 3 > dstLen)
-                    {
-                        bytesWritten = dstIndex;
-                        return OperationStatus.DestinationTooSmall;
-                    }
-
-                    destination[dstIndex] = (byte)((q0 << 2) | (q1 >> 4));
-                    destination[dstIndex + 1] = (byte)(((q1 & 0x0F) << 4) | (q2 >> 2));
-                    destination[dstIndex + 2] = (byte)(((q2 & 0x03) << 6) | q3);
-                    dstIndex += 3;
-                    qCount = 0;
-                }
-            }
-
-            if (qCount == 1)
-            {
-                bytesWritten = dstIndex;
-                return OperationStatus.InvalidData;
-            }
-
-            if (qCount == 2)
-            {
-                if (dstIndex + 1 > dstLen)
-                {
-                    bytesWritten = dstIndex;
-                    return OperationStatus.DestinationTooSmall;
-                }
-
-                destination[dstIndex] = (byte)((q0 << 2) | (q1 >> 4));
-                dstIndex += 1;
-            }
-            else if (qCount == 3)
-            {
-                if (dstIndex + 2 > dstLen)
-                {
-                    bytesWritten = dstIndex;
-                    return OperationStatus.DestinationTooSmall;
-                }
-
-                destination[dstIndex] = (byte)((q0 << 2) | (q1 >> 4));
-                destination[dstIndex + 1] = (byte)(((q1 & 0x0F) << 4) | (q2 >> 2));
-                dstIndex += 2;
-            }
-
-            bytesWritten = dstIndex;
-            return OperationStatus.Done;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
