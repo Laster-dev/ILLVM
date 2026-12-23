@@ -4188,24 +4188,78 @@ public sealed class MethodCompiler
     {
         var (rhs, rhsSlot) = Pop(stack);
         var (lhs, lhsSlot) = Pop(stack);
-        string cmpI1;
-        bool mayThrow = false;
+        string cmpI1 = EmitIntrinsicEqualsCore(keyType, lhs, lhsSlot.LlvmType, rhs, rhsSlot.LlvmType, out bool mayThrow);
+
+        var eqRes = NextTemp();
+        _funcs.AppendLine($"  {eqRes} = zext i1 {cmpI1} to i32");
+
+        if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, lhs);
+        if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, rhs);
+        Push(stack, new StackSlot("i32", false), eqRes);
+        return mayThrow;
+    }
+
+    private string EmitIntrinsicEqualsCore(TypeReference keyType, string lhs, string lhsLlvm, string rhs, string rhsLlvm, out bool mayThrow)
+    {
+        mayThrow = false;
+        if (keyType is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+        {
+            var innerType = ngit.GenericArguments[0];
+            var ngitLlvm = _types.MapType(keyType);
+            var innerLlvm = _types.MapType(innerType);
+            var lCoerced = CoerceValue(lhs, lhsLlvm, ngitLlvm, false);
+            var rCoerced = CoerceValue(rhs, rhsLlvm, ngitLlvm, false);
+            int eid = _nextLabelId++;
+            var rSlot = NextTemp();
+            var lHas = NextTemp();
+            var rHas = NextTemp();
+            var sameHas = NextTemp();
+            _funcs.AppendLine($"  {rSlot} = alloca i1");
+            _funcs.AppendLine($"  {lHas} = extractvalue {ngitLlvm} {lCoerced}, 0");
+            _funcs.AppendLine($"  {rHas} = extractvalue {ngitLlvm} {rCoerced}, 0");
+            _funcs.AppendLine($"  {sameHas} = icmp eq i1 {lHas}, {rHas}");
+            _funcs.AppendLine($"  br i1 {sameHas}, label %bb_neq_chk_{eid}, label %bb_neq_f_{eid}");
+            _funcs.AppendLine($"bb_neq_chk_{eid}:");
+            _funcs.AppendLine($"  br i1 {lHas}, label %bb_neq_v_{eid}, label %bb_neq_t_{eid}");
+            _funcs.AppendLine($"bb_neq_v_{eid}:");
+            var lVal = NextTemp();
+            var rVal = NextTemp();
+            _funcs.AppendLine($"  {lVal} = extractvalue {ngitLlvm} {lCoerced}, 1");
+            _funcs.AppendLine($"  {rVal} = extractvalue {ngitLlvm} {rCoerced}, 1");
+            var innerCmp = EmitIntrinsicEqualsCore(innerType, lVal, innerLlvm, rVal, innerLlvm, out mayThrow);
+            _funcs.AppendLine($"  store i1 {innerCmp}, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_neq_end_{eid}");
+            _funcs.AppendLine($"bb_neq_t_{eid}:");
+            _funcs.AppendLine($"  store i1 true, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_neq_end_{eid}");
+            _funcs.AppendLine($"bb_neq_f_{eid}:");
+            _funcs.AppendLine($"  store i1 false, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_neq_end_{eid}");
+            _funcs.AppendLine($"bb_neq_end_{eid}:");
+            var res = NextTemp();
+            _funcs.AppendLine($"  {res} = load i1, ptr {rSlot}");
+            return res;
+        }
 
         var directEq = InterfaceDispatchResolver.FindDirectEquatableEquals(keyType);
         if (directEq != null && IsValueTypeReference(keyType))
         {
             var callee = _mod.ResolveMethodSymbol(directEq);
             var keyLlvm = _types.MapType(keyType);
-            var lCoerced = CoerceValue(lhs, lhsSlot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
-            var rCoerced = CoerceValue(rhs, rhsSlot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+            var lCoerced = CoerceValue(lhs, lhsLlvm, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+            var rCoerced = CoerceValue(rhs, rhsLlvm, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
             var tmp = NextTemp();
             _funcs.AppendLine($"  {tmp} = alloca {keyLlvm}");
             _funcs.AppendLine($"  store {keyLlvm} {lCoerced}, ptr {tmp}");
-            cmpI1 = NextTemp();
+            var cmpI1 = NextTemp();
             _funcs.AppendLine($"  {cmpI1} = call i1 @{callee}(ptr {tmp}, {keyLlvm} {rCoerced}, ptr swifterror %eh.err)");
             mayThrow = true;
+            return cmpI1;
         }
-        else if (!IsValueTypeReference(keyType) && keyType.MetadataType != MetadataType.String && lhsSlot.LlvmType == "ptr")
+
+        if (!IsValueTypeReference(keyType) && keyType.MetadataType != MetadataType.String && lhsLlvm == "ptr")
         {
             string? eqFn = null;
             if (directEq != null)
@@ -4246,29 +4300,14 @@ public sealed class MethodCompiler
                 _funcs.AppendLine($"  store i1 {cv}, ptr {rSlot}");
                 _funcs.AppendLine($"  br label %bb_geq_end_{eid}");
                 _funcs.AppendLine($"bb_geq_end_{eid}:");
-                cmpI1 = NextTemp();
+                var cmpI1 = NextTemp();
                 _funcs.AppendLine($"  {cmpI1} = load i1, ptr {rSlot}");
                 mayThrow = true;
-            }
-            else
-            {
-                cmpI1 = EmitValueEqualsI1(keyType, lhsSlot.LlvmType, lhs, rhs);
+                return cmpI1;
             }
         }
-        else
-        {
-            cmpI1 = EmitValueEqualsI1(keyType, lhsSlot.LlvmType, lhs, rhs);
-        }
 
-        var eqRes = NextTemp();
-        _funcs.AppendLine($"  {eqRes} = zext i1 {cmpI1} to i32");
-
-        if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
-        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, lhs);
-        if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
-        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, rhs);
-        Push(stack, new StackSlot("i32", false), eqRes);
-        return mayThrow;
+        return EmitValueEqualsI1(keyType, lhsLlvm, lhs, rhs);
     }
 
     private bool EmitIntrinsicCompare(TypeReference keyType, List<StackSlot> stack)

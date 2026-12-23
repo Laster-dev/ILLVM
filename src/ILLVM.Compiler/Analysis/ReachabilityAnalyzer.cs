@@ -437,6 +437,8 @@ public static class ReachabilityAnalyzer
                             }
                             else if (resolved.Name == "GenericEquals")
                             {
+                                if (keyT is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+                                    keyT = ngit.GenericArguments[0];
                                 var directEq = InterfaceDispatchResolver.FindDirectEquatableEquals(keyT);
                                 if (directEq != null)
                                     EnqueueMethod(directEq);
