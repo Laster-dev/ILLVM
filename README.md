@@ -184,11 +184,11 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [x] **ILLVM 官方 CI 回归**：`ILLVM.Analyzers.Tests` 全量通过 + `ILLVM.Tests` **334 passed, 0 failed**（全部 `--debug-arc` 零内存泄漏）；`ILLVM.CoreLib`（Release/Debug）与 `ILLVM.Compiler` 在 `-warnaserror` 下 **0 警告 0 错误**
 - [x] **`System.IO.Compression`（`ZLibCompressionOptionsUnitTests.cs`）**：**15 passed, 0 failed**（对齐 `WindowLog2 = -1` 默认值及 `CompressionLevel`/`CompressionStrategy`/`WindowLog2` 越界校验）
 - [x] **`System.Linq` 第一批（`EnumerableTests` / `AnyTests` / `AllTests` / `CountTests` / `ChunkTests` / `ConcatTests` / `ContainsTests` / `DistinctTests`）**：**35,968 passed, 1 failed**（修复 `String` 接口分发 `type_id = -10`、`String : IEnumerable<char>`、`ArgumentOutOfRangeException(paramName)`、`Chunk` 容量上限、`ConcatNIterator` 64 元素分块链防栈溢出与计数溢出、`Contains(source, value, null)`；唯一失败为 `int[].Cast<object>()` 触及非泛型 `Array` 枚举红线）
-- [x] **`System.Linq` 第二批核心用例**：`AggregateTests`、`AggregateByTests`、`CountByTests`、`DefaultIfEmptyTests` 全通过；`AverageTests` 的 `Int`/`Long`/`Long_SumTooLarge_ThrowsOverflowException`/`NullableFloat`/`Average_Double` 通过
+- [x] **`System.Linq` 第二批核心用例**：`AggregateTests`、`AggregateByTests`、`CountByTests`、`DefaultIfEmptyTests` 全通过；`AverageTests` 的 `Int`/`Long`/`Long_SumTooLarge_ThrowsOverflowException`/`NullableFloat`/`Average_Double` 及 `Decimal`（已升级为基于 `UInt128` 的真 96 位定点数算术与比较）全部通过；`ElementAtTests`/`ElementAtOrDefaultTests`/`FirstOrDefaultTests` **84 passed, 8 failed**（已修复 `TryGetNonEnumeratedCount` 与 $O(1)$ 索引路径）
 - [x] **`System.Text.Json`（`JsonWriterOptionsTests.cs`）**：**32 passed, 3 failed**（已修复 `IndentCharacter`/`IndentSize`/`NewLine`/`MaxDepth` 默认值与越界校验）
 
 #### 后续待按进度继续补齐项
-- [ ] **`System.Linq` 数值与索引优化**：修复 `Decimal.MaxValue` 算术截断（`AverageTests.Decimal`），补齐 `AppendPrepend` / `ElementAt` / `ElementAtOrDefault` 对长链与 `Range`/`Repeat` 的 $O(1)$ 路径并跑通 `FirstOrDefaultTests` / `ExceptTests` / `OrderByTests` / `GroupByTests` / `JoinTests`
+- [ ] **`System.Linq` 数值与索引优化**：补齐 `AppendPrepend` 对长链的 $O(1)$ 分块路径、一维数组 `T[]` `isinst IList<T>`/`IndexOutOfRangeException` 一致性与 `Nullable<decimal>` 测试 OOM 定位，并跑通 `ExceptTests` / `OrderByTests` / `GroupByTests` / `JoinTests`
 - [ ] **`System.Text.Json` 与 `System.Text.Encodings.Web`**：对齐 `JsonNamingPolicy`（`CamelCase`/`SnakeCase`/`KebabCase`）连续大写缩写分词规则（`JsonNamingPolicyTests`）、`JsonWriterOptions` 结构体默认字段等价，以及 `TextEncoder` `unsafe` 指针虚方法（`JsonEncodedTextTests` / `Utf8JsonReaderTests` / `Utf8JsonWriterTests`）
 - [ ] **`System.Collections`（`CollectionExtensionsTests` / `Dictionary` / `HashSet`）**：推进泛型参数 `allows ref struct` 支持以解锁 `IAlternateEqualityComparer<ReadOnlySpan<char>, string>` 等 .NET 9–11 新特性
 - [ ] **`System.Numerics.Vectors`**：补齐 `Quaternion.Dot`、`Quaternion(Vector3, float)` 及 `Quaternion`/`Matrix3x2`/`Matrix4x4` 索引器并跑通全部向量矩阵官方测试

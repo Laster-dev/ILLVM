@@ -205,13 +205,57 @@ namespace System
             return d.IsNegativeFlag ? -mag : mag;
         }
 
+        private static readonly UInt128 MaxMantissa96 = new UInt128(0xFFFFFFFFUL, 0xFFFFFFFFFFFFFFFFUL);
+        private static readonly UInt128 UInt128Ten = new UInt128(0UL, 10UL);
+        private static readonly UInt128 MaxDiv10 = UInt128.MaxValue / UInt128Ten;
+
+        private static UInt128 GetMantissa128(decimal d)
+            => new UInt128((ulong)unchecked((uint)d._hi), ((ulong)unchecked((uint)d._mid) << 32) | unchecked((uint)d._lo));
+
+        private static decimal Pack96(UInt128 mag, bool neg, int scale)
+        {
+            while ((mag > MaxMantissa96 && scale > 0) || scale > 28)
+            {
+                UInt128 q = mag / UInt128Ten;
+                uint rem = (uint)(ulong)(mag - q * UInt128Ten);
+                if (rem > 5 || (rem == 5 && (((ulong)q & 1UL) != 0)))
+                    q += UInt128.One;
+                mag = q;
+                scale--;
+            }
+            if (mag > MaxMantissa96)
+                throw new OverflowException("Value was either too large or too small for a Decimal.");
+            if (mag == UInt128.Zero)
+                return new decimal(0, 0, 0, false, (byte)scale);
+            ulong lo64 = (ulong)mag;
+            uint hi32 = (uint)(ulong)(mag >> 64);
+            return new decimal(unchecked((int)(uint)lo64), unchecked((int)(uint)(lo64 >> 32)), unchecked((int)hi32), neg, (byte)scale);
+        }
+
+        private static void AlignScales(UInt128 m1, int s1, UInt128 m2, int s2, out UInt128 out1, out UInt128 out2, out int scale)
+        {
+            while (s1 < s2)
+            {
+                if (m1 <= MaxDiv10) { m1 *= UInt128Ten; s1++; }
+                else { m2 /= UInt128Ten; s2--; }
+            }
+            while (s2 < s1)
+            {
+                if (m2 <= MaxDiv10) { m2 *= UInt128Ten; s2++; }
+                else { m1 /= UInt128Ten; s1--; }
+            }
+            out1 = m1; out2 = m2; scale = s1;
+        }
+
         internal static int CompareInternal(decimal a, decimal b)
         {
-            double da = ToDoubleInternal(a);
-            double db = ToDoubleInternal(b);
-            if (da < db) return -1;
-            if (da > db) return 1;
-            return 0;
+            if (a.IsZero && b.IsZero) return 0;
+            bool negA = a.IsNegativeFlag && !a.IsZero;
+            bool negB = b.IsNegativeFlag && !b.IsZero;
+            if (negA != negB) return negA ? -1 : 1;
+            AlignScales(GetMantissa128(a), a.Scale, GetMantissa128(b), b.Scale, out UInt128 ma, out UInt128 mb, out _);
+            int cmp = ma < mb ? -1 : (ma > mb ? 1 : 0);
+            return negA ? -cmp : cmp;
         }
 
         internal static decimal TruncateInternal(decimal d)
@@ -233,11 +277,75 @@ namespace System
             return new decimal(unchecked((int)u0), unchecked((int)u1), unchecked((int)u2), d.IsNegativeFlag, 0);
         }
 
-        public static decimal Add(decimal d1, decimal d2) => FromDouble(ToDoubleInternal(d1) + ToDoubleInternal(d2));
-        public static decimal Subtract(decimal d1, decimal d2) => FromDouble(ToDoubleInternal(d1) - ToDoubleInternal(d2));
-        public static decimal Multiply(decimal d1, decimal d2) => FromDouble(ToDoubleInternal(d1) * ToDoubleInternal(d2));
-        public static decimal Divide(decimal d1, decimal d2) => FromDouble(ToDoubleInternal(d1) / ToDoubleInternal(d2));
-        public static decimal Remainder(decimal d1, decimal d2) => FromDouble(ToDoubleInternal(d1) % ToDoubleInternal(d2));
+        public static decimal Add(decimal d1, decimal d2)
+        {
+            if (d1.IsZero) return d2;
+            if (d2.IsZero) return d1;
+            AlignScales(GetMantissa128(d1), d1.Scale, GetMantissa128(d2), d2.Scale, out UInt128 m1, out UInt128 m2, out int scale);
+            bool n1 = d1.IsNegativeFlag, n2 = d2.IsNegativeFlag;
+            if (n1 == n2)
+            {
+                if (m1 > UInt128.MaxValue - m2) throw new OverflowException("Value was either too large or too small for a Decimal.");
+                return Pack96(m1 + m2, n1, scale);
+            }
+            if (m1 >= m2) return Pack96(m1 - m2, n1, scale);
+            return Pack96(m2 - m1, n2, scale);
+        }
+
+        public static decimal Subtract(decimal d1, decimal d2)
+            => Add(d1, NegateInternal(d2));
+
+        public static decimal Multiply(decimal d1, decimal d2)
+        {
+            if (d1.IsZero || d2.IsZero) return Zero;
+            UInt128 m1 = GetMantissa128(d1), m2 = GetMantissa128(d2);
+            int scale = d1.Scale + d2.Scale;
+            bool neg = d1.IsNegativeFlag != d2.IsNegativeFlag;
+            // Reduce scale/factors if product would overflow 128 bits
+            while (m1 != UInt128.Zero && m2 > UInt128.MaxValue / m1)
+            {
+                if (scale == 0) throw new OverflowException("Value was either too large or too small for a Decimal.");
+                if (m1 >= m2) m1 /= UInt128Ten; else m2 /= UInt128Ten;
+                scale--;
+            }
+            return Pack96(m1 * m2, neg, scale);
+        }
+
+        public static decimal Divide(decimal d1, decimal d2)
+        {
+            if (d2.IsZero) throw new DivideByZeroException();
+            if (d1.IsZero) return Zero;
+            UInt128 m1 = GetMantissa128(d1), m2 = GetMantissa128(d2);
+            int scale = d1.Scale - d2.Scale;
+            bool neg = d1.IsNegativeFlag != d2.IsNegativeFlag;
+            while (scale < 0)
+            {
+                if (m1 <= MaxDiv10) { m1 *= UInt128Ten; scale++; }
+                else { m2 /= UInt128Ten; scale++; if (m2 == UInt128.Zero) throw new OverflowException(); }
+            }
+            while (scale < 28 && m1 <= MaxDiv10)
+            {
+                m1 *= UInt128Ten;
+                scale++;
+            }
+            UInt128 q = m1 / m2;
+            UInt128 rem = m1 - q * m2;
+            if (rem != UInt128.Zero)
+            {
+                UInt128 twiceRem = rem <= (UInt128.MaxValue >> 1) ? (rem << 1) : UInt128.MaxValue;
+                if (twiceRem > m2 || (twiceRem == m2 && (((ulong)q & 1UL) != 0)))
+                    q += UInt128.One;
+            }
+            return Pack96(q, neg, scale);
+        }
+
+        public static decimal Remainder(decimal d1, decimal d2)
+        {
+            if (d2.IsZero) throw new DivideByZeroException();
+            if (d1.IsZero) return Zero;
+            AlignScales(GetMantissa128(d1), d1.Scale, GetMantissa128(d2), d2.Scale, out UInt128 m1, out UInt128 m2, out int scale);
+            return Pack96(m1 % m2, d1.IsNegativeFlag, scale);
+        }
         public static decimal Negate(decimal d) => NegateInternal(d);
         public static decimal Abs(decimal value) => AbsInternal(value);
         public static decimal Truncate(decimal d) => TruncateInternal(d);

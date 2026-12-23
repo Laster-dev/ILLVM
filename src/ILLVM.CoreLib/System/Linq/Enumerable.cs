@@ -35,6 +35,7 @@ namespace System.Linq
         internal interface IIListProvider<TElement>
         {
             int GetCount(bool onlyIfCheap);
+            bool TryElementAt(int index, out TElement element);
         }
 
         private sealed class RangeIteratorImpl : IEnumerable<int>, IIListProvider<int>
@@ -43,6 +44,11 @@ namespace System.Linq
             private readonly int _count;
             public RangeIteratorImpl(int start, int count) { _start = start; _count = count; }
             public int GetCount(bool onlyIfCheap) => _count;
+            public bool TryElementAt(int index, out int element)
+            {
+                if ((uint)index < (uint)_count) { element = _start + index; return true; }
+                element = 0; return false;
+            }
             public IEnumerator<int> GetEnumerator()
             {
                 for (int i = 0; i < _count; i++)
@@ -57,6 +63,11 @@ namespace System.Linq
             private readonly int _count;
             public RepeatIteratorImpl(TResult element, int count) { _element = element; _count = count; }
             public int GetCount(bool onlyIfCheap) => _count;
+            public bool TryElementAt(int index, out TResult element)
+            {
+                if ((uint)index < (uint)_count) { element = _element; return true; }
+                element = default; return false;
+            }
             public IEnumerator<TResult> GetEnumerator()
             {
                 for (int i = 0; i < _count; i++)
@@ -447,6 +458,39 @@ namespace System.Linq
                     }
                 }
                 return (int)total;
+            }
+
+            public bool TryElementAt(int index, out TSource element)
+            {
+                if (index < 0) { element = default; return false; }
+                var sources = FlattenSources();
+                int remaining = index;
+                for (int i = 0; i < sources.Length; i++)
+                {
+                    var s = sources[i];
+                    int c = s is ICollection<TSource> col ? col.Count
+                          : s is IReadOnlyCollection<TSource> rcol ? rcol.Count
+                          : s is IIListProvider<TSource> lp ? lp.GetCount(onlyIfCheap: true)
+                          : -1;
+                    if (c >= 0)
+                    {
+                        if (remaining < c)
+                        {
+                            if (s is IIListProvider<TSource> lp2) return lp2.TryElementAt(remaining, out element);
+                            if (s is IList<TSource> list) { element = list[remaining]; return true; }
+                            if (s is IReadOnlyList<TSource> rlist) { element = rlist[remaining]; return true; }
+                        }
+                        remaining -= c;
+                        continue;
+                    }
+                    foreach (TSource item in s)
+                    {
+                        if (remaining == 0) { element = item; return true; }
+                        remaining--;
+                    }
+                }
+                element = default;
+                return false;
             }
 
             public IEnumerator<TSource> GetEnumerator()

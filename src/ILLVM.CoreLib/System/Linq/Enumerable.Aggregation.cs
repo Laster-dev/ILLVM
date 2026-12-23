@@ -73,6 +73,11 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (source is ICollection<TSource> c) { count = c.Count; return true; }
             if (source is IReadOnlyCollection<TSource> rc) { count = rc.Count; return true; }
+            if (source is IIListProvider<TSource> lp)
+            {
+                int lpc = lp.GetCount(onlyIfCheap: true);
+                if (lpc >= 0) { count = lpc; return true; }
+            }
             count = 0;
             return false;
         }
@@ -330,6 +335,11 @@ namespace System.Linq
             if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
             if (source is IList<TSource> list) return list[index];
             if (source is IReadOnlyList<TSource> rlist) return rlist[index];
+            if (source is IIListProvider<TSource> lp)
+            {
+                if (lp.TryElementAt(index, out TSource foundItem)) return foundItem;
+                throw new ArgumentOutOfRangeException(nameof(index));
+            }
             using (IEnumerator<TSource> e = source.GetEnumerator())
             {
                 while (e.MoveNext())
@@ -349,7 +359,7 @@ namespace System.Linq
             if (fromEnd == 0) throw new ArgumentOutOfRangeException(nameof(index));
             if (TryGetNonEnumeratedCount(source, out int count))
                 return ElementAt(source, count - fromEnd);
-            var queue = new Queue<TSource>(fromEnd);
+            var queue = new Queue<TSource>(fromEnd > 16 ? 16 : fromEnd);
             foreach (TSource item in source)
             {
                 if (queue.Count == fromEnd) queue.Dequeue();
@@ -365,6 +375,8 @@ namespace System.Linq
             if (index < 0) return default;
             if (source is IList<TSource> list) return index < list.Count ? list[index] : default;
             if (source is IReadOnlyList<TSource> rlist) return index < rlist.Count ? rlist[index] : default;
+            if (source is IIListProvider<TSource> lp)
+                return lp.TryElementAt(index, out TSource foundItem) ? foundItem : default;
             using (IEnumerator<TSource> e = source.GetEnumerator())
             {
                 while (e.MoveNext())
@@ -384,7 +396,7 @@ namespace System.Linq
             if (fromEnd == 0) return default;
             if (TryGetNonEnumeratedCount(source, out int count))
                 return ElementAtOrDefault(source, count - fromEnd);
-            var queue = new Queue<TSource>(fromEnd);
+            var queue = new Queue<TSource>(fromEnd > 16 ? 16 : fromEnd);
             foreach (TSource item in source)
             {
                 if (queue.Count == fromEnd) queue.Dequeue();
