@@ -770,7 +770,7 @@ public sealed class MethodCompiler
             case Code.Unbox_Any:
             {
                 var target = ctx.Substitute((TypeReference)instr.Operand);
-                if (!target.IsValueType)
+                if (!IsValueTypeReference(target))
                     return false;
 
                 var (objVal, objSlot) = Pop(stack);
@@ -831,7 +831,7 @@ public sealed class MethodCompiler
             case Code.Box:
             {
                 var boxTarget = ctx.Substitute((TypeReference)instr.Operand);
-                if (!boxTarget.IsValueType)
+                if (!IsValueTypeReference(boxTarget))
                     return false;
 
                 // RyuJIT 风格零装箱 Enum.HasFlag：保留未装箱枚举值供后续 constrained. callvirt Enum::HasFlag 直接位运算
@@ -2727,7 +2727,7 @@ public sealed class MethodCompiler
         }
         if (constrainedType != null)
         {
-            if (constrainedType.IsValueType)
+            if (IsValueTypeReference(constrainedType))
             {
                 // RyuJIT 风格零装箱 Enum.HasFlag 降级：(lhs & rhs) == rhs
                 if (resolved.Name == "HasFlag" && resolved.DeclaringType.FullName == "System.Enum")
@@ -3106,7 +3106,7 @@ public sealed class MethodCompiler
             methodArgs.Length == 1)
         {
             var targetT = methodArgs[0];
-            if (targetT.IsValueType)
+            if (IsValueTypeReference(targetT))
             {
                 var vtLlvm = WidenToStackType(_types.MapType(targetT));
                 Push(stack, new StackSlot(vtLlvm, false), IrModuleContext.ZeroLiteral(vtLlvm));
@@ -3942,7 +3942,7 @@ public sealed class MethodCompiler
             hashRes = NextTemp();
             _funcs.AppendLine($"  {hashRes} = call i32 @illvm_string_hash(ptr {val})");
         }
-        else if (keyType.IsValueType)
+        else if (IsValueTypeReference(keyType))
         {
             var structHash = InterfaceDispatchResolver.FindDirectStructHashCode(keyType);
             if (structHash != null)
@@ -4161,7 +4161,7 @@ public sealed class MethodCompiler
         bool mayThrow = false;
 
         var directEq = InterfaceDispatchResolver.FindDirectEquatableEquals(keyType);
-        if (directEq != null && keyType.IsValueType)
+        if (directEq != null && IsValueTypeReference(keyType))
         {
             var callee = _mod.ResolveMethodSymbol(directEq);
             var keyLlvm = _types.MapType(keyType);
@@ -4174,7 +4174,7 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {cmpI1} = call i1 @{callee}(ptr {tmp}, {keyLlvm} {rCoerced}, ptr swifterror %eh.err)");
             mayThrow = true;
         }
-        else if (!keyType.IsValueType && keyType.MetadataType != MetadataType.String && lhsSlot.LlvmType == "ptr")
+        else if (!IsValueTypeReference(keyType) && keyType.MetadataType != MetadataType.String && lhsSlot.LlvmType == "ptr")
         {
             string? eqFn = null;
             if (directEq != null)
@@ -4252,7 +4252,7 @@ public sealed class MethodCompiler
             cmpRes = NextTemp();
             _funcs.AppendLine($"  {cmpRes} = call i32 @illvm_string_compare(ptr {lhs}, ptr {rhs})");
         }
-        else if (directCmp != null && keyType.IsValueType)
+        else if (directCmp != null && IsValueTypeReference(keyType))
         {
             var callee = _mod.ResolveMethodSymbol(directCmp);
             var keyLlvm = _types.MapType(keyType);
@@ -4265,7 +4265,7 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {cmpRes} = call i32 @{callee}(ptr {tmp}, {keyLlvm} {rCoerced}, ptr swifterror %eh.err)");
             mayThrow = true;
         }
-        else if (directCmp != null && !keyType.IsValueType && lhsSlot.LlvmType == "ptr")
+        else if (directCmp != null && !IsValueTypeReference(keyType) && lhsSlot.LlvmType == "ptr")
         {
             var callee = _mod.ResolveMethodSymbol(directCmp);
             int cid = _nextLabelId++;
@@ -4816,6 +4816,30 @@ public sealed class MethodCompiler
         _ => llvmType
     };
 
+    // 外部程序集类型引用（如 CoreLib 自定义 struct）的 TypeReference.IsValueType 可能为 false，
+    // 需解析到 TypeDefinition 判断真实值类型语义（box/unbox/newobj/constraint 等）。
+    private bool IsValueTypeReference(TypeReference? type)
+    {
+        if (type == null) return false;
+        if (type.IsValueType) return true;
+        try
+        {
+            return _types.GetOrCreateLayout(type).IsValueType;
+        }
+        catch
+        {
+            try
+            {
+                var def = type.Resolve();
+                return def != null && def.IsValueType;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
     private static int IntBitWidth(string llvmType) => llvmType switch
     {
         "i1" => 1, "i8" => 8, "i16" => 16, "i32" => 32, "i64" => 64,
@@ -4949,7 +4973,7 @@ public sealed class MethodCompiler
             case Code.Unbox_Any:
             {
                 var target = ctx.Substitute((TypeReference)instr.Operand);
-                if (target.IsValueType)
+                if (IsValueTypeReference(target))
                 {
                     PopSim();
                     PushSim(WidenToStackType(_types.MapType(target)), false);
@@ -4960,7 +4984,7 @@ public sealed class MethodCompiler
             case Code.Box:
             {
                 var boxTarget = ctx.Substitute((TypeReference)instr.Operand);
-                if (boxTarget.IsValueType && !ILLVM.Compiler.Validation.ILValidator.IsZeroBoxEnumHasFlag(instr))
+                if (IsValueTypeReference(boxTarget) && !ILLVM.Compiler.Validation.ILValidator.IsZeroBoxEnumHasFlag(instr))
                 {
                     bool isNullableSim = boxTarget is GenericInstanceType ngSim &&
                         ngSim.ElementType.FullName == "System.Nullable`1" &&

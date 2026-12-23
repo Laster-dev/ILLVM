@@ -95,6 +95,8 @@ int32_t illvm_pal_file_set_attributes(const uint16_t* path, int32_t attrs);
 void*   illvm_pal_fs_open(const uint16_t* path, int32_t mode, int32_t access, int32_t share);
 int32_t illvm_pal_fs_read(void* handle, void* buf, int32_t count);
 int32_t illvm_pal_fs_write(void* handle, const void* buf, int32_t count);
+int32_t illvm_pal_fs_read_at(void* handle, void* buf, int32_t count, int64_t offset);
+int32_t illvm_pal_fs_write_at(void* handle, const void* buf, int32_t count, int64_t offset);
 int64_t illvm_pal_fs_seek(void* handle, int64_t offset, int32_t origin);
 int64_t illvm_pal_fs_length(void* handle);
 int32_t illvm_pal_fs_set_length(void* handle, int64_t value);

@@ -47,6 +47,7 @@ __declspec(dllimport) BOOL   __stdcall GetFileSizeEx(HANDLE hFile, int64_t* lpFi
 __declspec(dllimport) BOOL   __stdcall SetFilePointerEx(HANDLE hFile, int64_t liDistanceToMove, int64_t* lpNewFilePointer, DWORD dwMoveMethod);
 __declspec(dllimport) BOOL   __stdcall SetEndOfFile(HANDLE hFile);
 __declspec(dllimport) BOOL   __stdcall FlushFileBuffers(HANDLE hFile);
+__declspec(dllimport) DWORD  __stdcall GetLastError(void);
 __declspec(dllimport) BOOL   __stdcall CloseHandle(HANDLE hObject);
 __declspec(dllimport) DWORD  __stdcall GetFileAttributesW(const uint16_t* lpFileName);
 __declspec(dllimport) BOOL   __stdcall SetFileAttributesW(const uint16_t* lpFileName, DWORD dwFileAttributes);
@@ -196,6 +197,52 @@ int32_t illvm_pal_fs_write(void* handle, const void* buf, int32_t count) {
     return (int32_t)written;
 }
 
+typedef struct {
+    uint64_t Internal;
+    uint64_t InternalHigh;
+    DWORD    Offset;
+    DWORD    OffsetHigh;
+    HANDLE   hEvent;
+} ILLVM_OVERLAPPED;
+
+int32_t illvm_pal_fs_read_at(void* handle, void* buf, int32_t count, int64_t offset) {
+    if (!handle || !buf || count <= 0 || offset < 0) return count <= 0 ? 0 : -1;
+    ILLVM_OVERLAPPED ov;
+    ov.Internal = 0;
+    ov.InternalHigh = 0;
+    ov.Offset = (DWORD)((uint64_t)offset & 0xFFFFFFFFu);
+    ov.OffsetHigh = (DWORD)((uint64_t)offset >> 32);
+    ov.hEvent = (HANDLE)0;
+    DWORD nread = 0;
+    if (!ReadFile((HANDLE)handle, buf, (DWORD)count, &nread, &ov)) {
+        if (GetLastError() == 38) return 0;
+        return -1;
+    }
+    return (int32_t)nread;
+}
+
+int32_t illvm_pal_fs_write_at(void* handle, const void* buf, int32_t count, int64_t offset) {
+    if (!handle || offset < 0) return -1;
+    if (count <= 0) return 0;
+    if (!buf) return -1;
+    const uint8_t* src = (const uint8_t*)buf;
+    int32_t total = 0;
+    while (total < count) {
+        ILLVM_OVERLAPPED ov;
+        ov.Internal = 0;
+        ov.InternalHigh = 0;
+        uint64_t cur = (uint64_t)offset + (uint64_t)total;
+        ov.Offset = (DWORD)(cur & 0xFFFFFFFFu);
+        ov.OffsetHigh = (DWORD)(cur >> 32);
+        ov.hEvent = (HANDLE)0;
+        DWORD written = 0;
+        if (!WriteFile((HANDLE)handle, src + total, (DWORD)(count - total), &written, &ov)) return -1;
+        if (written == 0) return -1;
+        total += (int32_t)written;
+    }
+    return total;
+}
+
 int64_t illvm_pal_fs_seek(void* handle, int64_t offset, int32_t origin) {
     if (!handle) return -1;
     int64_t newPos = 0;
@@ -217,7 +264,7 @@ int32_t illvm_pal_fs_set_length(void* handle, int64_t value) {
     int64_t tmp = 0;
     if (!SetFilePointerEx((HANDLE)handle, value, &tmp, 0 /* FILE_BEGIN */)) return 0;
     BOOL ok = SetEndOfFile((HANDLE)handle);
-    if (cur < value) SetFilePointerEx((HANDLE)handle, cur, &tmp, 0);
+    SetFilePointerEx((HANDLE)handle, cur, &tmp, 0);
     return ok ? 1 : 0;
 }
 

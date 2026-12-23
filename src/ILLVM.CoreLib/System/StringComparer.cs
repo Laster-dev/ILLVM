@@ -116,4 +116,32 @@ namespace System
             }
         }
     }
+
+    /// <summary>基于 CompareInfo 与完整 CompareOptions 的区域性比较器（供 GlobalizationExtensions 使用）。</summary>
+    internal sealed class CultureAwareComparer : StringComparer
+    {
+        private readonly CompareInfo _compareInfo;
+        private readonly CompareOptions _options;
+
+        internal CultureAwareComparer(CompareInfo compareInfo, CompareOptions options)
+        {
+            _compareInfo = compareInfo;
+            _options = options;
+        }
+
+        public override int Compare(string x, string y)
+            => _compareInfo.Compare(x, y, _options);
+
+        public override bool Equals(string x, string y)
+            => Compare(x, y) == 0;
+
+        public override int GetHashCode(string obj)
+        {
+            if (obj == null) return 0;
+            if (_options == CompareOptions.None) return obj.GetHashCode();
+            if ((_options & ~CompareOptions.IgnoreCase) == 0) return obj.ToUpperInvariant().GetHashCode();
+            // 忽略重音/符号等宽松选项下相等字符串可能写法不同；返回稳定常量以保持哈希契约。
+            return 0;
+        }
+    }
 }

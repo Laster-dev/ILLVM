@@ -62,6 +62,10 @@ internal static class Program
         TestHighLevelStdLib();
         TestFullBclExpansion();
         TestSystemIoChannelsAndVectors();
+        TestWave30MemoryAndStringStreams();
+        TestWave31WebUtilityRandomAccessDelegates();
+        TestWave32DateOnlyTimeOnly();
+        TestWave33CalendarsISOWeek();
         TestSwarmWave3();
         TestSwarmWave4();
         TestSwarmWave5();
@@ -2825,6 +2829,315 @@ internal static class Program
         Assert("SysIoChannelsVec Vector3/Matrix4x4/Quaternion", rOut.Contains("VEC=11,20,30,1,1"), rOut);
         Assert("SysIoChannelsVec AesGcm encrypt/decrypt/tamper", rOut.Contains("GCM=True,True"), rOut);
         Assert("SysIoChannelsVec Win32 UTF-16 P/Invoke marshaling", rOut.Contains("PINVOKE=2,15"), rOut);
+    }
+
+    private static void TestWave30MemoryAndStringStreams()
+    {
+        const string code = """
+            using System;
+            using System.IO;
+            using System.Text;
+
+            public static class TestProgram
+            {
+                private static string Ex(Action a)
+                {
+                    try { a(); return "ok"; }
+                    catch (Exception e) { return e.GetType().Name; }
+                }
+
+                public static int Main()
+                {
+                    byte[] data = new byte[] { 65, 66, 67, 68, 69 };
+                    var r = new ReadOnlyMemoryStream(new ReadOnlyMemory<byte>(data, 1, 3));
+                    byte[] b = new byte[5];
+                    int n = r.Read(b, 0, 5);
+                    Console.WriteLine("R=" + n + "," + b[0] + "," + b[1] + "," + b[2] + "," + r.Position + "," + r.ReadByte() + "," + Ex(() => r.WriteByte(1)) + "," + Ex(() => r.Seek(-9, SeekOrigin.Current)));
+                    var dst = new MemoryStream();
+                    r.Position = 0; r.CopyTo(dst, 2);
+                    Console.WriteLine("RC=" + dst.Length + "," + Encoding.UTF8.GetString(dst.ToArray()));
+
+                    byte[] backing = new byte[5];
+                    var w = new WritableMemoryStream(new Memory<byte>(backing));
+                    w.Write(new byte[] { 65, 66, 67 }, 0, 3);
+                    w.Position = 0;
+                    byte[] wb = new byte[5];
+                    int wn = w.Read(wb, 0, 5);
+                    w.SetLength(2);
+                    bool w3 = Ex(() => { w.Position = 4; w.Write(new byte[] { 1, 2 }, 0, 2); }) == "NotSupportedException";
+                    w.Position = 0; w.SetLength(4); w.Position = 3; w.WriteByte(90);
+                    Console.WriteLine("W=" + wn + "," + wb[0] + "," + wb[1] + "," + wb[2] + "," + w3 + "," + backing[3] + "," + w.Length);
+
+                    var ss = new StringStream("héllo", Encoding.UTF8);
+                    byte[] sb = new byte[10];
+                    int sn = ss.Read(sb, 0, 10);
+                    var ss2 = new StringStream(new ReadOnlyMemory<char>(new char[] { 'a', 'b' }), Encoding.UTF8);
+                    Console.WriteLine("S=" + sn + "," + sb[0] + "," + sb[1] + "," + sb[2] + "," + ss.Encoding.WebName + "," + Ex(() => ss.Seek(0, SeekOrigin.Begin)) + "," + ss2.ReadByte() + "," + ss2.ReadByte() + "," + ss2.ReadByte());
+                    r.Position = 0;
+                    Console.WriteLine("A=" + r.ReadAsync(new byte[2], 0, 2).Result);
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_Wave30StreamsTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "Wave30StreamsTest", code);
+        var exe = Path.Combine(dir, "Wave30StreamsTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("Wave30MemoryAndStringStreams compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("Wave30MemoryAndStringStreams native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("Wave30MemoryAndStringStreams zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("ReadOnlyMemoryStream read/seek/copy", rOut.Contains("R=3,66,67,68,3,-1,NotSupportedException,IOException") && rOut.Contains("RC=3,BCD"), rOut);
+        Assert("WritableMemoryStream fixed capacity read/write/SetLength", rOut.Contains("W=5,65,66,67,True,90,4"), rOut);
+        Assert("StringStream UTF-8 encode/read/unsupported seek", rOut.Contains("S=6,104,195,169,utf-8,NotSupportedException,97,98,-1") && rOut.Contains("A=2"), rOut);
+    }
+
+    private static void TestWave31WebUtilityRandomAccessDelegates()
+    {
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.IO;
+            using System.Net;
+            using System.Text;
+            using System.Threading;
+            using Microsoft.Win32.SafeHandles;
+
+            public static class TestProgram
+            {
+                private static string Ex(Action a)
+                {
+                    try { a(); return "ok"; }
+                    catch (Exception e) { return e.GetType().Name; }
+                }
+
+                private static int Sum9(int a, int b, int c, int d, int e, int f, int g, int h, int i)
+                {
+                    return a + b + c + d + e + f + g + h + i;
+                }
+
+                public static int Main()
+                {
+                    string s = "a b+c!é&<>\"'/?:@[]~-._*()";
+                    Console.WriteLine("HE=" + WebUtility.HtmlEncode(s));
+                    string hd = WebUtility.HtmlDecode("&lt;&gt;&amp;&quot;&#39;");
+                    string dec = WebUtility.HtmlDecode("&#233;");
+                    string nbsp = WebUtility.HtmlDecode("&nbsp;");
+                    Console.WriteLine("HD=" + hd + "," + (int)dec[0] + "," + (int)nbsp[0] + "," + WebUtility.HtmlDecode("&bad;&amp"));
+                    Console.WriteLine("HN=" + (WebUtility.HtmlEncode(null) ?? "null") + "," + (WebUtility.HtmlDecode(null) ?? "null") + "," + (WebUtility.UrlEncode(null) ?? "null") + "," + (WebUtility.UrlDecode(null) ?? "null"));
+                    Console.WriteLine("UE=" + WebUtility.UrlEncode(s));
+                    string ue = WebUtility.UrlDecode("%C3%A9");
+                    Console.WriteLine("UD=" + WebUtility.UrlDecode("a+b%20c%2B%2F%21%ZZ%") + "," + (int)ue[0] + "," + ue.Length);
+                    byte[] bytes = Encoding.UTF8.GetBytes(s);
+                    Console.WriteLine("UB=" + Encoding.ASCII.GetString(WebUtility.UrlEncodeToBytes(bytes, 0, bytes.Length)));
+                    byte[] eb = WebUtility.UrlEncodeToBytes(new byte[] { 0xE9, 0xFF, 0x41 }, 0, 3);
+                    Console.WriteLine("UB2=" + BitConverter.ToString(eb));
+                    byte[] udbIn = Encoding.ASCII.GetBytes("a+b%20c%2B%2F%21%ZZ%");
+                    Console.WriteLine("UDB=" + Encoding.UTF8.GetString(WebUtility.UrlDecodeToBytes(udbIn, 0, udbIn.Length)));
+                    Console.WriteLine("UDB2=" + BitConverter.ToString(WebUtility.UrlDecodeToBytes(new byte[] { 0x25, 0xE9, 0x25, 0x32, 0x30 }, 0, 5)));
+                    var sw = new StringWriter(); WebUtility.HtmlEncode("<a>", sw);
+                    var sw2 = new StringWriter(); WebUtility.HtmlDecode("&lt;a&gt;", sw2);
+                    Console.WriteLine("HW=" + sw.ToString() + "," + sw2.ToString() + "," + Ex(() => WebUtility.HtmlEncode("x", (TextWriter)null)));
+
+                    string path = Path.Combine(Path.GetTempPath(), "illvm_wave31_ra_test.bin");
+                    if (File.Exists(path)) File.Delete(path);
+                    using (SafeFileHandle h = File.OpenHandle(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite))
+                    {
+                        RandomAccess.Write(h, new byte[] { 65, 66, 67, 68 }, 10);
+                        byte[] buf = new byte[5];
+                        int n1 = RandomAccess.Read(h, buf, 10);
+                        int n2 = RandomAccess.Read(h, buf, 12);
+                        int n3 = RandomAccess.Read(h, buf, 100);
+                        Console.WriteLine("RA1=" + RandomAccess.GetLength(h) + "," + n1 + "," + n2 + "," + n3 + "," + buf[0] + "," + buf[1]);
+                        RandomAccess.Write(h, new byte[] { 88, 89 }, 2);
+                        RandomAccess.SetLength(h, 5);
+                        byte[] b5 = new byte[5];
+                        int n5 = RandomAccess.Read(h, b5, 0);
+                        Console.WriteLine("RA2=" + RandomAccess.GetLength(h) + "," + n5 + "," + b5[2] + "," + b5[3] + "," + b5[4]);
+                        byte[] one = new byte[1];
+                        RandomAccess.WriteAsync(h, new ReadOnlyMemory<byte>(new byte[] { 90 }), 5).GetAwaiter().GetResult();
+                        var rt = RandomAccess.ReadAsync(h, new Memory<byte>(one), 5);
+                        Console.WriteLine("RA3=" + rt.AsTask().Result + "," + one[0] + "," + RandomAccess.GetLength(h));
+                        var wl = new List<ReadOnlyMemory<byte>>();
+                        wl.Add(new ReadOnlyMemory<byte>(new byte[] { 49, 50 }));
+                        wl.Add(new ReadOnlyMemory<byte>(new byte[] { 51, 52 }));
+                        RandomAccess.WriteAsync(h, wl, 6).GetAwaiter().GetResult();
+                        var rl = new List<Memory<byte>>();
+                        rl.Add(new Memory<byte>(new byte[2]));
+                        rl.Add(new Memory<byte>(new byte[2]));
+                        long rn = RandomAccess.ReadAsync(h, rl, 6).AsTask().Result;
+                        Console.WriteLine("RA4=" + rn + "," + rl[0].Span[0] + "," + rl[0].Span[1] + "," + rl[1].Span[0] + "," + rl[1].Span[1]);
+                        CancellationTokenSource cts = new CancellationTokenSource(); cts.Cancel();
+                        Console.WriteLine("RA5=" + RandomAccess.ReadAsync(h, new Memory<byte>(one), 0, cts.Token).IsCanceled + "," + Ex(() => RandomAccess.SetLength(h, -1)) + "," + Ex(() => RandomAccess.Write(h, new byte[1], -1)));
+                        RandomAccess.FlushToDisk(h);
+                    }
+                    Console.WriteLine("RA6=" + File.Exists(path) + "," + Ex(() => File.Delete(path)));
+                    Action<int,int,int,int,int,int,int,int,int> a9 = (a, b, c, d, e, f, g, h, i) => { Console.WriteLine("DEL=" + Sum9(a, b, c, d, e, f, g, h, i)); };
+                    a9(1, 2, 3, 4, 5, 6, 7, 8, 9);
+                    Func<int,int,int,int,int,int,int,int,int,int> f9 = (a, b, c, d, e, f, g, h, i) => a + b + c + d + e + f + g + h + i;
+                    Console.WriteLine("FUN=" + f9(1, 1, 1, 1, 1, 1, 1, 1, 1));
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_Wave31Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "Wave31Test", code);
+        var exe = Path.Combine(dir, "Wave31Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("Wave31 WebUtility/RandomAccess/delegates compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("Wave31 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("Wave31 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("WebUtility HTML encode/decode matches .NET", rOut.Contains("HE=a b+c!&#233;&amp;&lt;&gt;&quot;&#39;/?:@[]~-._*()") && rOut.Contains("HD=<>&\"',233,160,&bad;&amp") && rOut.Contains("HN=null,null,null,null") && rOut.Contains("HW=&lt;a&gt;,<a>,ArgumentNullException"), rOut);
+        Assert("WebUtility URL encode/decode bytes matches .NET", rOut.Contains("UE=a+b%2Bc!%C3%A9%26%3C%3E%22%27%2F%3F%3A%40%5B%5D%7E-._*()") && rOut.Contains("UD=a b c+/!%ZZ%,233,1") && rOut.Contains("UB=a+b%2Bc!%C3%A9%26%3C%3E%22%27%2F%3F%3A%40%5B%5D%7E-._*()") && rOut.Contains("UB2=25-45-39-25-46-46-41") && rOut.Contains("UDB=a b c+/!%ZZ%") && rOut.Contains("UDB2=25-E9-20"), rOut);
+        Assert("RandomAccess positional read/write/length/async/close", rOut.Contains("RA1=14,4,2,0,67,68") && rOut.Contains("RA2=5,5,88,89,0") && rOut.Contains("RA3=1,90,6") && rOut.Contains("RA4=4,49,50,51,52") && rOut.Contains("RA5=True,ArgumentOutOfRangeException,ArgumentOutOfRangeException") && rOut.Contains("RA6=True,ok"), rOut);
+        Assert("High-arity Action/Func delegates", rOut.Contains("DEL=45") && rOut.Contains("FUN=9"), rOut);
+    }
+
+    private static void TestWave32DateOnlyTimeOnly()
+    {
+        const string code = """
+            using System;
+            using System.Globalization;
+
+            public static class TestProgram
+            {
+                private static string Ex(Action a)
+                {
+                    try { a(); return "ok"; }
+                    catch (Exception e) { return e.GetType().Name; }
+                }
+
+                public static int Main()
+                {
+                    var d = new DateOnly(2024, 1, 31);
+                    Console.WriteLine("D1=" + d.AddMonths(1).ToString("O") + "," + d.AddYears(1).ToString("O") + "," + d.AddDays(1).ToString("O") + "," + d.DayOfYear + "," + d.DayOfWeek);
+                    Console.WriteLine("D2=" + Ex(() => new DateOnly(1, 1, 1).AddDays(-1)) + "," + Ex(() => new DateOnly(9999, 12, 31).AddDays(1)) + "," + Ex(() => new DateOnly(9999, 12, 1).AddMonths(1)) + "," + Ex(() => d.AddMonths(-1)));
+                    Console.WriteLine("D3=" + DateOnly.MinValue.ToString("O") + "," + DateOnly.MaxValue.ToString("O") + "," + d.ToDateTime(new TimeOnly(3, 4, 5)).ToString("yyyy-MM-dd HH:mm:ss") + "," + d.ToDateTime(new TimeOnly(3, 4, 5), DateTimeKind.Utc).Kind);
+                    Console.WriteLine("D4=" + d.ToString("O") + "," + d.ToString("o") + "," + d.ToString("yyyy/MM/dd") + "," + d.ToString("dddd, MMMM d, yyyy", CultureInfo.InvariantCulture) + "," + d.ToString("d", CultureInfo.InvariantCulture) + "," + d.ToString("D", CultureInfo.InvariantCulture));
+                    Console.WriteLine("DP=" + DateOnly.Parse("2024-02-29").ToString("O") + "," + DateOnly.Parse("2024-02-29T12:34:56").ToString("O") + "," + DateOnly.TryParse(" 2024-02-29 ", out var pd1) + "," + pd1.ToString("O"));
+                    Console.WriteLine("DPX=" + DateOnly.ParseExact("29/02/2024", "dd/MM/yyyy", null).ToString("O") + "," + DateOnly.ParseExact("20240229", "yyyyMMdd", CultureInfo.InvariantCulture).ToString("O") + "," + DateOnly.TryParseExact("2024-02-29abc", "yyyy-MM-dd", null, DateTimeStyles.None, out var x1) + "," + DateOnly.TryParseExact(" 2024-02-29 ", "yyyy-MM-dd", null, DateTimeStyles.AllowWhiteSpaces, out var x2) + "," + x2.ToString("O") + "," + Ex(() => DateOnly.ParseExact("2024-02-30", "yyyy-MM-dd", null)));
+                    Console.WriteLine("DEX=" + DateOnly.TryParseExact("2024-02-29", new string[] { "MM/dd/yyyy", "yyyy-MM-dd" }, null, DateTimeStyles.None, out var x3) + "," + x3.ToString("O") + "," + DateOnly.ParseExact("2024-02-29".AsSpan(), new string[] { "yyyy-MM-dd" }).ToString("O") + "," + Ex(() => DateOnly.ParseExact("2024-02-29", "yyyy/MM/dd", null)));
+                    var d2 = new DateOnly(2024, 1, 31); d2.Deconstruct(out int y1, out int m1, out int d1);
+                    Console.WriteLine("DD=" + y1 + "," + m1 + "," + d1 + "," + d2.Equals((object)new DateOnly(2024, 1, 31)) + "," + d2.CompareTo((object)new DateOnly(2024, 1, 30)) + "," + (DateOnly.MaxValue > DateOnly.MinValue));
+                    char[] dc = new char[20]; bool df = d.TryFormat(dc, out int dwn, "yyyy-MM-dd".AsSpan(), null);
+                    byte[] db = new byte[20]; bool dbf = d.TryFormat(db, out int dbn, "yyyy-MM-dd".AsSpan(), null);
+                    Console.WriteLine("DTF=" + df + "," + dwn + "," + new string(dc, 0, dwn) + "," + dbf + "," + dbn + "," + (char)db[0]);
+
+                    var t = new TimeOnly(23, 30, 0);
+                    Console.WriteLine("T1=" + t.Add(TimeSpan.FromHours(2)).ToString("HH:mm") + "," + t.AddHours(2).ToString("HH:mm") + "," + t.AddMinutes(-30).ToString("HH:mm"));
+                    int wd1 = 0, wd2 = 0, wd3 = 0;
+                    var ta = t.Add(TimeSpan.FromHours(2), out wd1);
+                    var th = t.AddHours(-25.5, out wd2);
+                    var tm = t.AddMinutes(-1500, out wd3);
+                    int wd4 = 0; var t23 = new TimeOnly(23, 0).Add(TimeSpan.FromMinutes(30), out wd4);
+                    Console.WriteLine("T2=" + ta.ToString("HH:mm") + "," + wd1 + "," + th.ToString("HH:mm") + "," + wd2 + "," + tm.ToString("HH:mm") + "," + wd3 + "," + t23.ToString("HH:mm") + "," + wd4);
+                    Console.WriteLine("T3=" + TimeOnly.MinValue.ToString("O") + "," + TimeOnly.MaxValue.ToString("O") + "," + Ex(() => new TimeOnly(23, 0, 0, 0, 0).AddHours(double.NaN)));
+                    Console.WriteLine("T4=" + new TimeOnly(9, 0).IsBetween(new TimeOnly(9, 0), new TimeOnly(17, 0)) + "," + new TimeOnly(17, 1).IsBetween(new TimeOnly(9, 0), new TimeOnly(17, 0)) + "," + new TimeOnly(23, 0).IsBetween(new TimeOnly(22, 0), new TimeOnly(2, 0)) + "," + new TimeOnly(1, 0).IsBetween(new TimeOnly(22, 0), new TimeOnly(2, 0)) + "," + new TimeOnly(12, 0).IsBetween(new TimeOnly(22, 0), new TimeOnly(2, 0)));
+                    var t0 = new TimeOnly(3, 4, 5, 600);
+                    Console.WriteLine("T5=" + t0.ToString("O") + "," + t0.ToString("HH:mm:ss.fffffff") + "," + t0.ToString("hh:mm tt", CultureInfo.InvariantCulture) + "," + t0.ToString("t", CultureInfo.InvariantCulture) + "," + t0.ToString("T", CultureInfo.InvariantCulture) + "," + (t0 - new TimeOnly(1, 0, 0)).ToString() + "," + t0.ToString("ss.FFF") + "," + t0.ToString("ss.fff"));
+                    Console.WriteLine("TP=" + TimeOnly.Parse("03:04:05").ToString("O") + "," + TimeOnly.Parse("3:04 PM").ToString("HH:mm") + "," + TimeOnly.Parse("03:04:05.6000000").ToString("O") + "," + TimeOnly.TryParse(" 03:04 ", out var tp1) + "," + tp1.ToString("HH:mm") + "," + Ex(() => TimeOnly.Parse("25:00")));
+                    Console.WriteLine("TPX=" + TimeOnly.ParseExact("03-04", "HH-mm", null).ToString("HH:mm") + "," + TimeOnly.ParseExact("03:04:05.600", "HH:mm:ss.fff", null).ToString("O") + "," + TimeOnly.ParseExact("3:04 PM", "h:mm tt", CultureInfo.InvariantCulture).ToString("HH:mm") + "," + TimeOnly.TryParseExact("03:04pm", "hh:mmtt", CultureInfo.InvariantCulture, DateTimeStyles.None, out var x4) + "," + x4.ToString("HH:mm") + "," + TimeOnly.TryParseExact(" 03:04 ", "HH:mm", null, DateTimeStyles.AllowWhiteSpaces, out var x5) + "," + x5.ToString("HH:mm"));
+                    t0.Deconstruct(out int h, out int mi); int s = 0, ms = 0, us = 0;
+                    t0.Deconstruct(out h, out mi, out s);
+                    t0.Deconstruct(out h, out mi, out s, out ms);
+                    t0.Deconstruct(out h, out mi, out s, out ms, out us);
+                    Console.WriteLine("TD=" + h + "," + mi + "," + s + "," + ms + "," + us + "," + new TimeOnly(1, 2, 3).CompareTo((object)t0) + "," + new TimeOnly(1, 2, 3).Equals((object)new TimeOnly(1, 2, 3)) + "," + (new TimeOnly(1, 2) < new TimeOnly(1, 3)));
+                    Console.WriteLine("TS=" + t0.ToShortTimeString() + "," + t0.ToLongTimeString() + "," + t0.ToString(null, CultureInfo.InvariantCulture) + "," + TimeOnly.ParseExact("03:04:05.600".AsSpan(), new string[] { "HH:mm:ss.fff" }).ToString("O"));
+                    char[] tc = new char[20]; bool tf = t0.TryFormat(tc, out int twn, "HH:mm:ss".AsSpan(), null);
+                    byte[] tb = new byte[20]; bool tbf = t0.TryFormat(tb, out int tbn, "HH:mm:ss".AsSpan(), null);
+                    Console.WriteLine("TTF=" + tf + "," + twn + "," + new string(tc, 0, twn) + "," + tbf + "," + tbn + "," + (char)tb[0]);
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_Wave32Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "Wave32Test", code);
+        var exe = Path.Combine(dir, "Wave32Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("Wave32 DateOnly/TimeOnly compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("Wave32 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("Wave32 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("DateOnly arithmetic/bounds/ToDateTime formatting", rOut.Contains("D1=2024-02-29,2025-01-31,2024-02-01,31,Wednesday") && rOut.Contains("D2=ArgumentOutOfRangeException,ArgumentOutOfRangeException,ArgumentOutOfRangeException,ok") && rOut.Contains("D3=0001-01-01,9999-12-31,2024-01-31 03:04:05,Utc") && rOut.Contains("D4=2024-01-31,2024-01-31,2024/01/31,Wednesday, January 31, 2024,2024-01-31,2024-01-31"), rOut);
+        Assert("DateOnly parse/ParseExact/format/deconstruct/operators", rOut.Contains("DP=2024-02-29,2024-02-29,True,2024-02-29") && rOut.Contains("DPX=2024-02-29,2024-02-29,False,True,2024-02-29,FormatException") && rOut.Contains("DEX=True,2024-02-29,2024-02-29,FormatException") && rOut.Contains("DD=2024,1,31,True,1,True") && rOut.Contains("DTF=True,10,2024-01-31,True,10,2"), rOut);
+        Assert("TimeOnly Add/wrap/IsBetween/fraction formatting", rOut.Contains("T1=01:30,01:30,23:00") && rOut.Contains("T2=01:30,1,22:00,-1,22:30,-1,23:30,0") && rOut.Contains("T3=00:00:00.0000000,23:59:59.9999999,ArgumentOutOfRangeException") && rOut.Contains("T4=True,False,True,True,False") && rOut.Contains("T5=03:04:05.6000000,03:04:05.6000000,03:04 AM,03:04,03:04:05,02:04:05.6000000,05.6,05.600"), rOut);
+        Assert("TimeOnly parse/ParseExact/deconstruct/operators/TryFormat", rOut.Contains("TP=03:04:05.0000000,15:04,03:04:05.6000000,True,03:04,FormatException") && rOut.Contains("TPX=03:04,03:04:05.6000000,15:04,True,15:04,True,03:04") && rOut.Contains("TD=3,4,5,600,0,-1,True,True") && rOut.Contains("TS=03:04,03:04:05,03:04,03:04:05.6000000") && rOut.Contains("TTF=True,8,03:04:05,True,8,0"), rOut);
+    }
+
+    private static void TestWave33CalendarsISOWeek()
+    {
+        const string code = """
+            using System;
+            using System.Globalization;
+
+            public static class TestProgram
+            {
+                private static string Ex(Action a)
+                {
+                    try { a(); return "ok"; }
+                    catch (Exception e) { return e.GetType().Name; }
+                }
+
+                public static int Main()
+                {
+                    var g = new GregorianCalendar();
+                    var d = new DateTime(2024, 1, 31, 5, 6, 7, DateTimeKind.Utc);
+                    Console.WriteLine("B1=" + g.AddMonths(d, 1).ToString("yyyy-MM-dd HH:mm:ss") + "|" + g.AddMonths(d, 1).Kind + "|" + g.AddYears(new DateTime(2024, 2, 29), 1).ToString("yyyy-MM-dd"));
+                    var h25 = g.AddHours(new DateTime(2024, 1, 1), 25); var m1 = g.AddMinutes(new DateTime(2024, 1, 1), -1); var ms1 = g.AddMilliseconds(new DateTime(2024, 1, 1), 1.5); var ms2 = g.AddMilliseconds(new DateTime(2024, 1, 1), -1.5);
+                    Console.WriteLine("B2=" + g.AddDays(new DateTime(2024, 1, 1), 1).ToString("yyyy-MM-dd") + "|" + h25.ToString("yyyy-MM-dd") + " " + h25.ToString("HH:mm") + "|" + m1.ToString("yyyy-MM-dd") + " " + m1.ToString("HH:mm") + "|" + g.AddSeconds(new DateTime(2024, 1, 1), 61).ToString("HH:mm:ss") + "|" + g.AddWeeks(new DateTime(2024, 1, 1), 2).ToString("yyyy-MM-dd") + "|" + ms1.ToString("HH:mm:ss") + "." + ms1.Millisecond + "|" + ms2.ToString("yyyy-MM-dd") + " " + ms2.ToString("HH:mm:ss") + "." + ms2.Millisecond);
+                    Console.WriteLine("B3=" + Ex(() => g.AddMonths(d, -120001)) + "|" + Ex(() => g.AddMonths(new DateTime(9999, 12, 1), 1)) + "|" + Ex(() => g.AddDays(DateTime.MinValue, -1)) + "|" + Ex(() => g.AddMilliseconds(new DateTime(2024, 1, 1), double.NaN)));
+                    Console.WriteLine("G1=" + g.MinSupportedDateTime.ToString("yyyy-MM-dd") + "|" + g.MaxSupportedDateTime.ToString("yyyy-MM-dd") + "|" + g.AlgorithmType + "|" + g.Eras.Length + "," + g.Eras[0] + "|" + GregorianCalendar.ADEra + "|" + g.CalendarType);
+                    Console.WriteLine("G2=" + Ex(() => new GregorianCalendar((GregorianCalendarTypes)0)) + "|" + Ex(() => g.CalendarType = (GregorianCalendarTypes)0) + "|" + Ex(() => g.CalendarType = (GregorianCalendarTypes)3));
+                    Console.WriteLine("G3=" + g.GetDaysInMonth(2024, 2) + "|" + g.GetDaysInYear(2024) + "|" + g.GetMonthsInYear(2024) + "|" + g.IsLeapYear(2024) + "|" + g.IsLeapDay(2024, 2, 29) + "|" + g.GetLeapMonth(2024) + "|" + g.IsLeapMonth(2024, 2) + "|" + g.GetEra(d));
+                    Console.WriteLine("G4=" + Ex(() => g.GetDaysInMonth(2024, 2, 2)) + "|" + Ex(() => g.GetDaysInYear(0)) + "|" + Ex(() => g.GetMonthsInYear(10000, 1)) + "|" + Ex(() => g.IsLeapDay(2024, 2, 30)) + "|" + Ex(() => g.IsLeapMonth(2024, 13, 1)) + "|" + Ex(() => g.IsLeapYear(0, 1)));
+                    var g5dt = g.ToDateTime(2024, 2, 29, 1, 2, 3, 4, 1);
+                    Console.WriteLine("G5=" + g5dt.ToString("yyyy-MM-dd") + " " + g5dt.ToString("HH:mm:ss") + "." + g5dt.Millisecond + "|" + Ex(() => g.ToDateTime(2024, 2, 29, 1, 2, 3, 4, 2)) + "|" + g.GetYear(d) + "|" + g.GetMonth(d) + "|" + g.GetDayOfMonth(d) + "|" + g.GetDayOfWeek(d) + "|" + g.GetDayOfYear(d) + "|" + g.GetHour(d) + "|" + g.GetMinute(d) + "|" + g.GetSecond(d) + "|" + g.GetMilliseconds(d));
+                    Console.WriteLine("G6=" + g.TwoDigitYearMax + "|" + g.ToFourDigitYear(30) + "|" + g.ToFourDigitYear(99) + "|" + g.ToFourDigitYear(2050) + "|" + Ex(() => g.ToFourDigitYear(-1)) + "|" + Ex(() => g.ToFourDigitYear(10000)));
+                    g.TwoDigitYearMax = 2050;
+                    Console.WriteLine("G7=" + g.TwoDigitYearMax + "|" + g.ToFourDigitYear(50) + "|" + g.ToFourDigitYear(51) + "|" + Ex(() => g.TwoDigitYearMax = 98) + "|" + Ex(() => g.TwoDigitYearMax = 10000));
+                    var ro = Calendar.ReadOnly(g);
+                    Console.WriteLine("R1=" + ro.IsReadOnly + "|" + g.IsReadOnly + "|" + Ex(() => ((GregorianCalendar)ro).CalendarType = GregorianCalendarTypes.Arabic) + "|" + Ex(() => ro.TwoDigitYearMax = 2051) + "|" + object.ReferenceEquals(ro, Calendar.ReadOnly(ro)) + "|" + ((GregorianCalendar)ro).CalendarType);
+                    var cl = (GregorianCalendar)g.Clone();
+                    Console.WriteLine("R2=" + cl.IsReadOnly + "|" + cl.TwoDigitYearMax + "|" + cl.CalendarType);
+                    Console.WriteLine("W1=" + g.GetWeekOfYear(new DateTime(2024, 1, 1), CalendarWeekRule.FirstDay, DayOfWeek.Sunday) + "|" + g.GetWeekOfYear(new DateTime(2024, 1, 7), CalendarWeekRule.FirstDay, DayOfWeek.Sunday) + "|" + g.GetWeekOfYear(new DateTime(2024, 1, 1), CalendarWeekRule.FirstFullWeek, DayOfWeek.Monday) + "|" + g.GetWeekOfYear(new DateTime(2024, 1, 7), CalendarWeekRule.FirstFullWeek, DayOfWeek.Monday) + "|" + g.GetWeekOfYear(new DateTime(2024, 1, 1), CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday) + "|" + g.GetWeekOfYear(new DateTime(2024, 1, 1), CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Thursday) + "|" + Ex(() => g.GetWeekOfYear(d, (CalendarWeekRule)9, DayOfWeek.Monday)) + "|" + Ex(() => g.GetWeekOfYear(d, CalendarWeekRule.FirstDay, (DayOfWeek)9)));
+                    Console.WriteLine("I1=" + ISOWeek.GetWeekOfYear(new DateTime(2024, 1, 1)) + "|" + ISOWeek.GetYear(new DateTime(2024, 1, 1)) + "|" + ISOWeek.GetWeekOfYear(new DateTime(2023, 1, 1)) + "|" + ISOWeek.GetYear(new DateTime(2023, 1, 1)) + "|" + ISOWeek.GetWeekOfYear(new DateTime(2021, 1, 1)) + "|" + ISOWeek.GetYear(new DateTime(2021, 1, 1)) + "|" + ISOWeek.GetWeeksInYear(2020) + "|" + ISOWeek.GetWeeksInYear(2021));
+                    Console.WriteLine("I2=" + ISOWeek.GetYearStart(2024).ToString("yyyy-MM-dd") + "|" + ISOWeek.GetYearEnd(2024).ToString("yyyy-MM-dd") + "|" + ISOWeek.ToDateTime(2024, 1, DayOfWeek.Monday).ToString("yyyy-MM-dd") + "|" + ISOWeek.ToDateTime(2024, 1, DayOfWeek.Sunday).ToString("yyyy-MM-dd") + "|" + ISOWeek.ToDateOnly(2024, 1, DayOfWeek.Sunday).ToString("yyyy-MM-dd") + "|" + ISOWeek.GetWeekOfYear(new DateOnly(2024, 1, 1)) + "|" + ISOWeek.GetYear(new DateOnly(2021, 1, 1)));
+                    Console.WriteLine("I3=" + Ex(() => ISOWeek.GetWeeksInYear(0)) + "|" + Ex(() => ISOWeek.ToDateTime(2024, 0, DayOfWeek.Monday)) + "|" + Ex(() => ISOWeek.ToDateTime(2024, 54, DayOfWeek.Monday)) + "|" + Ex(() => ISOWeek.ToDateTime(2024, 1, (DayOfWeek)8)) + "|" + Ex(() => ISOWeek.ToDateTime(0, 1, DayOfWeek.Monday)));
+                    var dt = new DaylightTime(new DateTime(2024, 3, 10), new DateTime(2024, 11, 3), TimeSpan.FromHours(1));
+                    Console.WriteLine("X1=" + dt.Start.ToString("yyyy-MM-dd") + "|" + dt.End.ToString("yyyy-MM-dd") + "|" + dt.Delta + "|" + DigitShapes.None + "," + DigitShapes.Context + "," + DigitShapes.NativeNational);
+                    var ci = CultureInfo.InvariantCulture.CompareInfo;
+                    var sc = ci.GetStringComparer(CompareOptions.IgnoreCase);
+                    Console.WriteLine("X2=" + object.ReferenceEquals(ci.GetStringComparer(CompareOptions.Ordinal), StringComparer.Ordinal) + "|" + object.ReferenceEquals(ci.GetStringComparer(CompareOptions.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase) + "|" + sc.Compare("A", "a") + "|" + sc.Equals("A", "a") + "|" + (sc.GetHashCode("A") == sc.GetHashCode("a")) + "|" + ci.GetStringComparer(CompareOptions.None).Compare("a", "b") + "|" + Ex(() => ((CompareInfo)null).GetStringComparer(CompareOptions.None)) + "|" + Ex(() => Calendar.ReadOnly(null)));
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_Wave33Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "Wave33Test", code);
+        var exe = Path.Combine(dir, "Wave33Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("Wave33 Calendar/ISOWeek compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("Wave33 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("Wave33 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("Calendar base arithmetic/rounding/bounds", rOut.Contains("B1=2024-02-29 05:06:07|Unspecified|2025-02-28") && rOut.Contains("B2=2024-01-02|2024-01-02 01:00|2023-12-31 23:59|00:01:01|2024-01-15|00:00:00.2|2023-12-31 23:59:59.998") && rOut.Contains("B3=ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentException|ArgumentOutOfRangeException"), rOut);
+        Assert("GregorianCalendar metadata/validation/leap rules", rOut.Contains("G1=0001-01-01|9999-12-31|SolarCalendar|1,1|1|Localized") && rOut.Contains("G2=ArgumentOutOfRangeException|ArgumentOutOfRangeException|ok") && rOut.Contains("G3=29|366|12|True|True|0|False|1") && rOut.Contains("G4=ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException"), rOut);
+        Assert("GregorianCalendar ToDateTime/getters/TwoDigitYearMax/readonly/clone", rOut.Contains("G5=2024-02-29 01:02:03.4|ArgumentOutOfRangeException|2024|1|31|Wednesday|31|5|6|7|0") && rOut.Contains("G6=2049|2030|1999|2050|ArgumentOutOfRangeException|ArgumentOutOfRangeException") && rOut.Contains("G7=2050|2050|1951|ArgumentOutOfRangeException|ArgumentOutOfRangeException") && rOut.Contains("R1=True|False|InvalidOperationException|InvalidOperationException|True|3") && rOut.Contains("R2=False|2050|3"), rOut);
+        Assert("Calendar week rules and ISOWeek operations", rOut.Contains("W1=1|2|1|1|1|53|ArgumentOutOfRangeException|ArgumentOutOfRangeException") && rOut.Contains("I1=1|2024|52|2022|53|2020|53|52") && rOut.Contains("I2=2024-01-01|2024-12-29|2024-01-01|2024-01-07|2024-01-07|1|2020") && rOut.Contains("I3=ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException"), rOut);
+        Assert("DaylightTime/DigitShapes/GlobalizationExtensions", rOut.Contains("X1=2024-03-10|2024-11-03|01:00:00|None,Context,NativeNational") && rOut.Contains("X2=True|True|0|True|True|-1|ArgumentNullException|ArgumentNullException"), rOut);
     }
 
     private static void TestSwarmWave3()

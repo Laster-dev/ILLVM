@@ -20,73 +20,6 @@ namespace System
         Saturday = 6
     }
 
-    /// <summary>表示不含时间部分的公历日期（0001-01-01 ~ 9999-12-31）。</summary>
-    public readonly struct DateOnly : IComparable<DateOnly>, IEquatable<DateOnly>
-    {
-        private readonly int _dayNumber;
-
-        public DateOnly(int year, int month, int day)
-        {
-            _dayNumber = DateTime.DateToDays(year, month, day);
-        }
-
-        internal DateOnly(int dayNumber) => _dayNumber = dayNumber;
-
-        public int DayNumber => _dayNumber;
-        public int Year => new DateTime((long)_dayNumber * TimeSpan.TicksPerDay).Year;
-        public int Month => new DateTime((long)_dayNumber * TimeSpan.TicksPerDay).Month;
-        public int Day => new DateTime((long)_dayNumber * TimeSpan.TicksPerDay).Day;
-        public DayOfWeek DayOfWeek => (DayOfWeek)((_dayNumber + 1) % 7);
-
-        public static DateOnly FromDateTime(DateTime dateTime) => new DateOnly((int)(dateTime.Ticks / TimeSpan.TicksPerDay));
-        public static DateOnly FromDayNumber(int dayNumber) => new DateOnly(dayNumber);
-
-        public int CompareTo(DateOnly value) => _dayNumber < value._dayNumber ? -1 : (_dayNumber > value._dayNumber ? 1 : 0);
-        public bool Equals(DateOnly value) => _dayNumber == value._dayNumber;
-        public override int GetHashCode() => _dayNumber;
-        public override string ToString() => new DateTime((long)_dayNumber * TimeSpan.TicksPerDay).ToString("yyyy-MM-dd");
-    }
-
-    /// <summary>表示不含日期部分的一天中的时间（00:00:00 ~ 23:59:59.9999999）。</summary>
-    public readonly struct TimeOnly : IComparable<TimeOnly>, IEquatable<TimeOnly>
-    {
-        private readonly long _ticks;
-
-        public TimeOnly(long ticks)
-        {
-            if ((ulong)ticks >= (ulong)TimeSpan.TicksPerDay)
-                throw new ArgumentOutOfRangeException("ticks");
-            _ticks = ticks;
-        }
-
-        public TimeOnly(int hour, int minute) : this(hour, minute, 0, 0, 0) { }
-        public TimeOnly(int hour, int minute, int second) : this(hour, minute, second, 0, 0) { }
-        public TimeOnly(int hour, int minute, int second, int millisecond) : this(hour, minute, second, millisecond, 0) { }
-        public TimeOnly(int hour, int minute, int second, int millisecond, int microsecond)
-        {
-            if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || millisecond < 0 || millisecond > 999 || microsecond < 0 || microsecond > 999)
-                throw new ArgumentOutOfRangeException("hour");
-            _ticks = hour * TimeSpan.TicksPerHour + minute * TimeSpan.TicksPerMinute + second * TimeSpan.TicksPerSecond + millisecond * TimeSpan.TicksPerMillisecond + microsecond * TimeSpan.TicksPerMicrosecond;
-        }
-
-        public long Ticks => _ticks;
-        public int Hour => (int)((_ticks / TimeSpan.TicksPerHour) % 24);
-        public int Minute => (int)((_ticks / TimeSpan.TicksPerMinute) % 60);
-        public int Second => (int)((_ticks / TimeSpan.TicksPerSecond) % 60);
-        public int Millisecond => (int)((_ticks / TimeSpan.TicksPerMillisecond) % 1000);
-        public int Microsecond => (int)((_ticks / TimeSpan.TicksPerMicrosecond) % 1000);
-        public int Nanosecond => (int)((_ticks % TimeSpan.TicksPerMicrosecond) * 100);
-
-        public TimeSpan ToTimeSpan() => new TimeSpan(_ticks);
-        public static TimeOnly FromDateTime(DateTime dateTime) => new TimeOnly(dateTime.Ticks % TimeSpan.TicksPerDay);
-        public static TimeOnly FromTimeSpan(TimeSpan timeSpan) => new TimeOnly(timeSpan.Ticks);
-
-        public int CompareTo(TimeOnly value) => _ticks < value._ticks ? -1 : (_ticks > value._ticks ? 1 : 0);
-        public bool Equals(TimeOnly value) => _ticks == value._ticks;
-        public override int GetHashCode() => (int)_ticks ^ (int)(_ticks >> 32);
-        public override string ToString() => new TimeSpan(_ticks).ToString();
-    }
-
     /// <summary>表示带 UTC 偏移量的时间点（对齐 .NET 11 System.DateTimeOffset）。</summary>
     public readonly struct DateTimeOffset : IComparable<DateTimeOffset>, IEquatable<DateTimeOffset>
     {
@@ -356,9 +289,4 @@ namespace System.Globalization
         RoundtripKind = 128
     }
 
-    public abstract class Calendar
-    {
-        public virtual DateTime ToDateTime(int year, int month, int day, int hour, int minute, int second, int millisecond)
-            => new DateTime(year, month, day, hour, minute, second, millisecond);
-    }
 }

@@ -30,6 +30,12 @@ namespace System
         int CompareTo(object obj);
     }
 
+    /// <summary>支持克隆，创建与当前实例相同的副本。</summary>
+    public interface ICloneable
+    {
+        object Clone();
+    }
+
     /// <summary>定义将字符串解析为值的静态抽象接口（C# 11 / .NET 7+）。</summary>
     public interface IParsable<TSelf> where TSelf : IParsable<TSelf>
     {

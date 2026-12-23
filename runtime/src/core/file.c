@@ -119,6 +119,18 @@ int32_t illvm_fs_write(void* handle, IllvmArray* buffer, int32_t offset, int32_t
     return illvm_pal_fs_write(handle, src, count);
 }
 
+int32_t illvm_fs_read_at(void* handle, IllvmArray* buffer, int32_t offset, int32_t count, int64_t file_offset) {
+    if (!handle || !buffer || offset < 0 || count <= 0 || offset + count > buffer->length || file_offset < 0) return 0;
+    uint8_t* dst = (uint8_t*)(buffer + 1) + offset;
+    return illvm_pal_fs_read_at(handle, dst, count, file_offset);
+}
+
+int32_t illvm_fs_write_at(void* handle, IllvmArray* buffer, int32_t offset, int32_t count, int64_t file_offset) {
+    if (!handle || !buffer || offset < 0 || count <= 0 || offset + count > buffer->length || file_offset < 0) return 0;
+    const uint8_t* src = (const uint8_t*)(buffer + 1) + offset;
+    return illvm_pal_fs_write_at(handle, src, count, file_offset);
+}
+
 void* illvm_dir_find_first(IllvmString* pattern, IllvmString** out_name, int32_t* out_is_dir) {
     if (!pattern || pattern->length == 0) return (void*)0;
     uint16_t buf[300];

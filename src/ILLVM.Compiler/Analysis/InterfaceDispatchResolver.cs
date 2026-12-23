@@ -393,7 +393,29 @@ public static class InterfaceDispatchResolver
                 }
             }
         }
-        return FindInstanceMethod(valueTypeDef, targetMethod.Name, targetMethod.Parameters.Count);
+        // 非接口虚分派（如 Object.Equals(object) / ToString()）：必须匹配完整参数签名，
+        // 不能只按名称+参数个数选第一个重载（例如 DateOnly.Equals(DateOnly) 与 Equals(object)）。
+        var cur = valueTypeDef;
+        while (cur != null && cur.FullName != "System.Object")
+        {
+            foreach (var m in cur.Methods)
+            {
+                if (m.IsStatic || !m.HasBody || m.Name != targetMethod.Name || m.Parameters.Count != targetMethod.Parameters.Count)
+                    continue;
+                bool match = true;
+                for (int i = 0; i < m.Parameters.Count; i++)
+                {
+                    if (m.Parameters[i].ParameterType.FullName != targetMethod.Parameters[i].ParameterType.FullName)
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) return m;
+            }
+            cur = cur.BaseType?.Resolve();
+        }
+        return null;
     }
 
     /// <summary>查找非基元结构体自定义的 override GetHashCode() 方法（供零装箱 GenericGetHashCode 直接调用）。</summary>

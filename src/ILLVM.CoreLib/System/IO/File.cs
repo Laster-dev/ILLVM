@@ -63,7 +63,23 @@ namespace System.IO
         }
 
         public static SafeFileHandle OpenHandle(string path, FileMode mode = FileMode.Open, FileAccess access = FileAccess.Read, FileShare share = FileShare.Read, FileOptions options = FileOptions.None, long preallocationSize = 0)
-            => new SafeFileHandle(IntPtr.Zero, ownsHandle: false);
+        {
+            if (path == null) throw new ArgumentNullException("path");
+            if (path.Length == 0) throw new ArgumentException("Empty path name is not legal.", "path");
+            if (preallocationSize < 0) throw new ArgumentOutOfRangeException("preallocationSize");
+            IntPtr handle = FileStream.OpenNativeHandle(path, mode, access, share);
+            if (handle == IntPtr.Zero || (nint)handle == (nint)(-1))
+                throw new IOException("Could not open file: " + path);
+            if (preallocationSize > 0 && preallocationSize > RuntimeLength(handle))
+                RuntimeSetLength(handle, preallocationSize);
+            return new SafeFileHandle(handle, ownsHandle: true);
+        }
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_length")]
+        private static extern long RuntimeLength(IntPtr handle);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_set_length")]
+        private static extern int RuntimeSetLength(IntPtr handle, long value);
 
         public static SafeFileHandle OpenNullHandle()
             => new SafeFileHandle(IntPtr.Zero, ownsHandle: false);

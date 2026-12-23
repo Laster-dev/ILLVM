@@ -41,6 +41,9 @@ namespace System.IO
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_close")]
         private static extern void NativeClose(IntPtr handle);
 
+        internal static IntPtr OpenNativeHandle(string path, FileMode mode, FileAccess access, FileShare share)
+            => NativeOpen(path, (int)mode, (int)access, (int)share);
+
         public FileStream(string path, FileMode mode)
             : this(path, mode, mode == FileMode.Append ? FileAccess.Write : FileAccess.ReadWrite, FileShare.Read) { }
 

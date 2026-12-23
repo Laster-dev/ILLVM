@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 
 namespace Microsoft.Win32.SafeHandles
 {
@@ -8,6 +9,11 @@ namespace Microsoft.Win32.SafeHandles
         private IntPtr _handle;
         private readonly bool _ownsHandle;
         private bool _closed;
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_close")]
+        private static extern void NativeClose(IntPtr handle);
+
+        public SafeFileHandle() : this(IntPtr.Zero, ownsHandle: false) { }
 
         public SafeFileHandle(IntPtr preexistingHandle, bool ownsHandle)
         {
@@ -28,10 +34,11 @@ namespace Microsoft.Win32.SafeHandles
             if (!_closed)
             {
                 _closed = true;
-                if (_ownsHandle)
+                if (_ownsHandle && _handle != IntPtr.Zero && (nint)_handle != (nint)(-1))
                 {
-                    _handle = (nint)0;
+                    NativeClose(_handle);
                 }
+                _handle = (nint)0;
             }
         }
     }

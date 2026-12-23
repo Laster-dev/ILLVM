@@ -147,6 +147,22 @@ public sealed class TypeLayoutEngine
         if (type.FullName is "System.IntPtr" or "System.UIntPtr" or "System.RuntimeTypeHandle")
             return "ptr";
 
+        // 外部程序集的值类型 TypeReference 的 MetadataType 默认为 Class（未解析签名语义），
+        // 必须先解析 TypeDefinition 判断真实值类型，避免自定义 struct 被误映射为 ptr。
+        if (type.MetadataType is MetadataType.Class or MetadataType.Object or MetadataType.ValueType)
+        {
+            try
+            {
+                var def = type.Resolve();
+                if (def != null && def.IsValueType)
+                    return GetOrCreateStructTypeName(type);
+            }
+            catch
+            {
+                // 无法解析时按引用类型处理，保持旧行为
+            }
+        }
+
         return type.MetadataType switch
         {
             MetadataType.Void => "void",

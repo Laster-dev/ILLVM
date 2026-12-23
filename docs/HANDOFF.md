@@ -3,20 +3,20 @@
 > **交接时间**：2026-12-23  
 > **仓库路径**：`D:\ILLVM`（分支 `main`，远端 `https://github.com/Laster-dev/ILLVM.git`）  
 > **当前最新提交**：`80f0006`（Wave 24 完成并已推送至 `origin/main`）  
-> **Wave 25–29（Gate 3 主要实装已补齐；Wave 28–29 尚未提交）**：Wave 25 完成 `System.Net.Http` / `System.Net.Primitives` / `System.Net.Security`；Wave 26 完成 `System.IO.Compression` 及 Collections/Immutable/Threading/Process/Regex/Sockets/Json；Wave 27 补齐 Runtime 的 Tuple 系列/TupleExtensions/Ascii/BufferedStream 等；Wave 28 实现 `System.IO.Pipelines` 全部 65 个成员、`System.Diagnostics.Metrics` 全部类型、`ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator`，`System.Net.Http` 的 `MeterFactory`/`ActivityHeadersPropagator` 接入真实行为，`System.Text.Json` 补齐 16 个 Pipe 重载；Wave 29 完成 `System.Diagnostics.DiagnosticSource` 全部 358 个成员（`Activity` 完整生态、`ActivitySource`/`ActivityListener`/`ActivitySourceFactory`、`DiagnosticSource`/`DiagnosticListener`）并补齐 `IObservable<T>`/`IObserver<T>`，同时从编译器与运行时根因修复含 ARC 引用字段值类型数组的元素 retain/release 与析构。实测 19 程序集 **13,198 / 20,118（65.6%）**，Missing=**6,920**，Excluded=**475**（Pending=**3**）；`-warnaserror` 0 warnings / 0 errors
+> **Wave 25–33（Wave 28–33 尚未提交）**：Wave 25 完成 `System.Net.Http` / `System.Net.Primitives` / `System.Net.Security`；Wave 26 完成 `System.IO.Compression` 及 Collections/Immutable/Threading/Process/Regex/Sockets/Json；Wave 27 补齐 Runtime 的 Tuple 系列/TupleExtensions/Ascii/BufferedStream 等；Wave 28 实现 `System.IO.Pipelines` 全部 65 个成员、`System.Diagnostics.Metrics` 全部类型、`ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator`，`System.Net.Http` 的 `MeterFactory`/`ActivityHeadersPropagator` 接入真实行为，`System.Text.Json` 补齐 16 个 Pipe 重载；Wave 29 完成 `System.Diagnostics.DiagnosticSource` 全部 358 个成员及 `IObservable<T>`/`IObserver<T>`；Wave 30 完成 `ReadOnlyMemoryStream`/`WritableMemoryStream`/`StringStream`（共 65 成员）；Wave 31 完成 `WebUtility`、`RandomAccess` 位置读写 PAL 与高元 `Action`/`Func` 委托（共 84 成员）及真实句柄修复；Wave 32 完成 `DateOnly`/`TimeOnly` 全部 106 个缺失成员并修复外部值类型装箱映射与受限虚调用重载匹配；Wave 33 完成 `System.Globalization` 日历族（`Calendar`/`GregorianCalendar`/`ISOWeek`/枚举/`DaylightTime`/`GlobalizationExtensions`）与 `ICloneable` 共 +101 成员，均 100.0%。实测 19 程序集 **13,554 / 20,118（67.4%）**，Missing=**6,564**，Excluded=**475**（Pending=**3**）；`-warnaserror` 0 warnings / 0 errors
 
 ---
 
 ## 一、当前进度总览
 
 - **编译状态**：`dotnet build D:\ILLVM\src\ILLVM.CoreLib\ILLVM.CoreLib.csproj -c Release -warnaserror` — **0 warnings, 0 errors**
-- **19 个核心程序集总对齐度**：**13,198 / 20,118（65.6%）**，Missing = `6,920`，Excluded = `475`，Pending = `3`（累计较初始基线 `6,910` 新增 **+6,288** 个真实签名对齐成员）
+- **19 个核心程序集总对齐度**：**13,554 / 20,118（67.4%）**，Missing = `6,564`，Excluded = `475`，Pending = `3`（累计较初始基线 `6,910` 新增 **+6,644** 个真实签名对齐成员）
 
 | 状态分段 | 程序集 |
 | :--- | :--- |
 | **100.0% 已收口** | `System.Console.dll` (261/261)、`System.Threading.Channels.dll` (42/42)、`System.Collections.Concurrent.dll` (127/127)、`System.IO.Compression.ZipFile.dll` (72/72)、`System.Collections.Immutable.dll` (508/508)、`System.Threading.dll` (356/356)、`System.Diagnostics.Process.dll` (263/263)、`System.Net.Sockets.dll` (583/583)、`System.Text.RegularExpressions.dll` (193/193)、`System.Collections.dll` (363/363)、`System.Net.Http.dll` (568/568)、`System.Net.Security.dll` (645/645)、`System.Net.Primitives.dll` (414/414)、`System.IO.Compression.dll` (283/283) |
 | **90%–99.9%** | `System.Text.Json.dll` (99.7%, 975/978, Missing=3)、`System.Xml.XDocument.dll` (97.7%, 336/344, Missing=8) |
-| **重点攻坚区** | `System.Security.Cryptography.dll` (64.6%, 1,885/2,919, Missing=1,034)、`System.Runtime.dll` (48.4%, 5,302/10,955, Missing=5,653)、`System.Linq.dll` (9.0%, 22/244, Missing=222) |
+| **重点攻坚区** | `System.Security.Cryptography.dll` (64.6%, 1,885/2,919, Missing=1,034)、`System.Runtime.dll` (51.6%, 5,658/10,955, Missing=5,297)、`System.Linq.dll` (9.0%, 22/244, Missing=222) |
 
 ---
 
@@ -275,3 +275,38 @@ Write-Host ("GRAND TOTAL: {0}/{1} ({2:F1}%) Missing={3} Excluded={4}" -f $totM,$
 - 根因修复：ARC 数组布局扩展为 40 字节头部，增加值类型元素 `elem_retain`/`elem_release` 回调字段；编译器为含 ARC 引用字段的值类型数组元素生成 retain/release 辅助函数，运行时在数组拷贝/克隆/析构时按回调处理元素，修复 `ActivityEvent[]`/`List<ActivityEvent>`/`KeyValuePair<string,object>[]` 等场景的 ARC 泄漏与悬空引用；同时把 DiagnosticListener 内部锁改为 `System.Threading.Lock` 消除 `lock(object)` 泄漏。
 - 验证：`dotnet build src/ILLVM.CoreLib/ILLVM.CoreLib.csproj -c Release -warnaserror` 0 warnings / 0 errors；ApiDiff 实测 `System.Diagnostics.DiagnosticSource` **358/358（100.0%，Missing=0，Excluded=0）**、`System.IO.Pipelines` **65/65（100.0%）**；19 程序集合计 **13,198 / 20,118（65.6%）**，Missing=**6,920**，Excluded=**475**，Pending=**3**；临时 E2E 验证 ActivitySource/ActivityListener/DiagnosticListener/事件+异常+行李等输出正确且 `--debug-arc` 无 `MEMORY LEAK`。
 - 未完成/后续：`Decimal32/64/128` 转换器属性（3 条 Pending）；`docs/api_exclusions.json` 本波未新增排除；提交与推送未执行（`samples/HelloArc/*` 仍为本地脏文件，禁止暂存）。
+
+---
+
+## 十一、Wave 30 执行记录（接手方写入）
+
+- 范围：`System.IO.ReadOnlyMemoryStream`（22 成员）、`System.IO.WritableMemoryStream`（22 成员）、`System.IO.StringStream`（21 成员），对齐 .NET 11 行为（只读内存流定位/读取/拷贝、固定容量可写内存流长度与容量限制、字符串编码只进流与不支持的寻址/写入异常）。
+- 新增文件：`System/IO/ReadOnlyMemoryStream.cs`、`System/IO/WritableMemoryStream.cs`、`System/IO/StringStream.cs`。
+- 修改文件：`tests/ILLVM.Tests/Program.cs`（新增 Wave30MemoryAndStringStreams 端到端测试）、`README.md`、`docs/HANDOFF.md`。
+- 验证：`dotnet build src/ILLVM.CoreLib/ILLVM.CoreLib.csproj -c Release -warnaserror` 0 warnings / 0 errors；ApiDiff 实测三个类型均 **100.0%**（22/22、22/22、21/21）；`System.Runtime.dll` **5,367 / 10,955（49.0%）**；19 程序集合计 **13,263 / 20,118（65.9%）**，Missing=**6,855**，Excluded=**475**，Pending=**3**；完整回归测试通过。
+
+---
+
+## 十二、Wave 31 执行记录（接手方写入）
+
+- 范围：`System.Net.WebUtility`（HTML/URL 编解码与字节重载 8 成员）、`System.IO.RandomAccess`（基于 Win32 OVERLAPPED 的线程安全位置读写 11 成员）、`Action<T1..T9..T16>` 与 `Func<T1..T9..T16,TResult>` 高元委托（64 成员），并新增 `SafeFileHandle` 无参构造（共 84 成员）。
+- 新增/修改：`System/Net/WebUtility.cs`、`System/IO/RandomAccess.cs`、`System/Delegates.cs`、`File.OpenHandle`（真实句柄创建）、`SafeFileHandle`（真实关闭句柄）、`runtime/src/pal/win32/pal_file.c` + `runtime/include/illvm/pal.h`（`illvm_pal_fs_read_at`/`illvm_pal_fs_write_at` OVERLAPPED 位置 IO，EOF 处理与 `SetLength` 指针恢复修复）、`runtime/src/core/file.c`（`illvm_fs_read_at`/`illvm_fs_write_at` 桥接）、`tests/ILLVM.Tests/Program.cs`（新增 Wave31WebUtilityRandomAccessDelegates 测试）。
+- 验证：CoreLib `-warnaserror` 0 warnings / 0 errors；ApiDiff 实测 `WebUtility` 8/8、`RandomAccess` 11/11、`Action`9..16 与 `Func`10..17 均 4/4（**100.0%**），`System.Runtime.dll` **5,451 / 10,955（49.8%）**；19 程序集合计 **13,347 / 20,118（66.3%）**，Missing=**6,771**，Excluded=**475**，Pending=**3**。
+
+---
+
+## 十三、Wave 32 执行记录（接手方写入）
+
+- 范围：`System.DateOnly`（63/63）与 `System.TimeOnly`（74/74）从 19.0% / 25.7% 补齐至 **100.0%**，新增完整格式化/解析引擎（标准格式、自定义格式、`ParseExact`/`TryParseExact`、`TryFormat`、`DateTimeStyles` 空白处理、区域月/日名）、日期/时间运算（截断月末、`wrappedDays` 负向取整、`IsBetween` 跨午夜）、解构、运算符与 `IComparable` 接口。
+- 新增/修改：`System/DateOnly.cs`、`System/TimeOnly.cs`、`System/DateOnlyTimeOnlyFormat.cs`，从 `System/DateTimeTypes.cs` 移出两个类型；`tests/ILLVM.Tests/Program.cs` 新增 `TestWave32DateOnlyTimeOnly`。
+- 编译器根因修复：`Analysis/TypeLayoutEngine.cs` 对 `MetadataType.Class/Object/ValueType` 的外部 `TypeReference` 解析 `TypeDefinition` 识别自定义 struct（修复 `box`/`unbox.any` 将 CoreLib 结构体误映射为 `ptr` 导致 clang 类型错误与 `IntBitWidth` 异常）；`CodeGen/MethodCompiler.cs` 增加 `IsValueTypeReference` 并用于 `Box`/`Unbox_Any`/`constrained`/泛型与字典比较路径；`Analysis/InterfaceDispatchResolver.cs` 的 `FindConstrainedImpl` 对非接口虚调用改为匹配完整参数签名，避免 `Object.Equals(object)` 误选 `Equals(DateOnly)` 强类型重载。
+- 验证：CoreLib `-warnaserror` 0 warnings / 0 errors；ApiDiff 实测 `DateOnly` 63/63、`TimeOnly` 74/74；`System.Runtime.dll` **5,557 / 10,955（50.7%）**；19 程序集合计 **13,453 / 20,118（66.9%）**，Missing=**6,665**，Excluded=**475**，Pending=**3**。
+
+---
+
+## 十四、Wave 33 执行记录（接手方写入）
+
+- 范围：`System.Globalization.Calendar`（45/45）完整抽象基类与虚拟算法、`GregorianCalendar`（26/26）真实公历行为、`ISOWeek`（9/9）ISO 周日期计算、`CalendarAlgorithmType`/`CalendarWeekRule`/`GregorianCalendarTypes`/`DaylightTime`/`DigitShapes`/`GlobalizationExtensions`（共 26）及 `System.ICloneable`（1/1），总计 +101 成员，全部 **100.0%**。
+- 新增/修改：`System/Globalization/Calendars.cs`（从 `System/DateTimeTypes.cs` 移出并扩展 `Calendar`）；`System/IFormatProvider.cs` 新增 `ICloneable`；`System/StringComparer.cs` 新增按完整 `CompareOptions` 比较的 `CultureAwareComparer`；`tests/ILLVM.Tests/Program.cs` 新增 `TestWave33CalendarsISOWeek`。
+- 说明：`Calendar.Clone`/`ReadOnly` 对内置 `GregorianCalendar` 完整复制字段并遵守只读锁；自定义派生日历受 ILLVM 缺少 `MemberwiseClone` 运行时元数据限制抛出 `NotSupportedException`（与既有 `Object.MemberwiseClone` 限制一致）。
+- 验证：CoreLib `-warnaserror` 0 warnings / 0 errors；ApiDiff 实测上述全部类型 100.0%；`System.Runtime.dll` **5,658 / 10,955（51.6%）**；19 程序集合计 **13,554 / 20,118（67.4%）**，Missing=**6,564**，Excluded=**475**，Pending=**3**。
