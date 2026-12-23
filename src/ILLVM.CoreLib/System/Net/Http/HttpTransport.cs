@@ -26,6 +26,10 @@ namespace System.Net.Http
         internal TimeSpan PooledConnectionLifetime { get; set; } = TimeSpan.FromMilliseconds(-1);
         internal TimeSpan Expect100ContinueTimeout { get; set; } = TimeSpan.FromSeconds(1);
         internal TimeSpan ResponseDrainTimeout { get; set; } = TimeSpan.FromSeconds(2);
+        internal int MaxResponseDrainSize { get; set; } = 1024 * 1024;
+        internal TimeSpan KeepAlivePingDelay { get; set; } = TimeSpan.FromMilliseconds(-1);
+        internal TimeSpan KeepAlivePingTimeout { get; set; } = TimeSpan.FromSeconds(20);
+        internal HttpKeepAlivePingPolicy KeepAlivePingPolicy { get; set; } = HttpKeepAlivePingPolicy.WithActiveRequests;
 
         private sealed class PooledConnection
         {
@@ -403,7 +407,7 @@ namespace System.Net.Http
                                             now - c.LastUsedUtc > PooledConnectionIdleTimeout) ||
                                            (PooledConnectionLifetime > TimeSpan.Zero &&
                                             now - c.CreatedUtc > PooledConnectionLifetime);
-                            bool socketClosed = c.Socket != null && !c.Socket.Connected;
+                            bool socketClosed = !IsPooledConnectionHealthy(c, now);
                             if (expired || socketClosed)
                             {
                                 list.RemoveAt(i);
@@ -877,6 +881,35 @@ namespace System.Net.Http
                 }
             }
             return current;
+        }
+
+        private bool IsPooledConnectionHealthy(PooledConnection c, DateTime now)
+        {
+            if (c.Socket != null)
+            {
+                if (!c.Socket.Connected) return false;
+                try
+                {
+                    if (c.Socket.Poll(0, SelectMode.SelectRead) && c.Socket.Available == 0)
+                        return false;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            if (KeepAlivePingDelay != TimeSpan.FromMilliseconds(-1) &&
+                KeepAlivePingDelay > TimeSpan.Zero &&
+                KeepAlivePingPolicy == HttpKeepAlivePingPolicy.Always &&
+                c.LastUsedUtc != default)
+            {
+                TimeSpan maxIdle = KeepAlivePingDelay + KeepAlivePingTimeout;
+                if (now - c.LastUsedUtc >= maxIdle)
+                    return false;
+            }
+
+            return true;
         }
 
         private void ReturnConnection(PooledConnection connection)

@@ -4,7 +4,7 @@ namespace System.Runtime.CompilerServices
     /// 提供低层零开销非托管内存与指针操作（对齐 .NET 11 System.Runtime.CompilerServices.Unsafe，
     /// 泛型方法由 ILLVM 编译器直接内联为 LLVM IR 原语，无 unmanaged 约束限制）。
     /// </summary>
-    public static unsafe class Unsafe
+    public static unsafe partial class Unsafe
     {
         public static int SizeOf<T>() => 0;
 

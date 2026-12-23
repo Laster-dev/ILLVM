@@ -84,7 +84,8 @@ namespace System.Text.RegularExpressions
         public RegexParseException(string message, int offset) : base(message) { Offset = offset; }
         internal RegexParseException(RegexParseError error, int offset, string message) : base(message) { Error = error; Offset = offset; }
 
-        public void GetObjectData(SerializationInfo info, StreamingContext context)
+        [Obsolete("This API supports obsolete formatter-based serialization.", DiagnosticId = "SYSLIB0051")]
+        public override void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             if (info == null) throw new ArgumentNullException("info");
             info.AddValue("Error", (int)Error);

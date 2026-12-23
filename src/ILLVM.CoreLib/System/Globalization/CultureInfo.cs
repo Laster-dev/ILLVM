@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 namespace System.Globalization
 {
     /// <summary>定义与区域性相关的文本属性与大小写转换规则（与 .NET 11 System.Globalization.TextInfo 对齐）。</summary>
-    public class TextInfo : IEquatable<TextInfo>
+    public partial class TextInfo : IEquatable<TextInfo>
     {
         private readonly string _cultureName;
         private string _listSeparator;
@@ -182,7 +182,7 @@ namespace System.Globalization
             return new TextInfo(textInfo._cultureName, textInfo._listSeparator, true);
         }
 
-        public TextInfo Clone() => new TextInfo(_cultureName, _listSeparator, false);
+        public virtual object Clone() => new TextInfo(_cultureName, _listSeparator, false);
 
         public bool Equals(TextInfo other)
             => other != null && CultureInfo.EqualsOrdinalIgnoreCase(_cultureName, other._cultureName);
@@ -205,7 +205,7 @@ namespace System.Globalization
     }
 
     /// <summary>实现区分区域性的字符串比较与搜索操作（与 .NET 11 System.Globalization.CompareInfo 对齐）。</summary>
-    public class CompareInfo : IEquatable<CompareInfo>
+    public partial class CompareInfo : IEquatable<CompareInfo>
     {
         private readonly string _name;
 
@@ -520,7 +520,7 @@ namespace System.Globalization
     }
 
     /// <summary>提供有关特定区域性的信息（与 .NET 11 System.Globalization.CultureInfo 对齐，零 GC/零反射/零 ARC 泄漏）。</summary>
-    public sealed class DateTimeFormatInfo : IFormatProvider
+    public sealed partial class DateTimeFormatInfo : IFormatProvider
     {
         public string ShortDatePattern { get; set; } = "yyyy-MM-dd";
         public string LongDatePattern { get; set; } = "yyyy-MM-dd";
@@ -539,7 +539,7 @@ namespace System.Globalization
         public object GetFormat(Type formatType) => this;
     }
 
-    public class CultureInfo : IFormatProvider, IEquatable<CultureInfo>
+    public partial class CultureInfo : IFormatProvider, IEquatable<CultureInfo>
     {
         private static CultureInfo s_invariant;
         private static CultureInfo s_currentCulture;
@@ -555,17 +555,22 @@ namespace System.Globalization
         private TextInfo _textInfo;
         private CompareInfo _compareInfo;
         private DateTimeFormatInfo _dateTimeFormat;
-        public DateTimeFormatInfo DateTimeFormat => _dateTimeFormat ?? (_dateTimeFormat = new DateTimeFormatInfo());
+        public virtual DateTimeFormatInfo DateTimeFormat
+        {
+            get => _dateTimeFormat ?? (_dateTimeFormat = new DateTimeFormatInfo());
+            set => _dateTimeFormat = value ?? throw new ArgumentNullException(nameof(value));
+        }
 
         public CultureInfo(string name) : this(name, false) { }
 
         public virtual object GetFormat(Type formatType) => null;
 
-        private CultureInfo(string name, bool isReadOnly)
+        public CultureInfo(string name, bool useUserOverride)
         {
             if (name == null) throw new ArgumentNullException("name");
 
-            _isReadOnly = isReadOnly;
+            _isReadOnly = false;
+            _ = useUserOverride;
             _name = NormalizeCultureName(name);
 
             if (_name.Length == 0)
@@ -691,7 +696,7 @@ namespace System.Globalization
             }
         }
 
-        public CultureInfo Clone() => new CultureInfo(_name, false);
+        public virtual object Clone() => new CultureInfo(_name, false);
 
         public bool Equals(CultureInfo other)
             => other != null && EqualsOrdinalIgnoreCase(_name, other._name);

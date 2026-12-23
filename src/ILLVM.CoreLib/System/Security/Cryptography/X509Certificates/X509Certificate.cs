@@ -5,7 +5,7 @@ using System.Text;
 
 namespace System.Security.Cryptography.X509Certificates
 {
-    public class X509Certificate : IDisposable
+    public partial class X509Certificate : IDisposable
     {
         protected byte[] _rawData;
         protected string _subject;
@@ -583,7 +583,7 @@ namespace System.Security.Cryptography.X509Certificates
         public void Reset() => _current = -1;
     }
 
-    public static class X509CertificateLoader
+    public static partial class X509CertificateLoader
     {
         public static X509Certificate2 LoadCertificate(byte[] data)
             => new X509Certificate2(data);

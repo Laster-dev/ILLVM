@@ -15,7 +15,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// Computes a Keyed-MAC (KMAC128) using NIST SP 800-185 cSHAKE128 with Keccak-f[1600].
     /// </summary>
-    public sealed class Kmac128 : IDisposable
+    public sealed partial class Kmac128 : IDisposable
     {
         private KmacEngine _engine;
         private bool _disposed;
@@ -60,10 +60,10 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Writes the current MAC value into <paramref name="destination"/> without resetting the state.</summary>
-        public int GetCurrentHash(Span<byte> destination)
+        public void GetCurrentHash(Span<byte> destination)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _engine.GetCurrentHash(destination);
+            _engine.GetCurrentHash(destination);
         }
 
         /// <summary>Tries to write the current MAC value into <paramref name="destination"/> without resetting the state.</summary>
@@ -84,10 +84,10 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Writes the current MAC value into <paramref name="destination"/> and resets the instance.</summary>
-        public int GetHashAndReset(Span<byte> destination)
+        public void GetHashAndReset(Span<byte> destination)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _engine.GetHashAndReset(destination);
+            _engine.GetHashAndReset(destination);
         }
 
         /// <summary>Tries to write the current MAC value into <paramref name="destination"/> and resets the instance.</summary>
@@ -132,9 +132,9 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Computes KMAC128 into <paramref name="destination"/>.</summary>
-        public static int HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, ReadOnlySpan<byte> customizationString = default)
+        public static void HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, ReadOnlySpan<byte> customizationString = default)
         {
-            return KmacEngine.HashOneShot(key, source, destination, customizationString, rateBytes: 168, cshakePrefix: "KMAC"u8, isXof: false);
+            KmacEngine.HashOneShot(key, source, destination, customizationString, rateBytes: 168, cshakePrefix: "KMAC"u8, isXof: false);
         }
 
         /// <summary>Computes KMAC128 over a stream.</summary>
@@ -187,7 +187,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// Computes a Keyed-MAC (KMAC256) using NIST SP 800-185 cSHAKE256 with Keccak-f[1600].
     /// </summary>
-    public sealed class Kmac256 : IDisposable
+    public sealed partial class Kmac256 : IDisposable
     {
         private KmacEngine _engine;
         private bool _disposed;
@@ -232,10 +232,10 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Writes the current MAC value into <paramref name="destination"/> without resetting the state.</summary>
-        public int GetCurrentHash(Span<byte> destination)
+        public void GetCurrentHash(Span<byte> destination)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _engine.GetCurrentHash(destination);
+            _engine.GetCurrentHash(destination);
         }
 
         /// <summary>Tries to write the current MAC value into <paramref name="destination"/> without resetting the state.</summary>
@@ -256,10 +256,10 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Writes the current MAC value into <paramref name="destination"/> and resets the instance.</summary>
-        public int GetHashAndReset(Span<byte> destination)
+        public void GetHashAndReset(Span<byte> destination)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _engine.GetHashAndReset(destination);
+            _engine.GetHashAndReset(destination);
         }
 
         /// <summary>Tries to write the current MAC value into <paramref name="destination"/> and resets the instance.</summary>
@@ -304,9 +304,9 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Computes KMAC256 into <paramref name="destination"/>.</summary>
-        public static int HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, ReadOnlySpan<byte> customizationString = default)
+        public static void HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, ReadOnlySpan<byte> customizationString = default)
         {
-            return KmacEngine.HashOneShot(key, source, destination, customizationString, rateBytes: 136, cshakePrefix: "KMAC"u8, isXof: false);
+            KmacEngine.HashOneShot(key, source, destination, customizationString, rateBytes: 136, cshakePrefix: "KMAC"u8, isXof: false);
         }
 
         /// <summary>Computes KMAC256 over a stream.</summary>
@@ -359,7 +359,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// Computes an extendable-output Keyed-MAC (KMACXOF128) using NIST SP 800-185 cSHAKE128.
     /// </summary>
-    public sealed class KmacXof128 : IDisposable
+    public sealed partial class KmacXof128 : IDisposable
     {
         private KmacEngine _engine;
         private bool _disposed;
@@ -404,10 +404,10 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Writes the current MAC value into <paramref name="destination"/> without resetting the state.</summary>
-        public int GetCurrentHash(Span<byte> destination)
+        public void GetCurrentHash(Span<byte> destination)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _engine.GetCurrentHash(destination);
+            _engine.GetCurrentHash(destination);
         }
 
         /// <summary>Tries to write the current MAC value into <paramref name="destination"/> without resetting the state.</summary>
@@ -428,10 +428,10 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Writes the current MAC value into <paramref name="destination"/> and resets the instance.</summary>
-        public int GetHashAndReset(Span<byte> destination)
+        public void GetHashAndReset(Span<byte> destination)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _engine.GetHashAndReset(destination);
+            _engine.GetHashAndReset(destination);
         }
 
         /// <summary>Tries to write the current MAC value into <paramref name="destination"/> and resets the instance.</summary>
@@ -476,9 +476,9 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Computes KMACXOF128 into <paramref name="destination"/>.</summary>
-        public static int HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, ReadOnlySpan<byte> customizationString = default)
+        public static void HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, ReadOnlySpan<byte> customizationString = default)
         {
-            return KmacEngine.HashOneShot(key, source, destination, customizationString, rateBytes: 168, cshakePrefix: "KMAC"u8, isXof: true);
+            KmacEngine.HashOneShot(key, source, destination, customizationString, rateBytes: 168, cshakePrefix: "KMAC"u8, isXof: true);
         }
 
         /// <summary>Computes KMACXOF128 over a stream.</summary>
@@ -531,7 +531,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// Computes an extendable-output Keyed-MAC (KMACXOF256) using NIST SP 800-185 cSHAKE256.
     /// </summary>
-    public sealed class KmacXof256 : IDisposable
+    public sealed partial class KmacXof256 : IDisposable
     {
         private KmacEngine _engine;
         private bool _disposed;
@@ -576,10 +576,10 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Writes the current MAC value into <paramref name="destination"/> without resetting the state.</summary>
-        public int GetCurrentHash(Span<byte> destination)
+        public void GetCurrentHash(Span<byte> destination)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _engine.GetCurrentHash(destination);
+            _engine.GetCurrentHash(destination);
         }
 
         /// <summary>Tries to write the current MAC value into <paramref name="destination"/> without resetting the state.</summary>
@@ -600,10 +600,10 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Writes the current MAC value into <paramref name="destination"/> and resets the instance.</summary>
-        public int GetHashAndReset(Span<byte> destination)
+        public void GetHashAndReset(Span<byte> destination)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _engine.GetHashAndReset(destination);
+            _engine.GetHashAndReset(destination);
         }
 
         /// <summary>Tries to write the current MAC value into <paramref name="destination"/> and resets the instance.</summary>
@@ -648,9 +648,9 @@ namespace System.Security.Cryptography
         }
 
         /// <summary>Computes KMACXOF256 into <paramref name="destination"/>.</summary>
-        public static int HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, ReadOnlySpan<byte> customizationString = default)
+        public static void HashData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, ReadOnlySpan<byte> customizationString = default)
         {
-            return KmacEngine.HashOneShot(key, source, destination, customizationString, rateBytes: 136, cshakePrefix: "KMAC"u8, isXof: true);
+            KmacEngine.HashOneShot(key, source, destination, customizationString, rateBytes: 136, cshakePrefix: "KMAC"u8, isXof: true);
         }
 
         /// <summary>Computes KMACXOF256 over a stream.</summary>

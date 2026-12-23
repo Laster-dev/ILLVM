@@ -1118,6 +1118,30 @@ public sealed class IrModuleContext
                 EmitReleaseStructFields(f.ConcreteFieldType, subPtr, ref idx, clearFields, sb);
             }
         }
+        if (layout.IsValueType && layout.InlineArrayLength > 1 && layout.InstanceFields.Count == 1)
+        {
+            var elem = layout.InstanceFields[0];
+            if (elem.IsArcManaged || (elem.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(elem.LlvmType)))
+            {
+                for (int k = 0; k < layout.InlineArrayLength - 1; k++)
+                {
+                    int id = idx++;
+                    var elemPtr = $"%sfp.{id}";
+                    sb.AppendLine($"  {elemPtr} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 1, i32 {k}");
+                    if (elem.IsArcManaged)
+                    {
+                        sb.AppendLine($"  %sfv.{id} = load ptr, ptr {elemPtr}");
+                        sb.AppendLine($"  call void @illvm_arc_release(ptr %sfv.{id})");
+                        if (clearFields)
+                            sb.AppendLine($"  store ptr null, ptr {elemPtr}");
+                    }
+                    else
+                    {
+                        EmitReleaseStructFields(elem.ConcreteFieldType, elemPtr, ref idx, clearFields, sb);
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>将字符串字面量驻留为 ref_count = -1 的不可变常驻 IllvmString 全局常量。</summary>

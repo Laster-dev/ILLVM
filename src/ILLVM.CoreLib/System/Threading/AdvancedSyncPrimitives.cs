@@ -408,10 +408,10 @@ namespace System.Threading
         public void Dispose() => _map.Clear();
     }
 
-    public delegate void TimerCallback();
+    public delegate void TimerCallback(object state);
 
     /// <summary>基于后台原生线程的定时器（对齐 System.Threading.Timer 核心能力，支持一次性与周期触发，ARC 确定性销毁）。</summary>
-    public sealed class Timer : IDisposable
+    public sealed partial class Timer : IDisposable
     {
         private readonly TimerCallback _callback;
         private int _dueTimeMs;
@@ -440,7 +440,7 @@ namespace System.Threading
             if (_dueTimeMs > 0) SleepInterruptible(_dueTimeMs);
             while (Volatile.Read(ref _disposed) == 0)
             {
-                _callback();
+                _callback(null);
                 int p = Volatile.Read(ref _periodMs);
                 if (p <= 0) break;
                 SleepInterruptible(p);
@@ -476,7 +476,7 @@ namespace System.Threading
     }
 
     /// <summary>周期性节拍定时器（对齐 .NET 11 System.Threading.PeriodicTimer，支持动态调整 Period 与 CancellationToken，零 GC、零原生句柄泄漏）。</summary>
-    public sealed class PeriodicTimer : IDisposable
+    public sealed partial class PeriodicTimer : IDisposable
     {
         private long _periodTicks;
         private long _lastTickMs;

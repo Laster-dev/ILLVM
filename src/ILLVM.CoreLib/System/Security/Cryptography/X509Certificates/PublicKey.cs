@@ -1,6 +1,6 @@
 namespace System.Security.Cryptography.X509Certificates
 {
-    public sealed class PublicKey
+    public sealed partial class PublicKey
     {
         private readonly Oid _oid;
         private readonly AsnEncodedData _encodedParameters;

@@ -13,7 +13,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// Represents an ML-DSA (FIPS 204) algorithm parameter set.
     /// </summary>
-    public sealed class MLDsaAlgorithm : IEquatable<MLDsaAlgorithm>
+    public sealed partial class MLDsaAlgorithm : IEquatable<MLDsaAlgorithm>
     {
         private MLDsaAlgorithm(
             string name,
@@ -75,7 +75,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// Base class for ML-DSA (Module-Lattice-Based Digital Signature Algorithm) implementations.
     /// </summary>
-    public abstract class MLDsa : IDisposable
+    public abstract partial class MLDsa : IDisposable
     {
         protected MLDsa(MLDsaAlgorithm algorithm)
         {
@@ -311,7 +311,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// CNG-named concrete ML-DSA wrapper backed by deterministic managed primitives.
     /// </summary>
-    public sealed class MLDsaCng : MLDsa
+    public sealed partial class MLDsaCng : MLDsa
     {
         private readonly ManagedMLDsa _inner;
 
@@ -373,7 +373,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// OpenSSL-named concrete ML-DSA wrapper backed by deterministic managed primitives.
     /// </summary>
-    public sealed class MLDsaOpenSsl : MLDsa
+    public sealed partial class MLDsaOpenSsl : MLDsa
     {
         private readonly ManagedMLDsa _inner;
 
@@ -501,7 +501,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// Base class for ML-KEM (Module-Lattice-Based Key-Encapsulation Mechanism) implementations.
     /// </summary>
-    public abstract class MLKem : IDisposable
+    public abstract partial class MLKem : IDisposable
     {
         protected MLKem(MLKemAlgorithm algorithm)
         {
@@ -604,7 +604,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// CNG-named concrete ML-KEM wrapper backed by deterministic managed primitives.
     /// </summary>
-    public sealed class MLKemCng : MLKem
+    public sealed partial class MLKemCng : MLKem
     {
         private readonly ManagedMLKem _inner;
 
@@ -646,7 +646,7 @@ namespace System.Security.Cryptography
     /// <summary>
     /// OpenSSL-named concrete ML-KEM wrapper backed by deterministic managed primitives.
     /// </summary>
-    public sealed class MLKemOpenSsl : MLKem
+    public sealed partial class MLKemOpenSsl : MLKem
     {
         private readonly ManagedMLKem _inner;
 

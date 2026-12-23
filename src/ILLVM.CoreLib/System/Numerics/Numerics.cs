@@ -7,7 +7,7 @@ namespace System.Numerics
     /// <summary>
     /// 标准位操作实用工具类（100% 对齐 System.Numerics.BitOperations，纯 C# 零 CRT）。
     /// </summary>
-    public static class BitOperations
+    public static partial class BitOperations
     {
         public static bool IsPow2(int value) => (value & (value - 1)) == 0 && value > 0;
         public static bool IsPow2(uint value) => (value & (value - 1)) == 0 && value != 0;

@@ -1,6 +1,6 @@
 namespace System.Security.Cryptography.X509Certificates
 {
-    public abstract class X509SignatureGenerator
+    public abstract partial class X509SignatureGenerator
     {
         private PublicKey _publicKey;
 
@@ -34,6 +34,15 @@ namespace System.Security.Cryptography.X509Certificates
             if (key == null) throw new ArgumentNullException("key");
             return new ECDsaSignatureGenerator(key);
         }
+
+        public static X509SignatureGenerator CreateForCompositeMLDsa(CompositeMLDsa key)
+            => throw new PlatformNotSupportedException();
+
+        public static X509SignatureGenerator CreateForMLDsa(MLDsa key)
+            => throw new PlatformNotSupportedException();
+
+        public static X509SignatureGenerator CreateForSlhDsa(SlhDsa key)
+            => throw new PlatformNotSupportedException();
 
         private sealed class RsaSignatureGenerator : X509SignatureGenerator
         {

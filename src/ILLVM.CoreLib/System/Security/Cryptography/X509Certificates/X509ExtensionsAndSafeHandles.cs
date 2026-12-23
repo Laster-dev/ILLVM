@@ -123,7 +123,7 @@ namespace System.Security.Cryptography.X509Certificates
         }
     }
 
-    public sealed class X509AuthorityInformationAccessExtension : X509Extension
+    public sealed partial class X509AuthorityInformationAccessExtension : X509Extension
     {
         private const string AuthorityInformationAccessOid = "1.3.6.1.5.5.7.1.1";
         private const string CaIssuersOid = "1.3.6.1.5.5.7.48.2";
@@ -276,7 +276,7 @@ namespace System.Security.Cryptography.X509Certificates
         }
     }
 
-    public sealed class X509AuthorityKeyIdentifierExtension : X509Extension
+    public sealed partial class X509AuthorityKeyIdentifierExtension : X509Extension
     {
         private const string AuthorityKeyIdentifierOid = "2.5.29.35";
 
@@ -298,7 +298,7 @@ namespace System.Security.Cryptography.X509Certificates
             Oid = new Oid(AuthorityKeyIdentifierOid);
         }
 
-        private X509AuthorityKeyIdentifierExtension(byte[] rawDer, bool critical)
+        public X509AuthorityKeyIdentifierExtension(byte[] rawDer, bool critical)
             : base(AuthorityKeyIdentifierOid, rawDer, critical)
         {
         }
@@ -652,11 +652,11 @@ namespace Microsoft.Win32.SafeHandles
         protected override bool ReleaseNativeHandle() => true;
     }
 
-    public sealed class SafeX509ChainHandle : SafeHandleZeroOrMinusOneIsInvalid
+    public sealed partial class SafeX509ChainHandle : SafeHandleZeroOrMinusOneIsInvalid
     {
         public static SafeX509ChainHandle InvalidHandle { get; } = new SafeX509ChainHandle();
 
-        private SafeX509ChainHandle()
+        public SafeX509ChainHandle()
             : base(ownsHandle: true)
         {
         }

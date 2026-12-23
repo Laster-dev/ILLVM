@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace System.CodeDom.Compiler
 {
-    public class IndentedTextWriter : TextWriter
+    public partial class IndentedTextWriter : TextWriter
     {
         public const string DefaultTabString = "    ";
 
@@ -36,7 +36,7 @@ namespace System.CodeDom.Compiler
 
         public override Encoding Encoding => _writer.Encoding;
 
-        public IFormatProvider FormatProvider => CultureInfo.InvariantCulture;
+        public override IFormatProvider FormatProvider => CultureInfo.InvariantCulture;
 
         public override string NewLine
         {

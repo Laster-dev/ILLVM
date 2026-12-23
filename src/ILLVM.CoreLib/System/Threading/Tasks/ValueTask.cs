@@ -39,7 +39,7 @@ namespace System.Threading.Tasks
 
     /// <summary>同步完成零堆分配的轻量值类型异步任务（对齐 .NET 11 System.Threading.Tasks.ValueTask）。</summary>
     [AsyncMethodBuilder(typeof(AsyncValueTaskMethodBuilder))]
-    public readonly struct ValueTask
+    public readonly partial struct ValueTask
     {
         internal readonly Task _task;
         internal readonly IValueTaskSource _source;
@@ -76,7 +76,7 @@ namespace System.Threading.Tasks
 
     /// <summary>同步完成零堆分配的泛型值类型异步任务（对齐 .NET 11 System.Threading.Tasks.ValueTask&lt;TResult&gt;）。</summary>
     [AsyncMethodBuilder(typeof(AsyncValueTaskMethodBuilder<>))]
-    public readonly struct ValueTask<TResult>
+    public readonly partial struct ValueTask<TResult>
     {
         internal readonly Task<TResult> _task;
         internal readonly IValueTaskSource<TResult> _source;

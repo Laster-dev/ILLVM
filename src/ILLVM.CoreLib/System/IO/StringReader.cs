@@ -1,7 +1,7 @@
 namespace System.IO
 {
     /// <summary>实现从字符串进行读取的 TextReader（与原版 .NET System.IO.StringReader 对齐）。</summary>
-    public class StringReader : TextReader
+    public partial class StringReader : TextReader
     {
         private string _s;
         private int _pos;
@@ -40,7 +40,7 @@ namespace System.IO
             return n;
         }
 
-        public int Read(Span<char> buffer)
+        public override int Read(Span<char> buffer)
         {
             if (_s == null) return 0;
             int n = _length - _pos;
@@ -50,7 +50,7 @@ namespace System.IO
             return n;
         }
 
-        public int ReadBlock(Span<char> buffer) => Read(buffer);
+        public override int ReadBlock(Span<char> buffer) => Read(buffer);
 
         public override string ReadToEnd()
         {

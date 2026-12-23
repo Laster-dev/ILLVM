@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System.Runtime.InteropServices
 {
     /// <summary>提供 Span&lt;T&gt; / ReadOnlySpan&lt;T&gt; 的低层零拷贝内存视图转换（对齐 .NET 11 MemoryMarshal）。</summary>
-    public static unsafe class MemoryMarshal
+    public static unsafe partial class MemoryMarshal
     {
         public static ref T GetReference<T>(Span<T> span) where T : unmanaged
             => ref Unsafe.AsRef<T>(span._ptr);

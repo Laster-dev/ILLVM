@@ -87,7 +87,7 @@ namespace System.Diagnostics.CodeAnalysis
         AttributeTargets.Interface |
         AttributeTargets.Delegate,
         Inherited = false)]
-    public sealed class ExperimentalAttribute : Attribute
+    public sealed partial class ExperimentalAttribute : Attribute
     {
         public ExperimentalAttribute(string diagnosticId)
         {
@@ -163,7 +163,7 @@ namespace System.Diagnostics.CodeAnalysis
         AttributeTargets.Event |
         AttributeTargets.Interface,
         Inherited = false)]
-    public sealed class RequiresDynamicCodeAttribute : Attribute
+    public sealed partial class RequiresDynamicCodeAttribute : Attribute
     {
         public RequiresDynamicCodeAttribute(string message)
         {

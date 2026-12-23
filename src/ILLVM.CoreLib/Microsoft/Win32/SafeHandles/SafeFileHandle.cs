@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace Microsoft.Win32.SafeHandles
 {
     /// <summary>表示文件或标准 IO 设备操作系统句柄的 ARC 安全包装器。</summary>
-    public sealed class SafeFileHandle : IDisposable
+    public sealed partial class SafeFileHandle : IDisposable
     {
         private IntPtr _handle;
         private readonly bool _ownsHandle;

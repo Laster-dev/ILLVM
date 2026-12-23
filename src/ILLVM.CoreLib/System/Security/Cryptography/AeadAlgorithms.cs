@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 namespace System.Security.Cryptography
 {
-    public sealed class ChaCha20Poly1305 : IDisposable
+    public sealed partial class ChaCha20Poly1305 : IDisposable
     {
         private const int KeySize = 32;
         private const int NonceSize = 12;
@@ -462,7 +462,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class AesCcm : IDisposable
+    public sealed partial class AesCcm : IDisposable
     {
         private const int BlockSize = 16;
 
@@ -728,7 +728,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public class SignatureDescription
+    public partial class SignatureDescription
     {
         public SignatureDescription()
         {

@@ -4,14 +4,14 @@ using System.Runtime.InteropServices;
 namespace System
 {
     /// <summary>在线程正在执行的操作被取消时引发的异常。</summary>
-    public class OperationCanceledException : SystemException
+    public partial class OperationCanceledException : SystemException
     {
         public OperationCanceledException() : base("The operation was canceled.") { }
         public OperationCanceledException(string message) : base(message) { }
     }
 
     /// <summary>为时间获取提供抽象基类（对齐 .NET 11 System.TimeProvider）。</summary>
-    public abstract class TimeProvider
+    public abstract partial class TimeProvider
     {
         public virtual DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow;
         public virtual long GetTimestamp() => Diagnostics.Stopwatch.GetTimestamp();
@@ -171,9 +171,9 @@ namespace System.Threading
     }
 
     /// <summary>封装等待对共享资源的独占访问的操作系统特定对象（基于 Win32 WaitForSingleObject）。</summary>
-    public abstract class WaitHandle : IDisposable
+    public abstract partial class WaitHandle : IDisposable
     {
-        protected IntPtr Handle;
+        public virtual IntPtr Handle { get; set; }
         internal SharedNamedHandle _sharedHandle;
         private bool _disposed;
 
@@ -570,7 +570,7 @@ namespace System.Threading
     }
 
     /// <summary>表示向 CancellationToken 注册的回调句柄。</summary>
-    public readonly struct CancellationTokenRegistration : IDisposable, IEquatable<CancellationTokenRegistration>
+    public readonly partial struct CancellationTokenRegistration : IDisposable, IEquatable<CancellationTokenRegistration>
     {
         private readonly CancellationTokenSource _source;
         internal CancellationTokenRegistration(CancellationTokenSource source) { _source = source; }
@@ -629,7 +629,7 @@ namespace System.Threading
     }
 
     /// <summary>向 CancellationToken 发出应取消的通知（支持线程安全 Cancel、CancelAfter 与回调注册）。</summary>
-    public sealed class CancellationTokenSource : IDisposable
+    public sealed partial class CancellationTokenSource : IDisposable
     {
         private int _canceled;
         private Action _callback;

@@ -85,7 +85,7 @@ namespace System.Security.Cryptography
         public static bool operator !=(SlhDsaAlgorithm? left, SlhDsaAlgorithm? right) => !(left == right);
     }
 
-    public abstract class SlhDsa : IDisposable
+    public abstract partial class SlhDsa : IDisposable
     {
         private protected SlhDsaAlgorithm _algorithm;
         private protected byte[]? _privateKey;
@@ -362,7 +362,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class SlhDsaCng : SlhDsa
+    public sealed partial class SlhDsaCng : SlhDsa
     {
         public SlhDsaCng() : this(SlhDsaAlgorithm.SlhDsaSha2_128s)
         {
@@ -463,7 +463,7 @@ namespace System.Security.Cryptography
         private static byte RotateLeft(byte value, int count) => (byte)((value << count) | (value >> (8 - count)));
     }
 
-    public sealed class SlhDsaOpenSsl : SlhDsa
+    public sealed partial class SlhDsaOpenSsl : SlhDsa
     {
         public SlhDsaOpenSsl() : this(SlhDsaAlgorithm.SlhDsaSha2_128s)
         {
@@ -716,7 +716,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public abstract class X25519DiffieHellman : AsymmetricAlgorithm
+    public abstract partial class X25519DiffieHellman : AsymmetricAlgorithm
     {
         public const int KeySizeInBytes = 32;
 
@@ -939,7 +939,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class X25519DiffieHellmanCng : X25519DiffieHellman
+    public sealed partial class X25519DiffieHellmanCng : X25519DiffieHellman
     {
         public X25519DiffieHellmanCng()
         {
@@ -947,7 +947,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class X25519DiffieHellmanOpenSsl : X25519DiffieHellman
+    public sealed partial class X25519DiffieHellmanOpenSsl : X25519DiffieHellman
     {
         public X25519DiffieHellmanOpenSsl()
         {

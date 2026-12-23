@@ -3,7 +3,7 @@ using System.Text;
 namespace System.Globalization
 {
     /// <summary>支持国际化域名 (IDN / Punycode) 映射（对齐 .NET 11 System.Globalization.IdnMapping）。</summary>
-    public sealed class IdnMapping
+    public sealed partial class IdnMapping
     {
         public bool AllowUnassigned { get; set; }
         public bool UseStd3AsciiRules { get; set; }

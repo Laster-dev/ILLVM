@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace System.IO
 {
     /// <summary>为 FileInfo 和 DirectoryInfo 对象提供基类。</summary>
-    public abstract class FileSystemInfo
+    public abstract partial class FileSystemInfo
     {
         protected string FullPath;
 
@@ -11,8 +11,16 @@ namespace System.IO
         public virtual string Name => Path.GetFileName(FullPath);
         public string Extension => Path.GetExtension(FullPath);
         public abstract bool Exists { get; }
-        public DateTime LastWriteTime => File.GetLastWriteTimeUtc(FullPath).ToLocalTime();
-        public DateTime LastWriteTimeUtc => File.GetLastWriteTimeUtc(FullPath);
+        public DateTime LastWriteTime
+        {
+            get => File.GetLastWriteTimeUtc(FullPath).ToLocalTime();
+            set => File.SetLastWriteTime(FullPath, value);
+        }
+        public DateTime LastWriteTimeUtc
+        {
+            get => File.GetLastWriteTimeUtc(FullPath);
+            set => File.SetLastWriteTimeUtc(FullPath, value);
+        }
         public FileAttributes Attributes
         {
             get => File.GetAttributes(FullPath);

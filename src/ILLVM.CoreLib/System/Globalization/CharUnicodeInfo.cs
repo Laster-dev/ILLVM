@@ -1,6 +1,6 @@
 namespace System.Globalization
 {
-    public static class CharUnicodeInfo
+    public static partial class CharUnicodeInfo
     {
         public static UnicodeCategory GetUnicodeCategory(char ch)
         {

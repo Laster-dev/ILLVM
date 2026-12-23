@@ -47,7 +47,20 @@ namespace System.Net.Http
             get => _innerHandler.MaxConnectionsPerServer;
             set => _innerHandler.MaxConnectionsPerServer = value;
         }
-        public int MaxResponseDrainSize { get; set; } = 1024 * 1024;
+        private int _maxResponseDrainSize = 1024 * 1024;
+        private TimeSpan _keepAlivePingDelay = TimeSpan.FromMilliseconds(-1);
+        private TimeSpan _keepAlivePingTimeout = TimeSpan.FromSeconds(20);
+        private HttpKeepAlivePingPolicy _keepAlivePingPolicy = HttpKeepAlivePingPolicy.WithActiveRequests;
+
+        public int MaxResponseDrainSize
+        {
+            get => _maxResponseDrainSize;
+            set
+            {
+                if (value < 0) throw new ArgumentOutOfRangeException(nameof(value));
+                _maxResponseDrainSize = value;
+            }
+        }
         public int MaxResponseHeadersLength
         {
             get => _innerHandler.MaxResponseHeadersLength;
@@ -55,8 +68,26 @@ namespace System.Net.Http
         }
         public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromMilliseconds(-1);
         public TimeSpan Expect100ContinueTimeout { get; set; } = TimeSpan.FromSeconds(1);
-        public TimeSpan KeepAlivePingDelay { get; set; } = TimeSpan.FromMilliseconds(-1);
-        public TimeSpan KeepAlivePingTimeout { get; set; } = TimeSpan.FromSeconds(20);
+        public TimeSpan KeepAlivePingDelay
+        {
+            get => _keepAlivePingDelay;
+            set
+            {
+                if (value != TimeSpan.FromMilliseconds(-1) && value <= TimeSpan.Zero)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                _keepAlivePingDelay = value;
+            }
+        }
+        public TimeSpan KeepAlivePingTimeout
+        {
+            get => _keepAlivePingTimeout;
+            set
+            {
+                if (value <= TimeSpan.Zero)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                _keepAlivePingTimeout = value;
+            }
+        }
         public TimeSpan PooledConnectionIdleTimeout { get; set; } = TimeSpan.FromMinutes(1);
         public TimeSpan PooledConnectionLifetime { get; set; } = TimeSpan.FromMilliseconds(-1);
         public TimeSpan ResponseDrainTimeout { get; set; } = TimeSpan.FromSeconds(2);
@@ -85,7 +116,16 @@ namespace System.Net.Http
             get => _innerHandler.Proxy;
             set => _innerHandler.Proxy = value;
         }
-        public HttpKeepAlivePingPolicy KeepAlivePingPolicy { get; set; } = HttpKeepAlivePingPolicy.WithActiveRequests;
+        public HttpKeepAlivePingPolicy KeepAlivePingPolicy
+        {
+            get => _keepAlivePingPolicy;
+            set
+            {
+                if (value != HttpKeepAlivePingPolicy.WithActiveRequests && value != HttpKeepAlivePingPolicy.Always)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                _keepAlivePingPolicy = value;
+            }
+        }
         public SslClientAuthenticationOptions SslOptions { get; set; }
         public HeaderEncodingSelector<HttpRequestMessage>? RequestHeaderEncodingSelector { get; set; }
         public HeaderEncodingSelector<HttpRequestMessage>? ResponseHeaderEncodingSelector { get; set; }
@@ -142,6 +182,10 @@ namespace System.Net.Http
             _innerHandler.PooledConnectionLifetime = PooledConnectionLifetime;
             _innerHandler.Expect100ContinueTimeout = Expect100ContinueTimeout;
             _innerHandler.ResponseDrainTimeout = ResponseDrainTimeout;
+            _innerHandler.MaxResponseDrainSize = MaxResponseDrainSize;
+            _innerHandler.KeepAlivePingDelay = KeepAlivePingDelay;
+            _innerHandler.KeepAlivePingTimeout = KeepAlivePingTimeout;
+            _innerHandler.KeepAlivePingPolicy = KeepAlivePingPolicy;
         }
 
         private void InjectActivityHeaders(HttpRequestMessage request)

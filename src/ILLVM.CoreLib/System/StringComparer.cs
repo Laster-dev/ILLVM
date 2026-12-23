@@ -5,7 +5,7 @@ using System.Globalization;
 namespace System
 {
     /// <summary>表示使用特定大小写、区域性或序数规则的字符串比较操作（对齐 .NET 11 System.StringComparer）。</summary>
-    public abstract class StringComparer : IComparer, IEqualityComparer, IComparer<string>, IEqualityComparer<string>
+    public abstract partial class StringComparer : IComparer, IEqualityComparer, IComparer<string>, IEqualityComparer<string>
     {
         private static StringComparer s_ordinal;
         private static StringComparer s_ordinalIgnoreCase;

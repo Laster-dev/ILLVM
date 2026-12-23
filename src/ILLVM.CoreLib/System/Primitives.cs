@@ -24,7 +24,7 @@ namespace System
     public abstract class ValueType : Object { }
 
     /// <summary>所有枚举类型的基类。</summary>
-    public abstract class Enum : ValueType
+    public abstract partial class Enum : ValueType
     {
         public bool HasFlag(Enum flag) => false; // 编译器零装箱内建
         public static TEnum[] GetValues<TEnum>() where TEnum : struct, Enum => Array.Empty<TEnum>();
@@ -40,7 +40,7 @@ namespace System
     public struct Void { }
 
 #pragma warning disable CS0660, CS0661
-    public struct IntPtr : IEquatable<IntPtr>
+    public partial struct IntPtr : IEquatable<IntPtr>
     {
         public static readonly IntPtr Zero;
         public static int Size => 8;
@@ -70,7 +70,7 @@ namespace System
         public static unsafe explicit operator IntPtr(void* value) => *(IntPtr*)&value;
     }
 
-    public struct UIntPtr : IEquatable<UIntPtr>
+    public partial struct UIntPtr : IEquatable<UIntPtr>
     {
         public static readonly UIntPtr Zero;
         public static int Size => 8;
@@ -101,7 +101,7 @@ namespace System
     }
 #pragma warning restore CS0660, CS0661
 
-    public abstract class Delegate : Object
+    public abstract partial class Delegate : Object
     {
         [Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_delegate_get_target")]
         private static extern object NativeGetTarget(Delegate d);
@@ -127,8 +127,8 @@ namespace System
         public static bool operator ==(Delegate d1, Delegate d2) => NativeEquals(d1, d2) != 0;
         public static bool operator !=(Delegate d1, Delegate d2) => NativeEquals(d1, d2) == 0;
     }
-    public abstract class MulticastDelegate : Delegate { }
-    public abstract class Attribute : Object { }
+    public abstract partial class MulticastDelegate : Delegate { }
+    public abstract partial class Attribute : Object { }
 
     [Flags]
     public enum AttributeTargets

@@ -101,7 +101,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class PasswordDeriveBytes : DeriveBytes
+    public sealed partial class PasswordDeriveBytes : DeriveBytes
     {
         private readonly byte[] _password;
         private byte[]? _salt;
@@ -466,7 +466,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public readonly struct HpkeSuite : IEquatable<HpkeSuite>
+    public readonly partial struct HpkeSuite : IEquatable<HpkeSuite>
     {
         public HpkeSuite(ushort kemId, ushort kdfId, ushort aeadId)
         {
@@ -487,7 +487,7 @@ namespace System.Security.Cryptography
         public override int GetHashCode() => HashCode.Combine(KemId, KdfId, AeadId);
     }
 
-    public sealed class HpkeSender : IDisposable
+    public sealed partial class HpkeSender : IDisposable
     {
         private readonly HpkeSuite _suite;
         private readonly byte[] _encapsulatedKey;
@@ -582,7 +582,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class HpkeRecipient : IDisposable
+    public sealed partial class HpkeRecipient : IDisposable
     {
         private readonly HpkeSuite _suite;
         private readonly byte[] _key;

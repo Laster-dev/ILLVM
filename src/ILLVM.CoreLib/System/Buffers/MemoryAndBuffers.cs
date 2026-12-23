@@ -4,7 +4,7 @@ using System.Collections.Concurrent;
 namespace System
 {
     /// <summary>表示连续内存区域（对齐 System.Memory&lt;T&gt;，可存放在堆/字段上，零 GC、全 ARC 托管）。</summary>
-    public readonly struct Memory<T> : IEquatable<Memory<T>>
+    public readonly partial struct Memory<T> : IEquatable<Memory<T>>
     {
         private readonly T[] _array;
         private readonly MemoryManager<T> _manager;

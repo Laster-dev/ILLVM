@@ -118,7 +118,7 @@ public sealed class CompositeMLDsaAlgorithm : IEquatable<CompositeMLDsaAlgorithm
 /// <summary>
 /// Abstract base class for composite ML-DSA digital signatures.
 /// </summary>
-public abstract class CompositeMLDsa : IDisposable
+public abstract partial class CompositeMLDsa : IDisposable
 {
     public abstract CompositeMLDsaAlgorithm Algorithm { get; }
 
@@ -179,7 +179,7 @@ public abstract class CompositeMLDsa : IDisposable
 /// <summary>
 /// Pure managed, zero-reflection, zero-boxing composite ML-DSA implementation.
 /// </summary>
-public sealed class CompositeMLDsaCng : CompositeMLDsa
+public sealed partial class CompositeMLDsaCng : CompositeMLDsa
 {
     private const uint MagicPrivate = 0x434D4453; // "CMDS"
     private const uint MagicPublic = 0x434D4450;  // "CMDP"
@@ -567,7 +567,7 @@ public sealed class CompositeMLDsaCng : CompositeMLDsa
 /// <summary>
 /// Represents a composite ML-KEM (FIPS 203 + classical KEM) algorithm identifier.
 /// </summary>
-public sealed class CompositeMLKemAlgorithm : IEquatable<CompositeMLKemAlgorithm>
+public sealed partial class CompositeMLKemAlgorithm : IEquatable<CompositeMLKemAlgorithm>
 {
     public string Name { get; }
     public int EncapsulationKeySizeInBytes { get; }
@@ -635,7 +635,7 @@ public sealed class CompositeMLKemAlgorithm : IEquatable<CompositeMLKemAlgorithm
 /// <summary>
 /// Abstract base class for composite ML-KEM key encapsulation mechanisms.
 /// </summary>
-public abstract class CompositeMLKem : IDisposable
+public abstract partial class CompositeMLKem : IDisposable
 {
     public abstract CompositeMLKemAlgorithm Algorithm { get; }
 
@@ -681,7 +681,7 @@ public abstract class CompositeMLKem : IDisposable
 /// <summary>
 /// Pure managed, zero-reflection, zero-boxing composite ML-KEM implementation.
 /// </summary>
-public sealed class CompositeMLKemCng : CompositeMLKem
+public sealed partial class CompositeMLKemCng : CompositeMLKem
 {
     private readonly CompositeMLKemAlgorithm _algorithm;
     private readonly bool _hasDecapsulationKey;

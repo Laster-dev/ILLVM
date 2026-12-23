@@ -1,13 +1,13 @@
 namespace System
 {
-    public class TimeZoneNotFoundException : Exception
+    public partial class TimeZoneNotFoundException : Exception
     {
         public TimeZoneNotFoundException() : base("The time zone could not be found.") { }
         public TimeZoneNotFoundException(string message) : base(message) { }
     }
 
     /// <summary>表示世界上的任何时区（对齐 .NET 11 System.TimeZoneInfo 核心能力，支持 UTC / Local / 系统注册表完整时区表 / 自定义偏移时区）。</summary>
-    public sealed class TimeZoneInfo : IEquatable<TimeZoneInfo>
+    public sealed partial class TimeZoneInfo : IEquatable<TimeZoneInfo>
     {
         private static TimeZoneInfo s_utc;
         private static TimeZoneInfo s_local;

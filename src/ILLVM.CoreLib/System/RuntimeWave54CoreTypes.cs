@@ -1,0 +1,209 @@
+#nullable enable
+
+using System.Runtime.Serialization;
+using System.Threading;
+
+namespace System
+{
+    public abstract partial class Enum
+    {
+        public TypeCode GetTypeCode() => throw new PlatformNotSupportedException();
+
+        public override int GetHashCode() => throw new PlatformNotSupportedException();
+
+        public static TEnum Parse<TEnum>(ReadOnlySpan<char> value) where TEnum : struct, Enum
+            => Parse<TEnum>(value, ignoreCase: false);
+
+        public static TEnum Parse<TEnum>(ReadOnlySpan<char> value, bool ignoreCase) where TEnum : struct, Enum
+            => throw new PlatformNotSupportedException();
+
+        public static TEnum Parse<TEnum>(string value) where TEnum : struct, Enum
+            => Parse<TEnum>(value.AsSpan(), ignoreCase: false);
+
+        public static TEnum Parse<TEnum>(string value, bool ignoreCase) where TEnum : struct, Enum
+            => Parse<TEnum>(value.AsSpan(), ignoreCase);
+
+        public static bool TryFormat<TEnum>(TEnum value, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default) where TEnum : struct, Enum
+            => throw new PlatformNotSupportedException();
+
+        public static string? GetName<TEnum>(TEnum value) where TEnum : struct, Enum
+            => throw new PlatformNotSupportedException();
+
+        public static Array GetValuesAsUnderlyingType<TEnum>() where TEnum : struct, Enum
+            => throw new PlatformNotSupportedException();
+
+        public override string ToString() => throw new PlatformNotSupportedException();
+
+        public string ToString(IFormatProvider? provider) => ToString();
+
+        public string ToString(string? format) => throw new PlatformNotSupportedException();
+
+        public string ToString(string? format, IFormatProvider? provider) => ToString(format);
+    }
+
+    public abstract partial class Attribute
+    {
+        public override bool Equals(object? obj) => throw new PlatformNotSupportedException();
+
+        public virtual bool IsDefaultAttribute() => false;
+
+        public virtual bool Match(object? obj) => Equals(obj);
+
+        public override int GetHashCode() => throw new PlatformNotSupportedException();
+
+        public virtual object TypeId => this;
+    }
+
+    public abstract partial class Delegate
+    {
+        public virtual Delegate[] GetInvocationList() => new[] { this };
+
+        public virtual object Clone() => throw new PlatformNotSupportedException();
+
+        public bool HasSingleTarget => true;
+
+        public static Delegate? Combine(params Delegate?[]? delegates)
+        {
+            if (delegates is null || delegates.Length == 0)
+                return null;
+
+            return Combine(delegates.AsSpan());
+        }
+
+        public static Delegate? Combine(params ReadOnlySpan<Delegate?> delegates)
+            => throw new PlatformNotSupportedException();
+
+        public static Delegate? RemoveAll(Delegate? source, Delegate? value)
+            => throw new PlatformNotSupportedException();
+
+        public static InvocationListEnumerator<TDelegate> EnumerateInvocationList<TDelegate>(TDelegate? d) where TDelegate : Delegate
+            => new InvocationListEnumerator<TDelegate>(d);
+
+        public virtual void GetObjectData(SerializationInfo info, StreamingContext context)
+            => throw new PlatformNotSupportedException();
+
+        public struct InvocationListEnumerator<TDelegate> where TDelegate : Delegate
+        {
+            private readonly TDelegate? _target;
+            private int _index;
+
+            internal InvocationListEnumerator(TDelegate? target)
+            {
+                _target = target;
+                _index = -1;
+            }
+
+            public TDelegate Current => _target!;
+
+            public bool MoveNext()
+            {
+                if (_target is null || _index >= 0)
+                    return false;
+
+                _index = 0;
+                return true;
+            }
+
+            public readonly InvocationListEnumerator<TDelegate> GetEnumerator() => this;
+        }
+    }
+
+    public abstract partial class MulticastDelegate
+    {
+        public sealed override bool Equals(object? obj) => base.Equals(obj);
+
+        public sealed override int GetHashCode() => base.GetHashCode();
+
+        public static bool operator ==(MulticastDelegate? d1, MulticastDelegate? d2)
+            => d1 is null ? d2 is null : d1.Equals(d2);
+
+        public static bool operator !=(MulticastDelegate? d1, MulticastDelegate? d2)
+            => !((object?)d1 is null ? d2 is null : d1.Equals(d2));
+
+        public override void GetObjectData(SerializationInfo info, StreamingContext context)
+            => throw new PlatformNotSupportedException();
+    }
+
+    public abstract partial class TimeProvider
+    {
+        public DateTimeOffset GetLocalNow()
+        {
+            DateTimeOffset utcNow = GetUtcNow();
+            return LocalTimeZone.GetUtcOffset(utcNow) is TimeSpan offset
+                ? new DateTimeOffset(utcNow.UtcDateTime + offset, offset)
+                : utcNow;
+        }
+
+        public virtual ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => throw new PlatformNotSupportedException();
+
+        public TimeSpan GetElapsedTime(long startingTimestamp)
+            => GetElapsedTime(startingTimestamp, GetTimestamp());
+
+        public TimeSpan GetElapsedTime(long startingTimestamp, long endingTimestamp)
+        {
+            double elapsedSeconds = (endingTimestamp - startingTimestamp) / (double)TimestampFrequency;
+            return TimeSpan.FromSeconds(elapsedSeconds);
+        }
+
+        public static TimeProvider System => throw new PlatformNotSupportedException();
+
+        public virtual TimeZoneInfo LocalTimeZone => TimeZoneInfo.Local;
+    }
+}
+
+namespace System.Runtime.CompilerServices
+{
+    public static partial class RuntimeHelpers
+    {
+        public delegate void TryCode(object? userData);
+
+        public delegate void CleanupCode(object? userData, bool exceptionThrown);
+
+        public static new bool Equals(object? o1, object? o2) => object.Equals(o1, o2);
+
+        public static bool IsReferenceOrContainsReferences<T>() => throw new PlatformNotSupportedException();
+
+        public static bool TryEnsureSufficientExecutionStack() => false;
+
+        public static void EnsureSufficientExecutionStack()
+        {
+            if (!TryEnsureSufficientExecutionStack())
+                throw new InsufficientExecutionStackException();
+        }
+
+        public static void ExecuteCodeWithGuaranteedCleanup(TryCode code, CleanupCode backoutCode, object? userData)
+        {
+            ArgumentNullException.ThrowIfNull(code);
+            ArgumentNullException.ThrowIfNull(backoutCode);
+
+            try
+            {
+                code(userData);
+            }
+            catch
+            {
+                backoutCode(userData, exceptionThrown: true);
+                throw;
+            }
+        }
+
+        public static void PrepareConstrainedRegions() { }
+
+        public static void PrepareConstrainedRegionsNoOP() { }
+
+        public static void PrepareContractedDelegate(Delegate d) { }
+
+        public static void PrepareDelegate(Delegate d) { }
+
+        public static void ProbeForSufficientStack() { }
+    }
+}
+
+namespace System.Threading
+{
+    public interface ITimer : IDisposable, IAsyncDisposable
+    {
+        bool Change(TimeSpan dueTime, TimeSpan period);
+    }
+}

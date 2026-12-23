@@ -18,7 +18,7 @@ namespace System.Security.Cryptography
         public int Counter;
     }
 
-    public abstract class DSA : AsymmetricAlgorithm
+    public abstract partial class DSA : AsymmetricAlgorithm
     {
         public static new DSA Create() => new DSACng();
 
@@ -70,7 +70,7 @@ namespace System.Security.Cryptography
             return TryCreateSignature(hash, destination, out bytesWritten);
         }
 
-        protected virtual bool TryCreateSignature(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
+        public virtual bool TryCreateSignature(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
         {
             byte[] signature = CreateSignature(hash.ToArray());
             if (signature.Length <= destination.Length)
@@ -173,7 +173,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class DSACng : DSA
+    public sealed partial class DSACng : DSA
     {
         private DSAParameters _parameters;
 
@@ -265,7 +265,7 @@ namespace System.Security.Cryptography
             return exact;
         }
 
-        protected override bool TryCreateSignature(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
+        public override bool TryCreateSignature(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
         {
             if (_parameters.Q is null || _parameters.Q.Length == 0)
             {
@@ -438,7 +438,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class DSACryptoServiceProvider : DSA
+    public sealed partial class DSACryptoServiceProvider : DSA
     {
         private readonly DSACng _inner;
 
@@ -468,15 +468,7 @@ namespace System.Security.Cryptography
 
         public override string? SignatureAlgorithm => _inner.SignatureAlgorithm;
 
-        public override int KeySize
-        {
-            get => _inner.KeySize;
-            set
-            {
-                _inner.KeySize = value;
-                KeySizeValue = _inner.KeySize;
-            }
-        }
+        public override int KeySize => _inner.KeySize;
 
         public override DSAParameters ExportParameters(bool includePrivateParameters)
             => _inner.ExportParameters(includePrivateParameters);
@@ -490,7 +482,7 @@ namespace System.Security.Cryptography
         public override byte[] CreateSignature(byte[] rgbHash)
             => _inner.CreateSignature(rgbHash);
 
-        protected override bool TryCreateSignature(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
+        public override bool TryCreateSignature(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
         {
             byte[] sig = _inner.CreateSignature(hash.ToArray());
             if (sig.Length > destination.Length)
@@ -683,7 +675,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class RSAOAEPKeyExchangeFormatter : AsymmetricKeyExchangeFormatter
+    public sealed partial class RSAOAEPKeyExchangeFormatter : AsymmetricKeyExchangeFormatter
     {
         private RSA? _rsaKey;
         private byte[]? _parameter;
@@ -803,7 +795,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class RSAPKCS1KeyExchangeDeformatter : AsymmetricKeyExchangeDeformatter
+    public sealed partial class RSAPKCS1KeyExchangeDeformatter : AsymmetricKeyExchangeDeformatter
     {
         private RSA? _rsaKey;
 

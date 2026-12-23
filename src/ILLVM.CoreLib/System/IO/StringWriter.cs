@@ -3,7 +3,7 @@ using System.Text;
 namespace System.IO
 {
     /// <summary>实现用于将信息写入字符串的 TextWriter（与原版 .NET System.IO.StringWriter 对齐）。</summary>
-    public class StringWriter : TextWriter
+    public partial class StringWriter : TextWriter
     {
         private readonly StringBuilder _sb;
 

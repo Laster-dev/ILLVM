@@ -153,7 +153,7 @@ namespace System.Runtime.Serialization
         All = 255
     }
 
-    public readonly struct StreamingContext
+    public readonly partial struct StreamingContext
     {
         public StreamingContextStates State { get; }
         public object Context { get; }
@@ -161,19 +161,8 @@ namespace System.Runtime.Serialization
         public StreamingContext(StreamingContextStates state, object additional) { State = state; Context = additional; }
     }
 
-    public sealed class SerializationInfo
+    public sealed partial class SerializationInfo
     {
-        public string FullTypeName { get; set; }
-        public string AssemblyName { get; set; }
-        public void AddValue(string name, object value) { }
-        public void AddValue(string name, string value) { }
-        public void AddValue(string name, int value) { }
-        public void AddValue(string name, long value) { }
-        public void AddValue(string name, bool value) { }
-        public string GetString(string name) => null;
-        public int GetInt32(string name) => 0;
-        public long GetInt64(string name) => 0;
-        public bool GetBoolean(string name) => false;
     }
 
     public interface ISerializable
@@ -211,7 +200,7 @@ namespace System.ComponentModel
     }
 
     [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Enum | AttributeTargets.Constructor | AttributeTargets.Method | AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Event | AttributeTargets.Delegate | AttributeTargets.Interface)]
-    public sealed class EditorBrowsableAttribute : Attribute
+    public sealed partial class EditorBrowsableAttribute : Attribute
     {
         public EditorBrowsableState State { get; }
         public EditorBrowsableAttribute() { State = EditorBrowsableState.Always; }

@@ -2485,7 +2485,7 @@ internal static class Program
                     s_barrier.SignalAndWait();
                 }
 
-                private static void TimerTick()
+                private static void TimerTick(object state)
                 {
                     Interlocked.Increment(ref s_timerTicks);
                 }
@@ -3270,7 +3270,7 @@ internal static class Program
                     KeyNotFoundException knf = new KeyNotFoundException("m", new InvalidOperationException("i"));
                     Console.WriteLine("S5=" + knf.Message + "|" + (knf.InnerException != null));
                     var comparer = new System.Collections.Comparer(System.Globalization.CultureInfo.InvariantCulture);
-                    var info = new SerializationInfo();
+                    var info = new SerializationInfo(typeof(object), (IFormatterConverter)null);
                     comparer.GetObjectData(info, new StreamingContext(StreamingContextStates.All));
                     Console.WriteLine("S6=ok");
 

@@ -134,7 +134,7 @@ namespace System.Security.Cryptography.X509Certificates
         }
     }
 
-    public class X509Certificate2 : X509Certificate
+    public partial class X509Certificate2 : X509Certificate
     {
         [DllImport("illvm_runtime", EntryPoint = "illvm_x509_create_context")]
         private static extern long NativeCreateContext(byte[] derBytes);
@@ -620,7 +620,7 @@ namespace System.Security.Cryptography.X509Certificates
     /// <summary>
     /// RFC 5280 X.509 v3 证书签名请求与自签名证书签发器。
     /// </summary>
-    public sealed class CertificateRequest
+    public sealed partial class CertificateRequest
     {
         private readonly X500DistinguishedName _subjectName;
         private readonly RSA _key;

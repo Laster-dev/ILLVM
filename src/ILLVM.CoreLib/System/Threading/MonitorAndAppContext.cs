@@ -254,7 +254,7 @@ namespace Microsoft.Win32
 
 namespace System.Security.Cryptography
 {
-    public sealed class IncrementalHash : IDisposable
+    public sealed partial class IncrementalHash : IDisposable
     {
         private readonly IO.MemoryStream _ms = new IO.MemoryStream();
         private readonly HashAlgorithmName _alg;
@@ -293,7 +293,7 @@ namespace System.Threading.Tasks
         }
     }
 
-    public abstract class TaskScheduler
+    public abstract partial class TaskScheduler
     {
         private sealed class DefaultScheduler : TaskScheduler { }
         public static TaskScheduler Default { get; } = new DefaultScheduler();
@@ -317,7 +317,7 @@ namespace System
         public static T CreateInstance<T>() => default; // 编译器内建：单态化展开为 newobj T::.ctor() 或 zeroinitializer
     }
 
-    public abstract class FormattableString : IFormattable
+    public abstract partial class FormattableString : IFormattable
     {
         public abstract string Format { get; }
         public abstract int ArgumentCount { get; }
@@ -342,7 +342,7 @@ namespace System.Collections.Generic
 
 namespace System
 {
-    public static class Nullable
+    public static partial class Nullable
     {
         public static int Compare<T>(T? n1, T? n2) where T : struct
         {
@@ -380,7 +380,7 @@ namespace System
     }
 
     /// <summary>应用程序域上下文（对齐 .NET 11 AppContext）。</summary>
-    public static class AppContext
+    public static partial class AppContext
     {
         private static readonly Collections.Generic.Dictionary<string, bool> s_switches = new Collections.Generic.Dictionary<string, bool>(StringComparer.Ordinal);
 
@@ -439,7 +439,7 @@ namespace System.Collections
 namespace System.Globalization
 {
     /// <summary>提供将字符串拆分为文本元素的功能（对齐 .NET 11 StringInfo 核心子集）。</summary>
-    public sealed class StringInfo
+    public sealed partial class StringInfo
     {
         public string String { get; set; }
         public StringInfo() : this(string.Empty) { }

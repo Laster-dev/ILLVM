@@ -48,7 +48,7 @@ namespace System.Threading.Tasks
         ExecuteSynchronously = 524288
     }
 
-    public class TaskCanceledException : OperationCanceledException
+    public partial class TaskCanceledException : OperationCanceledException
     {
         private readonly WeakReference<Task> _task;
 
@@ -61,46 +61,6 @@ namespace System.Threading.Tasks
         }
 
         public Task Task => _task != null && _task.TryGetTarget(out Task t) ? t : null;
-    }
-
-    public class AggregateException : Exception
-    {
-        private readonly Exception[] _innerExceptions;
-
-        public AggregateException() : base("One or more errors occurred.")
-        {
-            _innerExceptions = new Exception[0];
-        }
-
-        public AggregateException(string message) : base(message)
-        {
-            _innerExceptions = new Exception[0];
-        }
-
-        public AggregateException(string message, Collections.Generic.IEnumerable<Exception> innerExceptions) : base(message)
-        {
-            var list = new Collections.Generic.List<Exception>();
-            if (innerExceptions != null)
-            {
-                using var e = innerExceptions.GetEnumerator();
-                while (e.MoveNext()) list.Add(e.Current);
-            }
-            _innerExceptions = list.ToArray();
-        }
-
-        public AggregateException(Exception innerException)
-            : base(innerException != null ? innerException.Message : "One or more errors occurred.")
-        {
-            _innerExceptions = innerException != null ? new Exception[] { innerException } : new Exception[0];
-        }
-
-        public AggregateException(params Exception[] innerExceptions)
-            : base("One or more errors occurred.")
-        {
-            _innerExceptions = innerExceptions ?? new Exception[0];
-        }
-
-        public List<Exception> InnerExceptions => new List<Exception>(_innerExceptions);
     }
 
     /// <summary>内部异步运行时 C 桥接（线程池、计时器、对称转移 Trampoline、Zero-Pin IOCP）。</summary>
@@ -139,7 +99,7 @@ namespace System.Threading.Tasks
     /// - 进入终态时原子消费并清空 continuation 链表（Consume-once），消除 ARC 引用残留；
     /// - 同步阻塞等待仅在显式调用 Wait()/GetResult() 时惰性创建 OS Event，热路径 0 内核对象分配。
     /// </summary>
-    public class Task
+    public partial class Task
     {
         private const int StateRunning = 0;
         private const int StateRanToCompletion = 1;
@@ -678,7 +638,7 @@ namespace System.Threading.Tasks
     }
 
     /// <summary>表示可返回值的异步操作（对齐 .NET 11 System.Threading.Tasks.Task&lt;TResult&gt;）。</summary>
-    public class Task<TResult> : Task
+    public partial class Task<TResult> : Task
     {
         private TResult _result;
 
@@ -724,7 +684,7 @@ namespace System.Threading.Tasks
         public Task ContinueWith(Action<Task<TResult>> continuationAction, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) => ContinueWith(continuationAction);
     }
 
-    public class TaskCompletionSource
+    public partial class TaskCompletionSource
     {
         private readonly Task _task = new Task();
         public TaskCompletionSource() { }
@@ -738,7 +698,7 @@ namespace System.Threading.Tasks
         public void SetCanceled() { if (!TrySetCanceled()) throw new InvalidOperationException("Task already completed."); }
     }
 
-    public class TaskCompletionSource<TResult>
+    public partial class TaskCompletionSource<TResult>
     {
         private readonly Task<TResult> _task = new Task<TResult>();
         public TaskCompletionSource() { }

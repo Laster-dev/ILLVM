@@ -1,7 +1,7 @@
 namespace System.Text
 {
     /// <summary>将一组字符转换为一个字节序列。</summary>
-    public abstract class Encoder
+    public abstract partial class Encoder
     {
         public abstract int GetByteCount(char[] chars, int index, int count, bool flush);
         public abstract int GetBytes(char[] chars, int charIndex, int charCount, byte[] bytes, int byteIndex, bool flush);
@@ -9,7 +9,7 @@ namespace System.Text
     }
 
     /// <summary>将编码字节序列转换为一组字符。</summary>
-    public abstract class Decoder
+    public abstract partial class Decoder
     {
         public abstract int GetCharCount(byte[] bytes, int index, int count);
         public abstract int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex);
@@ -17,7 +17,7 @@ namespace System.Text
     }
 
     /// <summary>为编码器回退策略提供基类。</summary>
-    public abstract class EncoderFallback
+    public abstract partial class EncoderFallback
     {
         public static EncoderFallback ReplacementFallback => new DefaultEncoderFallback();
         public static EncoderFallback ExceptionFallback => new DefaultEncoderFallback();
@@ -26,11 +26,12 @@ namespace System.Text
         private sealed class DefaultEncoderFallback : EncoderFallback
         {
             public override int MaxCharCount => 1;
+            public override EncoderFallbackBuffer CreateFallbackBuffer() => new EncoderReplacementFallback().CreateFallbackBuffer();
         }
     }
 
     /// <summary>为解码器回退策略提供基类。</summary>
-    public abstract class DecoderFallback
+    public abstract partial class DecoderFallback
     {
         public static DecoderFallback ReplacementFallback => new DefaultDecoderFallback();
         public static DecoderFallback ExceptionFallback => new DefaultDecoderFallback();
@@ -39,11 +40,12 @@ namespace System.Text
         private sealed class DefaultDecoderFallback : DecoderFallback
         {
             public override int MaxCharCount => 1;
+            public override DecoderFallbackBuffer CreateFallbackBuffer() => new DecoderReplacementFallback().CreateFallbackBuffer();
         }
     }
 
     /// <summary>提供有关编码的基本信息。</summary>
-    public sealed class EncodingInfo
+    public sealed partial class EncodingInfo
     {
         private readonly int _codePage;
         private readonly string _name;
@@ -63,7 +65,7 @@ namespace System.Text
     }
 
     /// <summary>为注册额外代码页编码的提供程序定义基类。</summary>
-    public abstract class EncodingProvider
+    public abstract partial class EncodingProvider
     {
         public abstract Encoding GetEncoding(int codepage);
         public abstract Encoding GetEncoding(string name);

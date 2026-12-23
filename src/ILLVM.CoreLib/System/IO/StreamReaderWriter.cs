@@ -7,7 +7,7 @@ namespace System.IO
     /// <summary>实现从字节流中按特定编码读取字符的 TextReader（100% 对齐同步 System.IO.StreamReader）。</summary>
     public class StreamReader : TextReader
     {
-        public static readonly StreamReader Null = new StreamReader(Stream.Null);
+        public static new readonly StreamReader Null = new StreamReader(Stream.Null);
 
         private Stream _stream;
         private readonly Encoding _encoding;
@@ -70,7 +70,7 @@ namespace System.IO
             return n;
         }
 
-        public int Read(Span<char> buffer)
+        public override int Read(Span<char> buffer)
         {
             int n = 0;
             while (n < buffer.Length)
@@ -82,31 +82,31 @@ namespace System.IO
             return n;
         }
 
-        public int ReadBlock(char[] buffer, int index, int count) => Read(buffer, index, count);
-        public int ReadBlock(Span<char> buffer) => Read(buffer);
+        public override int ReadBlock(char[] buffer, int index, int count) => Read(buffer, index, count);
+        public override int ReadBlock(Span<char> buffer) => Read(buffer);
 
         public override string ReadLine() => base.ReadLine();
         public override string ReadToEnd() => base.ReadToEnd();
-        public virtual Task<string> ReadLineAsync() => Task.Run(() => ReadLine());
-        public virtual ValueTask<string> ReadLineAsync(CancellationToken cancellationToken)
+        public override Task<string> ReadLineAsync() => Task.Run(() => ReadLine());
+        public override ValueTask<string> ReadLineAsync(CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<string>(cancellationToken);
             return new ValueTask<string>(ReadLine());
         }
-        public virtual Task<string> ReadToEndAsync() => Task.Run(() => ReadToEnd());
-        public virtual Task<string> ReadToEndAsync(CancellationToken cancellationToken)
+        public override Task<string> ReadToEndAsync() => Task.Run(() => ReadToEnd());
+        public override Task<string> ReadToEndAsync(CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<string>(cancellationToken);
             return Task.FromResult(ReadToEnd());
         }
-        public virtual Task<int> ReadAsync(char[] buffer, int index, int count) => Task.FromResult(Read(buffer, index, count));
-        public virtual ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        public override Task<int> ReadAsync(char[] buffer, int index, int count) => Task.FromResult(Read(buffer, index, count));
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
             return new ValueTask<int>(Read(buffer.Span));
         }
-        public virtual Task<int> ReadBlockAsync(char[] buffer, int index, int count) => Task.FromResult(ReadBlock(buffer, index, count));
-        public virtual ValueTask<int> ReadBlockAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        public override Task<int> ReadBlockAsync(char[] buffer, int index, int count) => Task.FromResult(ReadBlock(buffer, index, count));
+        public override ValueTask<int> ReadBlockAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
             return new ValueTask<int>(ReadBlock(buffer.Span));
@@ -126,7 +126,7 @@ namespace System.IO
     /// <summary>实现向字节流中按特定编码写入字符的 TextWriter（100% 对齐同步 System.IO.StreamWriter）。</summary>
     public class StreamWriter : TextWriter
     {
-        public static readonly StreamWriter Null = new StreamWriter(Stream.Null);
+        public static new readonly StreamWriter Null = new StreamWriter(Stream.Null);
 
         private Stream _stream;
         private readonly Encoding _encoding;

@@ -1,7 +1,7 @@
 namespace System.IO
 {
     /// <summary>表示可读取连续字符系列的读取器（与原版 .NET System.IO.TextReader 对齐）。</summary>
-    public abstract class TextReader : IDisposable
+    public abstract partial class TextReader : IDisposable
     {
         public virtual void Close() => Dispose();
         public virtual void Dispose() { }

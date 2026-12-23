@@ -1,6 +1,6 @@
 namespace System.Diagnostics
 {
-    public static class Debug
+    public static partial class Debug
     {
         public static void Assert(bool condition)
         {

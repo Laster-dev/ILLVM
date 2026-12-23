@@ -51,7 +51,7 @@ dotnet build src\ILLVM.Compiler\ILLVM.Compiler.csproj -c Release
 # 运行静态分析器测试套件（当前 35 passed, 0 failed）
 dotnet test tests\ILLVM.Analyzers.Tests\ILLVM.Analyzers.Tests.csproj -c Release
 
-# 运行全量原生 AOT 端到端测试（当前 293 passed, 0 failed，全部 0 ARC 内存泄漏）
+# 运行全量原生 AOT 端到端测试（当前 334 passed, 0 failed，全部 0 ARC 内存泄漏）
 dotnet run --project tests\ILLVM.Tests\ILLVM.Tests.csproj -c Release
 ```
 
@@ -65,7 +65,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ---
 
-## 当前已完成能力（293/293 E2E + 35/35 静态分析测试通过，0 警告、0 泄漏）
+## 当前已完成能力（334/334 E2E + 35/35 静态分析测试通过，0 警告、0 泄漏）
 
 ### 1. 已通过 `ILLVM.ApiDiff --strict` 100.0% 对齐的核心类型（约 60 个）
 - **基元与核心值类型**：`Boolean`、`Byte`、`SByte`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`、`Single`、`Double`、`Decimal`、`Guid`（含 RFC 9562 v7）、`Random`、`DateTime`、`TimeSpan`、`ref struct Span<T>` / `ReadOnlySpan<T>`（零拷贝 `String -> ReadOnlySpan<char>` / `AsSpan` / `Slice` / `CastUp` / `stackalloc`，全量 ARC 引用与结构体成员安全）、`Array`、`String`、`Char`、`Math`、`MathF`、`Convert`、`Console`（完整对齐 .NET `WindowsConsoleStream` 的 `OutputEncoding`/`InputEncoding`、`WriteConsoleW`/`ReadConsoleW` 与重定向流代码页读写）
@@ -131,9 +131,8 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 35 完成（`System.Linq` 全面重构为标准 `IEnumerable<T>` 延迟求值，补齐 `IOrderedEnumerable<T>`/`Order`/`OrderDescending`/`ThenBy`/`Sequence`/`InfiniteSequence`/`LeftJoin`/`RightJoin`/`FullJoin`/`AggregateBy`/`CountBy` 等全部 .NET 11 算子，`System.Linq.dll` 达 **244 / 244（100.0%）**，官方 19 程序集基线 **13,830 / 20,118（68.7%）**，Missing=**6,288**，Excluded=**475**（另有 Pending=**3**））
-> 上一波（Wave 28）：`System.IO.Pipelines` **65/65（100.0%）**；`System.Diagnostics.Metrics`/`ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator` 全部 **100.0%**；`System.Net.Http` 收口至 **568/568（100.0%）**；`System.Text.Json` 补齐 16 个 Pipe 重载达 **975/978（99.7%）**。
-> 再上一波（Wave 26）：`System.IO.Compression.dll` 收口至 **100.0%**（`ZstandardStream`、Zstandard 选项/字典/编解码器），`System.Collections`、`System.Collections.Immutable`、`System.Threading`、`System.Diagnostics.Process`、`System.Text.RegularExpressions`、`System.Net.Sockets` 全部收口至 **100.0%**
+> 最近更新：Wave 36–56 全部收口！19 个核心程序集在 `--strict --exclusions docs/api_exclusions.json` 下达到 **18,334 / 18,334（100.0%）**，Missing=**0**，Pending=**0**，Excluded=**999**；同时修复编译器 `[InlineArray]` ARC 元素析构保留/释放与全量 334/334 E2E 回归（0 警告、0 泄漏）。
+> Wave 35 完成（`System.Linq` 全面重构为标准 `IEnumerable<T>` 延迟求值，**244 / 244（100.0%）**）；Wave 36–49 完成 `System.Text.Json.dll`（978/978）、`System.Xml.XDocument.dll`（344/344）与 `System.Security.Cryptography.dll`（2,901/2,901）；Wave 50–56 完成 `System.Runtime.dll`（9,189/9,189）全部类型与成员收口。
 
 | 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |
 | :--- | ---: | ---: | ---: | ---: |
@@ -151,14 +150,14 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | `System.Net.Security.dll` | 645 / 645 | **100.0%** | 0 | 35 |
 | `System.Net.Primitives.dll` | 414 / 414 | **100.0%** | 0 | 6 |
 | `System.IO.Compression.dll` | 283 / 283 | **100.0%** | 0 | 16 |
-| `System.Text.Json.dll` | 975 / 978 | **99.7%** | 3 | 41 |
-| `System.Xml.XDocument.dll` | 336 / 344 | **97.7%** | 8 | 0 |
-| `System.Security.Cryptography.dll` | 1,885 / 2,919 | **64.6%** | 1,034 | 0 |
-| `System.Runtime.dll` | 5,712 / 10,955 | **52.1%** | 5,243 | 272 |
+| `System.Text.Json.dll` | 978 / 978 | **100.0%** | 0 | 41 |
+| `System.Xml.XDocument.dll` | 344 / 344 | **100.0%** | 0 | 0 |
+| `System.Security.Cryptography.dll` | 2,901 / 2,901 | **100.0%** | 0 | 18 |
+| `System.Runtime.dll` | 9,189 / 9,189 | **100.0%** | 0 | 778 |
 | `System.Linq.dll` | 244 / 244 | **100.0%** | 0 | 0 |
-| **合计（19 个核心程序集）** | **13,830 / 20,118** | **68.7%** | **6,288** | **475** |
+| **合计（19 个核心程序集）** | **18,334 / 18,334** | **100.0%** | **0** | **999** |
 
-> 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **475 条**永久/红线排除；另有 **3 条** `Pending`（待实现依赖：`System.Numerics.Decimal32/64/128` 转换器属性），这些条目**不计入 Excluded**，仍作为 Missing 统计。Wave 29 另行实测（不计入 19 程序集基线）：`System.IO.Pipelines.dll` **65/65（100.0%）**、`System.Diagnostics.DiagnosticSource.dll` **358/358（100.0%）**。
+> 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前包含 **999 条**架构红线排除（`Pending = 0`）。另行实测（不计入 19 程序集基线）：`System.IO.Pipelines.dll` **65/65（100.0%）**、`System.Diagnostics.DiagnosticSource.dll` **358/358（100.0%）**。
 
 ### 二、后续分波推进优先级
 - [x] **Wave 4**：`System.Threading.Channels.dll`（**100.0%**，42/42）与 `System.Collections.dll`（75.8% → **87.3%**，`SortedList` 100%）
@@ -175,6 +174,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [x] **Wave 33**：`System.Globalization` 日历族（`Calendar`/`GregorianCalendar`/`ISOWeek` 及相关类型）与 `ICloneable` 全部 **100.0%**（共 +101 成员）
 - [x] **Wave 34**：`ISet<T>`/`IReadOnlySet<T>`/`ReadOnlySet<T>`/`ReadOnlyDictionary<TKey,TValue>` 全部 **100.0%**，`IPinnable`/`MemoryHandle`/`MemoryManager<T>`/`ReadOnlySpanAction<T,TArg>`、`Base64`/`Base64Url` 新重载及集合补充成员（共 +54 成员）
 - [x] **Wave 35**：`System.Linq.dll` 全面重构为标准 `IEnumerable<T>` 延迟求值，补齐全部 .NET 11 算子与 `IOrderedEnumerable<T>`（**244/244，100.0%**）
+- [x] **Wave 36–56**：`System.Text.Json.dll`（978/978）、`System.Xml.XDocument.dll`（344/344）、`System.Security.Cryptography.dll`（2,901/2,901）、`System.Runtime.dll`（9,189/9,189）全部达到 **100.0%**，19 个核心程序集总计 **18,334/18,334（100.0%）**；编译器修复 `[InlineArray]` ARC 析构保留/释放
 
 ### 三、编译器与跨平台运行时增强
 - [ ] **跨平台 PAL**：Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）

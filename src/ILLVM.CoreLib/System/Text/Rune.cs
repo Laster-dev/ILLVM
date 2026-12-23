@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 namespace System.Text
 {
     /// <summary>表示 Unicode 标量值（U+0000..U+D7FF 与 U+E000..U+10FFFF），与 .NET 11 System.Text.Rune 对齐。</summary>
-    public readonly struct Rune : IComparable<Rune>, IEquatable<Rune>
+    public readonly partial struct Rune : IComparable<Rune>, IEquatable<Rune>
     {
         private readonly uint _value;
 

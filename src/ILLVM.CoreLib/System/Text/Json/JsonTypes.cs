@@ -61,7 +61,8 @@ namespace System.Text.Json
         }
         public override string Message => base.Message;
 
-        public virtual void GetObjectData(Runtime.Serialization.SerializationInfo info, Runtime.Serialization.StreamingContext context)
+        [Obsolete("This API supports obsolete formatter-based serialization.", DiagnosticId = "SYSLIB0051")]
+        public override void GetObjectData(Runtime.Serialization.SerializationInfo info, Runtime.Serialization.StreamingContext context)
         {
             if (info == null) throw new ArgumentNullException("info");
             info.AddValue("LineNumber", LineNumber);

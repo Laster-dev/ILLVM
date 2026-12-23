@@ -3,7 +3,7 @@ using System.Buffers;
 namespace System
 {
     /// <summary>表示连续内存区域的只读视图（与原版 .NET System.ReadOnlyMemory&lt;T&gt; 对齐）。</summary>
-    public readonly struct ReadOnlyMemory<T> : IEquatable<ReadOnlyMemory<T>>
+    public readonly partial struct ReadOnlyMemory<T> : IEquatable<ReadOnlyMemory<T>>
     {
         private readonly T[] _array;
         private readonly MemoryManager<T> _manager;

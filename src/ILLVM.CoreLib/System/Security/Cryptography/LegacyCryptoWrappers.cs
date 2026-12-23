@@ -5,7 +5,7 @@ using System;
 
 namespace System.Security.Cryptography
 {
-    public sealed class SHA1CryptoServiceProvider : SHA1
+    public sealed partial class SHA1CryptoServiceProvider : SHA1
     {
         private readonly SHA1 _inner;
         private bool _disposed;
@@ -44,7 +44,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public class SHA1Managed : SHA1
+    public partial class SHA1Managed : SHA1
     {
         private readonly SHA1 _inner;
         private bool _disposed;
@@ -83,7 +83,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class SHA256CryptoServiceProvider : SHA256
+    public sealed partial class SHA256CryptoServiceProvider : SHA256
     {
         private readonly SHA256 _inner;
         private bool _disposed;
@@ -122,7 +122,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public class SHA256Managed : SHA256
+    public partial class SHA256Managed : SHA256
     {
         private readonly SHA256 _inner;
         private bool _disposed;
@@ -161,7 +161,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class SHA384CryptoServiceProvider : SHA384
+    public sealed partial class SHA384CryptoServiceProvider : SHA384
     {
         private readonly SHA384 _inner;
         private bool _disposed;
@@ -200,7 +200,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public class SHA384Managed : SHA384
+    public partial class SHA384Managed : SHA384
     {
         private readonly SHA384 _inner;
         private bool _disposed;
@@ -239,7 +239,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class SHA512CryptoServiceProvider : SHA512
+    public sealed partial class SHA512CryptoServiceProvider : SHA512
     {
         private readonly SHA512 _inner;
         private bool _disposed;
@@ -278,7 +278,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public class SHA512Managed : SHA512
+    public partial class SHA512Managed : SHA512
     {
         private readonly SHA512 _inner;
         private bool _disposed;
@@ -317,7 +317,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class MD5CryptoServiceProvider : MD5
+    public sealed partial class MD5CryptoServiceProvider : MD5
     {
         private readonly MD5 _inner;
         private bool _disposed;
@@ -356,7 +356,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class RNGCryptoServiceProvider : RandomNumberGenerator
+    public sealed partial class RNGCryptoServiceProvider : RandomNumberGenerator
     {
         private readonly RandomNumberGenerator _inner;
         private bool _disposed;
@@ -440,7 +440,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public class RijndaelManaged : Rijndael
+    public partial class RijndaelManaged : Rijndael
     {
         private readonly Aes _inner;
         private bool _disposed;

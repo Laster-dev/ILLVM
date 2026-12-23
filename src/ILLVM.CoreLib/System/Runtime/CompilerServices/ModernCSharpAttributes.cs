@@ -4,7 +4,7 @@ namespace System.Runtime.CompilerServices
     public static class IsExternalInit { }
 
     /// <summary>向 Roslyn 声明目标运行时支持的现代 C# 8-13 语言特性（DIM / Static Abstract / 协变返回等）。</summary>
-    public static class RuntimeFeature
+    public static partial class RuntimeFeature
     {
         public const string DefaultImplementationsOfInterfaces = "DefaultImplementationsOfInterfaces";
         public const string UnmanagedSignatureCallingConvention = "UnmanagedSignatureCallingConvention";
@@ -95,7 +95,8 @@ namespace System.Runtime.CompilerServices
         PreserveSig = 128,
         AggressiveInlining = 256,
         AggressiveOptimization = 512,
-        InternalCall = 4096
+        InternalCall = 4096,
+        Async = 8192
     }
 
     public enum MethodCodeType

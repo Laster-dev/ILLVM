@@ -134,7 +134,7 @@ namespace System.Security.Cryptography.X509Certificates
         }
     }
 
-    public class X509Chain : IDisposable
+    public partial class X509Chain : IDisposable
     {
         private X509ChainPolicy _policy = new X509ChainPolicy();
         private readonly X509ChainElementCollection _elements = new X509ChainElementCollection();

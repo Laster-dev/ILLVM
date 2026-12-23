@@ -5,7 +5,7 @@ namespace System
     /// <summary>
     /// 标准 .NET 异常基类（在 ILLVM 中为普通 ARC 托管对象，经由零 CRT 线程局部异常槽确定性传播）。
     /// </summary>
-    public class Exception : Object
+    public partial class Exception : Object
     {
         private string _message;
         private Exception _innerException;
@@ -65,7 +65,7 @@ namespace System
         protected SystemException(SerializationInfo info, StreamingContext context) : base(info, context) { }
     }
 
-    public class ArgumentException : SystemException
+    public partial class ArgumentException : SystemException
     {
         private readonly string _paramName;
         public ArgumentException() : base("Value does not fall within the expected range.") { }
@@ -119,7 +119,7 @@ namespace System
         }
     }
 
-    public class ArgumentOutOfRangeException : ArgumentException
+    public partial class ArgumentOutOfRangeException : ArgumentException
     {
         public ArgumentOutOfRangeException() : base("Specified argument was out of the range of valid values.") { }
         public ArgumentOutOfRangeException(string paramName) : base("Argument out of range: " + paramName) { }
@@ -149,7 +149,7 @@ namespace System
         protected InvalidOperationException(SerializationInfo info, StreamingContext context) : base(info, context) { }
     }
 
-    public class ObjectDisposedException : InvalidOperationException
+    public partial class ObjectDisposedException : InvalidOperationException
     {
         public string ObjectName { get; }
         public ObjectDisposedException(string objectName) : base("Cannot access a disposed object: " + objectName) { ObjectName = objectName; }
@@ -171,25 +171,25 @@ namespace System
         public static void ThrowIf(bool condition, Type type) { if (condition) throw new ObjectDisposedException(type != null ? type.Name : ""); }
     }
 
-    public class TimeoutException : SystemException
+    public partial class TimeoutException : SystemException
     {
         public TimeoutException() : base("The operation has timed out.") { }
         public TimeoutException(string message) : base(message) { }
     }
 
-    public class DivideByZeroException : SystemException
+    public partial class DivideByZeroException : SystemException
     {
         public DivideByZeroException() : base("Attempted to divide by zero.") { }
         public DivideByZeroException(string message) : base(message) { }
     }
 
-    public class IndexOutOfRangeException : SystemException
+    public partial class IndexOutOfRangeException : SystemException
     {
         public IndexOutOfRangeException() : base("Index was outside the bounds of the array.") { }
         public IndexOutOfRangeException(string message) : base(message) { }
     }
 
-    public class NotSupportedException : SystemException
+    public partial class NotSupportedException : SystemException
     {
         public NotSupportedException() : base("Specified method is not supported.") { }
         public NotSupportedException(string message) : base(message) { }
@@ -210,7 +210,7 @@ namespace System
         protected FormatException(SerializationInfo info, StreamingContext context) : base(info, context) { }
     }
 
-    public class OverflowException : SystemException
+    public partial class OverflowException : SystemException
     {
         public OverflowException() : base("Arithmetic operation resulted in an overflow.") { }
         public OverflowException(string message) : base(message) { }
@@ -223,7 +223,7 @@ namespace System
         public OutOfMemoryException(string message, Exception innerException) : base(message, innerException) { }
     }
 
-    public class InvalidCastException : SystemException
+    public partial class InvalidCastException : SystemException
     {
         public InvalidCastException() : base("Specified cast is not valid.") { }
         public InvalidCastException(string message) : base(message) { }
@@ -254,7 +254,7 @@ namespace System
 
 namespace System.IO
 {
-    public class IOException : SystemException
+    public partial class IOException : SystemException
     {
         public IOException() : base("I/O error occurred.") { }
         public IOException(string message) : base(message) { }
@@ -268,7 +268,7 @@ namespace System.IO
         public InvalidDataException(string message, Exception innerException) : base(message, innerException) { }
     }
 
-    public class FileNotFoundException : IOException
+    public partial class FileNotFoundException : IOException
     {
         public string FileName { get; }
         public FileNotFoundException() : base("Unable to find the specified file.") { }

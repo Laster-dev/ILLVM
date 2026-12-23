@@ -375,6 +375,9 @@ namespace System.Text.Json.Serialization.Metadata
         private static readonly JsonConverter<Int128> s_int128Converter = new UnsupportedConverter<Int128>();
         private static readonly JsonConverter<UInt128> s_uint128Converter = new UnsupportedConverter<UInt128>();
         private static readonly JsonConverter<Numerics.BFloat16> s_bfloat16Converter = new UnsupportedConverter<Numerics.BFloat16>();
+        private static readonly JsonConverter<Numerics.Decimal32> s_decimal32Converter = new UnsupportedConverter<Numerics.Decimal32>();
+        private static readonly JsonConverter<Numerics.Decimal64> s_decimal64Converter = new UnsupportedConverter<Numerics.Decimal64>();
+        private static readonly JsonConverter<Numerics.Decimal128> s_decimal128Converter = new UnsupportedConverter<Numerics.Decimal128>();
         private static readonly JsonConverter<Memory<byte>> s_memoryByteConverter = new UnsupportedConverter<Memory<byte>>();
         private static readonly JsonConverter<ReadOnlyMemory<byte>> s_readOnlyMemoryByteConverter = new UnsupportedConverter<ReadOnlyMemory<byte>>();
         private static readonly JsonConverter<Uri> s_uriConverter = new UriConverterImpl();
@@ -395,6 +398,9 @@ namespace System.Text.Json.Serialization.Metadata
         public static JsonConverter<Int128> Int128Converter => s_int128Converter;
         public static JsonConverter<Memory<byte>> MemoryByteConverter => s_memoryByteConverter;
         public static JsonConverter<Numerics.BFloat16> BFloat16Converter => s_bfloat16Converter;
+        public static JsonConverter<Numerics.Decimal32> Decimal32Converter => s_decimal32Converter;
+        public static JsonConverter<Numerics.Decimal64> Decimal64Converter => s_decimal64Converter;
+        public static JsonConverter<Numerics.Decimal128> Decimal128Converter => s_decimal128Converter;
         public static JsonConverter<ReadOnlyMemory<byte>> ReadOnlyMemoryByteConverter => s_readOnlyMemoryByteConverter;
         public static JsonConverter<JsonDocument> JsonDocumentConverter => s_jsonDocumentConverter;
         public static JsonConverter<JsonElement> JsonElementConverter => s_jsonElementConverter;

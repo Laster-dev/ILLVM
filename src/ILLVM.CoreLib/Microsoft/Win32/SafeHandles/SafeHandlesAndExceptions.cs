@@ -8,7 +8,7 @@ using System.Threading;
 
 namespace System.Runtime.InteropServices
 {
-    public abstract class SafeHandle : IDisposable
+    public abstract partial class SafeHandle : IDisposable
     {
         protected IntPtr handle;
         private readonly bool _ownsHandle;
@@ -303,7 +303,7 @@ namespace System
         }
     }
 
-    public class BadImageFormatException : SystemException
+    public partial class BadImageFormatException : SystemException
     {
         private readonly string? _fileName;
         private readonly string? _fusionLog = null;
@@ -339,7 +339,7 @@ namespace System
         public string? FusionLog => _fusionLog;
     }
 
-    public class AggregateException : Exception
+    public partial class AggregateException : Exception
     {
         private readonly Exception[] _innerExceptions;
 
@@ -386,7 +386,7 @@ namespace System
             _innerExceptions = copy;
         }
 
-        public IReadOnlyCollection<Exception> InnerExceptions => _innerExceptions;
+        public System.Collections.ObjectModel.ReadOnlyCollection<Exception> InnerExceptions => new System.Collections.ObjectModel.ReadOnlyCollection<Exception>(_innerExceptions);
 
         public override Exception GetBaseException()
         {

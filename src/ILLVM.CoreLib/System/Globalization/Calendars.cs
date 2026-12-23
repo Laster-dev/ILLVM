@@ -64,7 +64,7 @@ namespace System.Globalization
     }
 
     /// <summary>表示按特定历法划分的时间（与 .NET 11 System.Globalization.Calendar 对齐）。</summary>
-    public abstract class Calendar : ICloneable
+    public abstract partial class Calendar : ICloneable
     {
         internal const long MaxMillis = 315537897600000L; // 10000 年的毫秒数
         public const int CurrentEra = 0;

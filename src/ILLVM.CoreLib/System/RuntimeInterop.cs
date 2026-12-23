@@ -22,6 +22,7 @@ namespace System.Runtime.InteropServices
     public enum LayoutKind
     {
         Sequential = 0,
+        Extended = 1,
         Explicit = 2,
         Auto = 3
     }
@@ -39,18 +40,32 @@ namespace System.Runtime.InteropServices
         U8 = 10,
         R4 = 11,
         R8 = 12,
+        Currency = 15,
+        BStr = 19,
         LPStr = 20,
         LPWStr = 21,
         LPTStr = 22,
         ByValTStr = 23,
         IUnknown = 25,
+        IDispatch = 26,
         Struct = 27,
+        Interface = 28,
+        SafeArray = 29,
         ByValArray = 30,
         SysInt = 31,
         SysUInt = 32,
+        VBByRefStr = 34,
+        AnsiBStr = 35,
+        TBStr = 36,
+        VariantBool = 37,
         FunctionPtr = 38,
+        AsAny = 40,
         LPArray = 42,
         LPStruct = 43,
+        CustomMarshaler = 44,
+        Error = 45,
+        IInspectable = 46,
+        HString = 47,
         LPUTF8Str = 48
     }
 
@@ -154,7 +169,7 @@ namespace System.Runtime.CompilerServices
     }
 
     /// <summary>供编译器（如 fixed (char* p = str)）与 ILLVM.CoreLib 内部调用的运行时辅助类。</summary>
-    public static class RuntimeHelpers
+    public static partial class RuntimeHelpers
     {
         /// <summary>
         /// IllvmString 对象起始地址到首个 UTF-16 字符 data[0] 的字节偏移量：

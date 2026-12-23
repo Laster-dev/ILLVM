@@ -515,7 +515,7 @@ namespace System.Security.Cryptography.X509Certificates
         public override void CopyFrom(AsnEncodedData asnEncodedData) => base.CopyFrom(asnEncodedData);
     }
 
-    public sealed class SubjectAlternativeNameBuilder
+    public sealed partial class SubjectAlternativeNameBuilder
     {
         private readonly List<byte[]> _entries = new List<byte[]>();
 

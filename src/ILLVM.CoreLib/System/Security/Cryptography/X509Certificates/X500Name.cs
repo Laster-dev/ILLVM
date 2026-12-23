@@ -34,7 +34,7 @@ namespace System.Security.Cryptography.X509Certificates
         }
     }
 
-    public sealed class X500DistinguishedNameBuilder
+    public sealed partial class X500DistinguishedNameBuilder
     {
         private readonly List<byte[]> _rdns = new List<byte[]>();
 

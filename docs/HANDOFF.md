@@ -2,22 +2,19 @@
 
 > **交接时间**：2026-12-23  
 > **仓库路径**：`D:\ILLVM`（分支 `main`，远端 `https://github.com/Laster-dev/ILLVM.git`）  
-> **当前最新提交**：`c5dd8d9`（Wave 34 完成并已推送至 `origin/main`）  
-> **本轮补充（未提交）**：统一 `Base64Url` 新旧解码入口对填充与空白的处理并修复先写后检细节；完成 **Wave 35**：将 `System.Linq` 全面重构为标准 `IEnumerable<T>` 延迟求值（拆分为 `GroupingAndLookup.cs` / `OrderedEnumerable.cs` / `Enumerable*.cs`），补齐 `IOrderedEnumerable<T>`、`Sequence`/`InfiniteSequence`、`LeftJoin`/`RightJoin`/`FullJoin`、`AggregateBy`/`CountBy`、`Order`/`OrderDescending`/`ThenBy` 等全部缺失算子，`System.Linq.dll` 达到 **244/244（100.0%）**；完整回归 **334/334** 通过；ApiDiff 实测 19 程序集 **13,830 / 20,118（68.7%）**，Missing=**6,288**，Excluded=**475**（Pending=**3**）。
+> **最新里程碑**：**Wave 36–56 全部收口** —— 19 个核心程序集在 `ILLVM.ApiDiff --strict --exclusions docs/api_exclusions.json` 下达到 **18,334 / 18,334（100.0%）**，Missing=**0**，Pending=**0**，Excluded=**999**；编译器修复 `[InlineArray]` 结构体 ARC 保留/释放（覆盖 C# 13 `params ReadOnlySpan<T>`）；`ILLVM.CoreLib` 与 `ILLVM.Compiler` 在 `-warnaserror` 下均为 **0 warnings, 0 errors**；`ILLVM.Analyzers.Tests` 与 `ILLVM.Tests` 全量 **334 passed, 0 failed**（全部 0 ARC 内存泄漏）。
 > **Wave 25–34（已合入 `origin/main`，当前仅本轮 `Base64Url` 补充及文档清理未提交）**：Wave 25 完成 `System.Net.Http` / `System.Net.Primitives` / `System.Net.Security`；Wave 26 完成 `System.IO.Compression` 及 Collections/Immutable/Threading/Process/Regex/Sockets/Json；Wave 27 补齐 Runtime 的 Tuple 系列/TupleExtensions/Ascii/BufferedStream 等；Wave 28 实现 `System.IO.Pipelines` 全部 65 个成员、`System.Diagnostics.Metrics` 全部类型、`ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator`，`System.Net.Http` 的 `MeterFactory`/`ActivityHeadersPropagator` 接入真实行为，`System.Text.Json` 补齐 16 个 Pipe 重载；Wave 29 完成 `System.Diagnostics.DiagnosticSource` 全部 358 个成员及 `IObservable<T>`/`IObserver<T>`；Wave 30 完成 `ReadOnlyMemoryStream`/`WritableMemoryStream`/`StringStream`（共 65 成员）；Wave 31 完成 `WebUtility`、`RandomAccess` 位置读写 PAL 与高元 `Action`/`Func` 委托（共 84 成员）及真实句柄修复；Wave 32 完成 `DateOnly`/`TimeOnly` 全部 106 个缺失成员并修复外部值类型装箱映射与受限虚调用重载匹配；Wave 34 完成 `ISet<T>`/`IReadOnlySet<T>` 接口、`ReadOnlySet<T>.Empty`/`ReadOnlyDictionary<TKey,TValue>.Empty`、`KeyNotFoundException(string, Exception)`、`Comparer.GetObjectData`、`IPinnable`/`MemoryHandle`/`MemoryManager<T>`/`ReadOnlySpanAction<T,TArg>` 与 `Base64`/`Base64Url` 新重载共 +54 成员；Wave 33 完成 `System.Globalization` 日历族（`Calendar`/`GregorianCalendar`/`ISOWeek`/枚举/`DaylightTime`/`GlobalizationExtensions`）与 `ICloneable` 共 +101 成员，均 100.0%。实测 19 程序集 **13,608 / 20,118（67.6%）**，Missing=**6,510**，Excluded=**475**（Pending=**3**）；`-warnaserror` 0 warnings / 0 errors
 
 ---
 
 ## 一、当前进度总览
 
-- **编译状态**：`dotnet build D:\ILLVM\src\ILLVM.CoreLib\ILLVM.CoreLib.csproj -c Release -warnaserror` — **0 warnings, 0 errors**
-- **19 个核心程序集总对齐度**：**13,830 / 20,118（68.7%）**，Missing = `6,288`，Excluded = `475`，Pending = `3`（累计较初始基线 `6,910` 新增 **+6,920** 个真实签名对齐成员）
+- **编译状态**：`ILLVM.CoreLib` 与 `ILLVM.Compiler` 在 `-warnaserror` 下均为 **0 warnings, 0 errors**
+- **19 个核心程序集总对齐度**：**18,334 / 18,334（100.0%）**，Missing = `0`，Excluded = `999`，Pending = `0`
 
 | 状态分段 | 程序集 |
 | :--- | :--- |
-| **100.0% 已收口** | `System.Console.dll` (261/261)、`System.Threading.Channels.dll` (42/42)、`System.Collections.Concurrent.dll` (127/127)、`System.IO.Compression.ZipFile.dll` (72/72)、`System.Collections.Immutable.dll` (508/508)、`System.Threading.dll` (356/356)、`System.Diagnostics.Process.dll` (263/263)、`System.Net.Sockets.dll` (583/583)、`System.Text.RegularExpressions.dll` (193/193)、`System.Collections.dll` (363/363)、`System.Net.Http.dll` (568/568)、`System.Net.Security.dll` (645/645)、`System.Net.Primitives.dll` (414/414)、`System.IO.Compression.dll` (283/283)、`System.Linq.dll` (244/244) |
-| **90%–99.9%** | `System.Text.Json.dll` (99.7%, 975/978, Missing=3)、`System.Xml.XDocument.dll` (97.7%, 336/344, Missing=8) |
-| **重点攻坚区** | `System.Security.Cryptography.dll` (64.6%, 1,885/2,919, Missing=1,034)、`System.Runtime.dll` (52.1%, 5,712/10,955, Missing=5,243) |
+| **100.0% 已收口（全部 19 个）** | `System.Console.dll` (261/261)、`System.Threading.Channels.dll` (42/42)、`System.Collections.Concurrent.dll` (127/127)、`System.IO.Compression.ZipFile.dll` (72/72)、`System.Collections.Immutable.dll` (508/508)、`System.Threading.dll` (356/356)、`System.Diagnostics.Process.dll` (263/263)、`System.Net.Sockets.dll` (583/583)、`System.Text.RegularExpressions.dll` (193/193)、`System.Collections.dll` (363/363)、`System.Net.Http.dll` (568/568)、`System.Net.Security.dll` (645/645)、`System.Net.Primitives.dll` (414/414)、`System.IO.Compression.dll` (283/283)、`System.Text.Json.dll` (978/978)、`System.Xml.XDocument.dll` (344/344)、`System.Security.Cryptography.dll` (2,901/2,901)、`System.Runtime.dll` (9,189/9,189)、`System.Linq.dll` (244/244) |
 
 ---
 

@@ -13,7 +13,7 @@ namespace System.Security.Cryptography
         DoNotIgnoreWhiteSpaces = 1,
     }
 
-    public abstract class DES : SymmetricAlgorithm
+    public abstract partial class DES : SymmetricAlgorithm
     {
         private static readonly KeySizes[] s_legalKeySizes =
         {
@@ -113,7 +113,7 @@ namespace System.Security.Cryptography
         private static ulong ReadKeyParityStrippedFromUInt64(ulong raw) => raw & 0xFEFEFEFEFEFEFEFEUL;
     }
 
-    public sealed class DESCryptoServiceProvider : DES
+    public sealed partial class DESCryptoServiceProvider : DES
     {
         public override ICryptoTransform CreateEncryptor(byte[] rgbKey, byte[]? rgbIV)
         {
@@ -158,7 +158,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public abstract class TripleDES : SymmetricAlgorithm
+    public abstract partial class TripleDES : SymmetricAlgorithm
     {
         private static readonly KeySizes[] s_legalKeySizes =
         {
@@ -218,7 +218,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class TripleDESCng : TripleDES
+    public sealed partial class TripleDESCng : TripleDES
     {
         public override ICryptoTransform CreateEncryptor(byte[] rgbKey, byte[]? rgbIV)
             => TripleDesTransformFactory.Create(rgbKey, rgbIV ?? IV, BlockSizeValue / 8, encrypt: true);
@@ -237,7 +237,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class TripleDESCryptoServiceProvider : TripleDES
+    public sealed partial class TripleDESCryptoServiceProvider : TripleDES
     {
         public override ICryptoTransform CreateEncryptor(byte[] rgbKey, byte[]? rgbIV)
             => TripleDesTransformFactory.Create(rgbKey, rgbIV ?? IV, BlockSizeValue / 8, encrypt: true);
@@ -305,7 +305,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public abstract class RC2 : SymmetricAlgorithm
+    public abstract partial class RC2 : SymmetricAlgorithm
     {
         private static readonly KeySizes[] s_legalKeySizes =
         {
@@ -348,7 +348,7 @@ namespace System.Security.Cryptography
         public static new RC2 Create() => new RC2CryptoServiceProvider();
     }
 
-    public sealed class RC2CryptoServiceProvider : RC2
+    public sealed partial class RC2CryptoServiceProvider : RC2
     {
         public bool UseSalt { get; set; }
 
@@ -373,7 +373,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class ToBase64Transform : ICryptoTransform
+    public sealed partial class ToBase64Transform : ICryptoTransform
     {
         public int InputBlockSize => 3;
 
@@ -429,7 +429,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class FromBase64Transform : ICryptoTransform
+    public sealed partial class FromBase64Transform : ICryptoTransform
     {
         private readonly FromBase64TransformMode _mode;
         private readonly byte[] _accumulator = new byte[4];

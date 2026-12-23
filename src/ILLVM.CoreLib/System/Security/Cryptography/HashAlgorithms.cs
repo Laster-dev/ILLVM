@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 
 namespace System.Security.Cryptography
 {
-    public class CryptographicException : Exception
+    public partial class CryptographicException : Exception
     {
         public CryptographicException() : base("Error occurred during a cryptographic operation.") { }
         public CryptographicException(string message) : base(message) { }

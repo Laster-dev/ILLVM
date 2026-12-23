@@ -21,7 +21,10 @@ namespace System.Security.Cryptography
     {
         None = 0,
         MachineKey = 32,
-        OverwriteExistingKey = 128
+        OverwriteExistingKey = 128,
+        PreferVbs = 65536,
+        RequireVbs = 131072,
+        UsePerBootKey = 262144,
     }
 
     [Flags]
@@ -66,7 +69,7 @@ namespace System.Security.Cryptography
         ForceHighProtection = 2
     }
 
-    public sealed class CngAlgorithm : IEquatable<CngAlgorithm>
+    public sealed partial class CngAlgorithm : IEquatable<CngAlgorithm>
     {
         private readonly string _algorithm;
 
@@ -135,7 +138,7 @@ namespace System.Security.Cryptography
         public override string ToString() => _algorithm;
     }
 
-    public sealed class CngAlgorithmGroup : IEquatable<CngAlgorithmGroup>
+    public sealed partial class CngAlgorithmGroup : IEquatable<CngAlgorithmGroup>
     {
         private readonly string _algorithmGroup;
 
@@ -195,7 +198,7 @@ namespace System.Security.Cryptography
         public override string ToString() => _algorithmGroup;
     }
 
-    public sealed class CngKeyBlobFormat : IEquatable<CngKeyBlobFormat>
+    public sealed partial class CngKeyBlobFormat : IEquatable<CngKeyBlobFormat>
     {
         private readonly string _format;
 
@@ -315,7 +318,7 @@ namespace System.Security.Cryptography
         public override string ToString() => _provider;
     }
 
-    public readonly struct CngProperty : IEquatable<CngProperty>
+    public readonly partial struct CngProperty : IEquatable<CngProperty>
     {
         private readonly string _name;
         private readonly byte[]? _value;

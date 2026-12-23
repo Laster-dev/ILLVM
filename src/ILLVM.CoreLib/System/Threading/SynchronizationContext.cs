@@ -70,7 +70,7 @@ namespace System.Threading
 
 namespace System.Runtime.ExceptionServices
 {
-    public sealed class ExceptionDispatchInfo
+    public sealed partial class ExceptionDispatchInfo
     {
         private readonly Exception _source;
         private ExceptionDispatchInfo(Exception source) { _source = source; }

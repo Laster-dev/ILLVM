@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 namespace System.IO
 {
     /// <summary>表示可以编写一个有序字符系列的编写器（与原版 .NET System.IO.TextWriter 对齐）。</summary>
-    public abstract class TextWriter : IDisposable, IAsyncDisposable
+    public abstract partial class TextWriter : IDisposable, IAsyncDisposable
     {
         protected string CoreNewLine = "\r\n";
 

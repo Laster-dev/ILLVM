@@ -26,13 +26,13 @@ namespace System.Security.Cryptography
         CreateEphemeralKey = 128,
     }
 
-    public sealed class CspParameters
+    public sealed partial class CspParameters
     {
         public int ProviderType;
         public string? ProviderName;
         public string? KeyContainerName;
         public int KeyNumber;
-        public IntPtr ParentWindowHandle;
+        public IntPtr ParentWindowHandle { get; set; }
 
         private CspProviderFlags _flags;
 
@@ -76,7 +76,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class CspKeyContainerInfo
+    public sealed partial class CspKeyContainerInfo
     {
         private readonly CspParameters _parameters;
         private readonly bool _randomKeyContainer;
@@ -110,7 +110,7 @@ namespace System.Security.Cryptography
 
         public string KeyContainerName => _parameters.KeyContainerName ?? string.Empty;
 
-        public int KeyNumber => _parameters.KeyNumber;
+        public KeyNumber KeyNumber => (KeyNumber)_parameters.KeyNumber;
 
         public bool MachineKeyStore => (_parameters.Flags & CspProviderFlags.UseMachineKeyStore) != 0;
 

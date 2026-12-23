@@ -339,7 +339,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class SHA3_256 : HashAlgorithm
+    public sealed partial class SHA3_256 : HashAlgorithm
     {
         private const int RateBytes = 136; // (1600 - 512) / 8
         private const int DigestBytes = 32;
@@ -418,7 +418,7 @@ namespace System.Security.Cryptography
             }
         }
 
-        public static async Task<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
+        public static async ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(source);
             using SHA3_256 hasher = new SHA3_256();
@@ -441,7 +441,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class SHA3_384 : HashAlgorithm
+    public sealed partial class SHA3_384 : HashAlgorithm
     {
         private const int RateBytes = 104; // (1600 - 768) / 8
         private const int DigestBytes = 48;
@@ -520,7 +520,7 @@ namespace System.Security.Cryptography
             }
         }
 
-        public static async Task<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
+        public static async ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(source);
             using SHA3_384 hasher = new SHA3_384();
@@ -543,7 +543,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class SHA3_512 : HashAlgorithm
+    public sealed partial class SHA3_512 : HashAlgorithm
     {
         private const int RateBytes = 72; // (1600 - 1024) / 8
         private const int DigestBytes = 64;
@@ -622,7 +622,7 @@ namespace System.Security.Cryptography
             }
         }
 
-        public static async Task<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
+        public static async ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(source);
             using SHA3_512 hasher = new SHA3_512();
@@ -645,7 +645,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class Shake128 : IDisposable
+    public sealed partial class Shake128 : IDisposable
     {
         private const int RateBytes = 168; // (1600 - 256) / 8
         private const byte DomainSeparator = 0x1F;
@@ -743,7 +743,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class Shake256 : IDisposable
+    public sealed partial class Shake256 : IDisposable
     {
         private const int RateBytes = 136; // (1600 - 512) / 8
         private const byte DomainSeparator = 0x1F;

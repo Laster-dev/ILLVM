@@ -656,6 +656,7 @@ public sealed class MethodCompiler
                 EmitRetainStructArcFields(sf.ConcreteFieldType, fp);
             }
         }
+        EmitInlineArrayArcOp(sLayout, structPtrExpr, retain: true);
     }
 
     /// <summary>递归释放按值保存在寄存器中的 struct 副本内的所有 ARC 引用字段。</summary>
@@ -690,6 +691,36 @@ public sealed class MethodCompiler
                 var fp = NextTemp();
                 _funcs.AppendLine($"  {fp} = getelementptr inbounds {sLayout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {sf.LlvmFieldIndex}");
                 EmitReleaseStructArcFields(sf.ConcreteFieldType, fp);
+            }
+        }
+        EmitInlineArrayArcOp(sLayout, structPtrExpr, retain: false);
+    }
+
+    private void EmitInlineArrayArcOp(TypeLayoutInfo sLayout, string structPtrExpr, bool retain)
+    {
+        if (!sLayout.IsValueType || sLayout.InlineArrayLength <= 1 || sLayout.InstanceFields.Count != 1)
+            return;
+        var elem = sLayout.InstanceFields[0];
+        bool isManaged = elem.IsArcManaged;
+        bool isNestedStruct = !isManaged && TypeLayoutEngine.IsUserStruct(elem.ConcreteFieldType);
+        if (!isManaged && !isNestedStruct) return;
+        for (int k = 0; k < sLayout.InlineArrayLength - 1; k++)
+        {
+            var ep = NextTemp();
+            _funcs.AppendLine($"  {ep} = getelementptr inbounds {sLayout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 1, i32 {k}");
+            if (isManaged)
+            {
+                var ev = NextTemp();
+                _funcs.AppendLine($"  {ev} = load ptr, ptr {ep}");
+                _funcs.AppendLine(retain ? $"  call void @illvm_arc_retain(ptr {ev})" : $"  call void @illvm_arc_release(ptr {ev})");
+            }
+            else if (retain)
+            {
+                EmitRetainStructArcFields(elem.ConcreteFieldType, ep);
+            }
+            else
+            {
+                EmitReleaseStructArcFields(elem.ConcreteFieldType, ep);
             }
         }
     }

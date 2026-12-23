@@ -51,7 +51,7 @@ namespace System
     /// <summary>
     /// 标准 URI 解析与表示类（对齐 .NET 11 System.Uri 核心 API，零 GC、全 ARC 托管）。
     /// </summary>
-    public class Uri : IEquatable<Uri>
+    public partial class Uri : IEquatable<Uri>
     {
         public static readonly string UriSchemeFile = "file";
         public static readonly string UriSchemeFtp = "ftp";
@@ -785,7 +785,7 @@ namespace System
     /// <summary>
     /// 提供自定义构造函数以构建和修改 URI（对齐 .NET 11 System.UriBuilder，零 GC、全 ARC 托管）。
     /// </summary>
-    public class UriBuilder
+    public partial class UriBuilder
     {
         private string _scheme = "http";
         private string _host = "localhost";

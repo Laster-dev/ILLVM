@@ -64,7 +64,7 @@ namespace System.Diagnostics.CodeAnalysis
     public sealed class SetsRequiredMembersAttribute : Attribute { }
 
     [AttributeUsage(AttributeTargets.Parameter | AttributeTargets.Field | AttributeTargets.Property, AllowMultiple = false, Inherited = false)]
-    public sealed class StringSyntaxAttribute : Attribute
+    public sealed partial class StringSyntaxAttribute : Attribute
     {
         public string Syntax { get; }
         public object[] Arguments { get; }
@@ -109,7 +109,7 @@ namespace System.Diagnostics.CodeAnalysis
     }
 
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Class, Inherited = false)]
-    public sealed class RequiresUnreferencedCodeAttribute : Attribute
+    public sealed partial class RequiresUnreferencedCodeAttribute : Attribute
     {
         public string Message { get; }
         public string Url { get; set; }
@@ -120,20 +120,38 @@ namespace System.Diagnostics.CodeAnalysis
     public enum DynamicallyAccessedMemberTypes
     {
         None = 0,
-        PublicParameterlessConstructor = 1,
-        PublicConstructors = 3,
-        NonPublicConstructors = 4,
-        PublicMethods = 8,
-        NonPublicMethods = 16,
-        PublicFields = 32,
-        NonPublicFields = 64,
-        PublicNestedTypes = 128,
-        NonPublicNestedTypes = 256,
-        PublicProperties = 512,
-        NonPublicProperties = 1024,
-        PublicEvents = 2048,
-        NonPublicEvents = 4096,
-        Interfaces = 8192,
+        PublicParameterlessConstructor = 1 << 0,
+        PublicConstructors = (1 << 1) | PublicParameterlessConstructor,
+        NonPublicConstructors = 1 << 2,
+        PublicMethods = 1 << 3,
+        NonPublicMethods = 1 << 4,
+        PublicFields = 1 << 5,
+        NonPublicFields = 1 << 6,
+        PublicNestedTypes = 1 << 7,
+        NonPublicNestedTypes = 1 << 8,
+        PublicProperties = 1 << 9,
+        NonPublicProperties = 1 << 10,
+        PublicEvents = 1 << 11,
+        NonPublicEvents = 1 << 12,
+        Interfaces = 1 << 13,
+        PublicConstructorsWithInherited = 1048579,
+        PublicMethodsWithInherited = 1 << 15,
+        PublicFieldsWithInherited = 1 << 16,
+        PublicNestedTypesWithInherited = 2097280,
+        PublicPropertiesWithInherited = 1 << 18,
+        PublicEventsWithInherited = 1 << 19,
+        NonPublicConstructorsWithInherited = (1 << 14) | NonPublicConstructors,
+        NonPublicMethodsWithInherited = (1 << 15) | NonPublicMethods,
+        NonPublicFieldsWithInherited = (1 << 16) | NonPublicFields,
+        NonPublicNestedTypesWithInherited = (1 << 17) | NonPublicNestedTypes,
+        NonPublicPropertiesWithInherited = (1 << 18) | NonPublicProperties,
+        NonPublicEventsWithInherited = (1 << 19) | NonPublicEvents,
+        AllConstructors = PublicConstructorsWithInherited | NonPublicConstructorsWithInherited,
+        AllMethods = PublicMethodsWithInherited | NonPublicMethodsWithInherited | PublicMethods | NonPublicMethods,
+        AllFields = PublicFieldsWithInherited | NonPublicFieldsWithInherited | PublicFields | NonPublicFields,
+        AllNestedTypes = 2228608,
+        AllProperties = PublicPropertiesWithInherited | NonPublicPropertiesWithInherited | PublicProperties | NonPublicProperties,
+        AllEvents = PublicEventsWithInherited | NonPublicEventsWithInherited | PublicEvents | NonPublicEvents,
         All = -1
     }
 

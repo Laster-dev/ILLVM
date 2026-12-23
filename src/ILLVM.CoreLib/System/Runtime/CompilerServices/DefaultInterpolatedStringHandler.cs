@@ -12,7 +12,7 @@ namespace System.Runtime.CompilerServices
     /// 让 C# 的 $"Name={name}, Count={count}, Ok={flag}" 直接写入单个 StringBuilder，零装箱、零中间碎片字符串。
     /// </summary>
     [InterpolatedStringHandler]
-    public struct DefaultInterpolatedStringHandler
+    public partial struct DefaultInterpolatedStringHandler
     {
         private StringBuilder _builder;
 

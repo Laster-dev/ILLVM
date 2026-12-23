@@ -5,7 +5,7 @@ using System;
 
 namespace System.Security.Cryptography
 {
-    public sealed class AesManaged : Aes
+    public sealed partial class AesManaged : Aes
     {
         private readonly Aes _inner;
 
@@ -71,7 +71,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class AesCryptoServiceProvider : Aes
+    public sealed partial class AesCryptoServiceProvider : Aes
     {
         private readonly Aes _inner;
 
@@ -137,7 +137,7 @@ namespace System.Security.Cryptography
         }
     }
 
-    public sealed class AesCng : Aes
+    public sealed partial class AesCng : Aes
     {
         private readonly Aes _inner;
 
