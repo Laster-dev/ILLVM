@@ -15,7 +15,8 @@ namespace System.Text.Json.Nodes
     /// </summary>
     public abstract class JsonNode
     {
-        private JsonNode _parent;
+        // 父节点使用弱引用，避免 parent <-> children 强引用环在 ARC 下无法回收。
+        private WeakReference<JsonNode> _parent;
         private readonly JsonNodeOptions? _options;
 
         internal JsonNode(JsonNodeOptions? options = null)
@@ -24,23 +25,41 @@ namespace System.Text.Json.Nodes
         }
 
         public JsonNodeOptions? Options => _options;
-        public JsonNode Parent => _parent;
+        public JsonNode Parent => GetParent();
+
+        private JsonNode GetParent()
+        {
+            if (_parent == null) return null;
+            JsonNode target;
+            return _parent.TryGetTarget(out target) ? target : null;
+        }
 
         public JsonNode Root
         {
             get
             {
                 JsonNode current = this;
-                while (current._parent != null) current = current._parent;
+                JsonNode parent = GetParent();
+                while (parent != null)
+                {
+                    current = parent;
+                    parent = current.GetParent();
+                }
                 return current;
             }
         }
 
         internal void AssignParent(JsonNode parent)
         {
-            if (_parent != null && _parent != parent)
+            JsonNode existing = GetParent();
+            if (existing != null && existing != parent)
                 throw new InvalidOperationException("The node already has a parent.");
-            _parent = parent;
+            if (parent == null)
+                _parent = null;
+            else if (_parent == null)
+                _parent = new WeakReference<JsonNode>(parent);
+            else
+                _parent.SetTarget(parent);
         }
 
         internal void ClearParent() => _parent = null;
@@ -108,7 +127,8 @@ namespace System.Text.Json.Nodes
 
         public string GetPropertyName()
         {
-            if (_parent is JsonObject obj)
+            JsonNode parent = Parent;
+            if (parent is JsonObject obj)
             {
                 string name = obj.FindPropertyName(this);
                 if (name != null) return name;
@@ -118,7 +138,8 @@ namespace System.Text.Json.Nodes
 
         public int GetElementIndex()
         {
-            if (_parent is JsonArray arr)
+            JsonNode parent = Parent;
+            if (parent is JsonArray arr)
             {
                 int idx = arr.IndexOf(this);
                 if (idx >= 0) return idx;
@@ -128,16 +149,17 @@ namespace System.Text.Json.Nodes
 
         public string GetPath()
         {
-            if (_parent == null) return "$";
+            if (Parent == null) return "$";
             var parts = new List<string>();
             JsonNode cur = this;
-            while (cur._parent != null)
+            JsonNode parent = cur.GetParent();
+            while (parent != null)
             {
-                if (cur._parent is JsonArray arr)
+                if (parent is JsonArray arr)
                 {
                     parts.Add("[" + arr.IndexOf(cur).ToString() + "]");
                 }
-                else if (cur._parent is JsonObject obj)
+                else if (parent is JsonObject obj)
                 {
                     string name = obj.FindPropertyName(cur) ?? string.Empty;
                     if (NeedsBracketPath(name))
@@ -145,7 +167,8 @@ namespace System.Text.Json.Nodes
                     else
                         parts.Add("." + name);
                 }
-                cur = cur._parent;
+                cur = parent;
+                parent = cur.GetParent();
             }
             var sb = new StringBuilder("$");
             for (int i = parts.Count - 1; i >= 0; i--) sb.Append(parts[i]);
@@ -164,14 +187,15 @@ namespace System.Text.Json.Nodes
 
         public void ReplaceWith<T>(T value)
         {
-            if (_parent == null) return;
-            JsonNode replacement = FromValue(value, _parent._options);
-            if (_parent is JsonObject obj)
+            JsonNode parent = Parent;
+            if (parent == null) return;
+            JsonNode replacement = FromValue(value, parent._options);
+            if (parent is JsonObject obj)
             {
                 string name = obj.FindPropertyName(this);
                 if (name != null) obj[name] = replacement;
             }
-            else if (_parent is JsonArray arr)
+            else if (parent is JsonArray arr)
             {
                 int idx = arr.IndexOf(this);
                 if (idx >= 0) arr[idx] = replacement;

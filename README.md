@@ -131,8 +131,9 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
 
-> 最近更新：Wave 27 + Gate 3 完成（Zstandard Compressed/Huffman/FSE/字典训练、SSPI NegotiateAuthentication/NegotiateStream、HTTP Basic/Negotiate/连接限制、Schannel 原生协议/证书/吊销、纯托管 Socket+SslStream HTTP/1.1 传输与 WebProxy/WinHTTP 系统代理；真实网络与 SSPI 回环已验证）；审计修正（`System.Runtime.dll` 46.5% → **48.4%**，补齐 `Tuple` 系列与 `TupleExtensions`、`System.Text.Ascii`、`BufferedStream`、`ArraySegment<T>`、`KeyValuePair.ToString`、`ReadOnlyCollection.CreateCollection/CreateSet`）；审计发现 22 条“待实现”条目不应计入永久排除，已从 `Members` 移到独立 `Pending` 清单，因此 `System.Net.Http.dll` 为 **99.5%**（565/568，Missing=3）、`System.Text.Json.dll` 为 **98.1%**（959/978，Missing=19）；全量 19 程序集 **13,174 / 20,118（65.5%）**，Missing=**6,944**，Excluded=**475**（另有 Pending=**22**）
-> 上一波（Wave 26）：`System.IO.Compression.dll` 收口至 **100.0%**（`ZstandardStream`、Zstandard 选项/字典/编解码器），`System.Collections`、`System.Collections.Immutable`、`System.Threading`、`System.Diagnostics.Process`、`System.Text.RegularExpressions`、`System.Net.Sockets` 全部收口至 **100.0%**
+> 最近更新：Wave 29 完成（`System.Diagnostics.DiagnosticSource` 收口至 **358/358（100.0%）**，补齐 `Activity` 完整生态及 `ActivitySource`/`ActivityListener`/`DiagnosticSource`/`DiagnosticListener`；同时新增 `IObservable<T>`/`IObserver<T>` 并修复 ARC 下含引用字段值类型数组的元素 retain/release 与析构；官方 19 程序集基线 **13,198 / 20,118（65.6%）**，Missing=**6,920**，Excluded=**475**（另有 Pending=**3**））
+> 上一波（Wave 28）：`System.IO.Pipelines` **65/65（100.0%）**；`System.Diagnostics.Metrics`/`ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator` 全部 **100.0%**；`System.Net.Http` 收口至 **568/568（100.0%）**；`System.Text.Json` 补齐 16 个 Pipe 重载达 **975/978（99.7%）**。
+> 再上一波（Wave 26）：`System.IO.Compression.dll` 收口至 **100.0%**（`ZstandardStream`、Zstandard 选项/字典/编解码器），`System.Collections`、`System.Collections.Immutable`、`System.Threading`、`System.Diagnostics.Process`、`System.Text.RegularExpressions`、`System.Net.Sockets` 全部收口至 **100.0%**
 
 | 程序集 | 匹配 / 总数 | 覆盖率 | 缺失成员 | 已排除成员 |
 | :--- | ---: | ---: | ---: | ---: |
@@ -146,18 +147,18 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | `System.Net.Sockets.dll` | 583 / 583 | **100.0%** | 0 | 52 |
 | `System.Text.RegularExpressions.dll` | 193 / 193 | **100.0%** | 0 | 5 |
 | `System.Collections.dll` | 363 / 363 | **100.0%** | 0 | 10 |
-| `System.Net.Http.dll` | 565 / 568 | **99.5%** | 3 | 2 |
+| `System.Net.Http.dll` | 568 / 568 | **100.0%** | 0 | 2 |
 | `System.Net.Security.dll` | 645 / 645 | **100.0%** | 0 | 35 |
 | `System.Net.Primitives.dll` | 414 / 414 | **100.0%** | 0 | 6 |
 | `System.IO.Compression.dll` | 283 / 283 | **100.0%** | 0 | 16 |
-| `System.Text.Json.dll` | 959 / 978 | **98.1%** | 19 | 41 |
+| `System.Text.Json.dll` | 975 / 978 | **99.7%** | 3 | 41 |
 | `System.Xml.XDocument.dll` | 336 / 344 | **97.7%** | 8 | 0 |
 | `System.Security.Cryptography.dll` | 1,885 / 2,919 | **64.6%** | 1,034 | 0 |
-| `System.Runtime.dll` | 5,297 / 10,955 | **48.4%** | 5,658 | 272 |
+| `System.Runtime.dll` | 5,302 / 10,955 | **48.4%** | 5,653 | 272 |
 | `System.Linq.dll` | 22 / 244 | **9.0%** | 222 | 0 |
-| **合计（19 个核心程序集）** | **13,174 / 20,118** | **65.5%** | **6,944** | **475** |
+| **合计（19 个核心程序集）** | **13,198 / 20,118** | **65.6%** | **6,920** | **475** |
 
-> 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **475 条**永久/红线排除；另有 **22 条** `Pending`（待实现依赖：`System.IO.Pipelines` 16、`Decimal32/64/128` 3、`Metrics`/`DistributedContextPropagator` 3），这些条目**不计入 Excluded**，仍作为 Missing 统计。
+> 提示：[docs/api_exclusions.json](docs/api_exclusions.json) 当前剩余 **475 条**永久/红线排除；另有 **3 条** `Pending`（待实现依赖：`System.Numerics.Decimal32/64/128` 转换器属性），这些条目**不计入 Excluded**，仍作为 Missing 统计。Wave 29 另行实测（不计入 19 程序集基线）：`System.IO.Pipelines.dll` **65/65（100.0%）**、`System.Diagnostics.DiagnosticSource.dll` **358/358（100.0%）**。
 
 ### 二、后续分波推进优先级
 - [x] **Wave 4**：`System.Threading.Channels.dll`（**100.0%**，42/42）与 `System.Collections.dll`（75.8% → **87.3%**，`SortedList` 100%）
@@ -166,6 +167,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [x] **Wave 7**：`System.Net.Primitives.dll`（45.7% → **62.9%**，`HttpStatusCode`/`AddressFamily`/`SslProtocols` 100%）与 `System.Net.Http.dll`（13.9% → **14.4%**）
 - [x] **Wave 8**：`System.IO.Compression.dll`（42.2% → **44.9%**）、`System.Diagnostics.Process.dll`（24.3% → **28.7%**）、`System.Text.Json.dll`（27.1% → **28.1%**）
 - [x] **Wave 9**：`System.Runtime.dll` 高频核心类型（`AttributeUsageAttribute`/`ReadOnlyCollection<T>`/`CompareOptions`/`CultureTypes`/`NumberStyles`/`HashCode`/`BinaryWriter` 全部 **100.0%**，4,726/10,959）
+- [x] **Wave 28**：`System.IO.Pipelines`（65/65 **100.0%**）、`System.Diagnostics.Metrics` + `ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator`（全部 **100.0%**）、`System.Net.Http` 收口（**100.0%**，568/568）、`System.Text.Json` Pipe 重载（975/978，**99.7%**）
 
 ### 三、编译器与跨平台运行时增强
 - [ ] **跨平台 PAL**：Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）

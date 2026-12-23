@@ -100,6 +100,7 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_arc_release_4", "declare preserve_mostcc void @illvm_arc_release_4(ptr, ptr, ptr, ptr)");
         DeclareRaw("illvm_arc_live_count", "declare i64 @illvm_arc_live_count()");
         DeclareRaw("illvm_array_alloc", "declare ptr @illvm_array_alloc(i32, i32, i32)");
+        DeclareRaw("illvm_array_alloc_ex", "declare ptr @illvm_array_alloc_ex(i32, i32, ptr, ptr)");
         DeclareRaw("illvm_array_length", "declare i32 @illvm_array_length(ptr)");
         DeclareRaw("illvm_get_args", "declare ptr @illvm_get_args()");
         DeclareRaw("illvm_string_from_char_count", "declare ptr @illvm_string_from_char_count(i32, i32)");
@@ -253,7 +254,7 @@ public sealed class IrModuleContext
             bool isSystemType = layout.Type.FullName == "System.Type";
             if (!isSystemType && (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type))) continue;
 
-            bool hasDtor = !isSystemType && HasDestructorWork(layout);
+            bool hasDtor = !isSystemType && NeedsClassDestroy(layout);
             var entries = new List<string>
             {
                 hasDtor ? $"ptr @{layout.DestroyFunctionName}" : "ptr null",
@@ -340,6 +341,18 @@ public sealed class IrModuleContext
         return info;
     }
 
+    /// <summary>判断类型是否为 C# 编译器生成的迭代器状态机（名称以 '<' 开头并实现 IEnumerator/IEnumerator<T>）。</summary>
+    public static bool IsIteratorStateMachine(TypeLayoutInfo layout)
+    {
+        var def = layout.SpecType.Definition;
+        if (!def.Name.StartsWith("<", StringComparison.Ordinal)) return false;
+        return InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, "System.Collections.IEnumerator", [])
+            || InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, "System.Collections.Generic.IEnumerator`1", []);
+    }
+
+    private bool NeedsClassDestroy(TypeLayoutInfo layout)
+        => HasDestructorWork(layout) || IsIteratorStateMachine(layout);
+
     public bool HasDestructorWork(TypeLayoutInfo layout)
     {
         if (InterfaceDispatchResolver.FindFinalizeMethod(layout.SpecType) != null)
@@ -369,9 +382,60 @@ public sealed class IrModuleContext
         return false;
     }
 
+    private readonly Dictionary<string, (string Retain, string Release)> _arrayStructHelpers = new(StringComparer.Ordinal);
+
+    private void EmitRetainStructFields(TypeReference structType, string structPtrExpr, StringBuilder sb, ref int idx)
+    {
+        var resolved = structType.Resolve();
+        if (resolved == null || resolved.IsEnum) return;
+        var layout = Types.GetOrCreateLayout(structType);
+        foreach (var f in layout.InstanceFields)
+        {
+            if (f.IsArcManaged)
+            {
+                int id = idx++;
+                sb.AppendLine($"  %srr.{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
+                sb.AppendLine($"  %srv.{id} = load ptr, ptr %srr.{id}");
+                sb.AppendLine($"  call void @illvm_arc_retain(ptr %srv.{id})");
+            }
+            else if (f.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(f.LlvmType))
+            {
+                int id = idx++;
+                sb.AppendLine($"  %srr.{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
+                EmitRetainStructFields(f.ConcreteFieldType, $"%srr.{id}", sb, ref idx);
+            }
+        }
+    }
+
+    /// <summary>为含 ARC 引用字段的值类型数组元素生成 retain/release 回调，供运行时数组拷贝与析构使用。</summary>
+    public (string Retain, string Release) GetOrEmitArrayStructHelpers(TypeReference structType)
+    {
+        var layout = Types.GetOrCreateLayout(structType);
+        string key = layout.SpecType.Key;
+        if (_arrayStructHelpers.TryGetValue(key, out var existing)) return existing;
+        string retainSym = $"__illvm_arr_retain_{layout.TypeId}";
+        string releaseSym = $"__illvm_arr_release_{layout.TypeId}";
+        _arrayStructHelpers[key] = (retainSym, releaseSym);
+
+        Funcs.AppendLine($"define internal void @{retainSym}(ptr %elem) unnamed_addr {HelperFnAttrs} {{");
+        Funcs.AppendLine("entry:");
+        int ridx = 0;
+        EmitRetainStructFields(structType, "%elem", Funcs, ref ridx);
+        Funcs.AppendLine("  ret void");
+        Funcs.AppendLine("}");
+
+        Funcs.AppendLine($"define internal void @{releaseSym}(ptr %elem) unnamed_addr {HelperFnAttrs} {{");
+        Funcs.AppendLine("entry:");
+        int didx = 0;
+        EmitReleaseStructFields(structType, "%elem", ref didx, clearFields: false, target: Funcs);
+        Funcs.AppendLine("  ret void");
+        Funcs.AppendLine("}");
+        return (retainSym, releaseSym);
+    }
+
     public void EmitClassDestructor(TypeLayoutInfo layout)
     {
-        if (!HasDestructorWork(layout))
+        if (!NeedsClassDestroy(layout))
             return;
         Funcs.AppendLine($"define internal void @{layout.DestroyFunctionName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
         Funcs.AppendLine("entry:");
@@ -386,6 +450,19 @@ public sealed class IrModuleContext
             Funcs.AppendLine($"  call void @{ResolveMethodSymbol(specFinalize)}(ptr %obj, ptr swifterror %dtor.err)");
             Funcs.AppendLine("  %dtor.ex = load ptr, ptr %dtor.err");
             Funcs.AppendLine("  call void @illvm_arc_release(ptr %dtor.ex)");
+        }
+        else if (IsIteratorStateMachine(layout))
+        {
+            // 迭代器状态机被 ARC 归零释放时确定性执行 Dispose，确保其 finally 清理逻辑（RAII）运行。
+            var iteratorDispose = InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType);
+            if (iteratorDispose != null)
+            {
+                Funcs.AppendLine("  %dtor.err = alloca swifterror ptr");
+                Funcs.AppendLine("  store ptr null, ptr %dtor.err");
+                Funcs.AppendLine($"  call void @{ResolveMethodSymbol(iteratorDispose)}(ptr %obj, ptr swifterror %dtor.err)");
+                Funcs.AppendLine("  %dtor.ex = load ptr, ptr %dtor.err");
+                Funcs.AppendLine("  call void @illvm_arc_release(ptr %dtor.ex)");
+            }
         }
 
         int idx = 0;
@@ -1785,7 +1862,7 @@ public sealed class IrModuleContext
                 _helperFuncs.AppendLine($"  %arr_{i} = call ptr @illvm_array_alloc(i32 {rData.Length}, i32 1, i32 0)");
                 if (rData.Length > 0)
                 {
-                    _helperFuncs.AppendLine($"  %dst_{i} = getelementptr inbounds i8, ptr %arr_{i}, i64 24");
+                    _helperFuncs.AppendLine($"  %dst_{i} = getelementptr inbounds i8, ptr %arr_{i}, i64 40");
                     _helperFuncs.AppendLine($"  call ptr @memcpy(ptr %dst_{i}, ptr {rSym}, i64 {rData.Length})");
                 }
                 _helperFuncs.AppendLine($"  ret ptr %arr_{i}");

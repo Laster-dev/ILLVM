@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Pipelines;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -625,6 +627,204 @@ namespace System.Text.Json
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<object>(cancellationToken);
             return new ValueTask<object>(Deserialize(utf8Json, jsonTypeInfo));
+        }
+
+        // ---------------------------------------------------------------------
+        // System.IO.Pipelines overloads
+        // ---------------------------------------------------------------------
+        public static async Task SerializeAsync<TValue>(PipeWriter utf8Json, TValue value, JsonSerializerOptions options = null, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] utf8 = SerializeToUtf8Bytes(value, options);
+            await utf8Json.WriteAsync(new ReadOnlyMemory<byte>(utf8), cancellationToken).ConfigureAwait(false);
+        }
+
+        public static async Task SerializeAsync<TValue>(PipeWriter utf8Json, TValue value, JsonTypeInfo<TValue> jsonTypeInfo, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] utf8 = SerializeToUtf8Bytes(value, jsonTypeInfo);
+            await utf8Json.WriteAsync(new ReadOnlyMemory<byte>(utf8), cancellationToken).ConfigureAwait(false);
+        }
+
+        public static async Task SerializeAsync(PipeWriter utf8Json, object value, JsonTypeInfo jsonTypeInfo, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (jsonTypeInfo == null) throw new ArgumentNullException("jsonTypeInfo");
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] utf8 = SerializeToUtf8Bytes(value, jsonTypeInfo);
+            await utf8Json.WriteAsync(new ReadOnlyMemory<byte>(utf8), cancellationToken).ConfigureAwait(false);
+        }
+
+        public static Task SerializeAsync(PipeWriter utf8Json, object value, Type inputType, JsonSerializerOptions options, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (inputType == null) throw new ArgumentNullException("inputType");
+            JsonTypeInfo typeInfo = (options ?? JsonSerializerOptions.Default).GetTypeInfo(inputType);
+            return SerializeAsync(utf8Json, value, typeInfo, cancellationToken);
+        }
+
+        public static Task SerializeAsync(PipeWriter utf8Json, object value, Type inputType, JsonSerializerContext context, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (inputType == null) throw new ArgumentNullException("inputType");
+            if (context == null) throw new ArgumentNullException("context");
+            JsonTypeInfo typeInfo = context.GetTypeInfo(inputType);
+            if (typeInfo == null)
+                throw new NotSupportedException("JsonTypeInfo metadata is not available for type " + inputType.FullName + ".");
+            return SerializeAsync(utf8Json, value, typeInfo, cancellationToken);
+        }
+
+        public static Task SerializeAsyncEnumerable<TValue>(PipeWriter utf8Json, IAsyncEnumerable<TValue> value, JsonTypeInfo<TValue> jsonTypeInfo, bool topLevelValues = false, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (jsonTypeInfo == null) throw new ArgumentNullException("jsonTypeInfo");
+            return SerializeAsyncEnumerableToPipeAsync(utf8Json, value, jsonTypeInfo, topLevelValues, cancellationToken);
+        }
+
+        public static Task SerializeAsyncEnumerable<TValue>(PipeWriter utf8Json, IAsyncEnumerable<TValue> value, bool topLevelValues = false, JsonSerializerOptions options = null, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            return SerializeAsyncEnumerableToPipeAsync(utf8Json, value, options, topLevelValues, cancellationToken);
+        }
+
+        private static async Task SerializeAsyncEnumerableToPipeAsync<TValue>(PipeWriter writer, IAsyncEnumerable<TValue> value, JsonTypeInfo<TValue> jsonTypeInfo, bool topLevelValues, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var ms = new MemoryStream();
+            await SerializeAsyncEnumerable(ms, value, jsonTypeInfo, topLevelValues, cancellationToken).ConfigureAwait(false);
+            byte[] utf8 = ms.ToArray();
+            await writer.WriteAsync(new ReadOnlyMemory<byte>(utf8), cancellationToken).ConfigureAwait(false);
+        }
+
+        private static async Task SerializeAsyncEnumerableToPipeAsync<TValue>(PipeWriter writer, IAsyncEnumerable<TValue> value, JsonSerializerOptions options, bool topLevelValues, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var ms = new MemoryStream();
+            await SerializeAsyncEnumerable(ms, value, topLevelValues, options, cancellationToken).ConfigureAwait(false);
+            byte[] utf8 = ms.ToArray();
+            await writer.WriteAsync(new ReadOnlyMemory<byte>(utf8), cancellationToken).ConfigureAwait(false);
+        }
+
+        public static async ValueTask<TValue> DeserializeAsync<TValue>(PipeReader utf8Json, JsonSerializerOptions options = null, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            byte[] utf8 = await ReadPipeToEndAsync(utf8Json, cancellationToken).ConfigureAwait(false);
+            return Deserialize<TValue>(new ReadOnlySpan<byte>(utf8), options);
+        }
+
+        public static async ValueTask<TValue> DeserializeAsync<TValue>(PipeReader utf8Json, JsonTypeInfo<TValue> jsonTypeInfo, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (jsonTypeInfo == null) throw new ArgumentNullException("jsonTypeInfo");
+            byte[] utf8 = await ReadPipeToEndAsync(utf8Json, cancellationToken).ConfigureAwait(false);
+            return Deserialize<TValue>(new ReadOnlySpan<byte>(utf8), jsonTypeInfo);
+        }
+
+        public static async ValueTask<object> DeserializeAsync(PipeReader utf8Json, JsonTypeInfo jsonTypeInfo, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (jsonTypeInfo == null) throw new ArgumentNullException("jsonTypeInfo");
+            byte[] utf8 = await ReadPipeToEndAsync(utf8Json, cancellationToken).ConfigureAwait(false);
+            return Deserialize(new ReadOnlySpan<byte>(utf8), jsonTypeInfo);
+        }
+
+        public static async ValueTask<object> DeserializeAsync(PipeReader utf8Json, Type returnType, JsonSerializerOptions options, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (returnType == null) throw new ArgumentNullException("returnType");
+            JsonTypeInfo typeInfo = (options ?? JsonSerializerOptions.Default).GetTypeInfo(returnType);
+            byte[] utf8 = await ReadPipeToEndAsync(utf8Json, cancellationToken).ConfigureAwait(false);
+            return Deserialize(new ReadOnlySpan<byte>(utf8), typeInfo);
+        }
+
+        public static async ValueTask<object> DeserializeAsync(PipeReader utf8Json, Type returnType, JsonSerializerContext context, CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (returnType == null) throw new ArgumentNullException("returnType");
+            if (context == null) throw new ArgumentNullException("context");
+            JsonTypeInfo typeInfo = context.GetTypeInfo(returnType);
+            if (typeInfo == null)
+                throw new NotSupportedException("JsonTypeInfo metadata is not available for type " + returnType.FullName + ".");
+            byte[] utf8 = await ReadPipeToEndAsync(utf8Json, cancellationToken).ConfigureAwait(false);
+            return Deserialize(new ReadOnlySpan<byte>(utf8), typeInfo);
+        }
+
+        public static async IAsyncEnumerable<TValue> DeserializeAsyncEnumerable<TValue>(
+            PipeReader utf8Json,
+            JsonSerializerOptions options = null,
+            [Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            byte[] utf8 = await ReadPipeToEndAsync(utf8Json, cancellationToken).ConfigureAwait(false);
+            using JsonDocument doc = JsonDocument.Parse(new ReadOnlyMemory<byte>(utf8), CreateDocumentOptions(options));
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in doc.RootElement.EnumerateArray())
+                {
+                    yield return Deserialize<TValue>(item, options);
+                }
+            }
+        }
+
+        public static IAsyncEnumerable<TValue> DeserializeAsyncEnumerable<TValue>(
+            PipeReader utf8Json,
+            bool topLevelValues,
+            JsonSerializerOptions options = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            _ = topLevelValues;
+            return DeserializeAsyncEnumerable<TValue>(utf8Json, options, cancellationToken);
+        }
+
+        public static async IAsyncEnumerable<TValue> DeserializeAsyncEnumerable<TValue>(
+            PipeReader utf8Json,
+            JsonTypeInfo<TValue> jsonTypeInfo,
+            [Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            if (jsonTypeInfo == null) throw new ArgumentNullException("jsonTypeInfo");
+            byte[] utf8 = await ReadPipeToEndAsync(utf8Json, cancellationToken).ConfigureAwait(false);
+            using JsonDocument doc = JsonDocument.Parse(new ReadOnlyMemory<byte>(utf8), CreateDocumentOptions(jsonTypeInfo.Options));
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in doc.RootElement.EnumerateArray())
+                {
+                    yield return Deserialize(item, jsonTypeInfo);
+                }
+            }
+        }
+
+        public static IAsyncEnumerable<TValue> DeserializeAsyncEnumerable<TValue>(
+            PipeReader utf8Json,
+            JsonTypeInfo<TValue> jsonTypeInfo,
+            bool topLevelValues,
+            CancellationToken cancellationToken = default)
+        {
+            if (utf8Json == null) throw new ArgumentNullException("utf8Json");
+            _ = topLevelValues;
+            return DeserializeAsyncEnumerable<TValue>(utf8Json, jsonTypeInfo, cancellationToken);
+        }
+
+        private static async ValueTask<byte[]> ReadPipeToEndAsync(PipeReader reader, CancellationToken cancellationToken)
+        {
+            using var ms = new MemoryStream();
+            while (true)
+            {
+                ReadResult result = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                if (result.IsCanceled) break;
+                ReadOnlySequence<byte> buffer = result.Buffer;
+                if (!buffer.IsEmpty)
+                {
+                    byte[] chunk = buffer.ToArray();
+                    ms.Write(chunk, 0, chunk.Length);
+                }
+                reader.AdvanceTo(buffer.End);
+                if (result.IsCompleted) break;
+            }
+            return ms.ToArray();
         }
 
         private static void WriteUntypedWithTypeInfo(Utf8JsonWriter writer, object value, JsonTypeInfo jsonTypeInfo)

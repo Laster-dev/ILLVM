@@ -235,6 +235,11 @@ public static class ReachabilityAnalyzer
                 if (finalizeSpec != null)
                     EnqueueMethod(finalizeSpec);
 
+                // 栈分配对象的确定性清理与迭代器状态机在 ARC 归零时需调用 Dispose，确保其可达。
+                var disposeSpec = InterfaceDispatchResolver.FindDisposeMethod(spec);
+                if (disposeSpec != null)
+                    EnqueueMethod(disposeSpec);
+
                 for (int i = 0; i < result.InterfaceCalls.Count; i++)
                 {
                     var ic = result.InterfaceCalls[i];

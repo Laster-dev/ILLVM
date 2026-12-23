@@ -3,20 +3,20 @@
 > **交接时间**：2026-12-23  
 > **仓库路径**：`D:\ILLVM`（分支 `main`，远端 `https://github.com/Laster-dev/ILLVM.git`）  
 > **当前最新提交**：`80f0006`（Wave 24 完成并已推送至 `origin/main`）  
-> **Wave 25–27（Gate 3 主要实装已补齐，已提交）**：Wave 25 完成 `System.Net.Http` / `System.Net.Primitives` / `System.Net.Security`；Wave 26 完成 `System.IO.Compression` 及 Collections/Immutable/Threading/Process/Regex/Sockets/Json；Wave 27 补齐 Runtime 的 Tuple 系列/TupleExtensions/Ascii/BufferedStream 等。审计将 22 条待实现条目移入 `Pending` 后：全量 19 程序集 **13,174 / 20,118（65.5%）**，Missing=**6,944**，Excluded=**475**（Pending=**22**）；`-warnaserror` 0 warnings / 0 errors
+> **Wave 25–29（Gate 3 主要实装已补齐；Wave 28–29 尚未提交）**：Wave 25 完成 `System.Net.Http` / `System.Net.Primitives` / `System.Net.Security`；Wave 26 完成 `System.IO.Compression` 及 Collections/Immutable/Threading/Process/Regex/Sockets/Json；Wave 27 补齐 Runtime 的 Tuple 系列/TupleExtensions/Ascii/BufferedStream 等；Wave 28 实现 `System.IO.Pipelines` 全部 65 个成员、`System.Diagnostics.Metrics` 全部类型、`ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator`，`System.Net.Http` 的 `MeterFactory`/`ActivityHeadersPropagator` 接入真实行为，`System.Text.Json` 补齐 16 个 Pipe 重载；Wave 29 完成 `System.Diagnostics.DiagnosticSource` 全部 358 个成员（`Activity` 完整生态、`ActivitySource`/`ActivityListener`/`ActivitySourceFactory`、`DiagnosticSource`/`DiagnosticListener`）并补齐 `IObservable<T>`/`IObserver<T>`，同时从编译器与运行时根因修复含 ARC 引用字段值类型数组的元素 retain/release 与析构。实测 19 程序集 **13,198 / 20,118（65.6%）**，Missing=**6,920**，Excluded=**475**（Pending=**3**）；`-warnaserror` 0 warnings / 0 errors
 
 ---
 
 ## 一、当前进度总览
 
 - **编译状态**：`dotnet build D:\ILLVM\src\ILLVM.CoreLib\ILLVM.CoreLib.csproj -c Release -warnaserror` — **0 warnings, 0 errors**
-- **19 个核心程序集总对齐度**：**13,174 / 20,118（65.5%）**，Missing = `6,944`，Excluded = `475`，Pending = `22`（累计较初始基线 `6,910` 新增 **+6,264** 个真实签名对齐成员）
+- **19 个核心程序集总对齐度**：**13,198 / 20,118（65.6%）**，Missing = `6,920`，Excluded = `475`，Pending = `3`（累计较初始基线 `6,910` 新增 **+6,288** 个真实签名对齐成员）
 
 | 状态分段 | 程序集 |
 | :--- | :--- |
-| **100.0% 已收口** | `System.Console.dll` (261/261)、`System.Threading.Channels.dll` (42/42)、`System.Collections.Concurrent.dll` (127/127)、`System.IO.Compression.ZipFile.dll` (72/72)、`System.Collections.Immutable.dll` (508/508)、`System.Threading.dll` (356/356)、`System.Diagnostics.Process.dll` (263/263)、`System.Net.Sockets.dll` (583/583)、`System.Text.RegularExpressions.dll` (193/193)、`System.Collections.dll` (363/363)、`System.Net.Security.dll` (645/645)、`System.Net.Primitives.dll` (414/414)、`System.IO.Compression.dll` (283/283) |
-| **90%–99.9%** | `System.Net.Http.dll` (99.5%, 565/568, Missing=3)、`System.Text.Json.dll` (98.1%, 959/978, Missing=19)、`System.Xml.XDocument.dll` (97.7%, 336/344, Missing=8) |
-| **重点攻坚区** | `System.Security.Cryptography.dll` (64.6%, 1,885/2,919, Missing=1,034)、`System.Runtime.dll` (48.4%, 5,297/10,955, Missing=5,658)、`System.Linq.dll` (9.0%, 22/244, Missing=222) |
+| **100.0% 已收口** | `System.Console.dll` (261/261)、`System.Threading.Channels.dll` (42/42)、`System.Collections.Concurrent.dll` (127/127)、`System.IO.Compression.ZipFile.dll` (72/72)、`System.Collections.Immutable.dll` (508/508)、`System.Threading.dll` (356/356)、`System.Diagnostics.Process.dll` (263/263)、`System.Net.Sockets.dll` (583/583)、`System.Text.RegularExpressions.dll` (193/193)、`System.Collections.dll` (363/363)、`System.Net.Http.dll` (568/568)、`System.Net.Security.dll` (645/645)、`System.Net.Primitives.dll` (414/414)、`System.IO.Compression.dll` (283/283) |
+| **90%–99.9%** | `System.Text.Json.dll` (99.7%, 975/978, Missing=3)、`System.Xml.XDocument.dll` (97.7%, 336/344, Missing=8) |
+| **重点攻坚区** | `System.Security.Cryptography.dll` (64.6%, 1,885/2,919, Missing=1,034)、`System.Runtime.dll` (48.4%, 5,302/10,955, Missing=5,653)、`System.Linq.dll` (9.0%, 22/244, Missing=222) |
 
 ---
 
@@ -246,10 +246,32 @@ Write-Host ("GRAND TOTAL: {0}/{1} ({2:F1}%) Missing={3} Excluded={4}" -f $totM,$
 4. **SslStream**：`pal_tls_schannel.c` 扩展为 `*_create_ex`，直接接收 `SslProtocols` 掩码、吊销检查、客户端证书句柄，并通过 `QueryContextAttributesW(SECPKG_ATTR_REMOTE_CERT_CONTEXT)` 导出 DER；CoreLib 构造真实 `X509Certificate2`、计算 `SslPolicyErrors` 并传给验证回调。真实 TLS 1.2 回环已收到 `CN=localhost` 与自签名链错误 `RemoteCertificateChainErrors`。旧 `illvm_tls_*` 导出保留兼容。
 
 ### Gate 4 排除清单审计：通过
-- 19 条 Pipe + 3 条 Decimal + 3 条 Metrics/DistributedContextPropagator 位于 `Pending`，不冒充永久红线；其余新增排除均为允许类别（APM、SecureString、BinaryFormatter/ISerialization、反射序列化、`allows ref struct`）。
+- Wave 28 已移除 19 条待实现条目（Pipe 16 + Metrics/DistributedContextPropagator 3）；`Pending` 仅余 3 条 `Decimal32/64/128` 转换器，不冒充永久红线；其余新增排除均为允许类别（APM、SecureString、BinaryFormatter/ISerialization、反射序列化、`allows ref struct`）。
 
 ### Gate 5 逻辑边界与常见 Bug：已修复已发现项
 - 修复 `ZstandardStream(Stream, CompressionMode, ZstandardDictionary?, bool)` 的 null 字典路径；传输/SSPI 句柄在异常与 Dispose 路径释放；HTTP 连接异常/不可复用响应关闭。
 
 ### Gate 6 Git 卫生：通过
 - 仅显式暂存目标源码、`README.md`、`docs/HANDOFF.md`、`docs/api_exclusions.json`；未暂存/修改 `samples/HelloArc/*`；无临时脚本或二进制产物。
+
+---
+
+## 九、Wave 28 执行记录（接手方写入）
+
+- 范围：`System.IO.Pipelines`（65 成员）、`System.Diagnostics.Metrics`（Meter/MeterListener/Instrument/Counter/UpDownCounter/Histogram/Gauge/Observable*/Measurement/MeterOptions/IMeterFactory/InstrumentAdvice）、`ActivityContext`/`ActivityTraceFlags`/`TagList`/`DistributedContextPropagator`、`System.Net.Http` 的 `MeterFactory`/`ActivityHeadersPropagator` 接线、`System.Text.Json` 16 个 `PipeReader`/`PipeWriter` 重载。
+- 新增文件：`System/Buffers/MemoryPool.cs`、`System/IO/Pipelines/PipeOptions.cs`、`System/IO/Pipelines/Pipe.cs`、`System/IO/Pipelines/StreamPipe.cs`、`System/Diagnostics/TagList.cs`、`System/Diagnostics/Metrics/Metrics.cs`、`System/Diagnostics/ActivityContext.cs`、`System/Diagnostics/DistributedContextPropagator.cs`、`System/Net/Http/HttpMetrics.cs`。
+- 修改文件：`System/Text/Json/JsonSerializer.cs`（Pipe 重载）、`System/Net/Http/HttpClient.cs`（按请求记录 `http.client.request.duration`）、`System/Net/Http/SocketsHttpHandler.cs`（`MeterFactory` 透传与 `ActivityHeadersPropagator` 注入 `traceparent`）、`docs/api_exclusions.json`（移除 19 条已实现 Pending）、`README.md`、`docs/HANDOFF.md`。
+- 说明：为遵守零装箱红线，HTTP 指标标签值均以字符串记录；Pipe 基于多段 `ReadOnlySequenceSegment<byte>` + 绝对 `RunningIndex`、背压阈值与可调度唤醒实现；`ActivityContext.TryParse` 严格校验 W3C traceparent（长度 55、十六进制、非全零、version 00 不允许扩展字段）。
+- 验证：`dotnet build src/ILLVM.CoreLib/ILLVM.CoreLib.csproj -c Release -warnaserror` 0 warnings / 0 errors；ApiDiff 实测 `System.IO.Pipelines` **65/65（100.0%）**、`System.Diagnostics.DiagnosticSource` **213/358（59.5%）** 中 `Meter` 38/38、`MeterListener` 9/9、`Counter<T>`/`UpDownCounter<T>`/`Histogram<T>`/`Gauge<T>` 各 7/7、`Instrument` 7/7、`Instrument<T>` 1/1、`ObservableInstrument<T>` 1/1、`Measurement<T>` 7/7、`MeasurementCallback<T>` 4/4、`MeterOptions` 6/6、`IMeterFactory` 1/1、`InstrumentAdvice<T>` 2/2、`TagList` 15/15、`ActivityContext` 14/14、`ActivityTraceFlags` 3/3、`DistributedContextPropagator` 10/10；`System.Net.Http` **568/568（100.0%，Missing=0）**；`System.Text.Json` **975/978（99.7%，Missing=3）**；19 程序集合计 **13,194 / 20,118（65.6%）**，Missing=**6,924**，Excluded=**475**，Pending=**3**。
+- 未完成/后续：`Decimal32/64/128` 转换器属性（3 条 Pending）；`SocketsHttpHandler` 的 `KeepAlivePing*` 探活；跨平台 PAL；提交与推送（未执行，`samples/HelloArc/*` 仍为本地脏文件，禁止暂存）。
+
+---
+
+## 十、Wave 29 执行记录（接手方写入）
+
+- 范围：`System.Diagnostics.DiagnosticSource` 剩余全部成员（Activity 标签/事件/链接/行李/ID 生成/异常事件、ActivitySource/ActivityListener/ActivityListenerRegistry/ActivitySourceFactory/ActivityCreationOptions/ActivitySourceOptions/ActivitySamplingResult/SampleActivity/ExceptionRecorder、DiagnosticSource/DiagnosticListener），并补齐 CoreLib 缺失的 `IObservable<T>`/`IObserver<T>`（同时补齐 `System.Runtime` 4 个接口成员）。
+- 新增文件：`System/Observable.cs`、`System/Diagnostics/ActivitySource.cs`、`System/Diagnostics/DiagnosticSource.cs`。
+- 修改文件：`System/Diagnostics/Activity.cs`（重写完整 Activity 与 ActivityTagsCollection/ActivityEvent/ActivityLink/Enumerator）、`runtime/include/illvm/array.h`、`runtime/src/core/array.c`、`src/ILLVM.Compiler/CodeGen/MethodCompiler.cs`、`src/ILLVM.Compiler/CodeGen/IrModuleContext.cs`、`tests/ILLVM.Tests/Program.cs`（SwarmWave5 Activity 测试改用 ActivityListener + 事件遍历）、`README.md`、`docs/HANDOFF.md`。
+- 根因修复：ARC 数组布局扩展为 40 字节头部，增加值类型元素 `elem_retain`/`elem_release` 回调字段；编译器为含 ARC 引用字段的值类型数组元素生成 retain/release 辅助函数，运行时在数组拷贝/克隆/析构时按回调处理元素，修复 `ActivityEvent[]`/`List<ActivityEvent>`/`KeyValuePair<string,object>[]` 等场景的 ARC 泄漏与悬空引用；同时把 DiagnosticListener 内部锁改为 `System.Threading.Lock` 消除 `lock(object)` 泄漏。
+- 验证：`dotnet build src/ILLVM.CoreLib/ILLVM.CoreLib.csproj -c Release -warnaserror` 0 warnings / 0 errors；ApiDiff 实测 `System.Diagnostics.DiagnosticSource` **358/358（100.0%，Missing=0，Excluded=0）**、`System.IO.Pipelines` **65/65（100.0%）**；19 程序集合计 **13,198 / 20,118（65.6%）**，Missing=**6,920**，Excluded=**475**，Pending=**3**；临时 E2E 验证 ActivitySource/ActivityListener/DiagnosticListener/事件+异常+行李等输出正确且 `--debug-arc` 无 `MEMORY LEAK`。
+- 未完成/后续：`Decimal32/64/128` 转换器属性（3 条 Pending）；`docs/api_exclusions.json` 本波未新增排除；提交与推送未执行（`samples/HelloArc/*` 仍为本地脏文件，禁止暂存）。

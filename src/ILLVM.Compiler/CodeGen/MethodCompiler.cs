@@ -592,14 +592,19 @@ public sealed class MethodCompiler
         // 确定性析构所有已初始化的栈分配 class 实例（先调 IDisposable.Dispose，再释放其内部 ARC 字段）
         foreach (var (ilOffset, layout) in _stackNewobjSlots)
         {
-            if (!_mod.HasDestructorWork(layout)) continue;
+            bool hasDtorWork = _mod.HasDestructorWork(layout);
+            var disposeMethod = InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType);
+            if (!hasDtorWork && disposeMethod == null) continue;
             var isInit = NextTemp();
             var dtorLbl = $"ea_exit_dtor_{_nextLabelId++}";
             var contLbl = $"ea_exit_cont_{_nextLabelId++}";
             _funcs.AppendLine($"  {isInit} = load i1, ptr %ea.{ilOffset:X}.init");
             _funcs.AppendLine($"  br i1 {isInit}, label %{dtorLbl}, label %{contLbl}");
             _funcs.AppendLine($"{dtorLbl}:");
-            _funcs.AppendLine($"  call void @{layout.DestroyFunctionName}(ptr %ea.{ilOffset:X})");
+            if (disposeMethod != null)
+                _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(disposeMethod)}(ptr %ea.{ilOffset:X}, ptr swifterror %eh.err)");
+            if (hasDtorWork)
+                _funcs.AppendLine($"  call void @{layout.DestroyFunctionName}(ptr %ea.{ilOffset:X})");
             _funcs.AppendLine($"  store i1 false, ptr %ea.{ilOffset:X}.init");
             _funcs.AppendLine($"  br label %{contLbl}");
             _funcs.AppendLine($"{contLbl}:");
@@ -1557,7 +1562,7 @@ public sealed class MethodCompiler
                 var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
                 var basePtr = NextTemp();
                 var elemPtr = NextTemp();
-                _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+                _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 40");
                 _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {lt}, ptr {basePtr}, i64 {idx64}");
                 if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
                 Push(stack, new StackSlot("ptr", false), elemPtr);
@@ -1828,7 +1833,15 @@ public sealed class MethodCompiler
         _funcs.AppendLine($"  {szPtr} = getelementptr {elemLlvm}, ptr null, i32 1");
         _funcs.AppendLine($"  {sz64} = ptrtoint ptr {szPtr} to i64");
         _funcs.AppendLine($"  {sz32} = trunc i64 {sz64} to i32");
-        _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc(i32 {len32}, i32 {sz32}, i32 {(isArcElem ? 1 : 0)})");
+        if (!isArcElem && elemType != null && TypeLayoutEngine.IsUserStruct(elemType) && HasStructArcFields(elemType))
+        {
+            var (retainSym, releaseSym) = _mod.GetOrEmitArrayStructHelpers(elemType);
+            _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc_ex(i32 {len32}, i32 {sz32}, ptr @{retainSym}, ptr @{releaseSym})");
+        }
+        else
+        {
+            _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc(i32 {len32}, i32 {sz32}, i32 {(isArcElem ? 1 : 0)})");
+        }
         Push(stack, new StackSlot("ptr", true), arr);
     }
 
@@ -1840,7 +1853,7 @@ public sealed class MethodCompiler
         var basePtr = NextTemp();
         var elemPtr = NextTemp();
         var loaded = NextTemp();
-        _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+        _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 40");
         _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {elemLlvm}, ptr {basePtr}, i64 {idx64}");
         _funcs.AppendLine($"  {loaded} = load {elemLlvm}, ptr {elemPtr}");
 
@@ -1861,7 +1874,7 @@ public sealed class MethodCompiler
         var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
         var basePtr = NextTemp();
         var elemPtr = NextTemp();
-        _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+        _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 40");
         _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {elemLlvm}, ptr {basePtr}, i64 {idx64}");
 
         if (isArc)
@@ -2079,7 +2092,9 @@ public sealed class MethodCompiler
                 obj = $"%ea.{ilOffset:X}";
 
                 // 若在循环中重用同一栈槽位，先确定性析构上一轮迭代的对象
-                if (_mod.HasDestructorWork(stackLayout))
+                bool stackHasDtorWork = _mod.HasDestructorWork(stackLayout);
+                var stackDisposeMethod = InterfaceDispatchResolver.FindDisposeMethod(stackLayout.SpecType);
+                if (stackHasDtorWork || stackDisposeMethod != null)
                 {
                     var wasInit = NextTemp();
                     var reinitDtor = $"ea_reinit_dtor_{_nextLabelId++}";
@@ -2087,7 +2102,10 @@ public sealed class MethodCompiler
                     _funcs.AppendLine($"  {wasInit} = load i1, ptr %ea.{ilOffset:X}.init");
                     _funcs.AppendLine($"  br i1 {wasInit}, label %{reinitDtor}, label %{reinitCont}");
                     _funcs.AppendLine($"{reinitDtor}:");
-                    _funcs.AppendLine($"  call void @{stackLayout.DestroyFunctionName}(ptr {obj})");
+                    if (stackDisposeMethod != null)
+                        _funcs.AppendLine($"  call void @{_mod.ResolveMethodSymbol(stackDisposeMethod)}(ptr {obj}, ptr swifterror %eh.err)");
+                    if (stackHasDtorWork)
+                        _funcs.AppendLine($"  call void @{stackLayout.DestroyFunctionName}(ptr {obj})");
                     _funcs.AppendLine($"  store i1 false, ptr %ea.{ilOffset:X}.init");
                     _funcs.AppendLine($"  br label %{reinitCont}");
                     _funcs.AppendLine($"{reinitCont}:");
@@ -2355,7 +2373,7 @@ public sealed class MethodCompiler
         }
         if (_hasCatchHandlers || _savedEhHandlerIndices.Count > 0) return true;
         foreach (var (_, layout) in _stackNewobjSlots)
-            if (_mod.HasDestructorWork(layout)) return true;
+            if (_mod.HasDestructorWork(layout) || InterfaceDispatchResolver.FindDisposeMethod(layout.SpecType) != null) return true;
         return false;
     }
 
@@ -2946,7 +2964,7 @@ public sealed class MethodCompiler
                 if (fields.Count > 0)
                 {
                     var basePtr = NextTemp();
-                    _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+                    _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 40");
                     for (int i = 0; i < fields.Count; i++)
                     {
                         var ep = NextTemp();
@@ -2968,7 +2986,7 @@ public sealed class MethodCompiler
                 if (fields.Count > 0)
                 {
                     var basePtr = NextTemp();
-                    _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 24");
+                    _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 40");
                     for (int i = 0; i < fields.Count; i++)
                     {
                         var ep = NextTemp();
@@ -3137,7 +3155,7 @@ public sealed class MethodCompiler
             }
             if (resolved.Name == "GetArrayDataPointer" && methodArgs.Length == 1)
             {
-                EmitIntrinsicDataPointer(stack, 24);
+                EmitIntrinsicDataPointer(stack, 40);
                 return false;
             }
             if (resolved.Name == "GetStringDataPointer" && methodArgs.Length == 0)

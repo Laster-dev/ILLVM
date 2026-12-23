@@ -2,7 +2,10 @@
 #nullable enable
 
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.IO;
+using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
@@ -89,6 +92,8 @@ namespace System.Net.Http
         public Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? ConnectCallback { get; set; }
         public Func<SocketsHttpConnectionEvictionContext, CancellationToken, Task<bool>>? ShouldEvictConnection { get; set; }
         public Func<SocketsHttpPlaintextStreamFilterContext, CancellationToken, ValueTask<Stream>>? PlaintextStreamFilter { get; set; }
+        public IMeterFactory? MeterFactory { get; set; }
+        public DistributedContextPropagator? ActivityHeadersPropagator { get; set; }
         public IDictionary<string, object> Properties => _properties;
         public bool IsSupported => true;
 
@@ -128,6 +133,7 @@ namespace System.Net.Http
                         (request, certificate, chain, errors) => remoteCallback(this, certificate, chain, errors);
                 }
             }
+            _innerHandler.MeterFactory = MeterFactory;
             _innerHandler.ConnectCallback = ConnectCallback;
             _innerHandler.PlaintextStreamFilter = PlaintextStreamFilter;
             _innerHandler.ShouldEvictConnection = ShouldEvictConnection;
@@ -138,14 +144,31 @@ namespace System.Net.Http
             _innerHandler.ResponseDrainTimeout = ResponseDrainTimeout;
         }
 
+        private void InjectActivityHeaders(HttpRequestMessage request)
+        {
+            if (request == null) return;
+            DistributedContextPropagator propagator = ActivityHeadersPropagator ?? DistributedContextPropagator.Current;
+            if (propagator == null) return;
+            Activity? activity = Activity.Current;
+            if (activity == null) return;
+            propagator.Inject(activity, request.Headers, static (carrier, name, value) =>
+            {
+                if (value == null) return;
+                if (carrier is HttpRequestHeaders headers && !headers.Contains(name))
+                    headers.TryAddWithoutValidation(name, value);
+            });
+        }
+
         protected internal override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            InjectActivityHeaders(request);
             SyncInnerHandler();
             return _innerHandler.Send(request, cancellationToken);
         }
 
         protected internal override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            InjectActivityHeaders(request);
             SyncInnerHandler();
             return _innerHandler.SendAsync(request, cancellationToken);
         }

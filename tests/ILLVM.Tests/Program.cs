@@ -2541,7 +2541,9 @@ internal static class Program
                     ss.Add(30); ss.Add(10); ss.Add(20); ss.Add(10);
                     var od = new OrderedDictionary<string, int>();
                     od.Add("z", 1); od.Add("a", 2); od.Add("m", 3);
-                    Console.WriteLine($"SORTED={sd.Keys[0]},{sd.Keys[2]},{ss.Count},{ss.Min},{ss.Max},{od.GetAt(0).Key},{od.GetAt(2).Key}");
+                    var sortedKeys = new List<string>();
+                    foreach (var sk in sd.Keys) sortedKeys.Add(sk);
+                    Console.WriteLine($"SORTED={sortedKeys[0]},{sortedKeys[2]},{ss.Count},{ss.Min},{ss.Max},{od.GetAt(0).Key},{od.GetAt(2).Key}");
 
                     // 4. System.Numerics (BitOperations, Complex, BigInteger)
                     int pop = BitOperations.PopCount(0b10110101u);
@@ -2603,7 +2605,8 @@ internal static class Program
                     // 7. System.Xml.Linq (XDocument / XElement / XAttribute / CDATA / Entities)
                     string xml = "<?xml version=\"1.0\"?><!--hdr--><root ver=\"2\"><item id=\"a\">Tom &amp; Jerry</item><item id=\"b\"><![CDATA[x<y]]></item></root>";
                     var xdoc = XDocument.Parse(xml);
-                    var items = xdoc.Root.Elements("item");
+                    var items = new List<XElement>();
+                    foreach (var it in xdoc.Root.Elements("item")) items.Add(it);
                     string v0 = items[0].Value;
                     string v1 = items[1].Value;
                     string id1 = items[1].Attribute("id").Value;
@@ -3386,6 +3389,13 @@ internal static class Program
             {
                 private static HttpListener s_httpListener;
                 private static bool s_httpServerOk;
+                private static int s_actStarted;
+                private static int s_actStopped;
+
+                private static bool ActShouldListen(ActivitySource s) { return s.Name == "ILLVM.Wave5.Test"; }
+                private static ActivitySamplingResult ActSample(ref ActivityCreationOptions<ActivityContext> o) { return ActivitySamplingResult.AllData; }
+                private static void ActOnStarted(Activity a) { s_actStarted++; }
+                private static void ActOnStopped(Activity a) { s_actStopped++; }
 
                 private static void HttpServerLoop()
                 {
@@ -3546,11 +3556,17 @@ internal static class Program
                     bool jsOk = jsDefault == "\\u003Ca\\u0022b\\u003E" && jsRelaxed == "<a\\\"b>";
                     Console.WriteLine($"TEXTWEB={svOk},{htmlOk},{urlOk},{jsOk}");
 
-                    // 4. ActivitySource + nested Activity
+                    // 4. ActivitySource + ActivityListener + nested Activity
                     bool actTraceOk = false;
                     bool actParentOk = false;
                     bool actTagEventOk = false;
                     bool actCurrentNullOk = false;
+                    var actListener = new ActivityListener();
+                    actListener.ShouldListenTo = ActShouldListen;
+                    actListener.Sample = ActSample;
+                    actListener.ActivityStarted = ActOnStarted;
+                    actListener.ActivityStopped = ActOnStopped;
+                    ActivitySource.AddActivityListener(actListener);
                     using (var source = new ActivitySource("ILLVM.Wave5.Test", "1.0.0"))
                     {
                         using (Activity parent = source.StartActivity("ParentOp", ActivityKind.Server))
@@ -3566,15 +3582,18 @@ internal static class Program
                                           && child.Id.StartsWith("00-" + parent.TraceId.ToHexString() + "-");
                                 actParentOk = child.ParentSpanId == parent.SpanId
                                            && (object)Activity.Current == (object)child;
+                                bool hasEvent = false;
+                                foreach (ActivityEvent ev in parent.Events) { hasEvent = ev.Name == "parent-started"; }
                                 actTagEventOk = parent.GetTagItem("env") == "test"
                                              && child.GetTagItem("peer") == "loopback"
-                                             && parent.Events.Count == 1;
+                                             && hasEvent;
                             }
                             if ((object)Activity.Current != (object)parent) actParentOk = false;
                         }
                         actCurrentNullOk = Activity.Current == null;
                     }
-                    Console.WriteLine($"ACT={actTraceOk},{actParentOk},{actTagEventOk},{actCurrentNullOk}");
+                    actListener.Dispose();
+                    Console.WriteLine($"ACT={actTraceOk},{actParentOk},{actTagEventOk},{actCurrentNullOk},started={s_actStarted},stopped={s_actStopped}");
 
                     // 5. HttpListener embedded HTTP/1.1 server on loopback + HttpClient GET & POST round-trip
                     s_httpServerOk = false;
@@ -3634,7 +3653,7 @@ internal static class Program
         Assert("SwarmWave5 ECDsa P-256 sign/verify/tamper/pub-import + ECDH shared secret", rOut.Contains("ECC=True,True,True,True"), rOut);
         Assert("SwarmWave5 XmlReader decl + xmlns + attrs + text/entities + CDATA", rOut.Contains("XMLR=True,True,True,True,True"), rOut);
         Assert("SwarmWave5 SearchValues + HtmlEncoder/UrlEncoder/JavaScriptEncoder", rOut.Contains("TEXTWEB=True,True,True,True"), rOut);
-        Assert("SwarmWave5 ActivitySource + nested Activity TraceId/ParentSpanId/Current", rOut.Contains("ACT=True,True,True,True"), rOut);
+        Assert("SwarmWave5 ActivitySource + nested Activity TraceId/ParentSpanId/Current", rOut.Contains("ACT=True,True,True,True,started=2,stopped=2"), rOut);
         Assert("SwarmWave5 HttpListener loopback + HttpClient GET/POST round-trip", rOut.Contains("HTTP=True"), rOut);
     }
 

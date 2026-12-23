@@ -931,11 +931,14 @@ namespace System.Net.Http
                 }
 
                 SetTransportTimeout(100000);
+                long metricsStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (!SendTransport(request, method, uri, hdrSb.ToString(), body, 100000, cancellationToken,
                     out int statusCode, out string respHeadersRaw, out byte[] respBody))
                 {
+                    RecordHttpRequestMetrics(request, 0, System.Diagnostics.Stopwatch.GetElapsedTime(metricsStart));
                     throw new HttpRequestException("HTTP request failed for " + uri.OriginalString);
                 }
+                RecordHttpRequestMetrics(request, statusCode, System.Diagnostics.Stopwatch.GetElapsedTime(metricsStart));
 
                 var resp = new HttpResponseMessage((HttpStatusCode)statusCode)
                 {
