@@ -9,6 +9,8 @@ namespace System.Collections.ObjectModel
     {
         private readonly ISet<T> _set;
 
+        public static ReadOnlySet<T> Empty { get; } = new ReadOnlySet<T>(new HashSet<T>());
+
         public ReadOnlySet(ISet<T> set)
         {
             ArgumentNullException.ThrowIfNull(set);
@@ -38,6 +40,14 @@ namespace System.Collections.ObjectModel
         public bool SetEquals(IEnumerable<T> other) => _set is HashSet<T> hs ? hs.SetEquals(other) : new HashSet<T>(_set).SetEquals(other);
 
         bool ISet<T>.Add(T item) => throw new NotSupportedException("Collection is read-only.");
+
+        void ISet<T>.ExceptWith(IEnumerable<T> other) => throw new NotSupportedException("Collection is read-only.");
+
+        void ISet<T>.IntersectWith(IEnumerable<T> other) => throw new NotSupportedException("Collection is read-only.");
+
+        void ISet<T>.SymmetricExceptWith(IEnumerable<T> other) => throw new NotSupportedException("Collection is read-only.");
+
+        void ISet<T>.UnionWith(IEnumerable<T> other) => throw new NotSupportedException("Collection is read-only.");
 
         void ICollection<T>.Add(T item) => throw new NotSupportedException("Collection is read-only.");
 

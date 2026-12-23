@@ -22,4 +22,7 @@ namespace System.Buffers
 
     /// <summary>封装一个方法，该方法接收 Span 与任意只读状态参数。</summary>
     public delegate void SpanAction<T, in TArg>(Span<T> span, TArg arg);
+
+    /// <summary>封装一个方法，该方法接收 ReadOnlySpan 与任意只读状态参数。</summary>
+    public delegate void ReadOnlySpanAction<T, in TArg>(ReadOnlySpan<T> span, TArg arg);
 }

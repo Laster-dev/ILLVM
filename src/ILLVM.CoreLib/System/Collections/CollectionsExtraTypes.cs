@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.Serialization;
 
 namespace System.Collections
 {
@@ -50,7 +51,7 @@ namespace System.Collections
         public override readonly string ToString() => "System.Collections.DictionaryEntry";
     }
 
-    public sealed class Comparer : IComparer
+    public sealed class Comparer : IComparer, ISerializable
     {
         private readonly CompareInfo? _compareInfo;
 
@@ -70,6 +71,16 @@ namespace System.Collections
         private Comparer(CompareInfo? compareInfo)
         {
             _compareInfo = compareInfo;
+        }
+
+        public void GetObjectData(SerializationInfo info, StreamingContext context)
+        {
+            if (info is null)
+            {
+                throw new ArgumentNullException(nameof(info));
+            }
+
+            info.AddValue("CompareInfo", _compareInfo is not null ? _compareInfo.Name : "");
         }
 
         public int Compare(object? x, object? y)
@@ -247,6 +258,9 @@ namespace System.Collections.ObjectModel
         private readonly System.Collections.Generic.IDictionary<TKey, TValue> _dictionary;
         private KeyCollection? _keys;
         private ValueCollection? _values;
+
+        public static ReadOnlyDictionary<TKey, TValue> Empty { get; } =
+            new ReadOnlyDictionary<TKey, TValue>(new System.Collections.Generic.Dictionary<TKey, TValue>());
 
         public ReadOnlyDictionary(System.Collections.Generic.IDictionary<TKey, TValue> dictionary)
         {

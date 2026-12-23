@@ -66,6 +66,7 @@ internal static class Program
         TestWave31WebUtilityRandomAccessDelegates();
         TestWave32DateOnlyTimeOnly();
         TestWave33CalendarsISOWeek();
+        TestWave34CollectionsBuffersBase64();
         TestSwarmWave3();
         TestSwarmWave4();
         TestSwarmWave5();
@@ -3138,6 +3139,148 @@ internal static class Program
         Assert("GregorianCalendar ToDateTime/getters/TwoDigitYearMax/readonly/clone", rOut.Contains("G5=2024-02-29 01:02:03.4|ArgumentOutOfRangeException|2024|1|31|Wednesday|31|5|6|7|0") && rOut.Contains("G6=2049|2030|1999|2050|ArgumentOutOfRangeException|ArgumentOutOfRangeException") && rOut.Contains("G7=2050|2050|1951|ArgumentOutOfRangeException|ArgumentOutOfRangeException") && rOut.Contains("R1=True|False|InvalidOperationException|InvalidOperationException|True|3") && rOut.Contains("R2=False|2050|3"), rOut);
         Assert("Calendar week rules and ISOWeek operations", rOut.Contains("W1=1|2|1|1|1|53|ArgumentOutOfRangeException|ArgumentOutOfRangeException") && rOut.Contains("I1=1|2024|52|2022|53|2020|53|52") && rOut.Contains("I2=2024-01-01|2024-12-29|2024-01-01|2024-01-07|2024-01-07|1|2020") && rOut.Contains("I3=ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException|ArgumentOutOfRangeException"), rOut);
         Assert("DaylightTime/DigitShapes/GlobalizationExtensions", rOut.Contains("X1=2024-03-10|2024-11-03|01:00:00|None,Context,NativeNational") && rOut.Contains("X2=True|True|0|True|True|-1|ArgumentNullException|ArgumentNullException"), rOut);
+    }
+
+    private static void TestWave34CollectionsBuffersBase64()
+    {
+        const string code = """
+            using System;
+            using System.Buffers;
+            using System.Buffers.Text;
+            using System.Collections.Generic;
+            using System.Collections.ObjectModel;
+            using System.Runtime.Serialization;
+            using System.Text;
+
+            public sealed class ArrayMemoryManager : MemoryManager<int>
+            {
+                private readonly int[] _data;
+                public int Pins;
+                public int Unpins;
+                public int DisposedCount;
+                public ArrayMemoryManager(int[] data) { _data = data; }
+                public override Span<int> GetSpan() => _data;
+                public override MemoryHandle Pin(int elementIndex = 0) { Pins++; return default; }
+                public override void Unpin() { Unpins++; }
+                protected override void Dispose(bool disposing) { if (disposing) DisposedCount++; }
+            }
+
+            public static class TestProgram
+            {
+                private static string Ex(Action a)
+                {
+                    try { a(); return "ok"; }
+                    catch (Exception e) { return e.GetType().Name; }
+                }
+
+                public static int Main()
+                {
+                    Console.WriteLine("B1=" + Base64.GetEncodedLength(0) + "," + Base64.GetEncodedLength(1) + "," + Base64.GetEncodedLength(2) + "," + Base64.GetEncodedLength(3) + "|" + Base64.GetMaxDecodedLength(4));
+                    byte[] src = Encoding.ASCII.GetBytes("abc");
+                    byte[] enc = new byte[Base64.GetEncodedLength(src.Length)];
+                    Console.WriteLine("B2=" + Base64.EncodeToUtf8(src, enc) + "|" + Encoding.ASCII.GetString(enc) + "|" + Base64.TryEncodeToUtf8(src, enc, out int bw) + "," + bw);
+                    byte[] inp = new byte[20];
+                    src.CopyTo(inp, 0);
+                    Console.WriteLine("B3=" + Base64.TryEncodeToUtf8InPlace(inp, 3, out int ipw) + "," + ipw + "|" + Encoding.ASCII.GetString(inp, 0, ipw));
+                    byte[] dec = new byte[Base64.GetMaxDecodedLength(enc.Length)];
+                    Console.WriteLine("B4=" + Base64.DecodeFromUtf8(enc, dec) + "|" + Encoding.ASCII.GetString(dec) + "|" + Base64.TryDecodeFromUtf8(enc, dec, out int dw) + "," + dw);
+                    try { Base64.TryDecodeFromUtf8(new byte[] { (byte)'!' }, dec, out _); Console.WriteLine("B5=ok"); } catch (Exception e) { Console.WriteLine("B5=" + e.GetType().Name); }
+                    Console.WriteLine("B6=" + Encoding.ASCII.GetString(Base64.EncodeToUtf8(src)) + "|" + Encoding.ASCII.GetString(Base64.DecodeFromUtf8(enc)));
+                    byte[] src5 = Encoding.ASCII.GetBytes("abcde");
+                    char[] cbuf = new char[20];
+                    OperationStatus st = Base64.EncodeToChars(src5, cbuf, out int bc, out int cw, false);
+                    Console.WriteLine("B7=" + st + "|" + bc + "|" + cw + "|" + new string(cbuf, 0, 4));
+                    char[] cbuf4 = new char[4];
+                    st = Base64.EncodeToChars(src5, cbuf4, out bc, out cw, true);
+                    Console.WriteLine("B8=" + st + "|" + bc + "|" + cw + "|" + new string(cbuf4, 0, cw));
+                    char[] cbuf3 = new char[3];
+                    st = Base64.EncodeToChars(src5, cbuf3, out bc, out cw, true);
+                    Console.WriteLine("B9=" + st + "|" + bc + "|" + cw);
+                    byte[] cdec = new byte[10];
+                    st = Base64.DecodeFromChars("YWJjZA==".ToCharArray(), cdec, out int cc, out int cwd, true);
+                    Console.WriteLine("B10=" + st + "|" + cc + "|" + cwd + "|" + Encoding.ASCII.GetString(cdec, 0, cwd));
+                    st = Base64.DecodeFromChars("YWJjZA==".ToCharArray(), new byte[2], out cc, out cwd, true);
+                    Console.WriteLine("B11=" + st + "|" + cc + "|" + cwd);
+                    st = Base64.DecodeFromChars("YWJjZA".ToCharArray(), cdec, out cc, out cwd, false);
+                    Console.WriteLine("B12=" + st + "|" + cc + "|" + cwd);
+                    st = Base64.DecodeFromChars("YWJjZA".ToCharArray(), cdec, out cc, out cwd, true);
+                    Console.WriteLine("B13=" + st + "|" + cc + "|" + cwd);
+
+                    byte[] usrc = Encoding.ASCII.GetBytes("hello-world_");
+                    byte[] uenc = new byte[Base64Url.GetEncodedLength(usrc.Length)];
+                    Console.WriteLine("U1=" + Base64Url.EncodeToUtf8(usrc, uenc) + "|" + Encoding.ASCII.GetString(uenc));
+                    Console.WriteLine("U2=" + Base64Url.TryEncodeToUtf8(usrc, uenc, out int ubw) + "," + ubw);
+                    byte[] uinp = new byte[20];
+                    usrc.CopyTo(uinp, 0);
+                    Console.WriteLine("U3=" + Base64Url.TryEncodeToUtf8InPlace(uinp, usrc.Length, out int uipw) + "," + uipw + "|" + Encoding.ASCII.GetString(uinp, 0, uipw));
+                    byte[] udec = new byte[20];
+                    Console.WriteLine("U4=" + Base64Url.DecodeFromUtf8(Encoding.ASCII.GetBytes("aGVsbG8="), udec) + "|" + Encoding.ASCII.GetString(udec, 0, 5));
+                    Console.WriteLine("U5=" + Base64Url.DecodeFromUtf8(Encoding.ASCII.GetBytes("aGVsbG8"), udec) + "|" + Encoding.ASCII.GetString(udec, 0, 5));
+                    byte[] uinplace = Encoding.ASCII.GetBytes("aGVsbG8");
+                    Console.WriteLine("U6=" + Base64Url.DecodeFromUtf8InPlace(uinplace) + "|" + Encoding.ASCII.GetString(uinplace, 0, 5));
+                    st = Base64Url.DecodeFromChars("aGVsbG8".ToCharArray(), udec, out int ucc, out int ucw, true);
+                    Console.WriteLine("U7=" + st + "|" + ucc + "|" + ucw + "|" + Encoding.ASCII.GetString(udec, 0, ucw));
+                    st = Base64Url.DecodeFromChars("aGVsbG8".ToCharArray(), new byte[2], out ucc, out ucw, true);
+                    Console.WriteLine("U8=" + st + "|" + ucc + "|" + ucw);
+                    try { Base64Url.TryDecodeFromUtf8(new byte[] { (byte)'!' }, udec, out _); Console.WriteLine("U9=ok"); } catch (Exception e) { Console.WriteLine("U9=" + e.GetType().Name); }
+                    byte[] paddedWs = Encoding.ASCII.GetBytes(" aG Vs\tbG8 ");
+                    Console.WriteLine("U10=" + Ex(() => Base64Url.DecodeFromUtf8(paddedWs, udec)) + "|" + Encoding.ASCII.GetString(udec, 0, 5));
+
+                    HashSet<int> hs = new HashSet<int>();
+                    hs.Add(1); hs.Add(2);
+                    ISet<int> set = hs;
+                    set.UnionWith(new int[] { 2, 3 });
+                    set.ExceptWith(new int[] { 1 });
+                    Console.WriteLine("S1=" + hs.Count + "," + hs.Contains(2) + "," + hs.Contains(3));
+                    SortedSet<int> ss = new SortedSet<int>();
+                    ss.Add(3); ss.Add(1);
+                    IReadOnlySet<int> rss = ss;
+                    Console.WriteLine("S2=" + rss.IsSubsetOf(new int[] { 1, 2, 3 }) + "|" + rss.IsSupersetOf(new int[] { 1 }) + "|" + rss.Overlaps(new int[] { 3, 9 }) + "|" + rss.SetEquals(new int[] { 1, 3 }));
+                    ReadOnlySet<int> emptySet = ReadOnlySet<int>.Empty;
+                    bool addThrows = false;
+                    try { ((ISet<int>)emptySet).Add(1); } catch (NotSupportedException) { addThrows = true; }
+                    Console.WriteLine("S3=" + emptySet.Count + "|" + addThrows);
+                    ReadOnlyDictionary<string, int> emptyDict = ReadOnlyDictionary<string, int>.Empty;
+                    Console.WriteLine("S4=" + emptyDict.Count);
+                    KeyNotFoundException knf = new KeyNotFoundException("m", new InvalidOperationException("i"));
+                    Console.WriteLine("S5=" + knf.Message + "|" + (knf.InnerException != null));
+                    var comparer = new System.Collections.Comparer(System.Globalization.CultureInfo.InvariantCulture);
+                    var info = new SerializationInfo();
+                    comparer.GetObjectData(info, new StreamingContext(StreamingContextStates.All));
+                    Console.WriteLine("S6=ok");
+
+                    ArrayMemoryManager mgr = new ArrayMemoryManager(new int[] { 10, 20, 30 });
+                    Memory<int> mem = mgr.Memory;
+                    Console.WriteLine("M1=" + mem.Length + "|" + mem.Span[1] + "|" + mem.Slice(1, 2).ToArray()[0] + "|" + mem.ToArray().Length);
+                    ReadOnlyMemory<int> rom = mem;
+                    Console.WriteLine("M2=" + rom.Length + "|" + rom.Span[2]);
+                    IPinnable p = mgr;
+                    MemoryHandle h = p.Pin(0);
+                    h.Dispose();
+                    p.Unpin();
+                    Console.WriteLine("M3=" + mgr.Pins + "|" + mgr.Unpins);
+                    IDisposable d = mgr;
+                    d.Dispose();
+                    Console.WriteLine("M4=" + mgr.DisposedCount);
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_Wave34Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "Wave34Test", code);
+        var exe = Path.Combine(dir, "Wave34Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("Wave34 Collections/Buffers/Base64 compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("Wave34 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("Wave34 zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("Base64 length/UTF8/char/partial APIs", rOut.Contains("B1=0,4,4,4|3") && rOut.Contains("B2=4|YWJj|True,4") && rOut.Contains("B3=True,4|YWJj") && rOut.Contains("B4=3|abc|True,3") && rOut.Contains("B5=FormatException") && rOut.Contains("B6=YWJj|abc") && rOut.Contains("B7=NeedMoreData|3|4|YWJj") && rOut.Contains("B8=DestinationTooSmall|3|4|YWJj") && rOut.Contains("B9=DestinationTooSmall|0|0") && rOut.Contains("B10=Done|8|4|abcd") && rOut.Contains("B11=DestinationTooSmall|0|0") && rOut.Contains("B12=NeedMoreData|4|3") && rOut.Contains("B13=InvalidData|4|3"), rOut);
+        Assert("Base64Url UTF8/char/in-place/padding/whitespace APIs", rOut.Contains("U1=16|aGVsbG8td29ybGRf") && rOut.Contains("U2=True,16") && rOut.Contains("U3=True,16|aGVsbG8td29ybGRf") && rOut.Contains("U4=5|hello") && rOut.Contains("U5=5|hello") && rOut.Contains("U6=5|hello") && rOut.Contains("U7=Done|7|5|hello") && rOut.Contains("U8=DestinationTooSmall|0|0") && rOut.Contains("U9=FormatException") && rOut.Contains("U10=ok|hello"), rOut);
+        Assert("Set interfaces/Empty/KeyNotFound/Comparer serialization", rOut.Contains("S1=2,True,True") && rOut.Contains("S2=True|True|True|True") && rOut.Contains("S3=0|True") && rOut.Contains("S4=0") && rOut.Contains("S5=m|True") && rOut.Contains("S6=ok"), rOut);
+        Assert("MemoryManager/IPinnable/MemoryHandle/Memory/ReadOnlyMemory", rOut.Contains("M1=3|20|20|3") && rOut.Contains("M2=3|30") && rOut.Contains("M3=1|1") && rOut.Contains("M4=1"), rOut);
     }
 
     private static void TestSwarmWave3()

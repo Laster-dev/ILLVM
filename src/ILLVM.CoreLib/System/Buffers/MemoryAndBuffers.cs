@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 
 namespace System
@@ -6,6 +7,7 @@ namespace System
     public readonly struct Memory<T> : IEquatable<Memory<T>>
     {
         private readonly T[] _array;
+        private readonly MemoryManager<T> _manager;
         private readonly int _start;
         private readonly int _length;
 
@@ -13,8 +15,9 @@ namespace System
 
         public Memory(T[] array)
         {
-            if (array == null) { _array = null; _start = 0; _length = 0; return; }
+            if (array == null) { _array = null; _manager = null; _start = 0; _length = 0; return; }
             _array = array;
+            _manager = null;
             _start = 0;
             _length = array.Length;
         }
@@ -24,30 +27,63 @@ namespace System
             if (array == null)
             {
                 if (start != 0 || length != 0) throw new ArgumentOutOfRangeException("start");
-                _array = null; _start = 0; _length = 0; return;
+                _array = null; _manager = null; _start = 0; _length = 0; return;
             }
             if ((uint)start > (uint)array.Length || (uint)length > (uint)(array.Length - start))
                 throw new ArgumentOutOfRangeException("length");
             _array = array;
+            _manager = null;
+            _start = start;
+            _length = length;
+        }
+
+        internal Memory(MemoryManager<T> manager, int length)
+        {
+            if (length < 0) throw new ArgumentOutOfRangeException("length");
+            _array = null;
+            _manager = manager;
+            _start = 0;
+            _length = length;
+        }
+
+        internal Memory(MemoryManager<T> manager, int start, int length)
+        {
+            _array = null;
+            _manager = manager;
             _start = start;
             _length = length;
         }
 
         public int Length => _length;
         public bool IsEmpty => _length == 0;
-        public Span<T> Span => _array == null ? Span<T>.Empty : new Span<T>(_array, _start, _length);
+        public Span<T> Span => _manager != null
+            ? _manager.GetSpan().Slice(_start, _length)
+            : (_array == null ? Span<T>.Empty : new Span<T>(_array, _start, _length));
 
-        public Memory<T> Slice(int start) => new Memory<T>(_array, _start + start, _length - start);
-        public Memory<T> Slice(int start, int length) => new Memory<T>(_array, _start + start, length);
+        public Memory<T> Slice(int start)
+        {
+            if ((uint)start > (uint)_length) throw new ArgumentOutOfRangeException("start");
+            return _manager != null ? new Memory<T>(_manager, _start + start, _length - start) : new Memory<T>(_array, _start + start, _length - start);
+        }
+
+        public Memory<T> Slice(int start, int length)
+        {
+            if ((uint)start > (uint)_length || (uint)length > (uint)(_length - start)) throw new ArgumentOutOfRangeException("length");
+            return _manager != null ? new Memory<T>(_manager, _start + start, length) : new Memory<T>(_array, _start + start, length);
+        }
 
         public void CopyTo(Memory<T> destination) => Span.CopyTo(destination.Span);
         public bool TryCopyTo(Memory<T> destination) => Span.TryCopyTo(destination.Span);
         public T[] ToArray() => Span.ToArray();
 
         public static implicit operator Memory<T>(T[] array) => new Memory<T>(array);
-        public static implicit operator ReadOnlyMemory<T>(Memory<T> memory) => new ReadOnlyMemory<T>(memory._array, memory._start, memory._length);
+        public static implicit operator ReadOnlyMemory<T>(Memory<T> memory)
+            => memory._manager != null
+                ? new ReadOnlyMemory<T>(memory._manager, memory._start, memory._length)
+                : new ReadOnlyMemory<T>(memory._array, memory._start, memory._length);
 
-        public bool Equals(Memory<T> other) => _array == other._array && _start == other._start && _length == other._length;
+        public bool Equals(Memory<T> other)
+            => _array == other._array && _manager == other._manager && _start == other._start && _length == other._length;
     }
 }
 

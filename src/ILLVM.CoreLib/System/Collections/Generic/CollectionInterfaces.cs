@@ -6,6 +6,7 @@ namespace System.Collections.Generic
     {
         public KeyNotFoundException() : base("The given key was not present in the dictionary.") { }
         public KeyNotFoundException(string message) : base(message) { }
+        public KeyNotFoundException(string message, Exception innerException) : base(message, innerException) { }
     }
 
     public interface ICollection<T> : IEnumerable<T>
@@ -60,11 +61,27 @@ namespace System.Collections.Generic
     public interface ISet<T> : ICollection<T>
     {
         new bool Add(T item);
+        void ExceptWith(IEnumerable<T> other);
+        void IntersectWith(IEnumerable<T> other);
+        bool IsProperSubsetOf(IEnumerable<T> other);
+        bool IsProperSupersetOf(IEnumerable<T> other);
+        bool IsSubsetOf(IEnumerable<T> other);
+        bool IsSupersetOf(IEnumerable<T> other);
+        bool Overlaps(IEnumerable<T> other);
+        void SymmetricExceptWith(IEnumerable<T> other);
+        bool SetEquals(IEnumerable<T> other);
+        void UnionWith(IEnumerable<T> other);
     }
 
     public interface IReadOnlySet<T> : IReadOnlyCollection<T>
     {
         bool Contains(T item);
+        bool IsProperSubsetOf(IEnumerable<T> other);
+        bool IsProperSupersetOf(IEnumerable<T> other);
+        bool IsSubsetOf(IEnumerable<T> other);
+        bool IsSupersetOf(IEnumerable<T> other);
+        bool Overlaps(IEnumerable<T> other);
+        bool SetEquals(IEnumerable<T> other);
     }
 
     public interface IComparer<in T>
