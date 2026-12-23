@@ -81,13 +81,51 @@ namespace System.Text.Json
 
     public struct JsonWriterOptions
     {
+        private int _maxDepth;
+        private int _indentSizePlusOne;
+        private char _indentCharacter;
+        private string _newLine;
+
         public Text.Encodings.Web.JavaScriptEncoder Encoder { get; set; }
         public bool Indented { get; set; }
-        public char IndentCharacter { get; set; }
-        public int IndentSize { get; set; }
+        public char IndentCharacter
+        {
+            get => _indentCharacter == '\0' ? ' ' : _indentCharacter;
+            set
+            {
+                if (value != ' ' && value != '\t') throw new ArgumentOutOfRangeException(nameof(value));
+                _indentCharacter = value;
+            }
+        }
+        public int IndentSize
+        {
+            get => _indentSizePlusOne == 0 ? 2 : _indentSizePlusOne - 1;
+            set
+            {
+                if (value < 0 || value > 127) throw new ArgumentOutOfRangeException(nameof(value));
+                _indentSizePlusOne = value + 1;
+            }
+        }
         public bool SkipValidation { get; set; }
-        public int MaxDepth { get; set; }
-        public string NewLine { get; set; }
+        public int MaxDepth
+        {
+            get => _maxDepth;
+            set
+            {
+                if (value < 0) throw new ArgumentOutOfRangeException(nameof(value));
+                _maxDepth = value;
+            }
+        }
+        public string NewLine
+        {
+            get => _newLine ?? Environment.NewLine;
+            set
+            {
+                if (value == null) throw new ArgumentNullException(nameof(value));
+                if (value != "\n" && value != "\r\n") throw new ArgumentOutOfRangeException(nameof(value));
+                _newLine = value;
+            }
+        }
     }
 
     public readonly struct JsonEncodedText : IEquatable<JsonEncodedText>

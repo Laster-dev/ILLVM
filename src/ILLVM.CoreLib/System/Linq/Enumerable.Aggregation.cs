@@ -329,6 +329,7 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
             if (source is IList<TSource> list) return list[index];
+            if (source is IReadOnlyList<TSource> rlist) return rlist[index];
             using (IEnumerator<TSource> e = source.GetEnumerator())
             {
                 while (e.MoveNext())
@@ -363,6 +364,7 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (index < 0) return default;
             if (source is IList<TSource> list) return index < list.Count ? list[index] : default;
+            if (source is IReadOnlyList<TSource> rlist) return index < rlist.Count ? rlist[index] : default;
             using (IEnumerator<TSource> e = source.GetEnumerator())
             {
                 while (e.MoveNext())
@@ -944,7 +946,13 @@ namespace System.Linq
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             long sum = 0; long count = 0;
-            checked { foreach (long v in source) { sum += v; count++; } }
+            foreach (long v in source)
+            {
+                if ((v > 0 && sum > long.MaxValue - v) || (v < 0 && sum < long.MinValue - v))
+                    throw new OverflowException();
+                sum += v;
+                count++;
+            }
             if (count == 0) throw new InvalidOperationException("Sequence contains no elements.");
             return (double)sum / count;
         }
@@ -954,7 +962,14 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (selector == null) throw new ArgumentNullException(nameof(selector));
             long sum = 0; long count = 0;
-            checked { foreach (TSource item in source) { sum += selector(item); count++; } }
+            foreach (TSource item in source)
+            {
+                long v = selector(item);
+                if ((v > 0 && sum > long.MaxValue - v) || (v < 0 && sum < long.MinValue - v))
+                    throw new OverflowException();
+                sum += v;
+                count++;
+            }
             if (count == 0) throw new InvalidOperationException("Sequence contains no elements.");
             return (double)sum / count;
         }
@@ -963,7 +978,17 @@ namespace System.Linq
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             long sum = 0; long count = 0;
-            checked { foreach (long? v in source) if (v.HasValue) { sum += v.Value; count++; } }
+            foreach (long? nv in source)
+            {
+                if (nv.HasValue)
+                {
+                    long v = nv.Value;
+                    if ((v > 0 && sum > long.MaxValue - v) || (v < 0 && sum < long.MinValue - v))
+                        throw new OverflowException();
+                    sum += v;
+                    count++;
+                }
+            }
             return count == 0 ? null : (double)sum / count;
         }
 
@@ -972,7 +997,18 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (selector == null) throw new ArgumentNullException(nameof(selector));
             long sum = 0; long count = 0;
-            checked { foreach (TSource item in source) { long? v = selector(item); if (v.HasValue) { sum += v.Value; count++; } } }
+            foreach (TSource item in source)
+            {
+                long? nv = selector(item);
+                if (nv.HasValue)
+                {
+                    long v = nv.Value;
+                    if ((v > 0 && sum > long.MaxValue - v) || (v < 0 && sum < long.MinValue - v))
+                        throw new OverflowException();
+                    sum += v;
+                    count++;
+                }
+            }
             return count == 0 ? null : (double)sum / count;
         }
 

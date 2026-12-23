@@ -176,6 +176,17 @@ namespace Xunit
         public static void Fail(string? message = null) =>
             throw new Xunit.Sdk.XunitException(message ?? "Assert.Fail() was called.");
 
+        public static T ConvertArg<T>(object? v) => v is null ? default! : (T)v;
+
+        public static double ToDouble(object? v) => v is double d ? d : v is int i ? (double)i : v is long l ? (double)l : v is float f ? (double)f : v is decimal m ? (double)m : (double)v!;
+        public static double? ToNullableDouble(object? v) => v is null ? null : ToDouble(v);
+        public static float ToFloat(object? v) => v is float f ? f : v is int i ? (float)i : v is long l ? (float)l : v is double d ? (float)d : (float)v!;
+        public static float? ToNullableFloat(object? v) => v is null ? null : ToFloat(v);
+        public static decimal ToDecimal(object? v) => v is decimal m ? m : v is int i ? (decimal)i : v is long l ? (decimal)l : v is double d ? (decimal)d : (decimal)v!;
+        public static decimal? ToNullableDecimal(object? v) => v is null ? null : ToDecimal(v);
+        public static long ToLong(object? v) => v is long l ? l : v is int i ? (long)i : (long)v!;
+        public static long? ToNullableLong(object? v) => v is null ? null : ToLong(v);
+
         public static void True(bool condition, string? userMessage = null)
         {
             if (!condition) throw new Xunit.Sdk.XunitException(userMessage ?? "Assert.True() Failure");

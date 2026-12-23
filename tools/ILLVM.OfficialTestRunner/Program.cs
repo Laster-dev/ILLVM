@@ -112,12 +112,13 @@ internal static class Program
             foreach (var cls in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
             {
                 if (model.GetDeclaredSymbol(cls) is not INamedTypeSymbol typeSym) continue;
-                if (typeSym.IsAbstract || typeSym.DeclaredAccessibility != Accessibility.Public) continue;
+                if (typeSym.DeclaredAccessibility != Accessibility.Public) continue;
+                if (typeSym.IsAbstract && !typeSym.IsStatic) continue;
                 if (typeSym.TypeParameters.Length > 0) continue;
 
-                // Must have parameterless constructor or (ITestOutputHelper) constructor
-                bool hasDefaultCtor = typeSym.InstanceConstructors.Any(c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public);
-                bool hasOutputCtor = typeSym.InstanceConstructors.Any(c => c.Parameters.Length == 1 && c.Parameters[0].Type.Name == "ITestOutputHelper" && c.DeclaredAccessibility == Accessibility.Public);
+                // Must have parameterless constructor or (ITestOutputHelper) constructor, or be static
+                bool hasDefaultCtor = typeSym.IsStatic || typeSym.InstanceConstructors.Any(c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public);
+                bool hasOutputCtor = !typeSym.IsStatic && typeSym.InstanceConstructors.Any(c => c.Parameters.Length == 1 && c.Parameters[0].Type.Name == "ITestOutputHelper" && c.DeclaredAccessibility == Accessibility.Public);
                 if (!hasDefaultCtor && !hasOutputCtor) continue;
                 string ctorArgs = hasDefaultCtor ? "" : "new Xunit.Abstractions.ConsoleTestOutputHelper()";
 
@@ -211,7 +212,19 @@ internal static class Program
                                 for (int p = 0; p < m.Parameters.Length; p++)
                                 {
                                     string pt = m.Parameters[p].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                                    castArgs.Add($"({pt})_row[{p}]");
+                                    string conv = pt switch
+                                    {
+                                        "double" => $"Xunit.Assert.ToDouble(_row[{p}])",
+                                        "double?" => $"Xunit.Assert.ToNullableDouble(_row[{p}])",
+                                        "float" => $"Xunit.Assert.ToFloat(_row[{p}])",
+                                        "float?" => $"Xunit.Assert.ToNullableFloat(_row[{p}])",
+                                        "decimal" => $"Xunit.Assert.ToDecimal(_row[{p}])",
+                                        "decimal?" => $"Xunit.Assert.ToNullableDecimal(_row[{p}])",
+                                        "long" => $"Xunit.Assert.ToLong(_row[{p}])",
+                                        "long?" => $"Xunit.Assert.ToNullableLong(_row[{p}])",
+                                        _ => $"({pt})_row[{p}]"
+                                    };
+                                    castArgs.Add(conv);
                                 }
                                 string argStr = string.Join(", ", castArgs);
                                 string callExpr = isAsync ? $"{invokePrefix}.{m.Name}({argStr}).GetAwaiter().GetResult()" : $"{invokePrefix}.{m.Name}({argStr})";
@@ -225,9 +238,10 @@ internal static class Program
                 if (calls.Count > 0)
                 {
                     sb.AppendLine($"        {{");
-                    sb.AppendLine($"            var inst = new {typeSym.ToDisplayString()}({ctorArgs});");
+                    if (!typeSym.IsStatic)
+                        sb.AppendLine($"            var inst = new {typeSym.ToDisplayString()}({ctorArgs});");
                     foreach (var c in calls) sb.AppendLine(c);
-                    if (typeSym.AllInterfaces.Any(i => i.Name == "IDisposable"))
+                    if (!typeSym.IsStatic && typeSym.AllInterfaces.Any(i => i.Name == "IDisposable"))
                         sb.AppendLine("            ((IDisposable)inst).Dispose();");
                     sb.AppendLine($"        }}");
                 }
