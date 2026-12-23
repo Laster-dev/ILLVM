@@ -300,6 +300,30 @@ namespace Xunit
                 throw new Xunit.Sdk.XunitException($"Assert.Equal() Failure: Expected [{expected}], Actual [{actual}]");
         }
 
+        public static void Equal<TKey, TValue>(Dictionary<TKey, TValue>? expected, Dictionary<TKey, TValue>? actual) where TKey : notnull
+            => Equal((IDictionary<TKey, TValue>?)expected, (IDictionary<TKey, TValue>?)actual);
+
+        public static void Equal<TKey, TValue>(SortedDictionary<TKey, TValue>? expected, SortedDictionary<TKey, TValue>? actual) where TKey : notnull
+            => Equal((IDictionary<TKey, TValue>?)expected, (IDictionary<TKey, TValue>?)actual);
+
+        public static void Equal<TKey, TValue>(SortedList<TKey, TValue>? expected, SortedList<TKey, TValue>? actual) where TKey : notnull
+            => Equal((IDictionary<TKey, TValue>?)expected, (IDictionary<TKey, TValue>?)actual);
+
+        public static void Equal<TKey, TValue>(IDictionary<TKey, TValue>? expected, IDictionary<TKey, TValue>? actual) where TKey : notnull
+        {
+            if (ReferenceEquals(expected, actual)) return;
+            if (expected is null || actual is null)
+                throw new Xunit.Sdk.XunitException("Assert.Equal() Dictionary Failure: null mismatch");
+            if (expected.Count != actual.Count)
+                throw new Xunit.Sdk.XunitException($"Assert.Equal() Dictionary Failure: count mismatch {expected.Count} vs {actual.Count}");
+            foreach (var kv in expected)
+            {
+                if (!actual.TryGetValue(kv.Key, out var actualVal))
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Dictionary Failure: missing key [{kv.Key}]");
+                Equal(kv.Value, actualVal);
+            }
+        }
+
         public static void Equal<T>(T[]? expected, T[]? actual)
             => Equal((IEnumerable<T>?)expected, (IEnumerable<T>?)actual);
 

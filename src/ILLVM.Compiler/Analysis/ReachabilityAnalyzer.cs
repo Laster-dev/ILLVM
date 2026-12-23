@@ -499,7 +499,15 @@ public static class ReachabilityAnalyzer
                             {
                                 var directCmp = InterfaceDispatchResolver.FindDirectComparableCompareTo(keyT);
                                 if (directCmp != null)
+                                {
                                     EnqueueMethod(directCmp);
+                                }
+                                else
+                                {
+                                    var throwMethod = resolved.DeclaringType.Methods.FirstOrDefault(m => m.Name == "ThrowNotComparable");
+                                    if (throwMethod != null)
+                                        EnqueueMethod(new SpecializedMethod(throwMethod, [], []));
+                                }
                             }
                         }
 

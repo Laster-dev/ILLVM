@@ -3227,7 +3227,7 @@ public sealed class MethodCompiler
             }
             if (resolved.Name == "GenericCompare" && methodArgs.Length == 1)
             {
-                return EmitIntrinsicCompare(methodArgs[0], stack);
+                return EmitIntrinsicCompare(methodArgs[0], resolved.DeclaringType, stack);
             }
             if (resolved.Name == "GetArrayDataPointer" && methodArgs.Length == 1)
             {
@@ -4373,7 +4373,7 @@ public sealed class MethodCompiler
         return EmitValueEqualsI1(keyType, lhsLlvm, lhs, rhs);
     }
 
-    private bool EmitIntrinsicCompare(TypeReference keyType, List<StackSlot> stack)
+    private bool EmitIntrinsicCompare(TypeReference keyType, TypeDefinition intrinsicsType, List<StackSlot> stack)
     {
         var (rhs, rhsSlot) = Pop(stack);
         var (lhs, lhsSlot) = Pop(stack);
@@ -4467,6 +4467,21 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {gt} = icmp ugt ptr {lhs}, {rhs}");
             _funcs.AppendLine($"  {selGt} = select i1 {gt}, i32 1, i32 0");
             _funcs.AppendLine($"  {cmpRes} = select i1 {lt}, i32 -1, i32 {selGt}");
+        }
+        else if (lhsSlot.LlvmType.StartsWith("%struct.", StringComparison.Ordinal))
+        {
+            var throwMethod = intrinsicsType.Methods.FirstOrDefault(m => m.Name == "ThrowNotComparable");
+            if (throwMethod != null)
+            {
+                var callee = _mod.ResolveMethodSymbol(new SpecializedMethod(throwMethod, [], []));
+                cmpRes = NextTemp();
+                _funcs.AppendLine($"  {cmpRes} = call i32 @{callee}(ptr swifterror %eh.err)");
+                mayThrow = true;
+            }
+            else
+            {
+                cmpRes = "0";
+            }
         }
         else
         {
