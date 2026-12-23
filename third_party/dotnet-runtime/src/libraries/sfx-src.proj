@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.Build.Traversal">
+
+  <PropertyGroup>
+    <TargetFramework>$(NetCoreAppCurrent)-$(TargetOS)</TargetFramework>
+    <!-- Filter ProjectReferences to build the best matching target framework only. -->
+    <FilterTraversalProjectReferences>true</FilterTraversalProjectReferences>
+    <NoDefaultSlnGenSolutionFolder>true</NoDefaultSlnGenSolutionFolder>
+  </PropertyGroup>
+
+  <Import Project="NetCoreAppLibraryProjectReferences.props" />
+
+  <ItemGroup>
+    <ProjectReference Include="@(NetCoreAppLibrarySourceProject)" />
+    <ProjectReference Update="$(CoreLibProject)" />
+  </ItemGroup>
+
+</Project>
