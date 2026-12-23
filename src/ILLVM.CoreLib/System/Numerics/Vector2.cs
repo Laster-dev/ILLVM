@@ -203,45 +203,14 @@ namespace System.Numerics
         public static Vector2 Round(Vector2 x) => new Vector2(MathF.Round(x.X), MathF.Round(x.Y));
         public static Vector2 Round(Vector2 x, MidpointRounding mode) => new Vector2(MathF.Round(x.X, mode), MathF.Round(x.Y, mode));
         public static Vector2 Truncate(Vector2 x) => new Vector2(MathF.Truncate(x.X), MathF.Truncate(x.Y));
-        public static Vector2 Hypot(Vector2 x, Vector2 y) => new Vector2(HypotScalar(x.X, y.X), HypotScalar(x.Y, y.Y));
-        private static float HypotScalar(float x, float y)
-        {
-            x = MathF.Abs(x);
-            y = MathF.Abs(y);
-            if (float.IsInfinity(x) || float.IsInfinity(y)) return float.PositiveInfinity;
-            if (float.IsNaN(x)) return x;
-            if (float.IsNaN(y)) return y;
-            float max = MaxScalar(x, y);
-            if (max == 0f) return 0f;
-            float rx = x / max;
-            float ry = y / max;
-            return max * MathF.Sqrt(rx * rx + ry * ry);
-        }
+        public static Vector2 Hypot(Vector2 x, Vector2 y) => new Vector2(VectorScalarHelper.Hypot(x.X, y.X), VectorScalarHelper.Hypot(x.Y, y.Y));
         public static Vector2 DegreesToRadians(Vector2 degrees) => degrees * (MathF.PI / 180.0f);
         public static Vector2 RadiansToDegrees(Vector2 radians) => radians * (180.0f / MathF.PI);
 
-        private static float MinScalar(float a, float b)
-        {
-            if (float.IsNaN(a)) return a;
-            if (float.IsNaN(b)) return b;
-            if (a == 0f && b == 0f)
-                return float.IsNegative(a) ? a : b;
-            return a < b ? a : b;
-        }
-
-        private static float MaxScalar(float a, float b)
-        {
-            if (float.IsNaN(a)) return a;
-            if (float.IsNaN(b)) return b;
-            if (a == 0f && b == 0f)
-                return float.IsNegative(a) ? b : a;
-            return a > b ? a : b;
-        }
-
         public static Vector2 Min(Vector2 value1, Vector2 value2)
-            => new Vector2(MinScalar(value1.X, value2.X), MinScalar(value1.Y, value2.Y));
+            => new Vector2(VectorScalarHelper.Min(value1.X, value2.X), VectorScalarHelper.Min(value1.Y, value2.Y));
         public static Vector2 Max(Vector2 value1, Vector2 value2)
-            => new Vector2(MaxScalar(value1.X, value2.X), MaxScalar(value1.Y, value2.Y));
+            => new Vector2(VectorScalarHelper.Max(value1.X, value2.X), VectorScalarHelper.Max(value1.Y, value2.Y));
         public static Vector2 MinNumber(Vector2 x, Vector2 y)
             => new Vector2(float.MinNumber(x.X, y.X), float.MinNumber(x.Y, y.Y));
         public static Vector2 MaxNumber(Vector2 x, Vector2 y)
@@ -260,31 +229,22 @@ namespace System.Numerics
             => new Vector2(vector[xIndex], vector[yIndex]);
 
         public static Vector2 ConditionalSelect(Vector2 condition, Vector2 left, Vector2 right)
-        {
-            int cx = BitConverter.SingleToInt32Bits(condition.X);
-            int cy = BitConverter.SingleToInt32Bits(condition.Y);
-            int lx = BitConverter.SingleToInt32Bits(left.X);
-            int ly = BitConverter.SingleToInt32Bits(left.Y);
-            int rx = BitConverter.SingleToInt32Bits(right.X);
-            int ry = BitConverter.SingleToInt32Bits(right.Y);
-            return new Vector2(
-                BitConverter.Int32BitsToSingle((lx & cx) | (rx & ~cx)),
-                BitConverter.Int32BitsToSingle((ly & cy) | (ry & ~cy)));
-        }
+            => new Vector2(
+                VectorScalarHelper.Select(condition.X, left.X, right.X),
+                VectorScalarHelper.Select(condition.Y, left.Y, right.Y));
 
-        private static bool IsAllBitsSet(float f) => BitConverter.SingleToInt32Bits(f) == -1;
         public static bool All(Vector2 vector, float value) => vector.X == value && vector.Y == value;
         public static bool Any(Vector2 vector, float value) => vector.X == value || vector.Y == value;
         public static bool None(Vector2 vector, float value) => vector.X != value && vector.Y != value;
-        public static bool AllWhereAllBitsSet(Vector2 vector) => IsAllBitsSet(vector.X) && IsAllBitsSet(vector.Y);
-        public static bool AnyWhereAllBitsSet(Vector2 vector) => IsAllBitsSet(vector.X) || IsAllBitsSet(vector.Y);
-        public static bool NoneWhereAllBitsSet(Vector2 vector) => !IsAllBitsSet(vector.X) && !IsAllBitsSet(vector.Y);
+        public static bool AllWhereAllBitsSet(Vector2 vector) => VectorScalarHelper.IsAllBitsSet(vector.X) && VectorScalarHelper.IsAllBitsSet(vector.Y);
+        public static bool AnyWhereAllBitsSet(Vector2 vector) => VectorScalarHelper.IsAllBitsSet(vector.X) || VectorScalarHelper.IsAllBitsSet(vector.Y);
+        public static bool NoneWhereAllBitsSet(Vector2 vector) => !VectorScalarHelper.IsAllBitsSet(vector.X) && !VectorScalarHelper.IsAllBitsSet(vector.Y);
         public static int Count(Vector2 vector, float value) => (vector.X == value ? 1 : 0) + (vector.Y == value ? 1 : 0);
-        public static int CountWhereAllBitsSet(Vector2 vector) => (IsAllBitsSet(vector.X) ? 1 : 0) + (IsAllBitsSet(vector.Y) ? 1 : 0);
+        public static int CountWhereAllBitsSet(Vector2 vector) => (VectorScalarHelper.IsAllBitsSet(vector.X) ? 1 : 0) + (VectorScalarHelper.IsAllBitsSet(vector.Y) ? 1 : 0);
         public static int IndexOf(Vector2 vector, float value) => vector.X == value ? 0 : (vector.Y == value ? 1 : -1);
         public static int LastIndexOf(Vector2 vector, float value) => vector.Y == value ? 1 : (vector.X == value ? 0 : -1);
-        public static int IndexOfWhereAllBitsSet(Vector2 vector) => IsAllBitsSet(vector.X) ? 0 : (IsAllBitsSet(vector.Y) ? 1 : -1);
-        public static int LastIndexOfWhereAllBitsSet(Vector2 vector) => IsAllBitsSet(vector.Y) ? 1 : (IsAllBitsSet(vector.X) ? 0 : -1);
+        public static int IndexOfWhereAllBitsSet(Vector2 vector) => VectorScalarHelper.IsAllBitsSet(vector.X) ? 0 : (VectorScalarHelper.IsAllBitsSet(vector.Y) ? 1 : -1);
+        public static int LastIndexOfWhereAllBitsSet(Vector2 vector) => VectorScalarHelper.IsAllBitsSet(vector.Y) ? 1 : (VectorScalarHelper.IsAllBitsSet(vector.X) ? 0 : -1);
 
         public static bool EqualsAny(Vector2 left, Vector2 right) => left.X == right.X || left.Y == right.Y;
         public static bool GreaterThanAll(Vector2 left, Vector2 right) => left.X > right.X && left.Y > right.Y;
@@ -303,20 +263,19 @@ namespace System.Numerics
             return bx | (by << 1);
         }
 
-        private static float AllBitsOrZero(bool cond) => cond ? BitConverter.Int32BitsToSingle(-1) : 0f;
-        public static Vector2 IsEvenInteger(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsEvenInteger(vector.X)), AllBitsOrZero(float.IsEvenInteger(vector.Y)));
-        public static Vector2 IsOddInteger(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsOddInteger(vector.X)), AllBitsOrZero(float.IsOddInteger(vector.Y)));
-        public static Vector2 IsInteger(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsInteger(vector.X)), AllBitsOrZero(float.IsInteger(vector.Y)));
-        public static Vector2 IsFinite(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsFinite(vector.X)), AllBitsOrZero(float.IsFinite(vector.Y)));
-        public static Vector2 IsInfinity(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsInfinity(vector.X)), AllBitsOrZero(float.IsInfinity(vector.Y)));
-        public static Vector2 IsPositiveInfinity(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsPositiveInfinity(vector.X)), AllBitsOrZero(float.IsPositiveInfinity(vector.Y)));
-        public static Vector2 IsNegativeInfinity(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsNegativeInfinity(vector.X)), AllBitsOrZero(float.IsNegativeInfinity(vector.Y)));
-        public static Vector2 IsNaN(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsNaN(vector.X)), AllBitsOrZero(float.IsNaN(vector.Y)));
-        public static Vector2 IsNegative(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsNegative(vector.X)), AllBitsOrZero(float.IsNegative(vector.Y)));
-        public static Vector2 IsPositive(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsPositive(vector.X)), AllBitsOrZero(float.IsPositive(vector.Y)));
-        public static Vector2 IsNormal(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsNormal(vector.X)), AllBitsOrZero(float.IsNormal(vector.Y)));
-        public static Vector2 IsSubnormal(Vector2 vector) => new Vector2(AllBitsOrZero(float.IsSubnormal(vector.X)), AllBitsOrZero(float.IsSubnormal(vector.Y)));
-        public static Vector2 IsZero(Vector2 vector) => new Vector2(AllBitsOrZero(vector.X == 0f), AllBitsOrZero(vector.Y == 0f));
+        public static Vector2 IsEvenInteger(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsEvenInteger(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsEvenInteger(vector.Y)));
+        public static Vector2 IsOddInteger(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsOddInteger(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsOddInteger(vector.Y)));
+        public static Vector2 IsInteger(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsInteger(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsInteger(vector.Y)));
+        public static Vector2 IsFinite(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsFinite(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsFinite(vector.Y)));
+        public static Vector2 IsInfinity(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsInfinity(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsInfinity(vector.Y)));
+        public static Vector2 IsPositiveInfinity(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsPositiveInfinity(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsPositiveInfinity(vector.Y)));
+        public static Vector2 IsNegativeInfinity(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsNegativeInfinity(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsNegativeInfinity(vector.Y)));
+        public static Vector2 IsNaN(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsNaN(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsNaN(vector.Y)));
+        public static Vector2 IsNegative(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsNegative(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsNegative(vector.Y)));
+        public static Vector2 IsPositive(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsPositive(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsPositive(vector.Y)));
+        public static Vector2 IsNormal(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsNormal(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsNormal(vector.Y)));
+        public static Vector2 IsSubnormal(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(float.IsSubnormal(vector.X)), VectorScalarHelper.AllBitsOrZero(float.IsSubnormal(vector.Y)));
+        public static Vector2 IsZero(Vector2 vector) => new Vector2(VectorScalarHelper.AllBitsOrZero(vector.X == 0f), VectorScalarHelper.AllBitsOrZero(vector.Y == 0f));
 
         public static Vector2 operator +(Vector2 a, Vector2 b) => new Vector2(a.X + b.X, a.Y + b.Y);
         public static Vector2 operator -(Vector2 a, Vector2 b) => new Vector2(a.X - b.X, a.Y - b.Y);
@@ -340,5 +299,52 @@ namespace System.Numerics
             string sep = NumberFormatInfo.GetInstance(formatProvider).NumberGroupSeparator;
             return "<" + X.ToString(format, formatProvider) + sep + " " + Y.ToString(format, formatProvider) + ">";
         }
+    }
+
+    internal static class VectorScalarHelper
+    {
+        internal static float Hypot(float x, float y)
+        {
+            x = MathF.Abs(x);
+            y = MathF.Abs(y);
+            if (float.IsInfinity(x) || float.IsInfinity(y)) return float.PositiveInfinity;
+            if (float.IsNaN(x)) return x;
+            if (float.IsNaN(y)) return y;
+            float max = Max(x, y);
+            if (max == 0f) return 0f;
+            float rx = x / max;
+            float ry = y / max;
+            return max * MathF.Sqrt(rx * rx + ry * ry);
+        }
+
+        internal static float Min(float a, float b)
+        {
+            if (float.IsNaN(a)) return a;
+            if (float.IsNaN(b)) return b;
+            if (a == 0f && b == 0f)
+                return float.IsNegative(a) ? a : b;
+            return a < b ? a : b;
+        }
+
+        internal static float Max(float a, float b)
+        {
+            if (float.IsNaN(a)) return a;
+            if (float.IsNaN(b)) return b;
+            if (a == 0f && b == 0f)
+                return float.IsNegative(a) ? b : a;
+            return a > b ? a : b;
+        }
+
+        internal static float Select(float condition, float left, float right)
+        {
+            int c = BitConverter.SingleToInt32Bits(condition);
+            int l = BitConverter.SingleToInt32Bits(left);
+            int r = BitConverter.SingleToInt32Bits(right);
+            return BitConverter.Int32BitsToSingle((l & c) | (r & ~c));
+        }
+
+        internal static bool IsAllBitsSet(float f) => BitConverter.SingleToInt32Bits(f) == -1;
+        internal static float AllBitsOrZero(bool cond) => cond ? BitConverter.Int32BitsToSingle(-1) : 0f;
+        internal static uint SignBit(float f) => (uint)BitConverter.SingleToInt32Bits(f) >> 31;
     }
 }
