@@ -17,12 +17,14 @@ internal static class Program
         string suiteDir = "";
         string outDir = "";
         bool trace = false;
+        bool stripNewtonsoft = false;
         string[]? onlyFiles = null;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--suite-dir" && i + 1 < args.Length) suiteDir = args[++i];
             else if (args[i] == "--out-dir" && i + 1 < args.Length) outDir = args[++i];
             else if (args[i] == "--trace") trace = true;
+            else if (args[i] == "--strip-newtonsoft") stripNewtonsoft = true;
             else if (args[i] == "--files" && i + 1 < args.Length) onlyFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
@@ -67,8 +69,35 @@ internal static class Program
         {
             string dest = Path.Combine(outDir, Path.GetFileName(file));
             string src = File.ReadAllText(file);
+            if (stripNewtonsoft)
+            {
+                var rawTree = CSharpSyntaxTree.ParseText(src, parseOpts);
+                var cleanedRoot = new NewtonsoftStripper().Visit(rawTree.GetRoot());
+                src = cleanedRoot.ToFullString();
+            }
             File.WriteAllText(dest, src);
             trees.Add(CSharpSyntaxTree.ParseText(src, parseOpts, path: Path.GetFileName(file)));
+        }
+
+        string resxPath = Path.Combine(suiteDir, "Resources", "Strings.resx");
+        if (File.Exists(resxPath))
+        {
+            var doc = System.Xml.Linq.XDocument.Load(resxPath);
+            var srSb = new StringBuilder();
+            srSb.AppendLine("namespace System.Text.Json.Tests {");
+            srSb.AppendLine("internal static class SR {");
+            foreach (var data in doc.Descendants("data"))
+            {
+                string? name = data.Attribute("name")?.Value;
+                string? val = data.Element("value")?.Value;
+                if (string.IsNullOrEmpty(name) || val == null) continue;
+                string escaped = SymbolDisplay.FormatLiteral(val, true);
+                srSb.AppendLine($"    public static string {name} => {escaped};");
+            }
+            srSb.AppendLine("} }");
+            string srSrc = srSb.ToString();
+            File.WriteAllText(Path.Combine(outDir, "SR.cs"), srSrc);
+            trees.Add(CSharpSyntaxTree.ParseText(srSrc, parseOpts, path: "SR.cs"));
         }
 
         var compilation = CSharpCompilation.Create(
@@ -292,6 +321,31 @@ internal static class Program
             return 1;
 
         return Run(exePath, "");
+    }
+
+    private sealed class NewtonsoftStripper : CSharpSyntaxRewriter
+    {
+        private static bool MentionsNewtonsoft(SyntaxNode node)
+        {
+            string text = node.WithoutTrivia().ToString();
+            return text.Contains("Newtonsoft", StringComparison.Ordinal)
+                || text.Contains("JsonTextReader", StringComparison.Ordinal)
+                || text.Contains("JsonTextWriter", StringComparison.Ordinal)
+                || text.Contains("JsonToken.", StringComparison.Ordinal)
+                || text.Contains("StringEscapeHandling", StringComparison.Ordinal);
+        }
+
+        public override SyntaxNode? VisitUsingDirective(UsingDirectiveSyntax node)
+            => node.Name?.ToString().Contains("Newtonsoft", StringComparison.Ordinal) == true ? null : base.VisitUsingDirective(node);
+
+        public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
+            => MentionsNewtonsoft(node) ? null : base.VisitMethodDeclaration(node);
+
+        public override SyntaxNode? VisitPropertyDeclaration(PropertyDeclarationSyntax node)
+            => MentionsNewtonsoft(node) ? null : base.VisitPropertyDeclaration(node);
+
+        public override SyntaxNode? VisitFieldDeclaration(FieldDeclarationSyntax node)
+            => MentionsNewtonsoft(node) ? null : base.VisitFieldDeclaration(node);
     }
 
     private static ISymbol? FindMember(INamedTypeSymbol type, string name)

@@ -175,6 +175,24 @@ public static class PlatformDetection
     public static bool IsReflectionEmitSupported => false;
     public static bool IsInvokingStaticMethodsSupported => false;
     public static bool IsNotBuiltWithAggressiveTrimming => true;
+    public static bool IsWasm => false;
+    public static bool IsCoreCLR => true;
+    public static bool IsNotBrowserOnCI => true;
+}
+
+public enum RuntimeConfiguration { Checked, Debug, Release }
+[Flags] public enum TargetFrameworkMonikers { Netcoreapp = 1, NetFramework = 2 }
+
+[AttributeUsage(AttributeTargets.Method | AttributeTargets.Class, AllowMultiple = true)]
+public sealed class SkipOnCoreClrAttribute : Attribute
+{
+    public SkipOnCoreClrAttribute(string reason, RuntimeConfiguration config = RuntimeConfiguration.Checked) { }
+}
+
+[AttributeUsage(AttributeTargets.Method | AttributeTargets.Class, AllowMultiple = true)]
+public sealed class SkipOnTargetFrameworkAttribute : Attribute
+{
+    public SkipOnTargetFrameworkAttribute(TargetFrameworkMonikers tfm, string? reason = null) { }
 }
 
 namespace System.Tests

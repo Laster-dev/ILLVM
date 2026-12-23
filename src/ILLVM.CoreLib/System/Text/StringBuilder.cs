@@ -277,6 +277,15 @@ namespace System.Text
         public StringBuilder AppendLine(ref AppendInterpolatedStringHandler handler) => Append("\r\n");
         public StringBuilder AppendLine(IFormatProvider provider, ref AppendInterpolatedStringHandler handler) => Append("\r\n");
 
+        public StringBuilder AppendFormat(string format, object arg0) => Append(string.Format(format, arg0));
+        public StringBuilder AppendFormat(string format, object arg0, object arg1) => Append(string.Format(format, arg0, arg1));
+        public StringBuilder AppendFormat(string format, object arg0, object arg1, object arg2) => Append(string.Format(format, arg0, arg1, arg2));
+        public StringBuilder AppendFormat(string format, params object[] args) => Append(string.Format(format, args));
+        public StringBuilder AppendFormat(IFormatProvider provider, string format, object arg0) => Append(string.Format(provider, format, arg0));
+        public StringBuilder AppendFormat(IFormatProvider provider, string format, object arg0, object arg1) => Append(string.Format(provider, format, arg0, arg1));
+        public StringBuilder AppendFormat(IFormatProvider provider, string format, object arg0, object arg1, object arg2) => Append(string.Format(provider, format, arg0, arg1, arg2));
+        public StringBuilder AppendFormat(IFormatProvider provider, string format, params object[] args) => Append(string.Format(provider, format, args));
+
         public StringBuilder AppendJoin(string separator, params string[] values)
         {
             if (values == null) throw new ArgumentNullException("values");
