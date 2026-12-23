@@ -181,7 +181,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 通过 [ILLVM.OfficialTestRunner](tools/ILLVM.OfficialTestRunner/Program.cs) 稀疏检出微软官方 `dotnet/runtime` 测试源码并展开为无反射静态直调原生编译运行（不修改官方测试断言），持续推进运行时语义 100% 真实对齐：
 
 #### 已测试通过项
-- [x] **ILLVM 官方 CI 回归**：`ILLVM.Analyzers.Tests` 全量通过 + `ILLVM.Tests` **334 passed, 0 failed**（全部 `--debug-arc` 零内存泄漏）；`ILLVM.CoreLib`（Release/Debug）与 `ILLVM.Compiler` 在 `-warnaserror` 下 **0 警告 0 错误**
+- [x] **ILLVM 官方 CI 回归**：`ILLVM.Analyzers.Tests` 全量通过 + `ILLVM.Tests` **339 passed, 0 failed**（全部 `--debug-arc` 零内存泄漏）；`ILLVM.CoreLib`（Release/Debug）与 `ILLVM.Compiler` 在 `-warnaserror` 下 **0 警告 0 错误**
 - [x] **`System.IO.Compression`（`ZLibCompressionOptionsUnitTests.cs`）**：**15 passed, 0 failed**（对齐 `WindowLog2 = -1` 默认值及 `CompressionLevel`/`CompressionStrategy`/`WindowLog2` 越界校验）
 - [x] **`System.Linq` 第一批（`EnumerableTests` / `AnyTests` / `AllTests` / `CountTests` / `ChunkTests` / `ConcatTests` / `ContainsTests` / `DistinctTests`）**：**35,968 passed, 1 failed**（修复 `String` 接口分发 `type_id = -10`、`String : IEnumerable<char>`、`ArgumentOutOfRangeException(paramName)`、`Chunk` 容量上限、`ConcatNIterator` 64 元素分块链防栈溢出与计数溢出、`Contains(source, value, null)`；唯一失败为 `int[].Cast<object>()` 触及非泛型 `Array` 枚举红线）
 - [x] **`System.Linq` 第二批与第三批核心用例**：`AggregateTests`、`AggregateByTests`、`CountByTests`、`DefaultIfEmptyTests` 全通过；`AverageTests`（含 `Int`/`Long`/`Float`/`Double`/`Decimal`/`Nullable<decimal>` 全部重载）**293 passed, 0 failed**（真 96 位 `UInt128` 定点数算术 + 修复 `CompilerIntrinsics.GenericEquals` 对 `Nullable<T>` 内部 `IEquatable<T>` 解包与 `TakeLastIterator` 容量上限）；`ElementAtTests`/`ElementAtOrDefaultTests`/`FirstOrDefaultTests` **92 passed, 0 failed**（修复一维数组与 `String` `isinst` 泛型接口检查、延迟 `FinalizeTypeHelpers` 发射、`ElementAt(Index)` `^0` 顺序及 `ImmutableArray` 索引边界）；`AppendPrependTests` **28 passed, 0 failed**（实现 $O(1)$ 不可变链式 `AppendPrependNIterator<TSource>`）；`ExceptTests` **23 passed, 0 failed**；`JoinTests` **31 passed, 0 failed**（对齐 `(TOuter Outer, TInner Inner)` 命名元组、`Join` 系列跳过 `null` 键及 `String : IComparable/ICloneable`）
@@ -199,7 +199,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 五、永久架构红线（按设计明确放弃，不计划支持）
 以下原版 .NET 特性与 ILLVM“零 GC、零 CRT、零反射、零装箱”的核心设计冲突，已记录在 [docs/api_exclusions.json](docs/api_exclusions.json) 中：
-- **运行时反射**：`System.Reflection`、`Type.GetMethod`/`GetProperty`、`Activator.CreateInstance`（非泛型动态重载；泛型 `Activator.CreateInstance<T>()` 与闭世界零反射 `Type` 基础标识已支持）
+- **开放世界运行时反射**：`System.Reflection.Emit` 与开放世界未知类型的动态泛型实例化（`MakeGenericType`/`MakeGenericMethod`）；已支持**双层受限闭世界静态反射**（编译期字面量裁剪 `typeof(T).GetProperty("...")` + `[DynamicallyAccessedMembers]` `.rdata` 永生描述符与静态 Thunk：`Type.GetProperties`/`GetProperty`/`GetFields`/`GetField`/`GetMethods`/`GetMethod`/`GetConstructors`、`PropertyInfo.GetValue`/`SetValue`、`FieldInfo.GetValue`/`SetValue`、`MethodInfo.Invoke`、`ConstructorInfo.Invoke` 及 `Activator.CreateInstance(Type)`）
 - **动态代码生成**：`System.Reflection.Emit`、`Regex.CompileToAssembly`、`Expression.Compile()`
 - **GC 与追踪式回收**：`System.GC`（实际回收由确定性 ARC + CWSO 群组计数完成，不引入追踪式 GC / STW）
 - **值类型装箱与非泛型容器**：非泛型 `ArrayList` / `Hashtable` / `IEnumerable`（非泛型）

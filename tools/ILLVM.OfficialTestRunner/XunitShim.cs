@@ -395,6 +395,13 @@ namespace Xunit
                 throw new Xunit.Sdk.XunitException("Assert.Empty() Failure: collection was not empty");
         }
 
+        public static void NotEmpty(IEnumerable collection)
+        {
+            var e = collection.GetEnumerator();
+            if (!e.MoveNext())
+                throw new Xunit.Sdk.XunitException("Assert.NotEmpty() Failure: collection was empty");
+        }
+
         public static T Single<T>(IEnumerable<T> collection)
         {
             using var e = collection.GetEnumerator();

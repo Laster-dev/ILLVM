@@ -166,6 +166,11 @@ namespace System.Runtime.CompilerServices
         public static ref T SpanAsRef<T>(byte* ptr) => throw null;
         public static bool TypeImplementsInterface(int srcTypeId, int ifaceTypeId) => false;
         public static byte[] GetEmbeddedResourceBytes(string name) => null;
+        public static Reflection.PropertyInfo[] GetPropertiesForType(int typeId) => Array.Empty<Reflection.PropertyInfo>();
+        public static Reflection.FieldInfo[] GetFieldsForType(int typeId) => Array.Empty<Reflection.FieldInfo>();
+        public static Reflection.ConstructorInfo[] GetConstructorsForType(int typeId) => Array.Empty<Reflection.ConstructorInfo>();
+        public static Reflection.MethodInfo[] GetMethodsForType(int typeId) => Array.Empty<Reflection.MethodInfo>();
+        public static object CreateInstanceByTypeId(int typeId) => null;
     }
 
     /// <summary>供编译器（如 fixed (char* p = str)）与 ILLVM.CoreLib 内部调用的运行时辅助类。</summary>

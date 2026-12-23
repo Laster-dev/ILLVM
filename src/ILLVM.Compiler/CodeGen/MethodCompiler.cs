@@ -3243,6 +3243,24 @@ public sealed class MethodCompiler
                 Push(stack, new StackSlot("ptr", true), r);
                 return false;
             }
+            if (resolved.Name is "GetPropertiesForType" or "GetFieldsForType" or "GetConstructorsForType" or "GetMethodsForType" or "CreateInstanceByTypeId"
+                && methodArgs.Length == 0)
+            {
+                var (tidVal, tidSlot) = Pop(stack);
+                var tidI32 = CoerceValue(tidVal, tidSlot.LlvmType, "i32", false);
+                string fn = resolved.Name switch
+                {
+                    "GetPropertiesForType" => _mod.RequestReflectionProperties(),
+                    "GetFieldsForType" => _mod.RequestReflectionFields(),
+                    "GetConstructorsForType" => _mod.RequestReflectionConstructors(),
+                    "GetMethodsForType" => _mod.RequestReflectionMethods(),
+                    _ => _mod.RequestActivatorCreateInstance()
+                };
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call ptr @{fn}(i32 {tidI32})");
+                Push(stack, new StackSlot("ptr", true), res);
+                return false;
+            }
         }
 
         // 第一层静态 Type 标识 + 编译期常量折叠（typeof(T) == typeof(U) / IsValueType / Name / FullName 等 0 字节蒸发）

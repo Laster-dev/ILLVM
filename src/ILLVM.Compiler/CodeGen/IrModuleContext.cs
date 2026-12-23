@@ -55,6 +55,11 @@ public sealed class IrModuleContext
     private readonly Dictionary<string, string> _delegateCallbackRegistrars = new();
     private readonly Dictionary<string, TypeReference> _delegateTargetDeclTypes = new();
     private bool _emittedDelegateGetMethod;
+    private bool _emittedReflProperties;
+    private bool _emittedReflFields;
+    private bool _emittedReflConstructors;
+    private bool _emittedReflMethods;
+    private bool _emittedActivatorCreateInstance;
     private int _nextSyntheticTypeId = -1000;
     private bool _emittedTypeVTable;
     private bool _emittedGetTypeById;
@@ -370,7 +375,7 @@ public sealed class IrModuleContext
         return false;
     }
 
-    private bool StructHasArcFields(TypeReference structType)
+    internal bool StructHasArcFields(TypeReference structType)
     {
         var layout = Types.GetOrCreateLayout(structType);
         foreach (var f in layout.InstanceFields)
@@ -385,7 +390,7 @@ public sealed class IrModuleContext
 
     private readonly Dictionary<string, (string Retain, string Release)> _arrayStructHelpers = new(StringComparer.Ordinal);
 
-    private void EmitRetainStructFields(TypeReference structType, string structPtrExpr, StringBuilder sb, ref int idx)
+    internal void EmitRetainStructFields(TypeReference structType, string structPtrExpr, StringBuilder sb, ref int idx)
     {
         var resolved = structType.Resolve();
         if (resolved == null || resolved.IsEnum) return;
@@ -1914,7 +1919,13 @@ public sealed class IrModuleContext
         return "illvm_get_embedded_resource";
     }
 
-    public void FinalizeTypeHelpers()
+    public string RequestReflectionProperties() { _emittedReflProperties = true; return "illvm_refl_get_properties"; }
+    public string RequestReflectionFields() { _emittedReflFields = true; return "illvm_refl_get_fields"; }
+    public string RequestReflectionConstructors() { _emittedReflConstructors = true; return "illvm_refl_get_constructors"; }
+    public string RequestReflectionMethods() { _emittedReflMethods = true; return "illvm_refl_get_methods"; }
+    public string RequestActivatorCreateInstance() { _emittedActivatorCreateInstance = true; return "illvm_activator_create_instance"; }
+
+    public void FinalizeTypeHelpers(ReachabilityResult reachability)
     {
         foreach (var (fnName, targetType) in _pendingIsInstanceHelpers)
             EmitIsInstanceHelper(fnName, targetType);
@@ -1961,14 +1972,18 @@ public sealed class IrModuleContext
             _helperFuncs.AppendLine();
         }
 
+        if (_emittedDelegateGetMethod || _emittedReflMethods)
+        {
+            TypeDefs.AppendLine("%IllvmMethodInfoObject = type { %IllvmObjectHeader, ptr, ptr, ptr, i32, i32, ptr }");
+        }
+
         if (_emittedDelegateGetMethod)
         {
             var rmiLayout = Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Reflection.RuntimeMethodInfo");
             if (rmiLayout != null)
             {
-                TypeDefs.AppendLine("%IllvmMethodInfoObject = type { %IllvmObjectHeader, ptr }");
                 var fallbackSym = "@__illvm_mi_fallback";
-                Globals.AppendLine($"{fallbackSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr null }}");
+                Globals.AppendLine($"{fallbackSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr null, ptr null, ptr null, i32 0, i32 0, ptr null }}");
 
                 var entries = new List<(string FnSym, string MiSym)>();
                 var miByTypeGlobal = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1979,7 +1994,7 @@ public sealed class IrModuleContext
                     if (!miByTypeGlobal.TryGetValue(typeGlobal, out var miSym))
                     {
                         miSym = $"@__illvm_mi_{miIdx++}";
-                        Globals.AppendLine($"{miSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {typeGlobal} }}");
+                        Globals.AppendLine($"{miSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {typeGlobal}, ptr null, ptr null, i32 0, i32 0, ptr null }}");
                         miByTypeGlobal[typeGlobal] = miSym;
                     }
                     entries.Add((fnSym, miSym));
@@ -2031,6 +2046,10 @@ public sealed class IrModuleContext
                 }
             }
         }
+
+        ReflectionMetadataEmitter.EmitAll(
+            this, reachability,
+            _emittedReflProperties, _emittedReflFields, _emittedReflConstructors, _emittedReflMethods, _emittedActivatorCreateInstance);
 
         if (!_emittedTypeImplementsInterface) return;
         const string fn = "illvm_type_implements_interface";

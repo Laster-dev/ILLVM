@@ -366,20 +366,4 @@ namespace System.Reflection
     }
 
     internal sealed class RuntimeAssembly : Assembly { }
-
-    public abstract class MethodBase
-    {
-        public virtual Type DeclaringType => null;
-        public virtual string Name => string.Empty;
-    }
-
-    public abstract class MethodInfo : MethodBase { }
-
-    internal sealed class RuntimeMethodInfo : MethodInfo
-    {
-#pragma warning disable CS0649
-        internal Type _declaringType;
-#pragma warning restore CS0649
-        public override Type DeclaringType => _declaringType;
-    }
 }

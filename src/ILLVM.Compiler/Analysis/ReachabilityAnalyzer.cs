@@ -19,6 +19,37 @@ public sealed class ReachabilityResult
     public bool NeedsTypeNames { get; set; }
     public HashSet<string> ReachableMethodKeys { get; } = new(StringComparer.Ordinal);
     public HashSet<string> CalledVirtualSignatureKeys { get; } = new(StringComparer.Ordinal);
+    public ReflectionReachability Reflection { get; } = new();
+}
+
+/// <summary>受限静态反射（闭世界按调用点字面量与特性精准裁剪）可达性元数据。</summary>
+public sealed class ReflectionReachability
+{
+    public bool NeedsProperties { get; set; }
+    public bool NeedsFields { get; set; }
+    public bool NeedsConstructors { get; set; }
+    public bool NeedsMethods { get; set; }
+    public bool NeedsActivator { get; set; }
+    public bool HasDynamicProperties { get; set; }
+    public bool HasDynamicFields { get; set; }
+    public bool HasDynamicConstructors { get; set; }
+    public bool HasDynamicMethods { get; set; }
+    public bool HasDynamicActivator { get; set; }
+    public HashSet<string> LiteralTypeKeys { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, HashSet<string>> PropertyNamesByType { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> AllPropertiesTypes { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, HashSet<string>> FieldNamesByType { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> AllFieldsTypes { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, HashSet<string>> MethodNamesByType { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> AllMethodsTypes { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> ConstructorTypes { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> DynamicPropertyNames { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> DynamicFieldNames { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> DynamicMethodNames { get; } = new(StringComparer.Ordinal);
+    public List<(SpecializedType Owner, PropertyDefinition Prop, TypeReference PropType)> RetainedProperties { get; } = new();
+    public List<(SpecializedType Owner, FieldDefinition Field, TypeReference FieldType)> RetainedFields { get; } = new();
+    public List<(SpecializedType Owner, MethodDefinition Ctor)> RetainedConstructors { get; } = new();
+    public List<(SpecializedType Owner, MethodDefinition Method)> RetainedMethods { get; } = new();
 }
 
 /// <summary>
@@ -53,6 +84,7 @@ public static class ReachabilityAnalyzer
         var visitedBoxedTypes = new HashSet<string>();
         var concreteClasses = new List<SpecializedType>();
         var boxedValueSpecs = new List<SpecializedType>();
+        var retainedReflMemberKeys = new HashSet<string>(StringComparer.Ordinal);
         var queue = new Queue<SpecializedMethod>();
 
         void EnqueueMethod(SpecializedMethod m)
@@ -283,6 +315,8 @@ public static class ReachabilityAnalyzer
 
         EnqueueMethod(entry);
 
+        do
+        {
         while (queue.Count > 0)
         {
             var current = queue.Dequeue();
@@ -491,6 +525,96 @@ public static class ReachabilityAnalyzer
                             if (rmi != null) RegisterType(rmi);
                         }
 
+                        if (def.DeclaringType.FullName != "System.Type" &&
+                            resolved.DeclaringType.FullName == "System.Type" &&
+                            resolved.Name is "GetProperty" or "GetProperties" or "GetField" or "GetFields"
+                                or "GetMethod" or "GetMethods" or "GetConstructor" or "GetConstructors")
+                        {
+                            result.NeedsTypeNames = true;
+                            var (litTypeKey, litName) = TryPeekReflectionArgs(instr, ctx);
+                            string runtimeClass = resolved.Name switch
+                            {
+                                "GetProperty" or "GetProperties" => "System.Reflection.RuntimePropertyInfo",
+                                "GetField" or "GetFields" => "System.Reflection.RuntimeFieldInfo",
+                                "GetConstructor" or "GetConstructors" => "System.Reflection.RuntimeConstructorInfo",
+                                _ => "System.Reflection.RuntimeMethodInfo"
+                            };
+                            var rtInfo = resolved.DeclaringType.Module.GetType(runtimeClass);
+                            if (rtInfo != null) RegisterType(rtInfo);
+
+                            switch (resolved.Name)
+                            {
+                                case "GetProperty":
+                                    result.Reflection.NeedsProperties = true;
+                                    if (litTypeKey != null && litName != null)
+                                    {
+                                        if (!result.Reflection.PropertyNamesByType.TryGetValue(litTypeKey, out var set))
+                                            result.Reflection.PropertyNamesByType[litTypeKey] = set = new(StringComparer.Ordinal);
+                                        set.Add(litName);
+                                    }
+                                    else if (litTypeKey != null) result.Reflection.AllPropertiesTypes.Add(litTypeKey);
+                                    else if (litName != null) result.Reflection.DynamicPropertyNames.Add(litName);
+                                    else result.Reflection.HasDynamicProperties = true;
+                                    break;
+                                case "GetProperties":
+                                    result.Reflection.NeedsProperties = true;
+                                    if (litTypeKey != null) result.Reflection.AllPropertiesTypes.Add(litTypeKey);
+                                    else result.Reflection.HasDynamicProperties = true;
+                                    break;
+                                case "GetField":
+                                    result.Reflection.NeedsFields = true;
+                                    if (litTypeKey != null && litName != null)
+                                    {
+                                        if (!result.Reflection.FieldNamesByType.TryGetValue(litTypeKey, out var set))
+                                            result.Reflection.FieldNamesByType[litTypeKey] = set = new(StringComparer.Ordinal);
+                                        set.Add(litName);
+                                    }
+                                    else if (litTypeKey != null) result.Reflection.AllFieldsTypes.Add(litTypeKey);
+                                    else if (litName != null) result.Reflection.DynamicFieldNames.Add(litName);
+                                    else result.Reflection.HasDynamicFields = true;
+                                    break;
+                                case "GetFields":
+                                    result.Reflection.NeedsFields = true;
+                                    if (litTypeKey != null) result.Reflection.AllFieldsTypes.Add(litTypeKey);
+                                    else result.Reflection.HasDynamicFields = true;
+                                    break;
+                                case "GetConstructor" or "GetConstructors":
+                                    result.Reflection.NeedsConstructors = true;
+                                    if (litTypeKey != null) result.Reflection.ConstructorTypes.Add(litTypeKey);
+                                    else result.Reflection.HasDynamicConstructors = true;
+                                    break;
+                                case "GetMethod":
+                                    result.Reflection.NeedsMethods = true;
+                                    if (litTypeKey != null && litName != null)
+                                    {
+                                        if (!result.Reflection.MethodNamesByType.TryGetValue(litTypeKey, out var set))
+                                            result.Reflection.MethodNamesByType[litTypeKey] = set = new(StringComparer.Ordinal);
+                                        set.Add(litName);
+                                    }
+                                    else if (litTypeKey != null) result.Reflection.AllMethodsTypes.Add(litTypeKey);
+                                    else if (litName != null) result.Reflection.DynamicMethodNames.Add(litName);
+                                    else result.Reflection.HasDynamicMethods = true;
+                                    break;
+                                case "GetMethods":
+                                    result.Reflection.NeedsMethods = true;
+                                    if (litTypeKey != null) result.Reflection.AllMethodsTypes.Add(litTypeKey);
+                                    else result.Reflection.HasDynamicMethods = true;
+                                    break;
+                            }
+                        }
+
+                        if (resolved.DeclaringType.FullName == "System.Activator" &&
+                            resolved.Name == "CreateInstance" &&
+                            resolved.Parameters.Count == 1 &&
+                            resolved.Parameters[0].ParameterType.FullName == "System.Type")
+                        {
+                            result.Reflection.NeedsActivator = true;
+                            result.Reflection.NeedsConstructors = true;
+                            var (litTypeKey, _) = TryPeekReflectionArgs(instr, ctx);
+                            if (litTypeKey != null) result.Reflection.ConstructorTypes.Add(litTypeKey);
+                            else result.Reflection.HasDynamicActivator = true;
+                        }
+
                         if (instr.OpCode.Code == Code.Newobj || resolved.HasThis)
                             RegisterType(concreteDecl, allowSystemObject: instr.OpCode.Code == Code.Newobj);
 
@@ -592,6 +716,8 @@ public static class ReachabilityAnalyzer
                 else if (instr.Operand is TypeReference typeRef)
                 {
                     var concreteTr = ctx.Substitute(typeRef);
+                    if (instr.OpCode.Code == Code.Ldtoken)
+                        result.Reflection.LiteralTypeKeys.Add(GenericContext.FormatTypeKey(concreteTr));
                     RegisterType(concreteTr);
                     if (instr.OpCode.Code is Code.Box or Code.Unbox or Code.Unbox_Any)
                     {
@@ -611,7 +737,157 @@ public static class ReachabilityAnalyzer
             }
         }
 
+        if (result.Reflection.NeedsProperties || result.Reflection.NeedsFields
+            || result.Reflection.NeedsConstructors || result.Reflection.NeedsMethods || result.Reflection.NeedsActivator)
+        {
+            CollectReflectionMembers(result, concreteClasses, retainedReflMemberKeys, EnqueueMethod, t => RegisterType(t));
+        }
+        } while (queue.Count > 0);
+
         return result;
+    }
+
+    private static (string? TypeKey, string? LiteralName) TryPeekReflectionArgs(Instruction callInstr, GenericContext ctx)
+    {
+        string? typeKey = null;
+        string? litName = null;
+        var cur = callInstr.Previous;
+        for (int step = 0; step < 6 && cur != null; step++, cur = cur.Previous)
+        {
+            if (litName == null && cur.OpCode.Code == Code.Ldstr && cur.Operand is string s)
+                litName = s;
+            if (typeKey == null && cur.OpCode.Code == Code.Call && cur.Operand is MethodReference mr
+                && mr.DeclaringType.FullName == "System.Type" && mr.Name == "GetTypeFromHandle"
+                && cur.Previous?.OpCode.Code == Code.Ldtoken && cur.Previous.Operand is TypeReference tr)
+            {
+                typeKey = GenericContext.FormatTypeKey(ctx.Substitute(tr));
+            }
+        }
+        return (typeKey, litName);
+    }
+
+    private static int GetDynamicallyAccessedMemberMask(TypeDefinition def)
+    {
+        int mask = 0;
+        foreach (var ca in def.CustomAttributes)
+        {
+            if (ca.AttributeType.FullName == "System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembersAttribute"
+                && ca.ConstructorArguments.Count > 0 && ca.ConstructorArguments[0].Value is int v)
+                mask |= v;
+        }
+        return mask;
+    }
+
+    private static void CollectReflectionMembers(
+        ReachabilityResult result,
+        List<SpecializedType> concreteClasses,
+        HashSet<string> retainedReflMemberKeys,
+        Action<SpecializedMethod> enqueueMethod,
+        Action<TypeReference> registerType)
+    {
+        var refl = result.Reflection;
+        for (int i = 0; i < concreteClasses.Count; i++)
+        {
+            var spec = concreteClasses[i];
+            var def = spec.Definition;
+            if (def.IsInterface || def.Name.StartsWith("<", StringComparison.Ordinal))
+                continue;
+
+            string typeKey = GenericContext.FormatTypeKey(MakeConcreteDeclaringType(def, spec.TypeArgs));
+            int damMask = GetDynamicallyAccessedMemberMask(def);
+            bool isExplicitType = refl.LiteralTypeKeys.Contains(typeKey) || damMask != 0;
+            var rootDecl = def;
+            while (rootDecl.DeclaringType != null) rootDecl = rootDecl.DeclaringType;
+            bool isSystemType = rootDecl.Namespace.StartsWith("System", StringComparison.Ordinal)
+                             || rootDecl.Namespace.StartsWith("Microsoft", StringComparison.Ordinal);
+            if (isSystemType && !isExplicitType)
+                continue;
+
+            if (refl.NeedsProperties)
+            {
+                bool allProps = refl.AllPropertiesTypes.Contains(typeKey)
+                             || (damMask & (0x0200 | 0x0400)) != 0
+                             || (refl.HasDynamicProperties && (isExplicitType || !isSystemType));
+                refl.PropertyNamesByType.TryGetValue(typeKey, out var literalNames);
+                foreach (var prop in def.Properties)
+                {
+                    if (prop.HasParameters) continue;
+                    bool keep = allProps
+                        || (literalNames != null && literalNames.Contains(prop.Name))
+                        || refl.DynamicPropertyNames.Contains(prop.Name);
+                    if (!keep) continue;
+                    string key = $"P:{typeKey}::{prop.Name}";
+                    if (!retainedReflMemberKeys.Add(key)) continue;
+                    var propType = spec.Context.Substitute(prop.PropertyType);
+                    registerType(propType);
+                    if (prop.GetMethod != null && !prop.GetMethod.IsAbstract)
+                        enqueueMethod(new SpecializedMethod(prop.GetMethod, spec.TypeArgs, []));
+                    if (prop.SetMethod != null && !prop.SetMethod.IsAbstract)
+                        enqueueMethod(new SpecializedMethod(prop.SetMethod, spec.TypeArgs, []));
+                    refl.RetainedProperties.Add((spec, prop, propType));
+                }
+            }
+
+            if (refl.NeedsFields)
+            {
+                bool allFields = refl.AllFieldsTypes.Contains(typeKey)
+                              || (damMask & (0x0020 | 0x0040)) != 0
+                              || (refl.HasDynamicFields && (isExplicitType || !isSystemType));
+                refl.FieldNamesByType.TryGetValue(typeKey, out var literalNames);
+                foreach (var field in def.Fields)
+                {
+                    if (field.HasConstant || field.Name.StartsWith("<", StringComparison.Ordinal)) continue;
+                    bool keep = allFields
+                        || (literalNames != null && literalNames.Contains(field.Name))
+                        || refl.DynamicFieldNames.Contains(field.Name);
+                    if (!keep) continue;
+                    string key = $"F:{typeKey}::{field.Name}";
+                    if (!retainedReflMemberKeys.Add(key)) continue;
+                    var fieldType = spec.Context.Substitute(field.FieldType);
+                    registerType(fieldType);
+                    refl.RetainedFields.Add((spec, field, fieldType));
+                }
+            }
+
+            if (refl.NeedsConstructors || refl.NeedsActivator)
+            {
+                bool keepCtors = refl.ConstructorTypes.Contains(typeKey)
+                              || (damMask & (0x0001 | 0x0002 | 0x0004)) != 0
+                              || ((refl.HasDynamicConstructors || refl.HasDynamicActivator) && (isExplicitType || !isSystemType));
+                if (keepCtors && !def.IsAbstract)
+                {
+                    foreach (var m in def.Methods)
+                    {
+                        if (!m.IsConstructor || m.IsStatic || !m.HasBody) continue;
+                        string key = $"C:{typeKey}::{m.FullName}";
+                        if (!retainedReflMemberKeys.Add(key)) continue;
+                        enqueueMethod(new SpecializedMethod(m, spec.TypeArgs, []));
+                        refl.RetainedConstructors.Add((spec, m));
+                    }
+                }
+            }
+
+            if (refl.NeedsMethods)
+            {
+                bool allMethods = refl.AllMethodsTypes.Contains(typeKey)
+                               || (damMask & (0x0008 | 0x0010)) != 0
+                               || (refl.HasDynamicMethods && (isExplicitType || !isSystemType));
+                refl.MethodNamesByType.TryGetValue(typeKey, out var literalNames);
+                foreach (var m in def.Methods)
+                {
+                    if (m.IsConstructor || m.HasGenericParameters || !m.HasBody || m.IsAbstract) continue;
+                    if (m.IsSpecialName) continue;
+                    bool keep = allMethods
+                        || (literalNames != null && literalNames.Contains(m.Name))
+                        || refl.DynamicMethodNames.Contains(m.Name);
+                    if (!keep) continue;
+                    string key = $"M:{typeKey}::{m.FullName}";
+                    if (!retainedReflMemberKeys.Add(key)) continue;
+                    enqueueMethod(new SpecializedMethod(m, spec.TypeArgs, []));
+                    refl.RetainedMethods.Add((spec, m));
+                }
+            }
+        }
     }
 
     private static TypeReference MakeConcreteDeclaringType(TypeDefinition decl, TypeReference[] typeArgs)

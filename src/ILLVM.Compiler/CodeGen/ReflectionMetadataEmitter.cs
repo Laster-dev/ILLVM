@@ -1,0 +1,536 @@
+using System.Text;
+using ILLVM.Compiler.Analysis;
+using Mono.Cecil;
+
+namespace ILLVM.Compiler.CodeGen;
+
+/// <summary>
+/// 受限静态反射元数据发射器：
+/// 在 FinalizeTypeHelpers 阶段按需将 ReachabilityAnalyzer 裁剪保留的 PropertyInfo / FieldInfo / ConstructorInfo / MethodInfo
+/// 发射为 .rdata 永生常量（refcount = -1，0 堆分配）与强类型静态 Thunk。
+/// </summary>
+internal static class ReflectionMetadataEmitter
+{
+    public static void EmitAll(IrModuleContext mod, ReachabilityResult reachability,
+        bool emitProps, bool emitFields, bool emitCtors, bool emitMethods, bool emitActivator)
+    {
+        if (!emitProps && !emitFields && !emitCtors && !emitMethods && !emitActivator)
+            return;
+
+        var refl = reachability.Reflection;
+
+        if (emitProps)
+            EmitProperties(mod, refl);
+        if (emitFields)
+            EmitFields(mod, refl);
+        if (emitCtors)
+            EmitConstructors(mod, refl);
+        if (emitMethods)
+            EmitMethods(mod, refl);
+        if (emitActivator)
+            EmitActivator(mod, refl);
+    }
+
+    private static TypeReference MakeConcreteType(SpecializedType spec)
+    {
+        if (spec.TypeArgs.Length == 0) return spec.Definition;
+        var git = new GenericInstanceType(spec.Definition);
+        foreach (var ta in spec.TypeArgs) git.GenericArguments.Add(ta);
+        return git;
+    }
+
+    private static string EmitBoxValue(IrModuleContext mod, StringBuilder sb, TypeReference valType, string valReg, string llvmType, ref int tmpId)
+    {
+        if (!valType.IsValueType)
+        {
+            if (llvmType != "ptr")
+            {
+                var p = $"%rb_{tmpId++}";
+                sb.AppendLine($"  {p} = inttoptr {llvmType} {valReg} to ptr");
+                return p;
+            }
+            return valReg;
+        }
+
+        var box = mod.GetOrCreateBoxType(valType);
+        var szPtr = $"%rsz_{tmpId++}";
+        var szI64 = $"%rszi_{tmpId++}";
+        var boxPtr = $"%rbox_{tmpId++}";
+        var payPtr = $"%rpay_{tmpId++}";
+        sb.AppendLine($"  {szPtr} = getelementptr {box.BoxLlvmType}, ptr null, i32 1");
+        sb.AppendLine($"  {szI64} = ptrtoint ptr {szPtr} to i64");
+        sb.AppendLine($"  {boxPtr} = call ptr @illvm_arc_alloc(i64 {szI64}, ptr {box.VTableGlobalName})");
+        sb.AppendLine($"  {payPtr} = getelementptr inbounds {box.BoxLlvmType}, ptr {boxPtr}, i32 0, i32 1");
+        sb.AppendLine($"  store {box.PayloadLlvmType} {valReg}, ptr {payPtr}");
+        if (mod.StructHasArcFields(valType))
+        {
+            int idx = 0;
+            mod.EmitRetainStructFields(valType, payPtr, sb, ref idx);
+        }
+        return boxPtr;
+    }
+
+    private static string EmitUnboxOrPass(IrModuleContext mod, StringBuilder sb, TypeReference targetType, string ptrReg, out string llvmType, ref int tmpId)
+    {
+        llvmType = mod.Types.MapType(targetType);
+        if (!targetType.IsValueType)
+            return ptrReg;
+        var box = mod.GetOrCreateBoxType(targetType);
+        var payPtr = $"%rup_{tmpId++}";
+        var val = $"%ruv_{tmpId++}";
+        sb.AppendLine($"  {payPtr} = getelementptr inbounds {box.BoxLlvmType}, ptr {ptrReg}, i32 0, i32 1");
+        sb.AppendLine($"  {val} = load {box.PayloadLlvmType}, ptr {payPtr}");
+        return val;
+    }
+
+    private static string EmitReceiverArg(IrModuleContext mod, StringBuilder sb, SpecializedType owner, string objReg, ref int tmpId)
+    {
+        if (!owner.Definition.IsValueType)
+            return objReg;
+        var box = mod.GetOrCreateBoxType(MakeConcreteType(owner));
+        var payPtr = $"%rthis_{tmpId++}";
+        sb.AppendLine($"  {payPtr} = getelementptr inbounds {box.BoxLlvmType}, ptr {objReg}, i32 0, i32 1");
+        return payPtr;
+    }
+
+    private static void EmitLookupDispatcher(IrModuleContext mod, string fnName, Dictionary<int, List<string>> itemsByTid)
+    {
+        var sb = mod.HelperFuncs;
+        sb.AppendLine($"define internal ptr @{fnName}(i32 %tid) unnamed_addr {{");
+        sb.AppendLine("entry:");
+        if (itemsByTid.Count == 0)
+        {
+            sb.AppendLine("  %empty = call ptr @illvm_array_alloc(i32 0, i32 8, i32 1)");
+            sb.AppendLine("  ret ptr %empty");
+            sb.AppendLine("}");
+            sb.AppendLine();
+            return;
+        }
+
+        sb.AppendLine("  switch i32 %tid, label %bb_empty [");
+        foreach (var tid in itemsByTid.Keys)
+            sb.AppendLine($"    i32 {tid}, label %bb_t_{tid}");
+        sb.AppendLine("  ]");
+        sb.AppendLine("bb_empty:");
+        sb.AppendLine("  %empty = call ptr @illvm_array_alloc(i32 0, i32 8, i32 1)");
+        sb.AppendLine("  ret ptr %empty");
+
+        foreach (var (tid, syms) in itemsByTid)
+        {
+            sb.AppendLine($"bb_t_{tid}:");
+            sb.AppendLine($"  %arr_{tid} = call ptr @illvm_array_alloc(i32 {syms.Count}, i32 8, i32 1)");
+            for (int i = 0; i < syms.Count; i++)
+            {
+                long offset = 40 + (long)i * 8;
+                sb.AppendLine($"  %p_{tid}_{i} = getelementptr inbounds i8, ptr %arr_{tid}, i64 {offset}");
+                sb.AppendLine($"  store ptr {syms[i]}, ptr %p_{tid}_{i}");
+            }
+            sb.AppendLine($"  ret ptr %arr_{tid}");
+        }
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
+    private static void EmitProperties(IrModuleContext mod, ReflectionReachability refl)
+    {
+        var rpiLayout = mod.Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Reflection.RuntimePropertyInfo");
+        if (rpiLayout == null)
+        {
+            EmitLookupDispatcher(mod, "illvm_refl_get_properties", new());
+            return;
+        }
+
+        // RuntimePropertyInfo: _declaringType(ptr), _name(ptr), _propertyType(ptr), _flags(i32), _getter(ptr), _setter(ptr)
+        mod.TypeDefs.AppendLine("%IllvmPropertyInfoObject = type { %IllvmObjectHeader, ptr, ptr, ptr, i32, ptr, ptr }");
+        var byTid = new Dictionary<int, List<string>>();
+        int idx = 0;
+        foreach (var (owner, prop, propType) in refl.RetainedProperties)
+        {
+            var ownerType = MakeConcreteType(owner);
+            var (declGlobal, tid) = mod.GetOrCreateTypeGlobal(ownerType);
+            var (propTypeGlobal, _) = mod.GetOrCreateTypeGlobal(propType);
+            var nameSym = mod.InternString(prop.Name);
+
+            var getM = prop.GetMethod;
+            var setM = prop.SetMethod;
+            bool canRead = getM != null && !getM.IsAbstract;
+            bool canWrite = setM != null && !setM.IsAbstract;
+            bool isPublic = (getM?.IsPublic == true) || (setM?.IsPublic == true);
+            bool isStatic = (getM?.IsStatic == true) || (setM?.IsStatic == true);
+            int flags = (canRead ? 1 : 0) | (canWrite ? 2 : 0) | (isPublic ? 4 : 0) | (isStatic ? 8 : 0);
+
+            string getterSym = "null";
+            if (canRead)
+            {
+                getterSym = $"@__refl_pget_{idx}";
+                EmitPropertyGetterThunk(mod, getterSym.Substring(1), owner, getM!, propType);
+            }
+
+            string setterSym = "null";
+            if (canWrite)
+            {
+                setterSym = $"@__refl_pset_{idx}";
+                EmitPropertySetterThunk(mod, setterSym.Substring(1), owner, setM!, propType);
+            }
+
+            var objSym = $"@__illvm_rpi_{idx++}";
+            mod.Globals.AppendLine($"{objSym} = internal constant %IllvmPropertyInfoObject {{ %IllvmObjectHeader {{ ptr {rpiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {declGlobal}, ptr {nameSym}, ptr {propTypeGlobal}, i32 {flags}, ptr {getterSym}, ptr {setterSym} }}");
+
+            if (!byTid.TryGetValue(tid, out var list))
+                byTid[tid] = list = new();
+            list.Add(objSym);
+        }
+
+        EmitLookupDispatcher(mod, "illvm_refl_get_properties", byTid);
+    }
+
+    private static void EmitPropertyGetterThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition getter, TypeReference propType)
+    {
+        var sb = mod.HelperFuncs;
+        var specGetter = new SpecializedMethod(getter, owner.TypeArgs, []);
+        var callee = mod.ResolveMethodSymbol(specGetter);
+        var retLlvm = mod.Types.MapType(propType);
+
+        sb.AppendLine($"define internal ptr @{fnName}(ptr %obj, ptr swifterror %eh.err) unnamed_addr {{");
+        sb.AppendLine("entry:");
+        int tmpId = 0;
+        var args = new List<string>();
+        if (!getter.IsStatic)
+            args.Add($"ptr {EmitReceiverArg(mod, sb, owner, "%obj", ref tmpId)}");
+        args.Add("ptr swifterror %eh.err");
+        sb.AppendLine($"  %raw = call {retLlvm} @{callee}({string.Join(", ", args)})");
+        var boxed = EmitBoxValue(mod, sb, propType, "%raw", retLlvm, ref tmpId);
+        sb.AppendLine($"  ret ptr {boxed}");
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
+    private static void EmitPropertySetterThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition setter, TypeReference propType)
+    {
+        var sb = mod.HelperFuncs;
+        var specSetter = new SpecializedMethod(setter, owner.TypeArgs, []);
+        var callee = mod.ResolveMethodSymbol(specSetter);
+
+        sb.AppendLine($"define internal void @{fnName}(ptr %obj, ptr %val, ptr swifterror %eh.err) unnamed_addr {{");
+        sb.AppendLine("entry:");
+        int tmpId = 0;
+        var valArg = EmitUnboxOrPass(mod, sb, propType, "%val", out var valLlvm, ref tmpId);
+        var args = new List<string>();
+        if (!setter.IsStatic)
+            args.Add($"ptr {EmitReceiverArg(mod, sb, owner, "%obj", ref tmpId)}");
+        args.Add($"{valLlvm} {valArg}");
+        args.Add("ptr swifterror %eh.err");
+        sb.AppendLine($"  call void @{callee}({string.Join(", ", args)})");
+        sb.AppendLine("  ret void");
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
+    private static void EmitFields(IrModuleContext mod, ReflectionReachability refl)
+    {
+        var rfiLayout = mod.Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Reflection.RuntimeFieldInfo");
+        if (rfiLayout == null)
+        {
+            EmitLookupDispatcher(mod, "illvm_refl_get_fields", new());
+            return;
+        }
+
+        mod.TypeDefs.AppendLine("%IllvmFieldInfoObject = type { %IllvmObjectHeader, ptr, ptr, ptr, i32, ptr, ptr }");
+        var byTid = new Dictionary<int, List<string>>();
+        int idx = 0;
+        foreach (var (owner, field, fieldType) in refl.RetainedFields)
+        {
+            var ownerType = MakeConcreteType(owner);
+            var (declGlobal, tid) = mod.GetOrCreateTypeGlobal(ownerType);
+            var (fieldTypeGlobal, _) = mod.GetOrCreateTypeGlobal(fieldType);
+            var nameSym = mod.InternString(field.Name);
+            int flags = (field.IsPublic ? 1 : 0) | (field.IsStatic ? 2 : 0) | (field.IsInitOnly ? 4 : 0) | (field.IsPrivate ? 8 : 0);
+
+            string getterSym = $"@__refl_fget_{idx}";
+            string setterSym = $"@__refl_fset_{idx}";
+            EmitFieldThunks(mod, idx, owner, ownerType, field, fieldType);
+
+            var objSym = $"@__illvm_rfi_{idx++}";
+            mod.Globals.AppendLine($"{objSym} = internal constant %IllvmFieldInfoObject {{ %IllvmObjectHeader {{ ptr {rfiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {declGlobal}, ptr {nameSym}, ptr {fieldTypeGlobal}, i32 {flags}, ptr {getterSym}, ptr {setterSym} }}");
+
+            if (!byTid.TryGetValue(tid, out var list))
+                byTid[tid] = list = new();
+            list.Add(objSym);
+        }
+
+        EmitLookupDispatcher(mod, "illvm_refl_get_fields", byTid);
+    }
+
+    private static void EmitFieldThunks(IrModuleContext mod, int idx, SpecializedType owner, TypeReference ownerType, FieldDefinition field, TypeReference fieldType)
+    {
+        var fieldLlvm = mod.Types.MapType(fieldType);
+        bool isArcRef = !fieldType.IsValueType && fieldLlvm == "ptr";
+        TypeLayoutInfo? ownerLayout = field.IsStatic ? null : mod.Types.GetOrCreateLayout(owner);
+        FieldLayoutInfo? fieldLayout = null;
+        if (ownerLayout != null)
+            ownerLayout.FieldLookup.TryGetValue(field.Name, out fieldLayout);
+
+        // Getter
+        var sb = mod.HelperFuncs;
+        sb.AppendLine($"define internal ptr @__refl_fget_{idx}(ptr %obj, ptr swifterror %eh.err) unnamed_addr {{");
+        sb.AppendLine("entry:");
+        int tmpId = 0;
+        if (field.IsStatic)
+        {
+            var sfSym = LlvmTypeMapper.MangleStaticFieldName(ownerType, field);
+            sb.AppendLine($"  %v = load {fieldLlvm}, ptr @{sfSym}");
+            if (isArcRef) sb.AppendLine("  call void @illvm_arc_retain(ptr %v)");
+            var boxed = EmitBoxValue(mod, sb, fieldType, "%v", fieldLlvm, ref tmpId);
+            sb.AppendLine($"  ret ptr {boxed}");
+        }
+        else if (fieldLayout != null && ownerLayout != null)
+        {
+            string basePtr = EmitReceiverArg(mod, sb, owner, "%obj", ref tmpId);
+            sb.AppendLine($"  %fp = getelementptr inbounds {ownerLayout.LlvmTypeName}, ptr {basePtr}, i32 0, i32 {fieldLayout.LlvmFieldIndex}");
+            sb.AppendLine($"  %v = load {fieldLlvm}, ptr %fp");
+            if (isArcRef) sb.AppendLine("  call void @illvm_arc_retain(ptr %v)");
+            var boxed = EmitBoxValue(mod, sb, fieldType, "%v", fieldLlvm, ref tmpId);
+            sb.AppendLine($"  ret ptr {boxed}");
+        }
+        else
+        {
+            sb.AppendLine("  ret ptr null");
+        }
+        sb.AppendLine("}");
+        sb.AppendLine();
+
+        // Setter
+        sb.AppendLine($"define internal void @__refl_fset_{idx}(ptr %obj, ptr %val, ptr swifterror %eh.err) unnamed_addr {{");
+        sb.AppendLine("entry:");
+        tmpId = 0;
+        if (field.IsStatic)
+        {
+            var sfSym = LlvmTypeMapper.MangleStaticFieldName(ownerType, field);
+            var newVal = EmitUnboxOrPass(mod, sb, fieldType, "%val", out _, ref tmpId);
+            if (isArcRef)
+            {
+                sb.AppendLine($"  %old = load ptr, ptr @{sfSym}");
+                sb.AppendLine($"  call void @illvm_arc_retain(ptr {newVal})");
+                sb.AppendLine($"  store ptr {newVal}, ptr @{sfSym}");
+                sb.AppendLine("  call void @illvm_arc_release(ptr %old)");
+            }
+            else
+            {
+                sb.AppendLine($"  store {fieldLlvm} {newVal}, ptr @{sfSym}");
+            }
+        }
+        else if (fieldLayout != null && ownerLayout != null)
+        {
+            string basePtr = EmitReceiverArg(mod, sb, owner, "%obj", ref tmpId);
+            sb.AppendLine($"  %fp = getelementptr inbounds {ownerLayout.LlvmTypeName}, ptr {basePtr}, i32 0, i32 {fieldLayout.LlvmFieldIndex}");
+            var newVal = EmitUnboxOrPass(mod, sb, fieldType, "%val", out _, ref tmpId);
+            if (isArcRef)
+            {
+                sb.AppendLine("  %old = load ptr, ptr %fp");
+                sb.AppendLine($"  call void @illvm_arc_retain(ptr {newVal})");
+                sb.AppendLine($"  store ptr {newVal}, ptr %fp");
+                sb.AppendLine("  call void @illvm_arc_release(ptr %old)");
+            }
+            else
+            {
+                sb.AppendLine($"  store {fieldLlvm} {newVal}, ptr %fp");
+            }
+        }
+        sb.AppendLine("  ret void");
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
+    private static void EmitConstructors(IrModuleContext mod, ReflectionReachability refl)
+    {
+        var rciLayout = mod.Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Reflection.RuntimeConstructorInfo");
+        if (rciLayout == null)
+        {
+            EmitLookupDispatcher(mod, "illvm_refl_get_constructors", new());
+            return;
+        }
+
+        mod.TypeDefs.AppendLine("%IllvmConstructorInfoObject = type { %IllvmObjectHeader, ptr, i32, i32, ptr }");
+        var byTid = new Dictionary<int, List<string>>();
+        int idx = 0;
+        foreach (var (owner, ctor) in refl.RetainedConstructors)
+        {
+            var ownerType = MakeConcreteType(owner);
+            var (declGlobal, tid) = mod.GetOrCreateTypeGlobal(ownerType);
+            int flags = (ctor.IsPublic ? 1 : 0) | (ctor.IsPrivate ? 2 : 0);
+            int paramCount = ctor.Parameters.Count;
+            string invokerSym = $"@__refl_ctor_{idx}";
+            EmitConstructorThunk(mod, invokerSym.Substring(1), owner, ctor);
+
+            var objSym = $"@__illvm_rci_{idx++}";
+            mod.Globals.AppendLine($"{objSym} = internal constant %IllvmConstructorInfoObject {{ %IllvmObjectHeader {{ ptr {rciLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {declGlobal}, i32 {flags}, i32 {paramCount}, ptr {invokerSym} }}");
+
+            if (!byTid.TryGetValue(tid, out var list))
+                byTid[tid] = list = new();
+            list.Add(objSym);
+        }
+
+        EmitLookupDispatcher(mod, "illvm_refl_get_constructors", byTid);
+    }
+
+    private static void EmitConstructorThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition ctor)
+    {
+        var sb = mod.HelperFuncs;
+        var specCtor = new SpecializedMethod(ctor, owner.TypeArgs, []);
+        var callee = mod.ResolveMethodSymbol(specCtor);
+        var layout = mod.Types.GetOrCreateLayout(owner);
+
+        sb.AppendLine($"define internal ptr @{fnName}(ptr %args, ptr swifterror %eh.err) unnamed_addr {{");
+        sb.AppendLine("entry:");
+        int tmpId = 0;
+        string instPtr;
+        if (owner.Definition.IsValueType)
+        {
+            var box = mod.GetOrCreateBoxType(MakeConcreteType(owner));
+            sb.AppendLine($"  %szp = getelementptr {box.BoxLlvmType}, ptr null, i32 1");
+            sb.AppendLine("  %szi = ptrtoint ptr %szp to i64");
+            sb.AppendLine($"  %inst = call ptr @illvm_arc_alloc(i64 %szi, ptr {box.VTableGlobalName})");
+            sb.AppendLine($"  %pay = getelementptr inbounds {box.BoxLlvmType}, ptr %inst, i32 0, i32 1");
+            instPtr = "%pay";
+        }
+        else
+        {
+            sb.AppendLine($"  %szp = getelementptr {layout.LlvmTypeName}, ptr null, i32 1");
+            sb.AppendLine("  %szi = ptrtoint ptr %szp to i64");
+            sb.AppendLine($"  %inst = call ptr @illvm_arc_alloc(i64 %szi, ptr {layout.VTableGlobalName})");
+            instPtr = "%inst";
+        }
+
+        var callArgs = new List<string> { $"ptr {instPtr}" };
+        for (int i = 0; i < ctor.Parameters.Count; i++)
+        {
+            var pType = owner.Context.Substitute(ctor.Parameters[i].ParameterType);
+            long offset = 40 + (long)i * 8;
+            sb.AppendLine($"  %ap_{i} = getelementptr inbounds i8, ptr %args, i64 {offset}");
+            sb.AppendLine($"  %av_{i} = load ptr, ptr %ap_{i}");
+            var argVal = EmitUnboxOrPass(mod, sb, pType, $"%av_{i}", out var argLlvm, ref tmpId);
+            callArgs.Add($"{argLlvm} {argVal}");
+        }
+        callArgs.Add("ptr swifterror %eh.err");
+        sb.AppendLine($"  call void @{callee}({string.Join(", ", callArgs)})");
+        sb.AppendLine("  ret ptr %inst");
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
+    private static void EmitMethods(IrModuleContext mod, ReflectionReachability refl)
+    {
+        var rmiLayout = mod.Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Reflection.RuntimeMethodInfo");
+        if (rmiLayout == null)
+        {
+            EmitLookupDispatcher(mod, "illvm_refl_get_methods", new());
+            return;
+        }
+
+        var byTid = new Dictionary<int, List<string>>();
+        int idx = 0;
+        foreach (var (owner, method) in refl.RetainedMethods)
+        {
+            var ownerType = MakeConcreteType(owner);
+            var (declGlobal, tid) = mod.GetOrCreateTypeGlobal(ownerType);
+            var retType = owner.Context.Substitute(method.ReturnType);
+            var (retGlobal, _) = mod.GetOrCreateTypeGlobal(retType);
+            var nameSym = mod.InternString(method.Name);
+            int flags = (method.IsPublic ? 1 : 0) | (method.IsStatic ? 2 : 0) | (method.IsPrivate ? 4 : 0);
+            int paramCount = method.Parameters.Count;
+            string invokerSym = $"@__refl_minv_{idx}";
+            EmitMethodThunk(mod, invokerSym.Substring(1), owner, method, retType);
+
+            var objSym = $"@__illvm_rmet_{idx++}";
+            mod.Globals.AppendLine($"{objSym} = internal constant %IllvmMethodInfoObject {{ %IllvmObjectHeader {{ ptr {rmiLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {declGlobal}, ptr {nameSym}, ptr {retGlobal}, i32 {flags}, i32 {paramCount}, ptr {invokerSym} }}");
+
+            if (!byTid.TryGetValue(tid, out var list))
+                byTid[tid] = list = new();
+            list.Add(objSym);
+        }
+
+        EmitLookupDispatcher(mod, "illvm_refl_get_methods", byTid);
+    }
+
+    private static void EmitMethodThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition method, TypeReference retType)
+    {
+        var sb = mod.HelperFuncs;
+        var specMethod = new SpecializedMethod(method, owner.TypeArgs, []);
+        var callee = mod.ResolveMethodSymbol(specMethod);
+        bool isVoid = retType.MetadataType == MetadataType.Void;
+        var retLlvm = isVoid ? "void" : mod.Types.MapType(retType);
+
+        sb.AppendLine($"define internal ptr @{fnName}(ptr %obj, ptr %args, ptr swifterror %eh.err) unnamed_addr {{");
+        sb.AppendLine("entry:");
+        int tmpId = 0;
+        var callArgs = new List<string>();
+        if (!method.IsStatic)
+            callArgs.Add($"ptr {EmitReceiverArg(mod, sb, owner, "%obj", ref tmpId)}");
+        for (int i = 0; i < method.Parameters.Count; i++)
+        {
+            var pType = owner.Context.Substitute(method.Parameters[i].ParameterType);
+            long offset = 40 + (long)i * 8;
+            sb.AppendLine($"  %ap_{i} = getelementptr inbounds i8, ptr %args, i64 {offset}");
+            sb.AppendLine($"  %av_{i} = load ptr, ptr %ap_{i}");
+            var argVal = EmitUnboxOrPass(mod, sb, pType, $"%av_{i}", out var argLlvm, ref tmpId);
+            callArgs.Add($"{argLlvm} {argVal}");
+        }
+        callArgs.Add("ptr swifterror %eh.err");
+        if (isVoid)
+        {
+            sb.AppendLine($"  call void @{callee}({string.Join(", ", callArgs)})");
+            sb.AppendLine("  ret ptr null");
+        }
+        else
+        {
+            sb.AppendLine($"  %raw = call {retLlvm} @{callee}({string.Join(", ", callArgs)})");
+            var boxed = EmitBoxValue(mod, sb, retType, "%raw", retLlvm, ref tmpId);
+            sb.AppendLine($"  ret ptr {boxed}");
+        }
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
+    private static void EmitActivator(IrModuleContext mod, ReflectionReachability refl)
+    {
+        var sb = mod.HelperFuncs;
+        var parameterless = new List<(int Tid, SpecializedType Owner, MethodDefinition Ctor)>();
+        for (int i = 0; i < refl.RetainedConstructors.Count; i++)
+        {
+            var (owner, ctor) = refl.RetainedConstructors[i];
+            if (ctor.Parameters.Count != 0) continue;
+            var (_, tid) = mod.GetOrCreateTypeGlobal(MakeConcreteType(owner));
+            if (!parameterless.Any(x => x.Tid == tid))
+                parameterless.Add((tid, owner, ctor));
+        }
+
+        foreach (var (tid, owner, ctor) in parameterless)
+            EmitConstructorThunk(mod, $"__refl_act_{tid}", owner, ctor);
+
+        sb.AppendLine("define internal ptr @illvm_activator_create_instance(i32 %tid) unnamed_addr {");
+        sb.AppendLine("entry:");
+        if (parameterless.Count == 0)
+        {
+            sb.AppendLine("  ret ptr null");
+            sb.AppendLine("}");
+            sb.AppendLine();
+            return;
+        }
+        sb.AppendLine("  switch i32 %tid, label %bb_null [");
+        foreach (var (tid, _, _) in parameterless)
+            sb.AppendLine($"    i32 {tid}, label %bb_c_{tid}");
+        sb.AppendLine("  ]");
+        sb.AppendLine("bb_null:");
+        sb.AppendLine("  ret ptr null");
+        foreach (var (tid, _, _) in parameterless)
+        {
+            sb.AppendLine($"bb_c_{tid}:");
+            sb.AppendLine($"  %eh_{tid} = alloca swifterror ptr");
+            sb.AppendLine($"  store ptr null, ptr %eh_{tid}");
+            sb.AppendLine($"  %res_{tid} = call ptr @__refl_act_{tid}(ptr null, ptr swifterror %eh_{tid})");
+            sb.AppendLine($"  ret ptr %res_{tid}");
+        }
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+}

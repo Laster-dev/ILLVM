@@ -81,6 +81,7 @@ internal static class Program
         TestFullUnicodeAndStringParity();
         TestAsyncPhase1AndPhase2();
         TestEcosystemParityFoundations();
+        TestConstrainedReflection();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -6243,6 +6244,79 @@ internal static class Program
         Assert("EcoParity native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
         Assert("EcoParity zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}");
         Assert("EcoParity all checks pass", rOut.Contains("ECO=True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+    }
+
+    private static void TestConstrainedReflection()
+    {
+        Console.WriteLine("\n[Test] Constrained Static Reflection (Literal Pruning + .rdata Descriptors + Static Thunks + ARC)");
+        const string code = """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+            using System.Reflection;
+
+            public sealed class LiteralOnlyDto
+            {
+                public string Name { get; set; } = "init";
+                public int UnusedSecret { get; set; } = 999;
+            }
+
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)]
+            public sealed class FullDto
+            {
+                public int _tag;
+                public int Id { get; set; }
+                public string Label { get; set; } = "";
+                public FullDto() { Id = 7; }
+                public int Add(int a, int b) => a + b + Id;
+            }
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. Literal pruning: only "Name" is retained on LiteralOnlyDto ("UnusedSecret" is tree-shaken)
+                    var litDto = new LiteralOnlyDto();
+                    var pName = typeof(LiteralOnlyDto).GetProperty("Name");
+                    bool ok1 = pName != null && (string)pName.GetValue(litDto) == "init";
+                    pName!.SetValue(litDto, "updated");
+                    ok1 = ok1 && litDto.Name == "updated";
+
+                    // 2. Activator.CreateInstance(Type) + PropertyInfo + FieldInfo + MethodInfo.Invoke
+                    var obj = Activator.CreateInstance(typeof(FullDto));
+                    var pId = typeof(FullDto).GetProperty("id", BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+                    var pLabel = typeof(FullDto).GetProperty("Label");
+                    var fTag = typeof(FullDto).GetField("_tag");
+                    var mAdd = typeof(FullDto).GetMethod("Add");
+
+                    bool ok2 = obj is FullDto && pId != null && (int)pId.GetValue(obj) == 7;
+                    pId!.SetValue(obj, 100);
+                    pLabel!.SetValue(obj, "hello-refl");
+                    fTag!.SetValue(obj, 42);
+                    int sum = (int)mAdd!.Invoke(obj, new object[] { 10, 20 });
+
+                    bool ok3 = ((FullDto)obj).Id == 100
+                        && (string)pLabel.GetValue(obj) == "hello-refl"
+                        && (int)fTag.GetValue(obj) == 42
+                        && sum == 130;
+
+                    Console.WriteLine($"REFL={ok1},{ok2},{ok3}");
+                    return (ok1 && ok2 && ok3) ? 0 : 1;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_ConstrainedReflTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "ConstrainedReflTest", code);
+        var exe = Path.Combine(dir, "ConstrainedReflTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("ConstrainedRefl compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("ConstrainedRefl native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("ConstrainedRefl zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}");
+        Assert("ConstrainedRefl all checks pass", rOut.Contains("REFL=True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+        var llText = File.ReadAllText(Path.Combine(dir, "ConstrainedReflTest.ll"));
+        Assert("ConstrainedRefl literal pruning eliminates UnusedSecret", !llText.Contains("LiteralOnlyDto__get_UnusedSecret"), "UnusedSecret getter was not tree-shaken from LLVM IR!");
     }
 
     private static void TestGate3RealSubsystems(string which)

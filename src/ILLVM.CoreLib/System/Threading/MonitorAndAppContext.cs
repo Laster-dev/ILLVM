@@ -315,6 +315,14 @@ namespace System
     public static class Activator
     {
         public static T CreateInstance<T>() => default; // 编译器内建：单态化展开为 newobj T::.ctor() 或 zeroinitializer
+
+        public static object CreateInstance(Type type)
+        {
+            if (type == null) throw new ArgumentNullException(nameof(type));
+            object obj = Runtime.CompilerServices.CompilerIntrinsics.CreateInstanceByTypeId(type._typeId);
+            if (obj == null) throw new MissingMethodException($"No parameterless constructor defined for type '{type.FullName}'.");
+            return obj;
+        }
     }
 
     public abstract partial class FormattableString : IFormattable

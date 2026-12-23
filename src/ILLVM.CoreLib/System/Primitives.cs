@@ -239,6 +239,66 @@ namespace System
             return false;
         }
 
+        private const Reflection.BindingFlags DefaultLookup = Reflection.BindingFlags.Instance | Reflection.BindingFlags.Static | Reflection.BindingFlags.Public;
+
+        public Reflection.PropertyInfo[] GetProperties() => GetProperties(DefaultLookup);
+        public virtual Reflection.PropertyInfo[] GetProperties(Reflection.BindingFlags bindingAttr)
+            => Reflection.ReflectionFilter.Filter(
+                Runtime.CompilerServices.CompilerIntrinsics.GetPropertiesForType(_typeId),
+                this, bindingAttr,
+                static p => p is Reflection.RuntimePropertyInfo rp ? (rp.IsPublic, rp.IsStatic, rp._declaringType) : (true, false, p.DeclaringType));
+
+        public Reflection.PropertyInfo GetProperty(string name) => GetProperty(name, DefaultLookup);
+        public virtual Reflection.PropertyInfo GetProperty(string name, Reflection.BindingFlags bindingAttr)
+        {
+            if (name == null) throw new ArgumentNullException(nameof(name));
+            return Reflection.ReflectionFilter.FindByName(
+                Runtime.CompilerServices.CompilerIntrinsics.GetPropertiesForType(_typeId),
+                name, this, bindingAttr,
+                static p => p is Reflection.RuntimePropertyInfo rp ? (rp.IsPublic, rp.IsStatic, rp._declaringType) : (true, false, p.DeclaringType));
+        }
+
+        public Reflection.FieldInfo[] GetFields() => GetFields(DefaultLookup);
+        public virtual Reflection.FieldInfo[] GetFields(Reflection.BindingFlags bindingAttr)
+            => Reflection.ReflectionFilter.Filter(
+                Runtime.CompilerServices.CompilerIntrinsics.GetFieldsForType(_typeId),
+                this, bindingAttr,
+                static f => (f.IsPublic, f.IsStatic, f.DeclaringType));
+
+        public Reflection.FieldInfo GetField(string name) => GetField(name, DefaultLookup);
+        public virtual Reflection.FieldInfo GetField(string name, Reflection.BindingFlags bindingAttr)
+        {
+            if (name == null) throw new ArgumentNullException(nameof(name));
+            return Reflection.ReflectionFilter.FindByName(
+                Runtime.CompilerServices.CompilerIntrinsics.GetFieldsForType(_typeId),
+                name, this, bindingAttr,
+                static f => (f.IsPublic, f.IsStatic, f.DeclaringType));
+        }
+
+        public Reflection.ConstructorInfo[] GetConstructors() => GetConstructors(Reflection.BindingFlags.Public | Reflection.BindingFlags.Instance);
+        public virtual Reflection.ConstructorInfo[] GetConstructors(Reflection.BindingFlags bindingAttr)
+            => Reflection.ReflectionFilter.Filter(
+                Runtime.CompilerServices.CompilerIntrinsics.GetConstructorsForType(_typeId),
+                this, bindingAttr,
+                static c => (c.IsPublic, c.IsStatic, c.DeclaringType));
+
+        public Reflection.MethodInfo[] GetMethods() => GetMethods(DefaultLookup);
+        public virtual Reflection.MethodInfo[] GetMethods(Reflection.BindingFlags bindingAttr)
+            => Reflection.ReflectionFilter.Filter(
+                Runtime.CompilerServices.CompilerIntrinsics.GetMethodsForType(_typeId),
+                this, bindingAttr,
+                static m => (m.IsPublic, m.IsStatic, m.DeclaringType));
+
+        public Reflection.MethodInfo GetMethod(string name) => GetMethod(name, DefaultLookup);
+        public virtual Reflection.MethodInfo GetMethod(string name, Reflection.BindingFlags bindingAttr)
+        {
+            if (name == null) throw new ArgumentNullException(nameof(name));
+            return Reflection.ReflectionFilter.FindByName(
+                Runtime.CompilerServices.CompilerIntrinsics.GetMethodsForType(_typeId),
+                name, this, bindingAttr,
+                static m => (m.IsPublic, m.IsStatic, m.DeclaringType));
+        }
+
         public static Type GetTypeFromHandle(RuntimeTypeHandle handle) => null; // 编译器内建
 
         public static bool operator ==(Type left, Type right) => ReferenceEquals(left, right);
