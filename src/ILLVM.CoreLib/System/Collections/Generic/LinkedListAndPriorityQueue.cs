@@ -32,16 +32,17 @@ namespace System.Collections.Generic
     }
 
     /// <summary>表示双向链表（ARC 零循环引用泄漏实现，100% 对齐 .NET 11 LinkedList&lt;T&gt;）。</summary>
-    public class LinkedList<T> : ICollection<T>, IReadOnlyCollection<T>
+    public class LinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, ICollection
     {
         private LinkedListNode<T> _head;
         private LinkedListNode<T> _tail;
         private int _count;
+        private int _version;
 
         public LinkedList() { }
         public LinkedList(IEnumerable<T> collection)
         {
-            if (collection == null) throw new ArgumentNullException("collection");
+            if (collection == null) throw new ArgumentNullException(nameof(collection));
             using var e = collection.GetEnumerator();
             while (e.MoveNext()) AddLast(e.Current);
         }
@@ -51,6 +52,44 @@ namespace System.Collections.Generic
         public LinkedListNode<T> Last => _tail;
         bool ICollection<T>.IsReadOnly => false;
         void ICollection<T>.Add(T item) => AddLast(item);
+        bool ICollection.IsSynchronized => false;
+        object ICollection.SyncRoot => this;
+
+        void ICollection.CopyTo(Array array, int index)
+        {
+            if (array == null) throw new ArgumentNullException(nameof(array));
+            if (array.Rank != 1) throw new ArgumentException("Only single dimensional arrays are supported.", nameof(array));
+            if ((uint)index > (uint)array.Length) throw new ArgumentOutOfRangeException(nameof(index));
+            if (array.Length - index < _count) throw new ArgumentException("Destination array is not long enough.");
+            if (array is T[] typed)
+            {
+                CopyTo(typed, index);
+                return;
+            }
+            if (array is object[] objArray)
+            {
+                var cur = _head;
+                while (cur != null)
+                {
+                    objArray[index++] = cur.Value;
+                    cur = cur.NextNode;
+                }
+                return;
+            }
+            throw new NotSupportedException("Non-generic Array.SetValue is not supported in ILLVM.");
+        }
+
+        private void ValidateNode(LinkedListNode<T> node)
+        {
+            if (node == null) throw new ArgumentNullException(nameof(node));
+            if (node.List != this) throw new InvalidOperationException("The LinkedList node does not belong to current LinkedList.");
+        }
+
+        private static void ValidateNewNode(LinkedListNode<T> node)
+        {
+            if (node == null) throw new ArgumentNullException(nameof(node));
+            if (node.List != null) throw new InvalidOperationException("The LinkedList node already belongs to a LinkedList.");
+        }
 
         public LinkedListNode<T> AddFirst(T value)
         {
@@ -61,7 +100,7 @@ namespace System.Collections.Generic
 
         public void AddFirst(LinkedListNode<T> node)
         {
-            if (node == null) throw new ArgumentNullException("node");
+            ValidateNewNode(node);
             node.ListWeak = new WeakReference<LinkedList<T>>(this);
             node.PrevWeak = null;
             if (_head == null)
@@ -77,6 +116,7 @@ namespace System.Collections.Generic
                 _head = node;
             }
             _count++;
+            _version++;
         }
 
         public LinkedListNode<T> AddLast(T value)
@@ -88,7 +128,7 @@ namespace System.Collections.Generic
 
         public void AddLast(LinkedListNode<T> node)
         {
-            if (node == null) throw new ArgumentNullException("node");
+            ValidateNewNode(node);
             node.ListWeak = new WeakReference<LinkedList<T>>(this);
             node.NextNode = null;
             if (_tail == null)
@@ -104,10 +144,12 @@ namespace System.Collections.Generic
                 _tail = node;
             }
             _count++;
+            _version++;
         }
 
         public LinkedListNode<T> AddAfter(LinkedListNode<T> node, T value)
         {
+            ValidateNode(node);
             var newNode = new LinkedListNode<T>(value);
             AddAfter(node, newNode);
             return newNode;
@@ -115,8 +157,9 @@ namespace System.Collections.Generic
 
         public void AddAfter(LinkedListNode<T> node, LinkedListNode<T> newNode)
         {
-            if (node == null) throw new ArgumentNullException("node");
-            if (newNode == null) throw new ArgumentNullException("newNode");
+            ValidateNode(node);
+            ValidateNewNode(newNode);
+            newNode.ListWeak = new WeakReference<LinkedList<T>>(this);
             var next = node.NextNode;
             newNode.NextNode = next;
             newNode.PrevWeak = new WeakReference<LinkedListNode<T>>(node);
@@ -124,10 +167,12 @@ namespace System.Collections.Generic
             if (next != null) next.PrevWeak = new WeakReference<LinkedListNode<T>>(newNode);
             else _tail = newNode;
             _count++;
+            _version++;
         }
 
         public LinkedListNode<T> AddBefore(LinkedListNode<T> node, T value)
         {
+            ValidateNode(node);
             var newNode = new LinkedListNode<T>(value);
             AddBefore(node, newNode);
             return newNode;
@@ -135,8 +180,9 @@ namespace System.Collections.Generic
 
         public void AddBefore(LinkedListNode<T> node, LinkedListNode<T> newNode)
         {
-            if (node == null) throw new ArgumentNullException("node");
-            if (newNode == null) throw new ArgumentNullException("newNode");
+            ValidateNode(node);
+            ValidateNewNode(newNode);
+            newNode.ListWeak = new WeakReference<LinkedList<T>>(this);
             var prev = node.Previous;
             newNode.NextNode = node;
             node.PrevWeak = new WeakReference<LinkedListNode<T>>(newNode);
@@ -151,6 +197,7 @@ namespace System.Collections.Generic
                 _head = newNode;
             }
             _count++;
+            _version++;
         }
 
         public LinkedListNode<T> Find(T value)
@@ -185,7 +232,7 @@ namespace System.Collections.Generic
 
         public void Remove(LinkedListNode<T> node)
         {
-            if (node == null) throw new ArgumentNullException("node");
+            ValidateNode(node);
             var prev = node.Previous;
             var next = node.NextNode;
             if (prev != null) prev.NextNode = next;
@@ -194,7 +241,9 @@ namespace System.Collections.Generic
             else _tail = prev;
             node.NextNode = null;
             node.PrevWeak = null;
+            node.ListWeak = null;
             _count--;
+            _version++;
         }
 
         public void RemoveFirst()
@@ -213,7 +262,9 @@ namespace System.Collections.Generic
 
         public void CopyTo(T[] array, int index)
         {
-            if (array == null) throw new ArgumentNullException("array");
+            if (array == null) throw new ArgumentNullException(nameof(array));
+            if ((uint)index > (uint)array.Length) throw new ArgumentOutOfRangeException(nameof(index));
+            if (array.Length - index < _count) throw new ArgumentException("Destination array is not long enough.");
             var cur = _head;
             int i = index;
             while (cur != null)
@@ -225,43 +276,143 @@ namespace System.Collections.Generic
 
         public void Clear()
         {
+            var cur = _head;
+            while (cur != null)
+            {
+                var next = cur.NextNode;
+                cur.NextNode = null;
+                cur.PrevWeak = null;
+                cur.ListWeak = null;
+                cur = next;
+            }
             _head = null;
             _tail = null;
             _count = 0;
+            _version++;
         }
 
         public Enumerator GetEnumerator() => new Enumerator(this);
-        IEnumerator<T> IEnumerable<T>.GetEnumerator() => new RefEnumerator(this);
+        IEnumerator<T> IEnumerable<T>.GetEnumerator() => _count == 0 ? EmptyEnumerator.Instance : new RefEnumerator(this);
+        IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<T>)this).GetEnumerator();
 
-        public struct Enumerator
+        private sealed class EmptyEnumerator : IEnumerator<T>
+        {
+            public static readonly EmptyEnumerator Instance = new EmptyEnumerator();
+            private EmptyEnumerator() { }
+            public T Current => throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+            object IEnumerator.Current => Current;
+            public bool MoveNext() => false;
+            public void Reset() { }
+            public void Dispose() { }
+        }
+
+        public struct Enumerator : IEnumerator<T>
         {
             private readonly LinkedList<T> _list;
-            private LinkedListNode<T> _cur;
-            private bool _started;
-            internal Enumerator(LinkedList<T> list) { _list = list; _cur = null; _started = false; }
-            public T Current => _cur.Value;
+            private LinkedListNode<T> _node;
+            private readonly int _version;
+            private T _current;
+            private int _index;
+
+            internal Enumerator(LinkedList<T> list)
+            {
+                _list = list;
+                _version = list._version;
+                _node = list._head;
+                _current = default;
+                _index = 0;
+            }
+
+            public T Current => _current;
+            object IEnumerator.Current
+            {
+                get
+                {
+                    if (_index == 0 || _index == _list._count + 1)
+                        throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                    return _current;
+                }
+            }
+
             public bool MoveNext()
             {
-                if (!_started) { _started = true; _cur = _list._head; }
-                else if (_cur != null) { _cur = _cur.NextNode; }
-                return _cur != null;
+                if (_version != _list._version)
+                    throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                if (_node == null)
+                {
+                    _index = _list._count + 1;
+                    return false;
+                }
+                _index++;
+                _current = _node.Value;
+                _node = _node.NextNode;
+                return true;
             }
+
+            public void Reset()
+            {
+                if (_version != _list._version)
+                    throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                _current = default;
+                _node = _list._head;
+                _index = 0;
+            }
+
+            public void Dispose() { }
         }
 
         private sealed class RefEnumerator : IEnumerator<T>
         {
             private readonly LinkedList<T> _list;
-            private LinkedListNode<T> _cur;
-            private bool _started;
-            public RefEnumerator(LinkedList<T> list) { _list = list; }
-            public T Current => _cur.Value;
+            private LinkedListNode<T> _node;
+            private readonly int _version;
+            private T _current;
+            private int _index;
+
+            public RefEnumerator(LinkedList<T> list)
+            {
+                _list = list;
+                _version = list._version;
+                _node = list._head;
+                _current = default;
+                _index = 0;
+            }
+
+            public T Current => _current;
+            object IEnumerator.Current
+            {
+                get
+                {
+                    if (_index == 0 || _index == _list._count + 1)
+                        throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                    return _current;
+                }
+            }
+
             public bool MoveNext()
             {
-                if (!_started) { _started = true; _cur = _list._head; }
-                else if (_cur != null) { _cur = _cur.NextNode; }
-                return _cur != null;
+                if (_version != _list._version)
+                    throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                if (_node == null)
+                {
+                    _index = _list._count + 1;
+                    return false;
+                }
+                _index++;
+                _current = _node.Value;
+                _node = _node.NextNode;
+                return true;
             }
-            public void Reset() { _started = false; _cur = null; }
+
+            public void Reset()
+            {
+                if (_version != _list._version)
+                    throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                _current = default;
+                _node = _list._head;
+                _index = 0;
+            }
+
             public void Dispose() { }
         }
     }
