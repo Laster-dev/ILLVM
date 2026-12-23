@@ -189,15 +189,29 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [x] **`System.Numerics.Vectors`（`PlaneTests` / `QuaternionTests` / `Matrix3x2Tests` / `Matrix4x4Tests` / `Vector2Tests` / `Vector3Tests` / `Vector4Tests`）**：`PlaneTests`/`QuaternionTests`/`Matrix3x2Tests`/`Matrix4x4Tests` **301 passed, 0 failed, 0 skipped**；`Vector2Tests` **1,016 passed, 0 failed, 0 skipped**；`Vector3Tests` + `Vector4Tests` **2,014 passed, 0 failed, 0 skipped**（合计 **3,331 passed, 0 failed**；独立拆分 `Vector2.cs`/`Vector3.cs`/`Vector4.cs` 并共享 `VectorScalarHelper`，补齐全量 .NET 8–11 API 与 `NaN`/`-0.0`/溢出安全 `Hypot`/零四元数变换语义，同步 `Common/System/GenericMathTestMemberData.cs` 并通过 `ILLVM.OfficialTestRunner` `--fix-unsafe --extra-files` 原生跑通）
 - [x] **`System.Collections`（`CollectionExtensionsTests` + `allows ref struct` + `List<T>` / `Dictionary<TKey, TValue>` / `HashSet<T>` / `Queue<T>` / `Stack<T>` / `LinkedList<T>` / `PriorityQueue<TElement, TPriority>` 官方全量测试）**：`CollectionExtensionsTests` **21 passed, 0 failed, 0 skipped**（为 `IAlternateEqualityComparer<in TAlternate, T>` 补齐 `where TAlternate : allows ref struct` 约束，实现 `Dictionary`/`HashSet` `AlternateLookup<TAlternate>` 异常安全语义与空键校验）；`List.Generic.Tests`（15 个官方测试文件分块全覆盖：`AddRange`/`BinarySearch`/`Constructor`/`ConvertAll`/`CopyTo`/`EnsureCapacity`/`Find`/`ForEach`/`IndexOf`/`InsertRange`/`Remove`/`Reverse`/`Sort`）除 2 项非泛型 `IEnumerable` 红线外 **100% 通过**；`Dictionary.Generic.Tests` **1,302 passed, 12 failed**（仅 12 项 `Clear_AfterRemovingEntries_CanRefill` 中 `Array` 非泛型 `IEnumerable.GetEnumerator` 红线）；`HashSet.Generic.Tests` **8,150 passed, 40 failed, 100 skipped**（仅 40 项 `HashSet_Generic_Clear_AfterRemovingItems_CanRefill` 中 `Array` 非泛型 `IEnumerable.GetEnumerator` 红线；重构 `Dictionary`/`HashSet` 为标准 .NET 稠密 `_entries` + 素数 `_buckets` 与零堆分配 `.rdata` `ReadOnlySpan<int>` `HashHelpers`、补齐 `KeyValuePair` 值等价、`CollectionsMarshal.GetValueRefOrAddDefault`、`StringComparer`/`StringEqualityComparer` 全量 `IAlternateEqualityComparer<ReadOnlySpan<char>, string>`、`StructuralComparisons`、`IEnumerator.Current` 显式实现与 `_version`/空枚举器单例语义；同步修复编译器 `NoThrowAnalyzer` 数组接口辅助方法依赖跟踪与 `IrModuleContext` 装箱结构体 `struct_equals` 回退）；`Queue.Generic.Tests` **498 passed, 0 failed, 2 skipped**、`Stack.Generic.Tests` **486 passed, 0 failed, 0 skipped**、`LinkedList.Generic.Tests`（13 个文件）**486 passed, 0 failed, 0 skipped**（对齐 `Queue`/`Stack` 惰性 `Array.Empty<T>()` 分配、`EnsureCapacity` OOM 校验、`TrimExcess`/`CopyTo` 边界、`LinkedList` `ValidateNode`/`ValidateNewNode`/`ListWeak`/节点解链清理与全量 `_version`/空枚举器单例语义）；`PriorityQueue`（5 个官方测试文件）**1,684 passed, 4 failed**（仅 4 项 `PriorityQueue_Generic_EnsureCapacityAndTrimExcess` 通过私有反射查询内部字段 `_nodes`；补齐 `PriorityQueue` 惰性分配、`EnsureCapacity`/`TrimExcess` 90% 阈值、`EnqueueRange` 溢出校验、`UnorderedItemsCollection` `ICollection`/`IEnumerator` 语义、`Random(int Seed)` 与 `EqualityComparer<T>.Create` 可选哈希委托，并修复编译器 `MethodCompiler.IsValueTypeReference` 对 `ArrayType` 误判导致 `int[]` 被错误装箱的缺陷）；`SortedSet.Generic.Tests`（含 `TreeSubSet`）**7,659 passed, 0 failed, 100 skipped**、`SortedDictionary.Generic.Tests` **1,083 passed, 0 failed**、`SortedList.Generic.Tests` **1,365 passed, 0 failed**（实现 `SortedSet<T>` 活动区间视图 `TreeSubSet`、`GetViewBetween` 范围校验与集合自操作、`SortedList`/`SortedDictionary` 只读 `Keys`/`Values` 集合、`ICollection.CopyTo`、全量 `_version`/空枚举器单例语义、与修复编译器 `CompilerIntrinsics.GenericCompare<T>` 对不可比较结构体发射 `ThrowNotComparable` 替代非法 `icmp`）
 
-#### 后续待按进度继续补齐项
-- [ ] **`System.Linq` 剩余测试**：按需补齐 `IQueryable`/`AsQueryable`（`OrderByTests`）及排除 `GroupByTests` 中的反射用例
-- [ ] **`System.Text.Json` 流式读写器**：已扫清 Roslyn `CreateSpan<T>` 编译阻塞，当前 `Utf8JsonWriterTests` 仍受限于 `Newtonsoft.Json` 对照数据生成器（`GetNumbersExpectedString` 等），`Utf8JsonReaderTests` 仍受限于 `Enum.GetValues(Type)` 非泛型 `Array` 红线（78 处编译错误）
-- [x] **`System.Collections`（`CollectionExtensionsTests` / `List` / `Dictionary` / `HashSet` / `Queue` / `Stack` / `LinkedList` / `PriorityQueue` / `SortedSet` / `SortedDictionary` / `SortedList`）**：十一大核心泛型集合官方套件已全部完成并收口；后续可按需继续推进 `OrderedDictionary` / `Concurrent*` 等其余集合类型
-- [ ] **`System.Numerics.Vectors` `GenericVectorTests`**：核心向量矩阵类型（`Plane`/`Quaternion`/`Matrix3x2`/`Matrix4x4`/`Vector2`/`Vector3`/`Vector4`）官方测试已全部 **3,331/3,331** 通过；剩余 `GenericVectorTests` 依赖 DLR `dynamic`（`Microsoft.CSharp.RuntimeBinder`）及非泛型 `Vector<T>` 反射随机数据生成，按需评估剥离 `dynamic` 后跑通
-- [ ] **运行时 `PlatformNotSupportedException` 冷门 API 逐步补实**：按真实开源项目需求将 Wave 36–56 收口期间暂抛 `PlatformNotSupportedException` 的冷门重载（如部分 PQC / `TripleDESCng` / 序列化重载）逐步替换为原生实现
+### 四、后续开发与测试规划
 
-### 四、编译器与跨平台运行时增强
-- [ ] **跨平台 PAL**：Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）
+#### 1. 阶段一：`System.Collections` 剩余集合与 ARC 零泄漏收口
+- [ ] **`OrderedDictionary<TKey, TValue>` 官方测试对齐**：基于已纳入仓库的 `third_party/dotnet-runtime/src/libraries/System.Collections/tests/Generic/OrderedDictionary`，对齐插入序语义、按索引读写/插入/移除及 `KeyCollection`/`ValueCollection` 行为
+- [ ] **`ReadOnlySet<T>` 与 `Comparers` 官方测试**：运行并对齐 `Generic/ReadOnlySet` 与 `Generic/Comparers` 官方套件
+- [ ] **`SortedList` 测试集 ARC 残留排查**：定位并消除 `SortedList.Generic.Tests` 结束时报告的 270 个存活对象残留，确保全部已通过集合套件达成 `--debug-arc` 零泄漏
+- [ ] **并发集合官方测试接入**：拉取并跑通 `System.Collections.Concurrent`（`ConcurrentQueue<T>` / `ConcurrentStack<T>` / `ConcurrentBag<T>` / `ConcurrentDictionary<K,V>`）多线程官方测试，验证并发场景下 ARC 引用计数与无锁/细粒度锁正确性
+
+#### 2. 阶段二：`System.IO.Compression` 全量流式与 ZIP 官方测试
+- [ ] **压缩流与编解码器套件**：基于已纳入仓库的 `System.IO.Compression/tests`，推进 `DeflateEncoderDecoderTests`、`GZipEncoderDecoderTests`、`ZLibEncoderDecoderTests` 与 `CompressionStreamUnitTests`（Deflate / Gzip / ZLib）原生编译跑通
+- [ ] **`ZipArchive` 官方测试套件**：推进 `ZipArchive` 目录下的读取、创建、原地 `Update`、CRC32 校验与边界异常官方测试
+
+#### 3. 阶段三：`System.Text.Json`、`System.Linq` 与 `System.Numerics.Vectors` 剩余套件
+- [ ] **`System.Text.Json` 核心 DOM 与流式读写**：
+  - 优先推进 `JsonDocumentTests`、`JsonElementParseTests`、`JsonElementWriteTests`、`JsonElementCloneTests` 与 `JsonNode` 官方测试
+  - `Utf8JsonWriterTests`：在 `OfficialTestRunner` 侧剥离 `Newtonsoft.Json` 对照生成器依赖，仅保留原生流式写入断言
+  - `Utf8JsonReaderTests`：在 `OfficialTestRunner` 侧静态展开 `Enum` 测试数据以绕开 `Enum.GetValues(Type)` 非泛型 `Array` 红线
+- [ ] **`System.Linq` 其余算子官方测试**：覆盖 `Select`/`Where`/`OrderBy`/`GroupBy`（非反射子集）/`Union`/`Intersect`/`Zip`/`ToDictionary`/`ToLookup` 等剩余官方测试文件，并沉淀一键批量回归脚本
+- [ ] **`System.Numerics.Vectors` `GenericVectorTests`**：评估剥离 `dynamic`（`Microsoft.CSharp.RuntimeBinder`）与非泛型 `Vector<T>` 反射数据生成后的静态化测试方案
+
+#### 4. 阶段四：编译器吞吐、运行时补实与跨平台 PAL
+- [ ] **按需补实 `PlatformNotSupportedException` 冷门重载**：依据真实开源项目与官方测试暴露项，逐步将暂抛 `PNSE` 的冷门重载替换为原生零 CRT 实现
+- [ ] **跨平台 PAL（Linux / macOS）**：在 `runtime/src/pal/` 下扩展 Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `epoll` / `kqueue`），保持绝对零 CRT 约束
 
 ### 五、永久架构红线（按设计明确放弃，不计划支持）
 以下原版 .NET 特性与 ILLVM“零 GC、零 CRT、零反射、零装箱”的核心设计冲突，已记录在 [docs/api_exclusions.json](docs/api_exclusions.json) 中：
