@@ -423,30 +423,40 @@ namespace System.Collections.Generic
         private TElement[] _elements;
         private TPriority[] _priorities;
         private int _count;
+        private int _version;
         private IComparer<TPriority> _comparer;
 
-        public PriorityQueue() : this(8, null) { }
+        public PriorityQueue() : this(0, null) { }
         public PriorityQueue(int initialCapacity) : this(initialCapacity, null) { }
-        public PriorityQueue(IComparer<TPriority> comparer) : this(8, comparer) { }
+        public PriorityQueue(IComparer<TPriority> comparer) : this(0, comparer) { }
         public PriorityQueue(int initialCapacity, IComparer<TPriority> comparer)
         {
-            if (initialCapacity < 0) throw new ArgumentOutOfRangeException("initialCapacity");
+            if (initialCapacity < 0) throw new ArgumentOutOfRangeException(nameof(initialCapacity));
             _comparer = comparer;
-            int cap = initialCapacity < 4 ? 4 : initialCapacity;
-            _elements = new TElement[cap];
-            _priorities = new TPriority[cap];
+            if (initialCapacity == 0)
+            {
+                _elements = Array.Empty<TElement>();
+                _priorities = Array.Empty<TPriority>();
+            }
+            else
+            {
+                _elements = new TElement[initialCapacity];
+                _priorities = new TPriority[initialCapacity];
+            }
             _count = 0;
+            _version++;
         }
         public PriorityQueue(IEnumerable<(TElement Element, TPriority Priority)> items) : this(items, null) { }
-        public PriorityQueue(IEnumerable<(TElement Element, TPriority Priority)> items, IComparer<TPriority> comparer) : this(8, comparer)
+        public PriorityQueue(IEnumerable<(TElement Element, TPriority Priority)> items, IComparer<TPriority> comparer)
+            : this(items is ICollection<(TElement Element, TPriority Priority)> c ? c.Count : 0, comparer)
         {
-            if (items == null) throw new ArgumentNullException("items");
+            if (items == null) throw new ArgumentNullException(nameof(items));
             EnqueueRange(items);
         }
 
         public int Count => _count;
         public int Capacity => _elements.Length;
-        public IComparer<TPriority> Comparer => _comparer;
+        public IComparer<TPriority> Comparer => _comparer ?? Comparer<TPriority>.Default;
         public UnorderedItemsCollection UnorderedItems => new UnorderedItemsCollection(this);
 
         private int ComparePriority(TPriority a, TPriority b)
@@ -454,11 +464,13 @@ namespace System.Collections.Generic
 
         public int EnsureCapacity(int capacity)
         {
-            if (capacity < 0) throw new ArgumentOutOfRangeException("capacity");
+            if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity));
             if (_elements.Length < capacity)
             {
-                int newCap = _elements.Length * 2;
+                int newCap = _elements.Length == 0 ? 4 : _elements.Length * 2;
+                if ((uint)newCap > Array.MaxLength) newCap = Array.MaxLength;
                 if (newCap < capacity) newCap = capacity;
+                if (newCap > Array.MaxLength) throw new OutOfMemoryException();
                 Resize(newCap);
             }
             return _elements.Length;
@@ -466,29 +478,42 @@ namespace System.Collections.Generic
 
         public void TrimExcess()
         {
-            int target = _count < 4 ? 4 : _count;
-            if (target < _elements.Length) Resize(target);
+            int threshold = (int)(_elements.Length * 0.9);
+            if (_count < threshold)
+                Resize(_count);
         }
 
         public void Enqueue(TElement element, TPriority priority)
         {
-            if (_count >= _elements.Length) Resize(_elements.Length * 2);
+            if (_count >= _elements.Length)
+                EnsureCapacity(_count + 1);
             int i = _count++;
             _elements[i] = element;
             _priorities[i] = priority;
             SiftUp(i);
+            _version++;
         }
 
         public void EnqueueRange(IEnumerable<(TElement Element, TPriority Priority)> items)
         {
-            if (items == null) throw new ArgumentNullException("items");
+            if (items == null) throw new ArgumentNullException(nameof(items));
+            if (items is ICollection<(TElement Element, TPriority Priority)> c && c.Count > 0)
+            {
+                if (c.Count > int.MaxValue - _count) throw new OverflowException();
+                EnsureCapacity(_count + c.Count);
+            }
             using var e = items.GetEnumerator();
             while (e.MoveNext()) Enqueue(e.Current.Element, e.Current.Priority);
         }
 
         public void EnqueueRange(IEnumerable<TElement> elements, TPriority priority)
         {
-            if (elements == null) throw new ArgumentNullException("elements");
+            if (elements == null) throw new ArgumentNullException(nameof(elements));
+            if (elements is ICollection<TElement> c && c.Count > 0)
+            {
+                if (c.Count > int.MaxValue - _count) throw new OverflowException();
+                EnsureCapacity(_count + c.Count);
+            }
             using var e = elements.GetEnumerator();
             while (e.MoveNext()) Enqueue(e.Current, priority);
         }
@@ -512,6 +537,7 @@ namespace System.Collections.Generic
             if (_count == 0) throw new InvalidOperationException("PriorityQueue is empty.");
             TElement top = _elements[0];
             _count--;
+            _version++;
             if (_count > 0)
             {
                 _elements[0] = _elements[_count];
@@ -545,6 +571,7 @@ namespace System.Collections.Generic
                 _elements[0] = element;
                 _priorities[0] = priority;
                 SiftDown(0);
+                _version++;
                 return top;
             }
             return element;
@@ -557,6 +584,7 @@ namespace System.Collections.Generic
             _elements[0] = element;
             _priorities[0] = priority;
             SiftDown(0);
+            _version++;
             return top;
         }
 
@@ -572,6 +600,7 @@ namespace System.Collections.Generic
                     removedElement = _elements[i];
                     priority = _priorities[i];
                     _count--;
+                    _version++;
                     if (i < _count)
                     {
                         _elements[i] = _elements[_count];
@@ -602,6 +631,7 @@ namespace System.Collections.Generic
                 _priorities[i] = default(TPriority);
             }
             _count = 0;
+            _version++;
         }
 
         private void Resize(int newCap)
@@ -647,31 +677,152 @@ namespace System.Collections.Generic
             TPriority tp = _priorities[a]; _priorities[a] = _priorities[b]; _priorities[b] = tp;
         }
 
-        public sealed class UnorderedItemsCollection : IReadOnlyCollection<(TElement Element, TPriority Priority)>
+        public sealed class UnorderedItemsCollection : IReadOnlyCollection<(TElement Element, TPriority Priority)>, ICollection
         {
             private readonly PriorityQueue<TElement, TPriority> _pq;
             internal UnorderedItemsCollection(PriorityQueue<TElement, TPriority> pq) { _pq = pq; }
             public int Count => _pq._count;
-            public Enumerator GetEnumerator() => new Enumerator(_pq);
-            IEnumerator<(TElement Element, TPriority Priority)> IEnumerable<(TElement Element, TPriority Priority)>.GetEnumerator() => new RefEnumerator(_pq);
+            bool ICollection.IsSynchronized => false;
+            object ICollection.SyncRoot => this;
 
-            public struct Enumerator
+            void ICollection.CopyTo(Array array, int index)
+            {
+                if (array == null) throw new ArgumentNullException(nameof(array));
+                if (array.Rank != 1) throw new ArgumentException("Only single dimensional arrays are supported.", nameof(array));
+                if ((uint)index > (uint)array.Length) throw new ArgumentOutOfRangeException(nameof(index));
+                if (array.Length - index < _pq._count) throw new ArgumentException("Destination array is not long enough.");
+                if (array is (TElement Element, TPriority Priority)[] typed)
+                {
+                    for (int i = 0; i < _pq._count; i++)
+                        typed[index + i] = (_pq._elements[i], _pq._priorities[i]);
+                    return;
+                }
+                if (array is object[] objArray)
+                {
+                    for (int i = 0; i < _pq._count; i++)
+                        objArray[index + i] = (_pq._elements[i], _pq._priorities[i]);
+                    return;
+                }
+                throw new NotSupportedException("Non-generic Array.SetValue is not supported in ILLVM.");
+            }
+
+            public Enumerator GetEnumerator() => new Enumerator(_pq);
+            IEnumerator<(TElement Element, TPriority Priority)> IEnumerable<(TElement Element, TPriority Priority)>.GetEnumerator()
+                => _pq._count == 0 ? EmptyEnumerator.Instance : new RefEnumerator(_pq);
+            IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<(TElement Element, TPriority Priority)>)this).GetEnumerator();
+
+            private sealed class EmptyEnumerator : IEnumerator<(TElement Element, TPriority Priority)>
+            {
+                public static readonly EmptyEnumerator Instance = new EmptyEnumerator();
+                private EmptyEnumerator() { }
+                public (TElement Element, TPriority Priority) Current => default;
+                object IEnumerator.Current => throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                public bool MoveNext() => false;
+                public void Reset() { }
+                public void Dispose() { }
+            }
+
+            public struct Enumerator : IEnumerator<(TElement Element, TPriority Priority)>
             {
                 private readonly PriorityQueue<TElement, TPriority> _pq;
+                private readonly int _version;
                 private int _index;
-                internal Enumerator(PriorityQueue<TElement, TPriority> pq) { _pq = pq; _index = -1; }
-                public (TElement Element, TPriority Priority) Current => (_pq._elements[_index], _pq._priorities[_index]);
-                public bool MoveNext() => ++_index < _pq._count;
+                private (TElement Element, TPriority Priority) _current;
+
+                internal Enumerator(PriorityQueue<TElement, TPriority> pq)
+                {
+                    _pq = pq;
+                    _version = pq._version;
+                    _index = 0;
+                    _current = default;
+                }
+
+                public (TElement Element, TPriority Priority) Current => _current;
+                object IEnumerator.Current
+                {
+                    get
+                    {
+                        if (_index == 0 || _index == _pq._count + 1)
+                            throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                        return _current;
+                    }
+                }
+
+                public bool MoveNext()
+                {
+                    if (_version != _pq._version)
+                        throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                    if ((uint)_index < (uint)_pq._count)
+                    {
+                        _current = (_pq._elements[_index], _pq._priorities[_index]);
+                        _index++;
+                        return true;
+                    }
+                    _index = _pq._count + 1;
+                    _current = default;
+                    return false;
+                }
+
+                public void Reset()
+                {
+                    if (_version != _pq._version)
+                        throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                    _index = 0;
+                    _current = default;
+                }
+
+                public void Dispose() { }
             }
 
             private sealed class RefEnumerator : IEnumerator<(TElement Element, TPriority Priority)>
             {
                 private readonly PriorityQueue<TElement, TPriority> _pq;
+                private readonly int _version;
                 private int _index;
-                public RefEnumerator(PriorityQueue<TElement, TPriority> pq) { _pq = pq; _index = -1; }
-                public (TElement Element, TPriority Priority) Current => (_pq._elements[_index], _pq._priorities[_index]);
-                public bool MoveNext() => ++_index < _pq._count;
-                public void Reset() => _index = -1;
+                private (TElement Element, TPriority Priority) _current;
+
+                public RefEnumerator(PriorityQueue<TElement, TPriority> pq)
+                {
+                    _pq = pq;
+                    _version = pq._version;
+                    _index = 0;
+                    _current = default;
+                }
+
+                public (TElement Element, TPriority Priority) Current => _current;
+                object IEnumerator.Current
+                {
+                    get
+                    {
+                        if (_index == 0 || _index == _pq._count + 1)
+                            throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                        return _current;
+                    }
+                }
+
+                public bool MoveNext()
+                {
+                    if (_version != _pq._version)
+                        throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                    if ((uint)_index < (uint)_pq._count)
+                    {
+                        _current = (_pq._elements[_index], _pq._priorities[_index]);
+                        _index++;
+                        return true;
+                    }
+                    _index = _pq._count + 1;
+                    _current = default;
+                    return false;
+                }
+
+                public void Reset()
+                {
+                    if (_version != _pq._version)
+                        throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                    _index = 0;
+                    _current = default;
+                }
+
                 public void Dispose() { }
             }
         }

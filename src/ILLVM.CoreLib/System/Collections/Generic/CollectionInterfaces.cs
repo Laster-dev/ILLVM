@@ -225,11 +225,10 @@ namespace System.Collections.Generic
         public abstract bool Equals(T x, T y);
         public abstract int GetHashCode(T obj);
 
-        public static EqualityComparer<T> Create(Func<T, T, bool> equals, Func<T, int> getHashCode)
+        public static EqualityComparer<T> Create(Func<T, T, bool> equals, Func<T, int> getHashCode = null)
         {
             if (equals == null) throw new ArgumentNullException(nameof(equals));
-            if (getHashCode == null) throw new ArgumentNullException(nameof(getHashCode));
-            return new DelegateEqualityComparer(equals, getHashCode);
+            return new DelegateEqualityComparer(equals, getHashCode ?? (_ => throw new NotSupportedException()));
         }
 
         public static EqualityComparer<T> Create<TKey>(Func<T, TKey> keySelector, IEqualityComparer<TKey> comparer)

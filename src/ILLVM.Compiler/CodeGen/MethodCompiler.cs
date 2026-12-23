@@ -4953,7 +4953,7 @@ public sealed class MethodCompiler
     // 需解析到 TypeDefinition 判断真实值类型语义（box/unbox/newobj/constraint 等）。
     private bool IsValueTypeReference(TypeReference? type)
     {
-        if (type == null) return false;
+        if (type == null || type.IsArray || type.IsByReference || type.IsPointer) return false;
         if (type.IsValueType) return true;
         try
         {

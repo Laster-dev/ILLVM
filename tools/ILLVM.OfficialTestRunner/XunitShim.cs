@@ -612,6 +612,45 @@ namespace Xunit
 
     public static class AssertExtensions
     {
+        public static void CollectionEqual<T>(IEnumerable<T>? expected, IEnumerable<T>? actual)
+            => CollectionEqual(expected, actual, null);
+
+        public static void CollectionEqual<T>(IEnumerable<T>? expected, IEnumerable<T>? actual, IEqualityComparer<T>? comparer)
+        {
+            if (ReferenceEquals(expected, actual)) return;
+            if (expected is null || actual is null)
+                throw new Xunit.Sdk.XunitException("AssertExtensions.CollectionEqual() Failure: null mismatch");
+            var cmp = comparer ?? EqualityComparer<T>.Default;
+#pragma warning disable CS8714
+            var counts = new Dictionary<T, int>(cmp);
+#pragma warning restore CS8714
+            int nullCount = 0;
+            foreach (var item in expected)
+            {
+                if (item is null) nullCount++;
+                else counts[item] = counts.TryGetValue(item, out int c) ? c + 1 : 1;
+            }
+            foreach (var item in actual)
+            {
+                if (item is null)
+                {
+                    if (--nullCount < 0)
+                        throw new Xunit.Sdk.XunitException("AssertExtensions.CollectionEqual() Failure: extra null item in actual");
+                }
+                else if (counts.TryGetValue(item, out int c))
+                {
+                    if (c == 1) counts.Remove(item);
+                    else counts[item] = c - 1;
+                }
+                else
+                {
+                    throw new Xunit.Sdk.XunitException($"AssertExtensions.CollectionEqual() Failure: unexpected item [{item}] in actual");
+                }
+            }
+            if (nullCount != 0 || counts.Count != 0)
+                throw new Xunit.Sdk.XunitException("AssertExtensions.CollectionEqual() Failure: missing items in actual");
+        }
+
         public static TException Throws<TException>(Action testCode) where TException : Exception
             => Assert.Throws<TException>(testCode);
 

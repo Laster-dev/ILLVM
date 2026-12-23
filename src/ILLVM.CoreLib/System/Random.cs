@@ -22,9 +22,9 @@ namespace System
             if (_state == 0) _state = 0x9E3779B97F4A7C15UL;
         }
 
-        public Random(int seed)
+        public Random(int Seed)
         {
-            _state = (ulong)(uint)seed + 0x9E3779B97F4A7C15UL;
+            _state = (ulong)(uint)Seed + 0x9E3779B97F4A7C15UL;
         }
 
         internal ulong NextUInt64()
