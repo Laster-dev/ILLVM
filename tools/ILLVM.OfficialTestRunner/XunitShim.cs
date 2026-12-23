@@ -1,0 +1,538 @@
+#nullable enable
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+
+namespace Xunit.Abstractions
+{
+    public interface ITestOutputHelper
+    {
+        void WriteLine(string message);
+        void WriteLine(string format, params object[] args);
+    }
+
+    public sealed class ConsoleTestOutputHelper : ITestOutputHelper
+    {
+        public void WriteLine(string message) { }
+        public void WriteLine(string format, params object[] args) { }
+    }
+}
+
+namespace Xunit.Sdk
+{
+    public class XunitException : Exception
+    {
+        public XunitException() { }
+        public XunitException(string? userMessage) : base(userMessage) { }
+        public XunitException(string? userMessage, Exception? innerException) : base(userMessage, innerException) { }
+    }
+
+    public class SkipException : XunitException
+    {
+        public SkipException(string reason) : base(reason) { }
+    }
+}
+
+namespace Xunit
+{
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public class FactAttribute : Attribute
+    {
+        public string? Skip { get; set; }
+        public string? DisplayName { get; set; }
+    }
+
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class TheoryAttribute : FactAttribute { }
+
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class InlineDataAttribute : Attribute
+    {
+        public object?[] Data { get; }
+        public string? Skip { get; set; }
+        public InlineDataAttribute(params object?[] data) => Data = data ?? new object?[] { null };
+    }
+
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class MemberDataAttribute : Attribute
+    {
+        public string MemberName { get; }
+        public object?[] Parameters { get; }
+        public Type? MemberType { get; set; }
+        public string? Skip { get; set; }
+        public MemberDataAttribute(string memberName, params object?[] parameters)
+        {
+            MemberName = memberName;
+            Parameters = parameters;
+        }
+    }
+
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class ClassDataAttribute : Attribute
+    {
+        public Type Class { get; }
+        public ClassDataAttribute(Type @class) => Class = @class;
+    }
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class TraitAttribute : Attribute
+    {
+        public TraitAttribute(string name, string value) { }
+    }
+
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = false)]
+    public sealed class CollectionAttribute : Attribute
+    {
+        public CollectionAttribute(string name) { }
+    }
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class ActiveIssueAttribute : Attribute
+    {
+        public ActiveIssueAttribute(string issue) { }
+        public ActiveIssueAttribute(int issueNumber) { }
+        public ActiveIssueAttribute(string issue, params object[] platforms) { }
+    }
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class ConditionalFactAttribute : FactAttribute
+    {
+        public ConditionalFactAttribute(params object[] conditions) { }
+    }
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class ConditionalTheoryAttribute : FactAttribute
+    {
+        public ConditionalTheoryAttribute(params object[] conditions) { }
+    }
+}
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+public sealed class OuterLoopAttribute : Attribute
+{
+    public OuterLoopAttribute() { }
+    public OuterLoopAttribute(string reason) { }
+}
+
+[Flags]
+public enum TestPlatforms
+{
+    Windows = 1,
+    Linux = 2,
+    OSX = 4,
+    FreeBSD = 8,
+    NetBSD = 16,
+    illumos = 32,
+    Solaris = 64,
+    iOS = 128,
+    tvOS = 256,
+    MacCatalyst = 512,
+    Android = 1024,
+    Browser = 2048,
+    Wasi = 4096,
+    AnyUnix = Linux | OSX | FreeBSD | NetBSD | illumos | Solaris | iOS | tvOS | MacCatalyst | Android,
+    Any = ~0
+}
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+public sealed class PlatformSpecificAttribute : Attribute
+{
+    public PlatformSpecificAttribute(TestPlatforms platforms) { }
+}
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+public sealed class SkipOnPlatformAttribute : Attribute
+{
+    public SkipOnPlatformAttribute(TestPlatforms platforms, string reason) { }
+}
+
+public static class PlatformDetection
+{
+    public static bool IsWindows => true;
+    public static bool IsLinux => false;
+    public static bool IsOSX => false;
+    public static bool Is64BitProcess => true;
+    public static bool Is32BitProcess => false;
+    public static bool IsNotBrowser => true;
+    public static bool IsBrowser => false;
+    public static bool IsNetCore => true;
+    public static bool IsNetFramework => false;
+    public static bool IsLinqSpeedOptimized => true;
+    public static bool IsInAppContainer => false;
+    public static bool IsDebuggerTypeProxyAttributeSupported => false;
+    public static bool IsThreadingSupported => true;
+    public static bool IsMultithreadingSupported => true;
+    public static bool IsReflectionEmitSupported => false;
+    public static bool IsInvokingStaticMethodsSupported => false;
+}
+
+namespace Xunit
+{
+
+    public static class Assert
+    {
+        public static void Fail(string? message = null) =>
+            throw new Xunit.Sdk.XunitException(message ?? "Assert.Fail() was called.");
+
+        public static void True(bool condition, string? userMessage = null)
+        {
+            if (!condition) throw new Xunit.Sdk.XunitException(userMessage ?? "Assert.True() Failure");
+        }
+
+        public static void True(bool? condition, string? userMessage = null)
+        {
+            if (condition != true) throw new Xunit.Sdk.XunitException(userMessage ?? "Assert.True() Failure");
+        }
+
+        public static void False(bool condition, string? userMessage = null)
+        {
+            if (condition) throw new Xunit.Sdk.XunitException(userMessage ?? "Assert.False() Failure");
+        }
+
+        public static void False(bool? condition, string? userMessage = null)
+        {
+            if (condition != false) throw new Xunit.Sdk.XunitException(userMessage ?? "Assert.False() Failure");
+        }
+
+        public static void Null(object? @object)
+        {
+            if (@object is not null) throw new Xunit.Sdk.XunitException("Assert.Null() Failure: value was not null");
+        }
+
+        public static void NotNull(object? @object)
+        {
+            if (@object is null) throw new Xunit.Sdk.XunitException("Assert.NotNull() Failure: value was null");
+        }
+
+        public static void Same(object? expected, object? actual)
+        {
+            if (!ReferenceEquals(expected, actual)) throw new Xunit.Sdk.XunitException("Assert.Same() Failure");
+        }
+
+        public static void NotSame(object? expected, object? actual)
+        {
+            if (ReferenceEquals(expected, actual)) throw new Xunit.Sdk.XunitException("Assert.NotSame() Failure");
+        }
+
+        public static void Equal<T>(T expected, T actual)
+        {
+            if (expected is IEnumerable expSeq && actual is IEnumerable actSeq && expected is not string && actual is not string)
+            {
+                SequenceEqualBoxed(expSeq, actSeq);
+                return;
+            }
+            if (!EqualityComparer<T>.Default.Equals(expected, actual))
+                throw new Xunit.Sdk.XunitException($"Assert.Equal() Failure: Expected [{expected}], Actual [{actual}]");
+        }
+
+        public static void Equal<T>(T expected, T actual, IEqualityComparer<T> comparer)
+        {
+            if (!comparer.Equals(expected, actual))
+                throw new Xunit.Sdk.XunitException($"Assert.Equal() Failure: Expected [{expected}], Actual [{actual}]");
+        }
+
+        public static void Equal<T>(T[]? expected, T[]? actual)
+            => Equal((IEnumerable<T>?)expected, (IEnumerable<T>?)actual);
+
+        public static void Equal<T>(T[][]? expected, T[][]? actual)
+            => Equal((IEnumerable<T[]>?)expected, (IEnumerable<T[]>?)actual);
+
+        public static void Equal<T>(IEnumerable<T[]>? expected, IEnumerable<T[]>? actual)
+        {
+            if (ReferenceEquals(expected, actual)) return;
+            if (expected is null || actual is null)
+                throw new Xunit.Sdk.XunitException("Assert.Equal() Sequence<T[]> Failure: null mismatch");
+            using var e1 = expected.GetEnumerator();
+            using var e2 = actual.GetEnumerator();
+            int idx = 0;
+            while (true)
+            {
+                bool m1 = e1.MoveNext();
+                bool m2 = e2.MoveNext();
+                if (m1 != m2)
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Sequence<T[]> length mismatch at {idx}");
+                if (!m1) break;
+                Equal(e1.Current, e2.Current);
+                idx++;
+            }
+        }
+
+        public static void Equal<T>(IEnumerable<T>? expected, IEnumerable<T>? actual)
+        {
+            if (ReferenceEquals(expected, actual)) return;
+            if (expected is null || actual is null)
+                throw new Xunit.Sdk.XunitException("Assert.Equal() Sequence Failure: null mismatch");
+            using var e1 = expected.GetEnumerator();
+            using var e2 = actual.GetEnumerator();
+            int idx = 0;
+            while (true)
+            {
+                bool m1 = e1.MoveNext();
+                bool m2 = e2.MoveNext();
+                if (m1 != m2)
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Sequence Failure: length mismatch at index {idx}");
+                if (!m1) break;
+                Equal(e1.Current, e2.Current);
+                idx++;
+            }
+        }
+
+        public static void Equal<T>(IEnumerable<T>? expected, IEnumerable<T>? actual, IEqualityComparer<T> comparer)
+        {
+            if (ReferenceEquals(expected, actual)) return;
+            if (expected is null || actual is null)
+                throw new Xunit.Sdk.XunitException("Assert.Equal() Sequence Failure: null mismatch");
+            using var e1 = expected.GetEnumerator();
+            using var e2 = actual.GetEnumerator();
+            int idx = 0;
+            while (true)
+            {
+                bool m1 = e1.MoveNext();
+                bool m2 = e2.MoveNext();
+                if (m1 != m2)
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Sequence Failure: length mismatch at index {idx}");
+                if (!m1) break;
+                if (!comparer.Equals(e1.Current, e2.Current))
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Sequence Failure at index {idx}");
+                idx++;
+            }
+        }
+
+        public static void Equal(string? expected, string? actual)
+        {
+            if (!string.Equals(expected, actual, StringComparison.Ordinal))
+                throw new Xunit.Sdk.XunitException($"Assert.Equal(string) Failure: Expected [{expected}], Actual [{actual}]");
+        }
+
+        public static void Equal(double expected, double actual, int precision)
+        {
+            if (Math.Round(expected, precision) != Math.Round(actual, precision))
+                throw new Xunit.Sdk.XunitException($"Assert.Equal(double) Failure: Expected [{expected}], Actual [{actual}]");
+        }
+
+        public static void NotEqual<T>(T expected, T actual)
+        {
+            if (EqualityComparer<T>.Default.Equals(expected, actual))
+                throw new Xunit.Sdk.XunitException($"Assert.NotEqual() Failure: Both were [{actual}]");
+        }
+
+        public static void NotEqual<T>(T expected, T actual, IEqualityComparer<T> comparer)
+        {
+            if (comparer.Equals(expected, actual))
+                throw new Xunit.Sdk.XunitException("Assert.NotEqual() Failure");
+        }
+
+        private static void SequenceEqualBoxed(IEnumerable expected, IEnumerable actual)
+        {
+            var e1 = expected.GetEnumerator();
+            var e2 = actual.GetEnumerator();
+            int idx = 0;
+            while (true)
+            {
+                bool m1 = e1.MoveNext();
+                bool m2 = e2.MoveNext();
+                if (m1 != m2)
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Boxed Sequence length mismatch at {idx}");
+                if (!m1) break;
+                if (!Equals(e1.Current, e2.Current))
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Boxed Sequence mismatch at {idx}: {e1.Current} vs {e2.Current}");
+                idx++;
+            }
+        }
+
+        public static void Empty(IEnumerable collection)
+        {
+            var e = collection.GetEnumerator();
+            if (e.MoveNext())
+                throw new Xunit.Sdk.XunitException("Assert.Empty() Failure: collection was not empty");
+        }
+
+        public static T Single<T>(IEnumerable<T> collection)
+        {
+            using var e = collection.GetEnumerator();
+            if (!e.MoveNext()) throw new Xunit.Sdk.XunitException("Assert.Single() Failure: empty");
+            T first = e.Current;
+            if (e.MoveNext()) throw new Xunit.Sdk.XunitException("Assert.Single() Failure: more than one");
+            return first;
+        }
+
+        public static void Single<T>(IEnumerable<T> collection, T expected)
+        {
+            T actual = Single(collection);
+            Equal(expected, actual);
+        }
+
+        public static T Single<T>(IEnumerable<T> collection, Predicate<T> predicate)
+        {
+            T match = default!;
+            bool found = false;
+            foreach (var item in collection)
+            {
+                if (predicate(item))
+                {
+                    if (found) throw new Xunit.Sdk.XunitException("Assert.Single(predicate) Failure: more than one");
+                    match = item;
+                    found = true;
+                }
+            }
+            if (!found) throw new Xunit.Sdk.XunitException("Assert.Single(predicate) Failure: empty");
+            return match;
+        }
+
+        public static void Contains<T>(T expected, IEnumerable<T> collection)
+        {
+            foreach (var item in collection)
+                if (EqualityComparer<T>.Default.Equals(expected, item)) return;
+            throw new Xunit.Sdk.XunitException($"Assert.Contains() Failure: [{expected}] not found");
+        }
+
+        public static void DoesNotContain<T>(T expected, IEnumerable<T> collection)
+        {
+            foreach (var item in collection)
+                if (EqualityComparer<T>.Default.Equals(expected, item))
+                    throw new Xunit.Sdk.XunitException($"Assert.DoesNotContain() Failure: [{expected}] was found");
+        }
+
+        public static void Contains(string expectedSubstring, string? actualString)
+        {
+            if (actualString is null || !actualString.Contains(expectedSubstring))
+                throw new Xunit.Sdk.XunitException($"Assert.Contains(string) Failure: [{expectedSubstring}] not in [{actualString}]");
+        }
+
+        public static void StartsWith(string? expectedStartString, string? actualString)
+        {
+            if (expectedStartString is null || actualString is null || !actualString.StartsWith(expectedStartString))
+                throw new Xunit.Sdk.XunitException("Assert.StartsWith() Failure");
+        }
+
+        public static void EndsWith(string? expectedEndString, string? actualString)
+        {
+            if (expectedEndString is null || actualString is null || !actualString.EndsWith(expectedEndString))
+                throw new Xunit.Sdk.XunitException("Assert.EndsWith() Failure");
+        }
+
+        public static void InRange<T>(T actual, T low, T high) where T : IComparable<T>
+        {
+            if (actual.CompareTo(low) < 0 || actual.CompareTo(high) > 0)
+                throw new Xunit.Sdk.XunitException($"Assert.InRange() Failure: {actual} not in [{low}, {high}]");
+        }
+
+        public static void All<T>(IEnumerable<T> collection, Action<T> action)
+        {
+            foreach (var item in collection) action(item);
+        }
+
+        public static void Collection<T>(IEnumerable<T> collection, params Action<T>[] elementInspectors)
+        {
+            var list = collection.ToList();
+            if (list.Count != elementInspectors.Length)
+                throw new Xunit.Sdk.XunitException($"Assert.Collection() Failure: expected {elementInspectors.Length}, got {list.Count}");
+            for (int i = 0; i < list.Count; i++) elementInspectors[i](list[i]);
+        }
+
+        public static void Subset<T>(ISet<T> expectedSuperset, ISet<T> actual)
+        {
+            if (expectedSuperset == null || actual == null || !actual.IsSubsetOf(expectedSuperset))
+                throw new Xunit.Sdk.XunitException("Assert.Subset() Failure");
+        }
+
+        public static void Superset<T>(ISet<T> expectedSubset, ISet<T> actual)
+        {
+            if (expectedSubset == null || actual == null || !actual.IsSupersetOf(expectedSubset))
+                throw new Xunit.Sdk.XunitException("Assert.Superset() Failure");
+        }
+
+        public static T IsType<T>(object? @object)
+        {
+            if (@object is T typed) return typed;
+            throw new Xunit.Sdk.XunitException($"Assert.IsType() Failure: expected {typeof(T).Name}, got {@object?.GetType().Name ?? "null"}");
+        }
+
+        public static T IsAssignableFrom<T>(object? @object)
+        {
+            if (@object is T typed) return typed;
+            throw new Xunit.Sdk.XunitException($"Assert.IsAssignableFrom() Failure");
+        }
+
+        public static TException Throws<TException>(Action testCode) where TException : Exception
+        {
+            try { testCode(); }
+            catch (TException ex) { return ex; }
+            catch (Exception ex)
+            {
+                throw new Xunit.Sdk.XunitException($"Assert.Throws<{typeof(TException).Name}>() Failure: threw {ex.GetType().Name}: {ex.Message}");
+            }
+            throw new Xunit.Sdk.XunitException($"Assert.Throws<{typeof(TException).Name}>() Failure: no exception thrown");
+        }
+
+        public static TException Throws<TException>(Func<object?> testCode) where TException : Exception
+            => Throws<TException>(() => { _ = testCode(); });
+
+        public static TException Throws<TException>(string? paramName, Action testCode) where TException : ArgumentException
+        {
+            var ex = Throws<TException>(testCode);
+            if (paramName != null && ex.ParamName != paramName)
+                throw new Xunit.Sdk.XunitException($"Assert.Throws<{typeof(TException).Name}>() ParamName mismatch: expected [{paramName}], got [{ex.ParamName}]");
+            return ex;
+        }
+
+        public static TException Throws<TException>(string? paramName, Func<object?> testCode) where TException : ArgumentException
+            => Throws<TException>(paramName, () => { _ = testCode(); });
+
+        public static TException ThrowsAny<TException>(Action testCode) where TException : Exception
+            => Throws<TException>(testCode);
+
+        public static TException ThrowsAny<TException>(Func<object?> testCode) where TException : Exception
+            => Throws<TException>(() => { _ = testCode(); });
+
+        public static async Task<TException> ThrowsAsync<TException>(Func<Task> testCode) where TException : Exception
+        {
+            try { await testCode(); }
+            catch (TException ex) { return ex; }
+            catch (Exception ex)
+            {
+                throw new Xunit.Sdk.XunitException($"Assert.ThrowsAsync<{typeof(TException).Name}>() Failure: threw {ex.GetType().Name}: {ex.Message}");
+            }
+            throw new Xunit.Sdk.XunitException($"Assert.ThrowsAsync<{typeof(TException).Name}>() Failure: no exception thrown");
+        }
+    }
+
+    public static class AssertExtensions
+    {
+        public static TException Throws<TException>(string? paramName, Action testCode) where TException : ArgumentException
+        {
+            var ex = Assert.Throws<TException>(testCode);
+            if (paramName != null && ex.ParamName != paramName)
+                throw new Xunit.Sdk.XunitException($"AssertExtensions.Throws<{typeof(TException).Name}>() ParamName mismatch: expected [{paramName}], got [{ex.ParamName}]");
+            return ex;
+        }
+
+        public static TException Throws<TException>(string? paramName, Func<object?> testCode) where TException : ArgumentException
+            => Throws<TException>(paramName, () => { _ = testCode(); });
+
+        public static TException Throws<TException>(string? netCoreParamName, string? netFxParamName, Action testCode) where TException : ArgumentException
+            => Throws<TException>(netCoreParamName, testCode);
+
+        public static TException Throws<TException>(string? netCoreParamName, string? netFxParamName, Func<object?> testCode) where TException : ArgumentException
+            => Throws<TException>(netCoreParamName, () => { _ = testCode(); });
+    }
+}
+
+namespace System.Linq.Tests
+{
+    public static class LinqTestExtensions
+    {
+        public static IEnumerable<T> RunOnce<T>(this IEnumerable<T> source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            return RunOnceCore(source);
+        }
+
+        private static IEnumerable<T> RunOnceCore<T>(IEnumerable<T> source)
+        {
+            foreach (var item in source) yield return item;
+        }
+    }
+}

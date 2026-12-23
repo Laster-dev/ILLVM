@@ -509,6 +509,9 @@ public static class ReachabilityAnalyzer
                                     var arrHelper = ResolveArrayInterfaceHelper(ifaceCall);
                                     if (arrHelper != null)
                                         EnqueueMethod(arrHelper);
+                                    var stringDef = entry.Definition.Module.TypeSystem.String.Resolve();
+                                    if (stringDef != null)
+                                        EnqueueInterfaceImpl(new SpecializedType(stringDef, Array.Empty<TypeReference>()), ifaceCall);
                                 }
                                 else if (resolved.DeclaringType.FullName == "System.Object")
                                 {
@@ -738,7 +741,17 @@ public static class ReachabilityAnalyzer
     public static SpecializedMethod? ResolveArrayInterfaceHelper(SpecializedMethod ifaceCall)
     {
         var def = ifaceCall.Definition;
-        if (!def.DeclaringType.IsInterface || ifaceCall.TypeArgs.Length != 1 || ifaceCall.MethodArgs.Length != 0)
+        if (!def.DeclaringType.IsInterface || ifaceCall.MethodArgs.Length != 0)
+            return null;
+
+        if (ifaceCall.TypeArgs.Length == 0 && def.DeclaringType.FullName == "System.Collections.IEnumerable" && def.Name == "GetEnumerator" && def.Parameters.Count == 0)
+        {
+            var ht = def.DeclaringType.Module.GetType("System.ArrayInterfaceHelpers");
+            var hd = ht?.Methods.FirstOrDefault(m => m.Name == "GetNonGenericEnumerator" && m.IsStatic && m.HasBody);
+            return hd != null ? new SpecializedMethod(hd, [], []) : null;
+        }
+
+        if (ifaceCall.TypeArgs.Length != 1)
             return null;
 
         string? helperName = (def.DeclaringType.FullName, def.Name, def.Parameters.Count) switch

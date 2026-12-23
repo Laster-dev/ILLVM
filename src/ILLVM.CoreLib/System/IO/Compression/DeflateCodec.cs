@@ -28,12 +28,46 @@ namespace System.IO.Compression
 
     public sealed class ZLibCompressionOptions
     {
+        private int _compressionLevel = -1;
+        private ZLibCompressionStrategy _compressionStrategy = ZLibCompressionStrategy.Default;
+        private int _windowLog2 = -1;
+
         public static int DefaultWindowLog2 => 15;
         public static int MinWindowLog2 => 8;
         public static int MaxWindowLog2 => 15;
-        public int CompressionLevel { get; set; } = -1;
-        public ZLibCompressionStrategy CompressionStrategy { get; set; } = ZLibCompressionStrategy.Default;
-        public int WindowLog2 { get; set; } = 15;
+
+        public int CompressionLevel
+        {
+            get => _compressionLevel;
+            set
+            {
+                if (value < -1 || value > 9)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                _compressionLevel = value;
+            }
+        }
+
+        public ZLibCompressionStrategy CompressionStrategy
+        {
+            get => _compressionStrategy;
+            set
+            {
+                if ((int)value < 0 || (int)value > 4)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                _compressionStrategy = value;
+            }
+        }
+
+        public int WindowLog2
+        {
+            get => _windowLog2;
+            set
+            {
+                if (value != -1 && (value < 8 || value > 15))
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                _windowLog2 = value;
+            }
+        }
     }
 
     /// <summary>

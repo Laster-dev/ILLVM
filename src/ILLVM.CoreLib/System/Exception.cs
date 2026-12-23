@@ -122,9 +122,9 @@ namespace System
     public partial class ArgumentOutOfRangeException : ArgumentException
     {
         public ArgumentOutOfRangeException() : base("Specified argument was out of the range of valid values.") { }
-        public ArgumentOutOfRangeException(string paramName) : base("Argument out of range: " + paramName) { }
-        public ArgumentOutOfRangeException(string paramName, string message) : base(message) { }
-        public ArgumentOutOfRangeException(string paramName, object actualValue, string message) : base(message ?? ("Argument out of range: " + paramName)) { }
+        public ArgumentOutOfRangeException(string paramName) : base("Specified argument was out of the range of valid values.", paramName) { }
+        public ArgumentOutOfRangeException(string paramName, string message) : base(message, paramName) { }
+        public ArgumentOutOfRangeException(string paramName, object actualValue, string message) : base(message ?? "Specified argument was out of the range of valid values.", paramName) { }
 
         public static void ThrowIfNegative(int value, string paramName = null) { if (value < 0) throw new ArgumentOutOfRangeException(paramName); }
         public static void ThrowIfNegative(long value, string paramName = null) { if (value < 0) throw new ArgumentOutOfRangeException(paramName); }

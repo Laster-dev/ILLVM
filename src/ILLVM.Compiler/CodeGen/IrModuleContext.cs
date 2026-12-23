@@ -537,6 +537,22 @@ public sealed class IrModuleContext
 
         bool isObjectVirtual = ifaceFullName == "System.Object";
         bool isGenericVirtual = !def.DeclaringType.IsInterface && !isObjectVirtual && def.HasGenericParameters;
+        if (!isObjectVirtual && !isGenericVirtual)
+        {
+            var stringDef = def.Module.TypeSystem.String.Resolve();
+            if (stringDef != null)
+            {
+                var stringSpec = new SpecializedType(stringDef, Array.Empty<TypeReference>());
+                if (InterfaceDispatchResolver.ImplementsInterface(stringSpec, ifaceFullName, ifaceCall.TypeArgs))
+                {
+                    var strImpl = InterfaceDispatchResolver.FindInterfaceImpl(
+                        stringSpec, ifaceFullName, ifaceCall.TypeArgs, ifaceCall.MethodArgs,
+                        sigKey, def.Name, def.Parameters.Count);
+                    if (strImpl != null && strImpl.Definition.HasBody)
+                        cases.Add((-10, strImpl));
+                }
+            }
+        }
         foreach (var layout in Types.OrderedLayouts)
         {
             if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract)
@@ -580,7 +596,7 @@ public sealed class IrModuleContext
                     cur = nextDef != null ? new SpecializedType(nextDef, GenericContext.ExtractTypeArgs(nextRef)) : null;
                 }
                 if (gvmImpl != null)
-                    cases.Add((layout.TypeId, gvmImpl));
+                    cases.Add((layout.Type.FullName == "System.String" ? -10 : layout.TypeId, gvmImpl));
                 continue;
             }
             if (isObjectVirtual)
@@ -589,7 +605,7 @@ public sealed class IrModuleContext
                 {
                     var impl = layout.VTableSlots[slotIdx].Implementation;
                     if (impl.Definition.HasBody)
-                        cases.Add((layout.TypeId, impl));
+                        cases.Add((layout.Type.FullName == "System.String" ? -10 : layout.TypeId, impl));
                 }
                 continue;
             }
@@ -600,7 +616,7 @@ public sealed class IrModuleContext
                 layout.SpecType, ifaceFullName, ifaceCall.TypeArgs, ifaceCall.MethodArgs,
                 sigKey, def.Name, def.Parameters.Count, layout);
             if (ifaceImpl != null && ifaceImpl.Definition.HasBody)
-                cases.Add((layout.TypeId, ifaceImpl));
+                cases.Add((layout.Type.FullName == "System.String" ? -10 : layout.TypeId, ifaceImpl));
         }
 
         foreach (var box in _orderedBoxedTypes)

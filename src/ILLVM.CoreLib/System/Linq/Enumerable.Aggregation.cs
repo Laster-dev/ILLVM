@@ -33,12 +33,15 @@ namespace System.Linq
         }
 
         public static bool Contains<TSource>(this IEnumerable<TSource> source, TSource value)
-            => Contains(source, value, null);
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (source is ICollection<TSource> c) return c.Contains(value);
+            return Contains(source, value, null);
+        }
 
         public static bool Contains<TSource>(this IEnumerable<TSource> source, TSource value, IEqualityComparer<TSource> comparer)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
-            if (comparer == null && source is ICollection<TSource> c) return c.Contains(value);
             IEqualityComparer<TSource> cmp = comparer ?? EqualityComparer<TSource>.Default;
             foreach (TSource item in source)
                 if (cmp.Equals(item, value)) return true;
@@ -79,6 +82,7 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (source is ICollection<TSource> c) return c.Count;
             if (source is IReadOnlyCollection<TSource> rc) return rc.Count;
+            if (source is IIListProvider<TSource> lp) return lp.GetCount(onlyIfCheap: false);
             int count = 0;
             using (IEnumerator<TSource> e = source.GetEnumerator())
             {
@@ -108,6 +112,7 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (source is ICollection<TSource> c) return c.Count;
             if (source is IReadOnlyCollection<TSource> rc) return rc.Count;
+            if (source is IIListProvider<TSource> lp) return lp.GetCount(onlyIfCheap: false);
             long count = 0;
             using (IEnumerator<TSource> e = source.GetEnumerator())
             {
@@ -398,6 +403,19 @@ namespace System.Linq
                 c.CopyTo(arr, 0);
                 return arr;
             }
+            if (source is IIListProvider<TSource> lp)
+            {
+                int count = lp.GetCount(onlyIfCheap: true);
+                if (count == 0) return EmptyEnumerable<TSource>.Instance;
+                if (count > 0)
+                {
+                    var arr = new TSource[count];
+                    int idx = 0;
+                    foreach (TSource item in source)
+                        arr[idx++] = item;
+                    return arr;
+                }
+            }
             return ToList(source).ToArray();
         }
 
@@ -409,6 +427,16 @@ namespace System.Linq
                 var list = new List<TSource>(c.Count);
                 foreach (TSource item in source) list.Add(item);
                 return list;
+            }
+            if (source is IIListProvider<TSource> lp)
+            {
+                int count = lp.GetCount(onlyIfCheap: true);
+                if (count >= 0)
+                {
+                    var list = new List<TSource>(count);
+                    foreach (TSource item in source) list.Add(item);
+                    return list;
+                }
             }
             var res = new List<TSource>();
             foreach (TSource item in source) res.Add(item);

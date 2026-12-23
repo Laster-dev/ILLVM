@@ -44,6 +44,7 @@ namespace System
         void Collections.IList.Insert(int index, object value) => throw new NotSupportedException("Collection is of a fixed size.");
         void Collections.IList.Remove(object value) => throw new NotSupportedException("Collection is of a fixed size.");
         void Collections.IList.RemoveAt(int index) => throw new NotSupportedException("Collection is of a fixed size.");
+        public Collections.IEnumerator GetEnumerator() => ((Collections.IEnumerable)this).GetEnumerator();
         Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => throw new NotSupportedException("Non-generic IEnumerable.GetEnumerator is forbidden in ILLVM.");
 
         public int GetLength(int dimension)
@@ -444,6 +445,7 @@ namespace System
     internal static class ArrayInterfaceHelpers
     {
         public static IEnumerator<T> GetEnumerator<T>(T[] array) => new ArrayEnumerator<T>(array);
+        public static Collections.IEnumerator GetNonGenericEnumerator(Array array) => throw new NotSupportedException("Non-generic IEnumerable.GetEnumerator on array is forbidden in ILLVM.");
         public static int GetCount<T>(T[] array) => array.Length;
         public static bool GetIsReadOnly<T>(T[] array) => true;
         public static T GetItem<T>(T[] array, int index) => array[index];

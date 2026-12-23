@@ -21,25 +21,48 @@ namespace System.Linq
         {
             long max = ((long)start) + count - 1;
             if (count < 0 || max > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(count));
-            return RangeIterator(start, count);
-        }
-
-        private static IEnumerable<int> RangeIterator(int start, int count)
-        {
-            for (int i = 0; i < count; i++)
-                yield return start + i;
+            if (count == 0) return Empty<int>();
+            return new RangeIteratorImpl(start, count);
         }
 
         public static IEnumerable<TResult> Repeat<TResult>(TResult element, int count)
         {
             if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
-            return RepeatIterator(element, count);
+            if (count == 0) return Empty<TResult>();
+            return new RepeatIteratorImpl<TResult>(element, count);
         }
 
-        private static IEnumerable<TResult> RepeatIterator<TResult>(TResult element, int count)
+        internal interface IIListProvider<TElement>
         {
-            for (int i = 0; i < count; i++)
-                yield return element;
+            int GetCount(bool onlyIfCheap);
+        }
+
+        private sealed class RangeIteratorImpl : IEnumerable<int>, IIListProvider<int>
+        {
+            private readonly int _start;
+            private readonly int _count;
+            public RangeIteratorImpl(int start, int count) { _start = start; _count = count; }
+            public int GetCount(bool onlyIfCheap) => _count;
+            public IEnumerator<int> GetEnumerator()
+            {
+                for (int i = 0; i < _count; i++)
+                    yield return _start + i;
+            }
+            Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+
+        private sealed class RepeatIteratorImpl<TResult> : IEnumerable<TResult>, IIListProvider<TResult>
+        {
+            private readonly TResult _element;
+            private readonly int _count;
+            public RepeatIteratorImpl(TResult element, int count) { _element = element; _count = count; }
+            public int GetCount(bool onlyIfCheap) => _count;
+            public IEnumerator<TResult> GetEnumerator()
+            {
+                for (int i = 0; i < _count; i++)
+                    yield return _element;
+            }
+            Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
 
         public static IEnumerable<T> Sequence<T>(T start, T endInclusive, T step)
@@ -344,13 +367,100 @@ namespace System.Linq
         {
             if (first == null) throw new ArgumentNullException(nameof(first));
             if (second == null) throw new ArgumentNullException(nameof(second));
-            return ConcatIterator(first, second);
+            if (first is ConcatNIterator<TSource> prev)
+                return prev.ConcatWith(second);
+            return new ConcatNIterator<TSource>(first, second);
         }
 
-        private static IEnumerable<TSource> ConcatIterator<TSource>(IEnumerable<TSource> first, IEnumerable<TSource> second)
+        private sealed class ConcatNIterator<TSource> : IEnumerable<TSource>, IIListProvider<TSource>
         {
-            foreach (TSource item in first) yield return item;
-            foreach (TSource item in second) yield return item;
+            private const int BlockSize = 64;
+            private readonly ConcatNIterator<TSource> _previous;
+            private readonly IEnumerable<TSource>[] _block;
+            private readonly int _blockCount;
+            private readonly int _totalNodes;
+
+            public ConcatNIterator(IEnumerable<TSource> first, IEnumerable<TSource> second)
+            {
+                _previous = null;
+                _block = new IEnumerable<TSource>[BlockSize];
+                _block[0] = first;
+                _block[1] = second;
+                _blockCount = 2;
+                _totalNodes = 2;
+            }
+
+            private ConcatNIterator(ConcatNIterator<TSource> previous, IEnumerable<TSource>[] block, int blockCount, int totalNodes)
+            {
+                _previous = previous;
+                _block = block;
+                _blockCount = blockCount;
+                _totalNodes = totalNodes;
+            }
+
+            public ConcatNIterator<TSource> ConcatWith(IEnumerable<TSource> next)
+            {
+                if (_blockCount < BlockSize)
+                {
+                    var nb = new IEnumerable<TSource>[_blockCount + 1 <= 8 ? 8 : BlockSize];
+                    if (_block.Length >= _blockCount + 1)
+                    {
+                        // Immutable copy of current block if <= 8 or full block
+                    }
+                    var copy = new IEnumerable<TSource>[_blockCount + 1];
+                    Array.Copy(_block, 0, copy, 0, _blockCount);
+                    copy[_blockCount] = next;
+                    return new ConcatNIterator<TSource>(_previous, copy, _blockCount + 1, _totalNodes + 1);
+                }
+                return new ConcatNIterator<TSource>(this, new IEnumerable<TSource>[] { next }, 1, _totalNodes + 1);
+            }
+
+            private IEnumerable<TSource>[] FlattenSources()
+            {
+                var arr = new IEnumerable<TSource>[_totalNodes];
+                int pos = _totalNodes;
+                for (var cur = this; cur != null; cur = cur._previous)
+                {
+                    pos -= cur._blockCount;
+                    Array.Copy(cur._block, 0, arr, pos, cur._blockCount);
+                }
+                return arr;
+            }
+
+            public int GetCount(bool onlyIfCheap)
+            {
+                long total = 0;
+                for (var cur = this; cur != null; cur = cur._previous)
+                {
+                    for (int i = cur._blockCount - 1; i >= 0; i--)
+                    {
+                        var s = cur._block[i];
+                        int c;
+                        if (s is ICollection<TSource> col) c = col.Count;
+                        else if (s is IReadOnlyCollection<TSource> rcol) c = rcol.Count;
+                        else if (s is IIListProvider<TSource> lp) c = lp.GetCount(onlyIfCheap);
+                        else if (onlyIfCheap) return -1;
+                        else c = Enumerable.Count(s);
+                        if (c < 0) return -1;
+                        total += c;
+                        if (total > int.MaxValue) throw new OverflowException();
+                    }
+                }
+                return (int)total;
+            }
+
+            public IEnumerator<TSource> GetEnumerator()
+            {
+                var sources = FlattenSources();
+                for (int i = 0; i < sources.Length; i++)
+                {
+                    using var e = sources[i].GetEnumerator();
+                    while (e.MoveNext())
+                        yield return e.Current;
+                }
+            }
+
+            Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
 
         public static IEnumerable<TSource> Reverse<TSource>(this IEnumerable<TSource> source)
@@ -408,7 +518,7 @@ namespace System.Linq
 
         private static IEnumerable<TSource[]> ChunkIterator<TSource>(IEnumerable<TSource> source, int size)
         {
-            var buf = new List<TSource>(size);
+            var buf = new List<TSource>(size > 4 ? 4 : size);
             foreach (TSource item in source)
             {
                 buf.Add(item);

@@ -350,13 +350,13 @@ namespace System.Linq
             }
         }
 
-        public static IEnumerable<TResult> Cast<TResult>(this IEnumerable source) where TResult : class
+        public static IEnumerable<TResult> Cast<TResult>(this IEnumerable source)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             return CastIterator<TResult>(source);
         }
 
-        private static IEnumerable<TResult> CastIterator<TResult>(IEnumerable source) where TResult : class
+        private static IEnumerable<TResult> CastIterator<TResult>(IEnumerable source)
         {
             foreach (object obj in source)
                 yield return (TResult)obj;

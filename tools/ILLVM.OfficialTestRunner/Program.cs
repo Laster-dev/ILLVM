@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace ILLVM.OfficialTestRunner;
+
+internal static class Program
+{
+    public static int Main(string[] args)
+    {
+        string suiteDir = "";
+        string outDir = "";
+        bool trace = false;
+        string[]? onlyFiles = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--suite-dir" && i + 1 < args.Length) suiteDir = args[++i];
+            else if (args[i] == "--out-dir" && i + 1 < args.Length) outDir = args[++i];
+            else if (args[i] == "--trace") trace = true;
+            else if (args[i] == "--files" && i + 1 < args.Length) onlyFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+
+        if (string.IsNullOrEmpty(suiteDir) || string.IsNullOrEmpty(outDir))
+        {
+            Console.Error.WriteLine("Usage: ILLVM.OfficialTestRunner --suite-dir <dir> --out-dir <dir> [--files a.cs,b.cs]");
+            return 2;
+        }
+
+        Directory.CreateDirectory(outDir);
+        string coreLibDll = Path.GetFullPath(@"D:\ILLVM\src\ILLVM.CoreLib\bin\Release\net11.0\ILLVM.CoreLib.dll");
+        string coreLibCsproj = Path.GetFullPath(@"D:\ILLVM\src\ILLVM.CoreLib\ILLVM.CoreLib.csproj");
+        string compilerProj = Path.GetFullPath(@"D:\ILLVM\src\ILLVM.Compiler\ILLVM.Compiler.csproj");
+        string shimPath = Path.Combine(AppContext.BaseDirectory, "XunitShim.cs");
+        if (!File.Exists(shimPath))
+            shimPath = Path.GetFullPath(@"D:\ILLVM\tools\ILLVM.OfficialTestRunner\XunitShim.cs");
+
+        var allCsFiles = Directory.GetFiles(suiteDir, "*.cs", SearchOption.TopDirectoryOnly)
+            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        List<string> selectedFiles;
+        if (onlyFiles is { Length: > 0 })
+        {
+            var set = new HashSet<string>(onlyFiles, StringComparer.OrdinalIgnoreCase);
+            selectedFiles = allCsFiles.Where(f => set.Contains(Path.GetFileName(f))).ToList();
+        }
+        else
+        {
+            selectedFiles = allCsFiles;
+        }
+
+        // Copy selected files + XunitShim.cs to outDir
+        foreach (var f in Directory.GetFiles(outDir, "*.cs")) File.Delete(f);
+        File.Copy(shimPath, Path.Combine(outDir, "XunitShim.cs"), overwrite: true);
+
+        var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        var trees = new List<SyntaxTree>();
+        trees.Add(CSharpSyntaxTree.ParseText(File.ReadAllText(shimPath), parseOpts, path: "XunitShim.cs"));
+
+        foreach (var file in selectedFiles)
+        {
+            string dest = Path.Combine(outDir, Path.GetFileName(file));
+            string src = File.ReadAllText(file);
+            File.WriteAllText(dest, src);
+            trees.Add(CSharpSyntaxTree.ParseText(src, parseOpts, path: Path.GetFileName(file)));
+        }
+
+        var compilation = CSharpCompilation.Create(
+            "OfficialSuite",
+            trees,
+            new[] { MetadataReference.CreateFromFile(coreLibDll) },
+            new CSharpCompilationOptions(OutputKind.ConsoleApplication, allowUnsafe: true));
+
+        var sb = new StringBuilder();
+        sb.AppendLine("#nullable disable");
+        sb.AppendLine("using System;");
+        sb.AppendLine("using System.Collections.Generic;");
+        sb.AppendLine("using System.Threading.Tasks;");
+        sb.AppendLine("using Xunit.Sdk;");
+        sb.AppendLine();
+        sb.AppendLine("public static class OfficialTestEntry");
+        sb.AppendLine("{");
+        sb.AppendLine("    private static int s_passed;");
+        sb.AppendLine("    private static int s_failed;");
+        sb.AppendLine("    private static int s_pnse;");
+        sb.AppendLine("    private static int s_skipped;");
+        sb.AppendLine();
+        sb.AppendLine("    private static void RunCase(string name, Action action)");
+        sb.AppendLine("    {");
+        if (trace) sb.AppendLine("        Console.WriteLine(\"RUN: \" + name);");
+        sb.AppendLine("        try { action(); s_passed++; }");
+        sb.AppendLine("        catch (SkipException) { s_skipped++; }");
+        sb.AppendLine("        catch (PlatformNotSupportedException ex) { s_pnse++; Console.WriteLine(\"[PNSE] \" + name + \": \" + ex.Message); }");
+        sb.AppendLine("        catch (Exception ex) { s_failed++; Console.WriteLine(\"[FAIL] \" + name + \": \" + ex.GetType().Name + \" - \" + ex.Message); }");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine("    public static int Main()");
+        sb.AppendLine("    {");
+
+        int totalTestsGenerated = 0;
+
+        foreach (var tree in trees.Skip(1))
+        {
+            var model = compilation.GetSemanticModel(tree);
+            var root = tree.GetRoot();
+            foreach (var cls in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+            {
+                if (model.GetDeclaredSymbol(cls) is not INamedTypeSymbol typeSym) continue;
+                if (typeSym.IsAbstract || typeSym.DeclaredAccessibility != Accessibility.Public) continue;
+                if (typeSym.TypeParameters.Length > 0) continue;
+
+                // Must have parameterless constructor or (ITestOutputHelper) constructor
+                bool hasDefaultCtor = typeSym.InstanceConstructors.Any(c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public);
+                bool hasOutputCtor = typeSym.InstanceConstructors.Any(c => c.Parameters.Length == 1 && c.Parameters[0].Type.Name == "ITestOutputHelper" && c.DeclaredAccessibility == Accessibility.Public);
+                if (!hasDefaultCtor && !hasOutputCtor) continue;
+                string ctorArgs = hasDefaultCtor ? "" : "new Xunit.Abstractions.ConsoleTestOutputHelper()";
+
+                var testMethods = typeSym.GetMembers().OfType<IMethodSymbol>()
+                    .Where(m => m.DeclaredAccessibility == Accessibility.Public && m.TypeParameters.Length == 0)
+                    .ToList();
+
+                var calls = new List<string>();
+                foreach (var m in testMethods)
+                {
+                    var attrs = m.GetAttributes();
+                    var factAttr = attrs.FirstOrDefault(a =>
+                        a.AttributeClass?.Name is "FactAttribute" or "TheoryAttribute" or "ConditionalFactAttribute" or "ConditionalTheoryAttribute");
+                    if (factAttr == null) continue;
+
+                    // Check Skip or OuterLoop
+                    bool skipped = factAttr.NamedArguments.Any(na => na.Key == "Skip" && na.Value.Value != null)
+                        || attrs.Any(a => a.AttributeClass?.Name == "OuterLoopAttribute");
+                    if (skipped)
+                    {
+                        calls.Add($"        s_skipped++;");
+                        continue;
+                    }
+
+                    bool isAsync = m.ReturnType.Name == "Task" || m.ReturnType.Name == "ValueTask";
+                    string invokePrefix = m.IsStatic ? typeSym.ToDisplayString() : "inst";
+
+                    if (m.Parameters.Length == 0 && factAttr.AttributeClass?.Name is "FactAttribute" or "ConditionalFactAttribute")
+                    {
+                        string callExpr = isAsync ? $"{invokePrefix}.{m.Name}().GetAwaiter().GetResult()" : $"{invokePrefix}.{m.Name}()";
+                        calls.Add($"        RunCase(\"{typeSym.Name}.{m.Name}\", () => {callExpr});");
+                        totalTestsGenerated++;
+                    }
+                    else
+                    {
+                        // InlineData
+                        foreach (var inline in attrs.Where(a => a.AttributeClass?.Name == "InlineDataAttribute"))
+                        {
+                            if (inline.NamedArguments.Any(na => na.Key == "Skip" && na.Value.Value != null))
+                            {
+                                calls.Add("        s_skipped++;");
+                                continue;
+                            }
+                            if (inline.ConstructorArguments.Length == 1)
+                            {
+                                var argsList = new List<string>();
+                                var vals = inline.ConstructorArguments[0].Kind == TypedConstantKind.Array
+                                    ? inline.ConstructorArguments[0].Values
+                                    : inline.ConstructorArguments;
+                                for (int p = 0; p < m.Parameters.Length && p < vals.Length; p++)
+                                {
+                                    argsList.Add(FormatTypedConstant(vals[p], m.Parameters[p].Type));
+                                }
+                                if (argsList.Count == m.Parameters.Length)
+                                {
+                                    string argStr = string.Join(", ", argsList);
+                                    string callExpr = isAsync ? $"{invokePrefix}.{m.Name}({argStr}).GetAwaiter().GetResult()" : $"{invokePrefix}.{m.Name}({argStr})";
+                                    calls.Add($"        RunCase(\"{typeSym.Name}.{m.Name}(inline)\", () => {callExpr});");
+                                    totalTestsGenerated++;
+                                }
+                            }
+                        }
+
+                        // MemberData
+                        foreach (var md in attrs.Where(a => a.AttributeClass?.Name == "MemberDataAttribute"))
+                        {
+                            if (md.NamedArguments.Any(na => na.Key == "Skip" && na.Value.Value != null))
+                            {
+                                calls.Add("        s_skipped++;");
+                                continue;
+                            }
+                            if (md.ConstructorArguments.Length >= 1 && md.ConstructorArguments[0].Value is string memberName)
+                            {
+                                INamedTypeSymbol targetType = typeSym;
+                                var mtArg = md.NamedArguments.FirstOrDefault(na => na.Key == "MemberType");
+                                if (mtArg.Value.Value is INamedTypeSymbol mt) targetType = mt;
+
+                                var memberSym = FindMember(targetType, memberName);
+                                if (memberSym == null) continue;
+
+                                string extraArgs = "";
+                                if (md.ConstructorArguments.Length >= 2 && md.ConstructorArguments[1].Kind == TypedConstantKind.Array && md.ConstructorArguments[1].Values.Length > 0)
+                                {
+                                    extraArgs = string.Join(", ", md.ConstructorArguments[1].Values.Select(v => FormatTypedConstant(v, null)));
+                                }
+                                string memberAccess = memberSym is IMethodSymbol
+                                    ? $"{targetType.ToDisplayString()}.{memberName}({extraArgs})"
+                                    : $"{targetType.ToDisplayString()}.{memberName}";
+
+                                var castArgs = new List<string>();
+                                for (int p = 0; p < m.Parameters.Length; p++)
+                                {
+                                    string pt = m.Parameters[p].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                                    castArgs.Add($"({pt})_row[{p}]");
+                                }
+                                string argStr = string.Join(", ", castArgs);
+                                string callExpr = isAsync ? $"{invokePrefix}.{m.Name}({argStr}).GetAwaiter().GetResult()" : $"{invokePrefix}.{m.Name}({argStr})";
+                                calls.Add($"        foreach (var _row in {memberAccess}) {{ RunCase(\"{typeSym.Name}.{m.Name}(member)\", () => {callExpr}); }}");
+                                totalTestsGenerated++;
+                            }
+                        }
+                    }
+                }
+
+                if (calls.Count > 0)
+                {
+                    sb.AppendLine($"        {{");
+                    sb.AppendLine($"            var inst = new {typeSym.ToDisplayString()}({ctorArgs});");
+                    foreach (var c in calls) sb.AppendLine(c);
+                    if (typeSym.AllInterfaces.Any(i => i.Name == "IDisposable"))
+                        sb.AppendLine("            ((IDisposable)inst).Dispose();");
+                    sb.AppendLine($"        }}");
+                }
+            }
+        }
+
+        sb.AppendLine("        Console.WriteLine($\"OFFICIAL_SUMMARY: passed={s_passed}, failed={s_failed}, pnse={s_pnse}, skipped={s_skipped}\");");
+        sb.AppendLine("        return s_failed == 0 ? 0 : 1;");
+        sb.AppendLine("    }");
+        sb.AppendLine("}");
+
+        File.WriteAllText(Path.Combine(outDir, "GeneratedOfficialRunner.cs"), sb.ToString());
+        Console.WriteLine($"Generated runner with {totalTestsGenerated} test entries in {outDir}");
+
+        string csproj = $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <OutputType>Exe</OutputType>
+                <UseAppHost>false</UseAppHost>
+                <NoStdLib>true</NoStdLib>
+                <NoConfig>true</NoConfig>
+                <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+                <ImplicitUsings>disable</ImplicitUsings>
+                <Nullable>disable</Nullable>
+                <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+                <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+                <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+                <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+                <DebugType>portable</DebugType>
+                <NoWarn>CS0162;CS0219;CS0414;CS8632;CS1998;CS0618</NoWarn>
+              </PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="{coreLibCsproj}" />
+              </ItemGroup>
+            </Project>
+            """;
+        string csprojPath = Path.Combine(outDir, "OfficialSuite.csproj");
+        File.WriteAllText(csprojPath, csproj);
+
+        if (Run("dotnet", $"build \"{csprojPath}\" -c Release") != 0)
+            return 1;
+
+        string dllPath = Path.Combine(outDir, "bin", "Release", "net11.0", "OfficialSuite.dll");
+        string exePath = Path.Combine(outDir, "OfficialSuite.exe");
+        if (Run("dotnet", $"run --project \"{compilerProj}\" -c Release -- \"{dllPath}\" -o \"{exePath}\" --debug-arc") != 0)
+            return 1;
+
+        return Run(exePath, "");
+    }
+
+    private static ISymbol? FindMember(INamedTypeSymbol type, string name)
+    {
+        for (var cur = type; cur != null; cur = cur.BaseType)
+        {
+            var found = cur.GetMembers(name).FirstOrDefault();
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static string FormatTypedConstant(TypedConstant tc, ITypeSymbol? targetType)
+    {
+        if (tc.IsNull)
+            return targetType != null ? $"({targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})null" : "null";
+        if (tc.Kind == TypedConstantKind.Enum)
+            return $"({tc.Type!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})({tc.Value})";
+        if (tc.Kind == TypedConstantKind.Type)
+            return $"typeof({((ITypeSymbol)tc.Value!).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})";
+        if (tc.Kind == TypedConstantKind.Array)
+        {
+            var elemType = ((IArrayTypeSymbol)tc.Type!).ElementType;
+            var elems = string.Join(", ", tc.Values.Select(v => FormatTypedConstant(v, elemType)));
+            return $"new {elemType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}[] {{ {elems} }}";
+        }
+        return tc.Value switch
+        {
+            string s => SymbolDisplay.FormatLiteral(s, quote: true),
+            char c => SymbolDisplay.FormatLiteral(c, quote: true),
+            bool b => b ? "true" : "false",
+            float f => float.IsNaN(f) ? "float.NaN" : float.IsPositiveInfinity(f) ? "float.PositiveInfinity" : float.IsNegativeInfinity(f) ? "float.NegativeInfinity" : $"{f:R}f",
+            double d => double.IsNaN(d) ? "double.NaN" : double.IsPositiveInfinity(d) ? "double.PositiveInfinity" : double.IsNegativeInfinity(d) ? "double.NegativeInfinity" : $"{d:R}d",
+            long l => $"{l}L",
+            ulong ul => $"{ul}UL",
+            uint ui => $"{ui}U",
+            _ => tc.Value?.ToString() ?? "null"
+        };
+    }
+
+    private static int Run(string file, string args)
+    {
+        var psi = new ProcessStartInfo(file, args)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = false,
+            RedirectStandardError = false
+        };
+        using var p = Process.Start(psi)!;
+        p.WaitForExit();
+        return p.ExitCode;
+    }
+}

@@ -9,7 +9,7 @@ namespace System
     /// <summary>
     /// 不可变字符串（与官方 .NET 11 System.String 100% 对齐；字面量为零分配常驻对象，动态结果由 ARC 自动回收）。
     /// </summary>
-    public sealed class String : Object
+    public sealed class String : Object, IEnumerable<char>, Collections.IEnumerable
     {
         /// <summary>表示空字符串（只读字段）。</summary>
         public static readonly string Empty = "";
@@ -53,6 +53,8 @@ namespace System
         public object Clone() => this;
 
         public CharEnumerator GetEnumerator() => new CharEnumerator(this);
+        IEnumerator<char> IEnumerable<char>.GetEnumerator() => GetEnumerator();
+        Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         public StringRuneEnumerator EnumerateRunes() => new StringRuneEnumerator(this);
 
         public static unsafe implicit operator ReadOnlySpan<char>(string value)
@@ -856,6 +858,19 @@ namespace System
             for (int i = 0; i < str1.Length; i++) sb.Append(str1[i]);
             for (int i = 0; i < str2.Length; i++) sb.Append(str2[i]);
             for (int i = 0; i < str3.Length; i++) sb.Append(str3[i]);
+            return sb.ToString();
+        }
+
+        public static string Concat<T>(IEnumerable<T> values)
+        {
+            if (values == null) throw new ArgumentNullException("values");
+            var sb = new StringBuilder();
+            using var e = values.GetEnumerator();
+            while (e.MoveNext())
+            {
+                T cur = e.Current;
+                if (cur != null) sb.Append(cur.ToString());
+            }
             return sb.ToString();
         }
 
