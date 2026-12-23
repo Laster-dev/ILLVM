@@ -102,6 +102,17 @@ namespace System.Numerics
                 plane.D);
         }
 
+        public static Plane Transform(Plane plane, Matrix4x4 matrix)
+        {
+            Matrix4x4.Invert(matrix, out Matrix4x4 m);
+            float x = plane.Normal.X, y = plane.Normal.Y, z = plane.Normal.Z, w = plane.D;
+            return new Plane(
+                x * m.M11 + y * m.M12 + z * m.M13 + w * m.M14,
+                x * m.M21 + y * m.M22 + z * m.M23 + w * m.M24,
+                x * m.M31 + y * m.M32 + z * m.M33 + w * m.M34,
+                x * m.M41 + y * m.M42 + z * m.M43 + w * m.M44);
+        }
+
         public static float Dot(Plane plane, Vector4 value)
             => plane.Normal.X * value.X + plane.Normal.Y * value.Y + plane.Normal.Z * value.Z + plane.D * value.W;
 
@@ -112,10 +123,16 @@ namespace System.Numerics
             => plane.Normal.X * value.X + plane.Normal.Y * value.Y + plane.Normal.Z * value.Z;
 
         public bool Equals(Plane other)
-            => Normal.Equals(other.Normal) && D == other.D;
+            => Normal.Equals(other.Normal) && D.Equals(other.D);
 
-        public static bool operator ==(Plane value1, Plane value2) => value1.Equals(value2);
-        public static bool operator !=(Plane value1, Plane value2) => !value1.Equals(value2);
+        public override bool Equals(object obj)
+            => obj is Plane other && Equals(other);
+
+        public override int GetHashCode()
+            => HashCode.Combine(Normal, D);
+
+        public static bool operator ==(Plane value1, Plane value2) => value1.Normal == value2.Normal && value1.D == value2.D;
+        public static bool operator !=(Plane value1, Plane value2) => !(value1 == value2);
 
         public override string ToString()
             => "{Normal:" + Normal.ToString() + " D:" + D.ToString() + "}";
@@ -142,6 +159,101 @@ namespace System.Numerics
         {
             get => new Vector2(M31, M32);
             set { M31 = value.X; M32 = value.Y; }
+        }
+
+        public Vector2 X
+        {
+            get => new Vector2(M11, M12);
+            set { M11 = value.X; M12 = value.Y; }
+        }
+
+        public Vector2 Y
+        {
+            get => new Vector2(M21, M22);
+            set { M21 = value.X; M22 = value.Y; }
+        }
+
+        public Vector2 Z
+        {
+            get => new Vector2(M31, M32);
+            set { M31 = value.X; M32 = value.Y; }
+        }
+
+        public Vector2 this[int row]
+        {
+            get => GetRow(row);
+            set
+            {
+                switch (row)
+                {
+                    case 0: X = value; break;
+                    case 1: Y = value; break;
+                    case 2: Z = value; break;
+                    default: throw new ArgumentOutOfRangeException(nameof(row));
+                }
+            }
+        }
+
+        public float this[int row, int column]
+        {
+            get
+            {
+                if ((uint)row >= 3u) throw new ArgumentOutOfRangeException(nameof(row));
+                if ((uint)column >= 2u) throw new ArgumentOutOfRangeException(nameof(column));
+                return row switch
+                {
+                    0 => column == 0 ? M11 : M12,
+                    1 => column == 0 ? M21 : M22,
+                    _ => column == 0 ? M31 : M32,
+                };
+            }
+            set
+            {
+                if ((uint)row >= 3u) throw new ArgumentOutOfRangeException(nameof(row));
+                if ((uint)column >= 2u) throw new ArgumentOutOfRangeException(nameof(column));
+                switch (row)
+                {
+                    case 0: if (column == 0) M11 = value; else M12 = value; break;
+                    case 1: if (column == 0) M21 = value; else M22 = value; break;
+                    default: if (column == 0) M31 = value; else M32 = value; break;
+                }
+            }
+        }
+
+        public Vector2 GetRow(int index) => index switch
+        {
+            0 => X,
+            1 => Y,
+            2 => Z,
+            _ => throw new ArgumentOutOfRangeException(nameof(index)),
+        };
+
+        public Matrix3x2 WithRow(int index, Vector2 value)
+        {
+            Matrix3x2 copy = this;
+            copy[index] = value;
+            return copy;
+        }
+
+        public static Matrix3x2 Create(float value)
+            => new Matrix3x2(value, value, value, value, value, value);
+
+        public static Matrix3x2 Create(Vector2 value)
+            => new Matrix3x2(value.X, value.Y, value.X, value.Y, value.X, value.Y);
+
+        public static Matrix3x2 Create(Vector2 x, Vector2 y, Vector2 z)
+            => new Matrix3x2(x.X, x.Y, y.X, y.Y, z.X, z.Y);
+
+        public static Matrix3x2 Create(float m11, float m12, float m21, float m22, float m31, float m32)
+            => new Matrix3x2(m11, m12, m21, m22, m31, m32);
+
+        public float GetElement(int row, int column) => this[row, column];
+
+        public Matrix3x2 WithElement(int row, int column, float value)
+        {
+            Matrix3x2 copy = this;
+            copy[row, column] = value;
+            return copy;
         }
 
         public Matrix3x2(float m11, float m12, float m21, float m22, float m31, float m32)
@@ -195,17 +307,46 @@ namespace System.Numerics
             return new Matrix3x2(1f, yTan, xTan, 1f, tx, ty);
         }
 
+        private static void SinCosSnap(float radians, out float c, out float s)
+        {
+            radians = MathF.IEEERemainder(radians, MathF.PI * 2f);
+            const float epsilon = 0.001f * MathF.PI / 180f;
+            if (radians > -epsilon && radians < epsilon)
+            {
+                c = 1f;
+                s = 0f;
+            }
+            else if (radians > MathF.PI / 2f - epsilon && radians < MathF.PI / 2f + epsilon)
+            {
+                c = 0f;
+                s = 1f;
+            }
+            else if (radians < -MathF.PI + epsilon || radians > MathF.PI - epsilon)
+            {
+                c = -1f;
+                s = 0f;
+            }
+            else if (radians > -MathF.PI / 2f - epsilon && radians < -MathF.PI / 2f + epsilon)
+            {
+                c = 0f;
+                s = -1f;
+            }
+            else
+            {
+                c = MathF.Cos(radians);
+                s = MathF.Sin(radians);
+            }
+        }
+
         public static Matrix3x2 CreateRotation(float radians)
         {
-            float c = MathF.Cos(radians);
-            float s = MathF.Sin(radians);
+            SinCosSnap(radians, out float c, out float s);
             return new Matrix3x2(c, s, -s, c, 0f, 0f);
         }
 
         public static Matrix3x2 CreateRotation(float radians, Vector2 centerPoint)
         {
-            float c = MathF.Cos(radians);
-            float s = MathF.Sin(radians);
+            SinCosSnap(radians, out float c, out float s);
             float x = centerPoint.X * (1f - c) + centerPoint.Y * s;
             float y = centerPoint.Y * (1f - c) - centerPoint.X * s;
             return new Matrix3x2(c, s, -s, c, x, y);
@@ -289,17 +430,26 @@ namespace System.Numerics
         public static Matrix3x2 operator *(Matrix3x2 value1, float value2) => Multiply(value1, value2);
 
         public bool Equals(Matrix3x2 other)
-            => M11 == other.M11 && M12 == other.M12
-            && M21 == other.M21 && M22 == other.M22
-            && M31 == other.M31 && M32 == other.M32;
+            => M11.Equals(other.M11) && M12.Equals(other.M12)
+            && M21.Equals(other.M21) && M22.Equals(other.M22)
+            && M31.Equals(other.M31) && M32.Equals(other.M32);
 
-        public static bool operator ==(Matrix3x2 value1, Matrix3x2 value2) => value1.Equals(value2);
-        public static bool operator !=(Matrix3x2 value1, Matrix3x2 value2) => !value1.Equals(value2);
+        public override bool Equals(object obj)
+            => obj is Matrix3x2 other && Equals(other);
+
+        public override int GetHashCode()
+            => HashCode.Combine(X, Y, Z);
+
+        public static bool operator ==(Matrix3x2 value1, Matrix3x2 value2)
+            => value1.M11 == value2.M11 && value1.M12 == value2.M12
+            && value1.M21 == value2.M21 && value1.M22 == value2.M22
+            && value1.M31 == value2.M31 && value1.M32 == value2.M32;
+        public static bool operator !=(Matrix3x2 value1, Matrix3x2 value2) => !(value1 == value2);
 
         public override string ToString()
-            => "{{M11:" + M11.ToString() + " M12:" + M12.ToString() + "} "
+            => "{ {M11:" + M11.ToString() + " M12:" + M12.ToString() + "} "
              + "{M21:" + M21.ToString() + " M22:" + M22.ToString() + "} "
-             + "{M31:" + M31.ToString() + " M32:" + M32.ToString() + "}}";
+             + "{M31:" + M31.ToString() + " M32:" + M32.ToString() + "} }";
     }
 }
 

@@ -602,6 +602,17 @@ namespace Xunit
 
         public static TException Throws<TException>(string? netCoreParamName, string? netFxParamName, Func<object?> testCode) where TException : ArgumentException
             => Throws<TException>(netCoreParamName, () => { _ = testCode(); });
+
+        public static void Equal(float expected, float actual, float variance, string? message = null)
+        {
+            if (float.IsNaN(expected) && float.IsNaN(actual))
+                return;
+            if (float.IsInfinity(expected) && expected == actual)
+                return;
+            if (MathF.Abs(expected - actual) <= variance)
+                return;
+            throw new Xunit.Sdk.XunitException(message ?? $"AssertExtensions.Equal failed: expected {expected} +/- {variance}, got {actual}");
+        }
     }
 }
 

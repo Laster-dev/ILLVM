@@ -18,6 +18,7 @@ internal static class Program
         string outDir = "";
         bool trace = false;
         bool stripNewtonsoft = false;
+        bool fixUnsafe = false;
         string[]? onlyFiles = null;
         for (int i = 0; i < args.Length; i++)
         {
@@ -25,6 +26,7 @@ internal static class Program
             else if (args[i] == "--out-dir" && i + 1 < args.Length) outDir = args[++i];
             else if (args[i] == "--trace") trace = true;
             else if (args[i] == "--strip-newtonsoft") stripNewtonsoft = true;
+            else if (args[i] == "--fix-unsafe") fixUnsafe = true;
             else if (args[i] == "--files" && i + 1 < args.Length) onlyFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
@@ -74,6 +76,13 @@ internal static class Program
                 var rawTree = CSharpSyntaxTree.ParseText(src, parseOpts);
                 var cleanedRoot = new NewtonsoftStripper().Visit(rawTree.GetRoot());
                 src = cleanedRoot.ToFullString();
+            }
+            if (fixUnsafe)
+            {
+                src = System.Text.RegularExpressions.Regex.Replace(
+                    src,
+                    @"\bpublic\s+void\s+(\w*FieldOffsetTest)\s*\(",
+                    "public unsafe void $1(");
             }
             File.WriteAllText(dest, src);
             trees.Add(CSharpSyntaxTree.ParseText(src, parseOpts, path: Path.GetFileName(file)));
