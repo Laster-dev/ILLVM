@@ -176,10 +176,28 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [x] **Wave 35**：`System.Linq.dll` 全面重构为标准 `IEnumerable<T>` 延迟求值，补齐全部 .NET 11 算子与 `IOrderedEnumerable<T>`（**244/244，100.0%**）
 - [x] **Wave 36–56**：`System.Text.Json.dll`（978/978）、`System.Xml.XDocument.dll`（344/344）、`System.Security.Cryptography.dll`（2,901/2,901）、`System.Runtime.dll`（9,189/9,189）全部达到 **100.0%**，19 个核心程序集总计 **18,334/18,334（100.0%）**；编译器修复 `[InlineArray]` ARC 析构保留/释放
 
-### 三、编译器与跨平台运行时增强
+### 三、`dotnet/runtime` 官方测试行为验证进度（无反射静态直调）
+
+通过 [ILLVM.OfficialTestRunner](tools/ILLVM.OfficialTestRunner/Program.cs) 稀疏检出微软官方 `dotnet/runtime` 测试源码并展开为无反射静态直调原生编译运行（不修改官方测试断言），持续推进运行时语义 100% 真实对齐：
+
+#### 已测试通过项
+- [x] **ILLVM 官方 CI 回归**：`ILLVM.Analyzers.Tests` 全量通过 + `ILLVM.Tests` **334 passed, 0 failed**（全部 `--debug-arc` 零内存泄漏）；`ILLVM.CoreLib`（Release/Debug）与 `ILLVM.Compiler` 在 `-warnaserror` 下 **0 警告 0 错误**
+- [x] **`System.IO.Compression`（`ZLibCompressionOptionsUnitTests.cs`）**：**15 passed, 0 failed**（对齐 `WindowLog2 = -1` 默认值及 `CompressionLevel`/`CompressionStrategy`/`WindowLog2` 越界校验）
+- [x] **`System.Linq` 第一批（`EnumerableTests` / `AnyTests` / `AllTests` / `CountTests` / `ChunkTests` / `ConcatTests` / `ContainsTests` / `DistinctTests`）**：**35,968 passed, 1 failed**（修复 `String` 接口分发 `type_id = -10`、`String : IEnumerable<char>`、`ArgumentOutOfRangeException(paramName)`、`Chunk` 容量上限、`ConcatNIterator` 64 元素分块链防栈溢出与计数溢出、`Contains(source, value, null)`；唯一失败为 `int[].Cast<object>()` 触及非泛型 `Array` 枚举红线）
+- [x] **`System.Linq` 第二批核心用例**：`AggregateTests`、`AggregateByTests`、`CountByTests`、`DefaultIfEmptyTests` 全通过；`AverageTests` 的 `Int`/`Long`/`Long_SumTooLarge_ThrowsOverflowException`/`NullableFloat`/`Average_Double` 通过
+- [x] **`System.Text.Json`（`JsonWriterOptionsTests.cs`）**：**32 passed, 3 failed**（已修复 `IndentCharacter`/`IndentSize`/`NewLine`/`MaxDepth` 默认值与越界校验）
+
+#### 后续待按进度继续补齐项
+- [ ] **`System.Linq` 数值与索引优化**：修复 `Decimal.MaxValue` 算术截断（`AverageTests.Decimal`），补齐 `AppendPrepend` / `ElementAt` / `ElementAtOrDefault` 对长链与 `Range`/`Repeat` 的 $O(1)$ 路径并跑通 `FirstOrDefaultTests` / `ExceptTests` / `OrderByTests` / `GroupByTests` / `JoinTests`
+- [ ] **`System.Text.Json` 与 `System.Text.Encodings.Web`**：对齐 `JsonNamingPolicy`（`CamelCase`/`SnakeCase`/`KebabCase`）连续大写缩写分词规则（`JsonNamingPolicyTests`）、`JsonWriterOptions` 结构体默认字段等价，以及 `TextEncoder` `unsafe` 指针虚方法（`JsonEncodedTextTests` / `Utf8JsonReaderTests` / `Utf8JsonWriterTests`）
+- [ ] **`System.Collections`（`CollectionExtensionsTests` / `Dictionary` / `HashSet`）**：推进泛型参数 `allows ref struct` 支持以解锁 `IAlternateEqualityComparer<ReadOnlySpan<char>, string>` 等 .NET 9–11 新特性
+- [ ] **`System.Numerics.Vectors`**：补齐 `Quaternion.Dot`、`Quaternion(Vector3, float)` 及 `Quaternion`/`Matrix3x2`/`Matrix4x4` 索引器并跑通全部向量矩阵官方测试
+- [ ] **运行时 `PlatformNotSupportedException` 冷门 API 逐步补实**：按真实开源项目需求将 Wave 36–56 收口期间暂抛 `PlatformNotSupportedException` 的冷门重载（如部分 PQC / `TripleDESCng` / 序列化重载）逐步替换为原生实现
+
+### 四、编译器与跨平台运行时增强
 - [ ] **跨平台 PAL**：Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `kqueue` / `epoll`）
 
-### 四、永久架构红线（按设计明确放弃，不计划支持）
+### 五、永久架构红线（按设计明确放弃，不计划支持）
 以下原版 .NET 特性与 ILLVM“零 GC、零 CRT、零反射、零装箱”的核心设计冲突，已记录在 [docs/api_exclusions.json](docs/api_exclusions.json) 中：
 - **运行时反射**：`System.Reflection`、`Type.GetMethod`/`GetProperty`、`Activator.CreateInstance`（非泛型动态重载；泛型 `Activator.CreateInstance<T>()` 与闭世界零反射 `Type` 基础标识已支持）
 - **动态代码生成**：`System.Reflection.Emit`、`Regex.CompileToAssembly`、`Expression.Compile()`
