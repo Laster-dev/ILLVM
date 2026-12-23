@@ -272,12 +272,42 @@ namespace System.Text.Json
         public override string ToString() => "\"" + JsonEscapeHelper.EscapeStringContent(Name) + "\":" + _value.GetRawText();
     }
 
-    public struct JsonReaderOptions
+    public struct JsonReaderOptions : IEquatable<JsonReaderOptions>
     {
+        private JsonCommentHandling _commentHandling;
+        private int _maxDepth;
+
         public bool AllowMultipleValues { get; set; }
         public bool AllowTrailingCommas { get; set; }
-        public JsonCommentHandling CommentHandling { get; set; }
-        public int MaxDepth { get; set; }
+        public JsonCommentHandling CommentHandling
+        {
+            get => _commentHandling;
+            set
+            {
+                if (value > JsonCommentHandling.Allow)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                _commentHandling = value;
+            }
+        }
+        public int MaxDepth
+        {
+            get => _maxDepth;
+            set
+            {
+                if (value < 0)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                _maxDepth = value;
+            }
+        }
+
+        public bool Equals(JsonReaderOptions other)
+            => AllowMultipleValues == other.AllowMultipleValues
+            && AllowTrailingCommas == other.AllowTrailingCommas
+            && _commentHandling == other._commentHandling
+            && _maxDepth == other._maxDepth;
+
+        public override bool Equals(object obj) => obj is JsonReaderOptions other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(AllowMultipleValues, AllowTrailingCommas, _commentHandling, _maxDepth);
     }
 
     public readonly struct JsonReaderState
@@ -396,6 +426,12 @@ namespace System.Text.Json
             _valueSequence = default;
             _ownedBuffer = null;
             _isFinalBlock = isFinalBlock;
+            if (state.Options.MaxDepth == 0)
+            {
+                var opts = state.Options;
+                opts.MaxDepth = 64;
+                state = new JsonReaderState(opts);
+            }
             _state = state;
             _pos = 0;
             _tokenStart = 0;
@@ -417,6 +453,12 @@ namespace System.Text.Json
             _valueSequence = new ReadOnlySequence<byte>(flat);
             _ownedBuffer = flat;
             _isFinalBlock = isFinalBlock;
+            if (state.Options.MaxDepth == 0)
+            {
+                var opts = state.Options;
+                opts.MaxDepth = 64;
+                state = new JsonReaderState(opts);
+            }
             _state = state;
             _pos = 0;
             _tokenStart = 0;

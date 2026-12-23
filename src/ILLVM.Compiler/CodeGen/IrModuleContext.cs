@@ -54,6 +54,7 @@ public sealed class IrModuleContext
     private readonly List<BoxedTypeInfo> _orderedBoxedTypes = new();
     private readonly Dictionary<string, string> _delegateCallbackRegistrars = new();
     private readonly Dictionary<string, TypeReference> _delegateTargetDeclTypes = new();
+    private readonly Dictionary<string, string> _rvaBlobGlobals = new();
     private bool _emittedDelegateGetMethod;
     private bool _emittedReflProperties;
     private bool _emittedReflFields;
@@ -1595,6 +1596,31 @@ public sealed class IrModuleContext
     /// 按需生成永生静态 Type 常量（.rdata，refcount = -1，0 堆分配；未调用时 0 字节开销）。
     /// 若程序未访问 Type.Name/FullName，则字符串字段为 null，不生成任何类型名字符串。
     /// </summary>
+    public string GetOrCreateRvaBlobGlobal(FieldDefinition fd)
+    {
+        var key = fd.FullName;
+        if (_rvaBlobGlobals.TryGetValue(key, out var existing))
+            return existing;
+
+        var data = fd.InitialValue ?? Array.Empty<byte>();
+        var sym = $"@__illvm_rva_{_rvaBlobGlobals.Count}";
+        _rvaBlobGlobals[key] = sym;
+
+        if (data.Length == 0)
+        {
+            Globals.AppendLine($"{sym} = private unnamed_addr constant {{ i64 }} {{ i64 0 }}");
+            return sym;
+        }
+
+        var sbLit = new StringBuilder(data.Length * 3 + 4);
+        sbLit.Append("c\"");
+        foreach (byte b in data)
+            sbLit.Append('\\').Append(b.ToString("X2"));
+        sbLit.Append('"');
+        Globals.AppendLine($"{sym} = private unnamed_addr constant {{ i64, [{data.Length} x i8] }} {{ i64 {data.Length}, [{data.Length} x i8] {sbLit} }}");
+        return sym;
+    }
+
     public (string GlobalName, int TypeId) GetOrCreateTypeGlobal(TypeReference typeRef)
     {
         var key = GenericContext.FormatTypeKey(typeRef);

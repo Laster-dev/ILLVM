@@ -182,6 +182,7 @@ namespace System.Runtime.CompilerServices
         /// </summary>
         public static int OffsetToStringData => 20;
         public static void RunClassConstructor(RuntimeTypeHandle type) { }
+        public static ReadOnlySpan<T> CreateSpan<T>(RuntimeFieldHandle fldHandle) => default;
         [DllImport("illvm_runtime", EntryPoint = "illvm_object_hash")]
         internal static extern int ObjectHash(object o);
 

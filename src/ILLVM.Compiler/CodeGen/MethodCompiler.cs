@@ -1522,6 +1522,20 @@ public sealed class MethodCompiler
                     Push(stack, new StackSlot("ptr", false, concreteToken), typeGlobal);
                     return false;
                 }
+                if (instr.Operand is FieldReference tokenField)
+                {
+                    var fd = tokenField.Resolve();
+                    if (fd != null && fd.HasFieldRVA && fd.InitialValue != null)
+                    {
+                        var rvaGlobal = _mod.GetOrCreateRvaBlobGlobal(fd);
+                        Push(stack, new StackSlot("ptr", false, tokenField.FieldType), rvaGlobal);
+                    }
+                    else
+                    {
+                        Push(stack, new StackSlot("ptr", false, tokenField.FieldType), "null");
+                    }
+                    return false;
+                }
                 throw new NotSupportedException($"Unsupported ldtoken operand: {instr.Operand}");
             }
 
@@ -3166,6 +3180,37 @@ public sealed class MethodCompiler
                 return false;
             }
             Push(stack, new StackSlot("ptr", true), "null");
+            return false;
+        }
+
+        if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.RuntimeHelpers" &&
+            resolved.Name == "CreateSpan" && methodArgs.Length == 1)
+        {
+            var (handleVal, handleSlot) = Pop(stack);
+            var hPtr = CoerceValue(handleVal, handleSlot.LlvmType, "ptr", unsigned: true);
+            var elemType = methodArgs[0];
+            var elemLlvm = _types.MapType(elemType);
+            var rosType = new GenericInstanceType(resolved.ReturnType.Resolve() ?? throw new InvalidOperationException());
+            rosType.GenericArguments.Add(elemType);
+            var rosLlvm = _types.MapType(rosType);
+
+            var rvaLen = NextTemp();
+            var rvaPtr = NextTemp();
+            var elemSzPtr = NextTemp();
+            var elemSz = NextTemp();
+            var count64 = NextTemp();
+            var count32 = NextTemp();
+            var s0 = NextTemp();
+            var s1 = NextTemp();
+            _funcs.AppendLine($"  {rvaLen} = load i64, ptr {hPtr}");
+            _funcs.AppendLine($"  {rvaPtr} = getelementptr inbounds i8, ptr {hPtr}, i64 8");
+            _funcs.AppendLine($"  {elemSzPtr} = getelementptr {elemLlvm}, ptr null, i32 1");
+            _funcs.AppendLine($"  {elemSz} = ptrtoint ptr {elemSzPtr} to i64");
+            _funcs.AppendLine($"  {count64} = udiv i64 {rvaLen}, {elemSz}");
+            _funcs.AppendLine($"  {count32} = trunc i64 {count64} to i32");
+            _funcs.AppendLine($"  {s0} = insertvalue {rosLlvm} zeroinitializer, ptr {rvaPtr}, 1");
+            _funcs.AppendLine($"  {s1} = insertvalue {rosLlvm} {s0}, i32 {count32}, 2");
+            Push(stack, new StackSlot(rosLlvm, false, rosType), s1);
             return false;
         }
 
