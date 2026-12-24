@@ -352,15 +352,29 @@ namespace System.IO.Compression
 
             public void AlignByte()
             {
-                _buf = 0;
-                _bits = 0;
+                int discard = _bits & 7;
+                if (discard > 0)
+                {
+                    _buf >>= discard;
+                    _bits -= discard;
+                }
             }
 
             public byte ReadByteAligned()
             {
+                if (_bits >= 8)
+                {
+                    byte b = (byte)(_buf & 0xFF);
+                    _buf >>= 8;
+                    _bits -= 8;
+                    return b;
+                }
                 if (_pos >= _end) throw new InvalidDataException("Unexpected end of DEFLATE stream.");
                 return _data[_pos++];
             }
+
+            public bool IsAtEof => _pos >= _end && _bits == 0;
+            public int GetBytesConsumed(int startOffset) => (_pos - (_bits / 8)) - startOffset;
         }
 
         private sealed class HuffmanTree
@@ -432,12 +446,18 @@ namespace System.IO.Compression
         }
 
         public static byte[] Decompress(byte[] input, int offset, int count)
+            => Decompress(input, offset, count, out _, allowIncomplete: false);
+
+        public static byte[] Decompress(byte[] input, int offset, int count, out int bytesConsumed, bool allowIncomplete = false)
         {
             var br = new BitReader(input, offset, count);
             var output = new List<byte>();
+            int blocksDecoded = 0;
 
             while (true)
             {
+                if (allowIncomplete && blocksDecoded > 0 && br.IsAtEof)
+                    break;
                 uint bfinal = br.ReadBits(1);
                 uint btype = br.ReadBits(2);
 
@@ -530,9 +550,12 @@ namespace System.IO.Compression
                     throw new InvalidDataException("Invalid DEFLATE block type 3.");
                 }
 
+                blocksDecoded++;
                 if (bfinal != 0) break;
             }
 
+            br.AlignByte();
+            bytesConsumed = br.GetBytesConsumed(offset);
             return output.ToArray();
         }
     }

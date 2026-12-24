@@ -303,7 +303,7 @@ namespace System.Threading.Tasks
         {
             if (IsCompleted)
             {
-                ThrowIfExceptional();
+                ThrowIfExceptionalWrapped();
                 return true;
             }
             ManualResetEventSlim ev = null;
@@ -315,8 +315,23 @@ namespace System.Threading.Tasks
             }
             _sync.Exit();
             if (ev != null && !ev.Wait(millisecondsTimeout)) return false;
-            ThrowIfExceptional();
+            ThrowIfExceptionalWrapped();
             return true;
+        }
+
+        internal void ThrowIfExceptionalWrapped()
+        {
+            int s = Volatile.Read(ref _state);
+            if (s == StateFaulted || s == StateCanceled)
+            {
+                Exception ex = _exception;
+                if (ex != null)
+                {
+                    if (ex is AggregateException) throw ex;
+                    throw new AggregateException(ex);
+                }
+                if (s == StateCanceled) throw new AggregateException(new TaskCanceledException(this));
+            }
         }
 
         internal void ThrowIfExceptional()
