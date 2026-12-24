@@ -1,6 +1,7 @@
 # Build outputs & caches
 bin/
 obj/
+artifacts/
 .illvm-cache/
 *.exe
 *.dll
