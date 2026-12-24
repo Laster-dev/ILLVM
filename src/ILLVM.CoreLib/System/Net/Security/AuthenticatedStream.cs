@@ -27,7 +27,7 @@ namespace System.Net.Security
         public abstract bool IsSigned { get; }
         public abstract bool IsServer { get; }
 
-        protected virtual void Dispose(bool disposing)
+        protected override void Dispose(bool disposing)
         {
             if (disposing && !_leaveStreamOpen)
             {

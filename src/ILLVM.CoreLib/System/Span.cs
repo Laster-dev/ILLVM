@@ -427,6 +427,17 @@ namespace System
         public static Span<T> AsSpan<T>(this T[] array) => array == null ? default : new Span<T>(array);
         public static Span<T> AsSpan<T>(this T[] array, int start) => array == null ? (start == 0 ? default : throw new ArgumentOutOfRangeException("start")) : new Span<T>(array, start, array.Length - start);
         public static Span<T> AsSpan<T>(this T[] array, int start, int length) => array == null ? (start == 0 && length == 0 ? default : throw new ArgumentOutOfRangeException("start")) : new Span<T>(array, start, length);
+        public static Span<T> AsSpan<T>(this T[] array, Range range)
+        {
+            if (array == null)
+            {
+                if (range.Start.IsFromEnd || range.Start.Value != 0 || range.End.IsFromEnd || range.End.Value != 0)
+                    throw new ArgumentOutOfRangeException("range");
+                return default;
+            }
+            (int offset, int length) = range.GetOffsetAndLength(array.Length);
+            return new Span<T>(array, offset, length);
+        }
 
         public static void CopyTo<T>(this T[] source, Span<T> destination)
             => new ReadOnlySpan<T>(source).CopyTo(destination);
@@ -591,6 +602,30 @@ namespace System
                 if (CompilerIntrinsics.GenericEquals(span[i], value)) return i;
             return -1;
         }
+
+        public static int LastIndexOf<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> value) where T : IEquatable<T>
+        {
+            int vLen = value.Length;
+            if (vLen == 0) return span.Length;
+            if (vLen > span.Length) return -1;
+            for (int i = span.Length - vLen; i >= 0; i--)
+            {
+                bool match = true;
+                for (int j = 0; j < vLen; j++)
+                {
+                    if (!CompilerIntrinsics.GenericEquals(span[i + j], value[j]))
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) return i;
+            }
+            return -1;
+        }
+
+        public static int LastIndexOf<T>(this Span<T> span, ReadOnlySpan<T> value) where T : IEquatable<T>
+            => LastIndexOf((ReadOnlySpan<T>)span, value);
 
         public static int IndexOfAny<T>(this ReadOnlySpan<T> span, T value0, T value1) where T : IEquatable<T>
         {

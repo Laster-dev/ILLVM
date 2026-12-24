@@ -225,7 +225,7 @@ namespace System.Text.Json
                 WriteIndent();
             }
             WriteByte((byte)'"');
-            WriteAscii(JsonEscapeHelper.EscapeStringContent(propertyName));
+            WriteAscii((_options.Encoder ?? Text.Encodings.Web.JavaScriptEncoder.Default).Encode(propertyName));
             WriteByte((byte)'"');
             WriteByte((byte)':');
             if (_options.Indented) WriteByte((byte)' ');
@@ -234,14 +234,23 @@ namespace System.Text.Json
 
         public void WritePropertyName(ReadOnlySpan<char> propertyName) => WritePropertyName(new string(propertyName));
         public void WritePropertyName(ReadOnlySpan<byte> utf8PropertyName) => WritePropertyName(Encoding.UTF8.GetString(utf8PropertyName));
-        public void WritePropertyName(JsonEncodedText propertyName) => WritePropertyName(propertyName.Value);
+        public void WritePropertyName(JsonEncodedText propertyName)
+        {
+            BeforeValue();
+            WriteByte((byte)'"');
+            WriteAscii(propertyName.Value);
+            WriteByte((byte)'"');
+            WriteByte((byte)':');
+            if (_options.Indented) WriteByte((byte)' ');
+            _justWrotePropertyName = true;
+        }
 
         public void WriteStringValue(string value)
         {
             if (value == null) { WriteNullValue(); return; }
             BeforeValue();
             WriteByte((byte)'"');
-            WriteAscii(JsonEscapeHelper.EscapeStringContent(value));
+            WriteAscii((_options.Encoder ?? Text.Encodings.Web.JavaScriptEncoder.Default).Encode(value));
             WriteByte((byte)'"');
         }
 

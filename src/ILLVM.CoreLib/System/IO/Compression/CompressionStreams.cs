@@ -13,6 +13,8 @@ namespace System.IO.Compression
         private readonly CompressionLevel _level;
         private readonly bool _leaveOpen;
         private MemoryStream _writeBuf;
+        private bool _flushedBlock;
+        private int _activeAsyncOps;
         private byte[] _readData;
         private int _readPos;
         private bool _disposed;
@@ -21,6 +23,18 @@ namespace System.IO.Compression
         public DeflateStream(Stream stream, CompressionMode mode, bool leaveOpen)
         {
             if (stream == null) throw new ArgumentNullException("stream");
+            if (mode == CompressionMode.Decompress)
+            {
+                if (!stream.CanRead) throw new ArgumentException("Stream does not support reading.", "stream");
+            }
+            else if (mode == CompressionMode.Compress)
+            {
+                if (!stream.CanWrite) throw new ArgumentException("Stream does not support writing.", "stream");
+            }
+            else
+            {
+                throw new ArgumentException("Invalid compression mode.", "mode");
+            }
             _stream = stream;
             _mode = mode;
             _level = CompressionLevel.Optimal;
@@ -32,6 +46,7 @@ namespace System.IO.Compression
         public DeflateStream(Stream stream, CompressionLevel compressionLevel, bool leaveOpen)
         {
             if (stream == null) throw new ArgumentNullException("stream");
+            if (!stream.CanWrite) throw new ArgumentException("Stream does not support writing.", "stream");
             _stream = stream;
             _mode = CompressionMode.Compress;
             _level = compressionLevel;
@@ -40,7 +55,7 @@ namespace System.IO.Compression
         }
 
         public DeflateStream(Stream stream, ZLibCompressionOptions compressionOptions, bool leaveOpen = false)
-            : this(stream, compressionOptions != null && compressionOptions.CompressionLevel == 0 ? CompressionLevel.NoCompression : CompressionLevel.Optimal, leaveOpen) { }
+            : this(stream, (compressionOptions ?? throw new ArgumentNullException("compressionOptions")).CompressionLevel == 0 ? CompressionLevel.NoCompression : CompressionLevel.Optimal, leaveOpen) { }
 
         public Stream BaseStream => _stream;
         public override bool CanRead => !_disposed && _mode == CompressionMode.Decompress && _stream.CanRead;
@@ -61,6 +76,14 @@ namespace System.IO.Compression
             if (_disposed) throw new ObjectDisposedException("DeflateStream");
             if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
             _writeBuf.Write(buffer, offset, count);
+            if (_writeBuf.Length >= 8192)
+            {
+                byte[] raw = _writeBuf.ToArray();
+                _writeBuf.SetLength(0);
+                byte[] compressed = DeflateCodec.Compress(raw, _level);
+                _stream.Write(compressed, 0, compressed.Length);
+                _flushedBlock = true;
+            }
         }
 
         public override void Write(ReadOnlySpan<byte> buffer)
@@ -114,15 +137,81 @@ namespace System.IO.Compression
         public override void Flush()
         {
             if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (_mode == CompressionMode.Compress && _writeBuf != null && _writeBuf.Length > 0)
+            {
+                byte[] raw = _writeBuf.ToArray();
+                _writeBuf.SetLength(0);
+                byte[] compressed = DeflateCodec.Compress(raw, _level);
+                _stream.Write(compressed, 0, compressed.Length);
+                _flushedBlock = true;
+            }
             _stream.Flush();
         }
 
-        public override Task FlushAsync(CancellationToken cancellationToken) => base.FlushAsync(cancellationToken);
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (Interlocked.CompareExchange(ref _activeAsyncOps, 1, 0) != 0)
+                throw new InvalidOperationException("Concurrent async operations are not supported.");
+            return FlushAsyncCore(cancellationToken);
+        }
+
+        private async Task FlushAsyncCore(CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (_mode == CompressionMode.Compress && _writeBuf != null && _writeBuf.Length > 0)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    _writeBuf.SetLength(0);
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                }
+                await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _activeAsyncOps, 0);
+            }
+        }
+
         public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) => base.CopyToAsync(destination, bufferSize, cancellationToken);
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.ReadAsync(buffer, offset, count, cancellationToken);
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer, cancellationToken);
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.WriteAsync(buffer, offset, count, cancellationToken);
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => base.WriteAsync(buffer, cancellationToken);
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            if (Interlocked.CompareExchange(ref _activeAsyncOps, 1, 0) != 0)
+                throw new InvalidOperationException("Concurrent async operations are not supported.");
+            return WriteAsyncCore(buffer, offset, count, cancellationToken);
+        }
+
+        private async Task WriteAsyncCore(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            try
+            {
+                _writeBuf.Write(buffer, offset, count);
+                if (_writeBuf.Length >= 8192)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    _writeBuf.SetLength(0);
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _activeAsyncOps, 0);
+            }
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            byte[] tmp = buffer.ToArray();
+            return new ValueTask(WriteAsync(tmp, 0, tmp.Length, cancellationToken));
+        }
         public override ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
 
         private void EnsureDecompressed()
@@ -131,7 +220,11 @@ namespace System.IO.Compression
             using var ms = new MemoryStream();
             byte[] buf = new byte[4096];
             int n;
-            while ((n = _stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+            while ((n = _stream.Read(buf, 0, buf.Length)) != 0)
+            {
+                if (n < 0 || n > buf.Length) throw new InvalidDataException("Underlying stream returned an invalid read count.");
+                ms.Write(buf, 0, n);
+            }
             byte[] raw = ms.ToArray();
             _readData = raw.Length == 0 ? Array.Empty<byte>() : DeflateCodec.Decompress(raw, 0, raw.Length);
             _readPos = 0;
@@ -144,9 +237,12 @@ namespace System.IO.Compression
                 _disposed = true;
                 if (_mode == CompressionMode.Compress && _writeBuf != null)
                 {
-                    byte[] raw = _writeBuf.ToArray();
-                    byte[] compressed = DeflateCodec.Compress(raw, _level);
-                    _stream.Write(compressed, 0, compressed.Length);
+                    if (_writeBuf.Length > 0 || !_flushedBlock)
+                    {
+                        byte[] raw = _writeBuf.ToArray();
+                        byte[] compressed = DeflateCodec.Compress(raw, _level);
+                        _stream.Write(compressed, 0, compressed.Length);
+                    }
                     _stream.Flush();
                     _writeBuf.Dispose();
                     _writeBuf = null;
@@ -167,6 +263,7 @@ namespace System.IO.Compression
         private readonly CompressionLevel _level;
         private readonly bool _leaveOpen;
         private MemoryStream _writeBuf;
+        private int _activeAsyncOps;
         private byte[] _readData;
         private int _readPos;
         private bool _disposed;
@@ -271,12 +368,70 @@ namespace System.IO.Compression
             _stream.Flush();
         }
 
-        public override Task FlushAsync(CancellationToken cancellationToken) => base.FlushAsync(cancellationToken);
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (Interlocked.CompareExchange(ref _activeAsyncOps, 1, 0) != 0)
+                throw new InvalidOperationException("Concurrent async operations are not supported.");
+            return FlushAsyncCore(cancellationToken);
+        }
+
+        private async Task FlushAsyncCore(CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (_mode == CompressionMode.Compress && _writeBuf != null && _writeBuf.Length > 0)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    _writeBuf.SetLength(0);
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                }
+                await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _activeAsyncOps, 0);
+            }
+        }
+
         public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) => base.CopyToAsync(destination, bufferSize, cancellationToken);
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.ReadAsync(buffer, offset, count, cancellationToken);
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer, cancellationToken);
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.WriteAsync(buffer, offset, count, cancellationToken);
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => base.WriteAsync(buffer, cancellationToken);
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            if (Interlocked.CompareExchange(ref _activeAsyncOps, 1, 0) != 0)
+                throw new InvalidOperationException("Concurrent async operations are not supported.");
+            return WriteAsyncCore(buffer, offset, count, cancellationToken);
+        }
+
+        private async Task WriteAsyncCore(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            try
+            {
+                _writeBuf.Write(buffer, offset, count);
+                if (_writeBuf.Length >= 8192)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    _writeBuf.SetLength(0);
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _activeAsyncOps, 0);
+            }
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            byte[] tmp = buffer.ToArray();
+            return new ValueTask(WriteAsync(tmp, 0, tmp.Length, cancellationToken));
+        }
         public override ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
 
         private void EnsureDecompressed()
@@ -285,7 +440,11 @@ namespace System.IO.Compression
             using var ms = new MemoryStream();
             byte[] buf = new byte[4096];
             int n;
-            while ((n = _stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+            while ((n = _stream.Read(buf, 0, buf.Length)) != 0)
+            {
+                if (n < 0 || n > buf.Length) throw new InvalidDataException("Underlying stream returned an invalid read count.");
+                ms.Write(buf, 0, n);
+            }
             byte[] raw = ms.ToArray();
             if (raw.Length < 18 || raw[0] != 0x1F || raw[1] != 0x8B || raw[2] != 8)
                 throw new InvalidDataException("Invalid GZip header.");
@@ -347,6 +506,7 @@ namespace System.IO.Compression
         private readonly CompressionLevel _level;
         private readonly bool _leaveOpen;
         private MemoryStream _writeBuf;
+        private int _activeAsyncOps;
         private byte[] _readData;
         private int _readPos;
         private bool _disposed;
@@ -451,12 +611,70 @@ namespace System.IO.Compression
             _stream.Flush();
         }
 
-        public override Task FlushAsync(CancellationToken cancellationToken) => base.FlushAsync(cancellationToken);
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (Interlocked.CompareExchange(ref _activeAsyncOps, 1, 0) != 0)
+                throw new InvalidOperationException("Concurrent async operations are not supported.");
+            return FlushAsyncCore(cancellationToken);
+        }
+
+        private async Task FlushAsyncCore(CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (_mode == CompressionMode.Compress && _writeBuf != null && _writeBuf.Length > 0)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    _writeBuf.SetLength(0);
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                }
+                await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _activeAsyncOps, 0);
+            }
+        }
+
         public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) => base.CopyToAsync(destination, bufferSize, cancellationToken);
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.ReadAsync(buffer, offset, count, cancellationToken);
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer, cancellationToken);
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.WriteAsync(buffer, offset, count, cancellationToken);
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => base.WriteAsync(buffer, cancellationToken);
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_disposed) throw new ObjectDisposedException("DeflateStream");
+            if (_mode != CompressionMode.Compress) throw new InvalidOperationException("Cannot write to a Decompress stream.");
+            if (Interlocked.CompareExchange(ref _activeAsyncOps, 1, 0) != 0)
+                throw new InvalidOperationException("Concurrent async operations are not supported.");
+            return WriteAsyncCore(buffer, offset, count, cancellationToken);
+        }
+
+        private async Task WriteAsyncCore(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            try
+            {
+                _writeBuf.Write(buffer, offset, count);
+                if (_writeBuf.Length >= 8192)
+                {
+                    byte[] raw = _writeBuf.ToArray();
+                    _writeBuf.SetLength(0);
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _activeAsyncOps, 0);
+            }
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            byte[] tmp = buffer.ToArray();
+            return new ValueTask(WriteAsync(tmp, 0, tmp.Length, cancellationToken));
+        }
         public override ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
 
         private void EnsureDecompressed()
@@ -465,7 +683,11 @@ namespace System.IO.Compression
             using var ms = new MemoryStream();
             byte[] buf = new byte[4096];
             int n;
-            while ((n = _stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+            while ((n = _stream.Read(buf, 0, buf.Length)) != 0)
+            {
+                if (n < 0 || n > buf.Length) throw new InvalidDataException("Underlying stream returned an invalid read count.");
+                ms.Write(buf, 0, n);
+            }
             byte[] raw = ms.ToArray();
             if (raw.Length < 6 || (raw[0] & 0x0F) != 8 || (((raw[0] << 8) | raw[1]) % 31) != 0)
                 throw new InvalidDataException("Invalid ZLib header.");

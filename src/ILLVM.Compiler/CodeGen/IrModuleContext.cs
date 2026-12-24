@@ -1714,7 +1714,46 @@ public sealed class IrModuleContext
         if (effectiveTarget.MetadataType == MetadataType.String)
             matchingTypeIds.Add(-10);
         else if (effectiveTarget is ArrayType arrT)
-            matchingTypeIds.Add(TypeLayoutEngine.IsArcManaged(arrT.ElementType) ? -12 : -11);
+        {
+            bool isArcElem = TypeLayoutEngine.IsArcManaged(arrT.ElementType);
+            int expectedTid = isArcElem ? -12 : -11;
+            if (!isArcElem && !arrT.ElementType.IsGenericParameter && arrT.ElementType.FullName != "System.Object")
+            {
+                var elemLlvm = Types.MapType(arrT.ElementType);
+                bool hasArcFields = false;
+                if (TypeLayoutEngine.IsUserStruct(arrT.ElementType))
+                {
+                    var elemLayout = Types.GetOrCreateLayout(arrT.ElementType);
+                    hasArcFields = elemLayout.InstanceFields.Any(f => f.IsArcManaged);
+                }
+                _helperFuncs.AppendLine("  br i1 %isnull, label %ret_false, label %check");
+                _helperFuncs.AppendLine("check:");
+                _helperFuncs.AppendLine("  %vt.addr = getelementptr inbounds %IllvmObjectHeader, ptr %obj, i32 0, i32 0");
+                _helperFuncs.AppendLine("  %vt = load ptr, ptr %vt.addr");
+                _helperFuncs.AppendLine("  %tid.addr = getelementptr inbounds %IllvmVTable, ptr %vt, i32 0, i32 1");
+                _helperFuncs.AppendLine("  %tid = load i32, ptr %tid.addr");
+                _helperFuncs.AppendLine($"  %tid.ok = icmp eq i32 %tid, {expectedTid}");
+                _helperFuncs.AppendLine("  br i1 %tid.ok, label %check_meta, label %ret_false");
+                _helperFuncs.AppendLine("check_meta:");
+                _helperFuncs.AppendLine($"  %esz.p = getelementptr {elemLlvm}, ptr null, i32 1");
+                _helperFuncs.AppendLine("  %esz.i = ptrtoint ptr %esz.p to i64");
+                _helperFuncs.AppendLine("  %esz.e = trunc i64 %esz.i to i32");
+                _helperFuncs.AppendLine("  %esz.addr = getelementptr inbounds i8, ptr %obj, i64 20");
+                _helperFuncs.AppendLine("  %esz.a = load i32, ptr %esz.addr");
+                _helperFuncs.AppendLine("  %esz.ok = icmp eq i32 %esz.a, %esz.e");
+                _helperFuncs.AppendLine("  %rel.addr = getelementptr inbounds i8, ptr %obj, i64 32");
+                _helperFuncs.AppendLine("  %rel.p = load ptr, ptr %rel.addr");
+                _helperFuncs.AppendLine($"  %rel.ok = icmp {(hasArcFields ? "ne" : "eq")} ptr %rel.p, null");
+                _helperFuncs.AppendLine("  %meta.ok = and i1 %esz.ok, %rel.ok");
+                _helperFuncs.AppendLine("  ret i1 %meta.ok");
+                _helperFuncs.AppendLine("ret_false:");
+                _helperFuncs.AppendLine("  ret i1 false");
+                _helperFuncs.AppendLine("}");
+                _helperFuncs.AppendLine();
+                return;
+            }
+            matchingTypeIds.Add(expectedTid);
+        }
         else if (effectiveTarget.FullName == "System.Array")
         {
             matchingTypeIds.Add(-11);
@@ -2365,12 +2404,19 @@ public sealed class IrModuleContext
     {
         if (candidate.Key == targetKey || candidate.Definition.FullName == targetFullName)
             return true;
-        var cur = candidate.Definition.BaseType?.Resolve();
-        while (cur != null && cur.FullName != "System.Object")
+        var curDef = candidate.Definition;
+        var curArgs = candidate.TypeArgs;
+        while (curDef.BaseType != null && curDef.BaseType.FullName != "System.Object")
         {
-            if (cur.FullName == targetFullName)
+            var baseRef = curArgs.Length > 0
+                ? new GenericContext(curArgs, Array.Empty<TypeReference>()).Substitute(curDef.BaseType)
+                : curDef.BaseType;
+            if (GenericContext.FormatTypeKey(baseRef) == targetKey || baseRef.FullName == targetFullName)
                 return true;
-            cur = cur.BaseType?.Resolve();
+            var nextDef = baseRef.Resolve();
+            if (nextDef == null) break;
+            curArgs = GenericContext.ExtractTypeArgs(baseRef);
+            curDef = nextDef;
         }
         return false;
     }

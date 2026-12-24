@@ -1558,7 +1558,7 @@ public sealed class MethodCompiler
             case Code.Newarr:
             {
                 var rawElem = (TypeReference)instr.Operand;
-                bool isSharedGenericElem = rawElem.IsGenericParameter && _mod.IsCanonTarget(_mod.ResolveMethodSymbol(method));
+                bool isSharedGenericElem = _mod.IsCanonTarget(_mod.ResolveMethodSymbol(method)) && ContainsAnyGenericParameter(rawElem);
                 EmitNewarr(ctx.Substitute(rawElem), stack, skipRefCheck: isSharedGenericElem);
                 return false;
             }
@@ -1870,6 +1870,19 @@ public sealed class MethodCompiler
         }
     }
 
+    private static bool ContainsAnyGenericParameter(TypeReference tr)
+    {
+        if (tr.IsGenericParameter) return true;
+        if (tr is GenericInstanceType git)
+        {
+            foreach (var a in git.GenericArguments)
+                if (ContainsAnyGenericParameter(a)) return true;
+        }
+        if (tr is TypeSpecification ts)
+            return ContainsAnyGenericParameter(ts.ElementType);
+        return false;
+    }
+
     private void EmitNewarr(TypeReference elemType, List<StackSlot> stack, bool skipRefCheck = false)
     {
         var elemLlvm = _types.MapType(elemType);
@@ -1889,7 +1902,8 @@ public sealed class MethodCompiler
             var (retainSym, releaseSym) = _mod.GetOrEmitArrayStructHelpers(elemType);
             _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc_ex(i32 {len32}, i32 {sz32}, ptr @{retainSym}, ptr @{releaseSym})");
         }
-        else if (!skipRefCheck && isArcElem && elemType != null && elemType.FullName != "System.Object" && !elemType.IsArray && !elemType.IsGenericParameter)
+        else if (!skipRefCheck && isArcElem && elemType != null && elemType.FullName != "System.Object" && !elemType.IsArray && !elemType.IsGenericParameter
+            && elemType.Resolve() is { IsInterface: false } elemDef && !TypeLayoutEngine.IsDelegateType(elemDef))
         {
             var checkSym = _mod.GetOrEmitArrayElemCheckHelper(elemType);
             _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc_ref(i32 {len32}, i32 {sz32}, ptr @{checkSym})");
@@ -4375,10 +4389,24 @@ public sealed class MethodCompiler
             {
                 int eid = _nextLabelId++;
                 var rSlot = NextTemp();
-                var sameRef = NextTemp();
                 _funcs.AppendLine($"  {rSlot} = alloca i1");
-                _funcs.AppendLine($"  {sameRef} = icmp eq ptr {lhs}, {rhs}");
-                _funcs.AppendLine($"  br i1 {sameRef}, label %bb_geq_t_{eid}, label %bb_geq_n_{eid}");
+                if (directEq != null)
+                {
+                    // 标准 .NET EqualityComparer<T>.Default.Equals(T, T) 对 IEquatable<T> 只短路 null，不短路 ReferenceEquals。
+                    var bothNull = NextTemp();
+                    var lNull0 = NextTemp();
+                    var rNull0 = NextTemp();
+                    _funcs.AppendLine($"  {lNull0} = icmp eq ptr {lhs}, null");
+                    _funcs.AppendLine($"  {rNull0} = icmp eq ptr {rhs}, null");
+                    _funcs.AppendLine($"  {bothNull} = and i1 {lNull0}, {rNull0}");
+                    _funcs.AppendLine($"  br i1 {bothNull}, label %bb_geq_t_{eid}, label %bb_geq_n_{eid}");
+                }
+                else
+                {
+                    var sameRef = NextTemp();
+                    _funcs.AppendLine($"  {sameRef} = icmp eq ptr {lhs}, {rhs}");
+                    _funcs.AppendLine($"  br i1 {sameRef}, label %bb_geq_t_{eid}, label %bb_geq_n_{eid}");
+                }
                 _funcs.AppendLine($"bb_geq_t_{eid}:");
                 _funcs.AppendLine($"  store i1 true, ptr {rSlot}");
                 _funcs.AppendLine($"  br label %bb_geq_end_{eid}");

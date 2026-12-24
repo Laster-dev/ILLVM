@@ -32,7 +32,6 @@ namespace System.IO.Compression
         public void Dispose()
         {
             _state?.Dispose();
-            _state = null!;
         }
 
         public void Reset()
@@ -66,7 +65,6 @@ namespace System.IO.Compression
         public void Dispose()
         {
             _state?.Dispose();
-            _state = null!;
         }
 
         public void Reset()
@@ -100,7 +98,6 @@ namespace System.IO.Compression
         public void Dispose()
         {
             _state?.Dispose();
-            _state = null!;
         }
 
         public void Reset()
@@ -170,15 +167,14 @@ namespace System.IO.Compression
             finally { encoder.Dispose(); }
         }
 
-        public static long GetMaxCompressedLength(long inputSize)
+        public static long GetMaxCompressedLength(long inputLength)
         {
-            return CompressionCodecHelpers.GetMaxCompressedLengthCore(inputSize, overheadBytes: 16);
+            return CompressionCodecHelpers.GetMaxCompressedLengthCore(inputLength, overheadBytes: 16);
         }
 
         public void Dispose()
         {
             _state?.Dispose();
-            _state = null!;
         }
 
         public void Reset()
@@ -248,15 +244,14 @@ namespace System.IO.Compression
             finally { encoder.Dispose(); }
         }
 
-        public static long GetMaxCompressedLength(long inputSize)
+        public static long GetMaxCompressedLength(long inputLength)
         {
-            return CompressionCodecHelpers.GetMaxCompressedLengthCore(inputSize, overheadBytes: 32);
+            return CompressionCodecHelpers.GetMaxCompressedLengthCore(inputLength, overheadBytes: 32);
         }
 
         public void Dispose()
         {
             _state?.Dispose();
-            _state = null!;
         }
 
         public void Reset()
@@ -326,15 +321,14 @@ namespace System.IO.Compression
             finally { encoder.Dispose(); }
         }
 
-        public static long GetMaxCompressedLength(long inputSize)
+        public static long GetMaxCompressedLength(long inputLength)
         {
-            return CompressionCodecHelpers.GetMaxCompressedLengthCore(inputSize, overheadBytes: 24);
+            return CompressionCodecHelpers.GetMaxCompressedLengthCore(inputLength, overheadBytes: 24);
         }
 
         public void Dispose()
         {
             _state?.Dispose();
-            _state = null!;
         }
 
         public void Reset()
@@ -360,11 +354,11 @@ namespace System.IO.Compression
             }
         }
 
-        internal static void ValidateWindowLog(int windowLog)
+        internal static void ValidateWindowLog(int windowLog2)
         {
-            if (windowLog < 9 || windowLog > 15)
+            if (windowLog2 < 8 || windowLog2 > 15)
             {
-                throw new ArgumentOutOfRangeException(nameof(windowLog), "WindowLog must be between 9 and 15.");
+                throw new ArgumentOutOfRangeException("windowLog2", "WindowLog must be between 8 and 15.");
             }
         }
 
@@ -380,12 +374,13 @@ namespace System.IO.Compression
             };
         }
 
-        internal static long GetMaxCompressedLengthCore(long inputSize, long overheadBytes)
+        internal static long GetMaxCompressedLengthCore(long inputLength, long overheadBytes)
         {
-            ArgumentOutOfRangeException.ThrowIfNegative(inputSize);
+            if (inputLength < 0)
+                throw new ArgumentOutOfRangeException("inputLength", "Input length must be non-negative.");
             // Stored block overhead: 5 bytes per 65535 bytes + format header/trailer margin.
-            long blocks = (inputSize / 65535L) + 1L;
-            long maxDeflate = checked(inputSize + (blocks * 5L) + overheadBytes);
+            long blocks = (inputLength / 65535L) + 1L;
+            long maxDeflate = checked(inputLength + (blocks * 5L) + overheadBytes);
             return maxDeflate;
         }
 
@@ -431,6 +426,7 @@ namespace System.IO.Compression
         private int _pendingCount;
         private bool _finished;
         private bool _faulted;
+        private bool _disposed;
 
         public CodecDecoderState(CodecKind kind)
         {
@@ -441,6 +437,7 @@ namespace System.IO.Compression
 
         public OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten)
         {
+            if (_disposed) throw new ObjectDisposedException("CodecDecoder");
             bytesConsumed = 0;
             bytesWritten = 0;
 
@@ -451,19 +448,27 @@ namespace System.IO.Compression
 
             if (_pendingCount > 0)
             {
+                if (destination.IsEmpty)
+                    return OperationStatus.DestinationTooSmall;
                 int copy = Math.Min(_pendingCount, destination.Length);
                 _pendingOutput.AsSpan(_pendingOffset, copy).CopyTo(destination);
                 _pendingOffset += copy;
                 _pendingCount -= copy;
                 bytesWritten += copy;
                 if (_pendingCount > 0)
-                {
                     return OperationStatus.DestinationTooSmall;
-                }
+                if (_finished)
+                    return OperationStatus.Done;
+            }
+
+            if (destination.IsEmpty && (!source.IsEmpty || _inputBuffer.Length > 0))
+            {
+                return OperationStatus.DestinationTooSmall;
             }
 
             if (!source.IsEmpty)
             {
+                if (_finished) _finished = false;
                 byte[] rented = ArrayPool<byte>.Shared.Rent(source.Length);
                 source.CopyTo(rented);
                 _inputBuffer.Write(rented, 0, source.Length);
@@ -499,6 +504,8 @@ namespace System.IO.Compression
                     bytesWritten += toDest;
                 }
 
+                _inputBuffer.SetLength(0);
+                _finished = true;
                 int remaining = available - toDest;
                 if (remaining > 0)
                 {
@@ -509,7 +516,6 @@ namespace System.IO.Compression
                     return OperationStatus.DestinationTooSmall;
                 }
 
-                _finished = true;
                 return OperationStatus.Done;
             }
             catch (InvalidDataException)
@@ -525,6 +531,7 @@ namespace System.IO.Compression
 
         public void Reset()
         {
+            if (_disposed) throw new ObjectDisposedException("CodecDecoder");
             _inputBuffer.Dispose();
             _inputBuffer = new MemoryStream();
             _pendingOutput = Array.Empty<byte>();
@@ -536,6 +543,8 @@ namespace System.IO.Compression
 
         public void Dispose()
         {
+            if (_disposed) return;
+            _disposed = true;
             _inputBuffer.Dispose();
             _pendingOutput = Array.Empty<byte>();
             _pendingOffset = 0;
@@ -553,6 +562,7 @@ namespace System.IO.Compression
         private int _pendingOffset;
         private int _pendingCount;
         private bool _finalized;
+        private bool _disposed;
 
         public CodecEncoderState(CodecKind kind, CompressionLevel level, int windowLog)
         {
@@ -565,21 +575,29 @@ namespace System.IO.Compression
 
         public OperationStatus Compress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten, bool isFinalBlock)
         {
+            if (_disposed) throw new ObjectDisposedException("CodecEncoder");
             _ = _windowLog;
             bytesConsumed = 0;
             bytesWritten = 0;
 
             if (_pendingCount > 0)
             {
+                if (destination.IsEmpty)
+                    return OperationStatus.DestinationTooSmall;
                 int copy = Math.Min(_pendingCount, destination.Length);
                 _pendingOutput.AsSpan(_pendingOffset, copy).CopyTo(destination);
                 _pendingOffset += copy;
                 _pendingCount -= copy;
                 bytesWritten += copy;
                 if (_pendingCount > 0)
-                {
                     return OperationStatus.DestinationTooSmall;
-                }
+                if (_finalized)
+                    return OperationStatus.Done;
+            }
+
+            if (destination.IsEmpty && (!source.IsEmpty || isFinalBlock))
+            {
+                return OperationStatus.DestinationTooSmall;
             }
 
             if (!source.IsEmpty)
@@ -601,29 +619,40 @@ namespace System.IO.Compression
 
         public OperationStatus Flush(Span<byte> destination, out int bytesWritten)
         {
+            if (_disposed) throw new ObjectDisposedException("CodecEncoder");
             bytesWritten = 0;
 
             if (_pendingCount > 0)
             {
+                if (destination.IsEmpty)
+                    return OperationStatus.DestinationTooSmall;
                 int copy = Math.Min(_pendingCount, destination.Length);
                 _pendingOutput.AsSpan(_pendingOffset, copy).CopyTo(destination);
                 _pendingOffset += copy;
                 _pendingCount -= copy;
                 bytesWritten += copy;
                 if (_pendingCount > 0)
-                {
                     return OperationStatus.DestinationTooSmall;
-                }
+                return OperationStatus.Done;
             }
 
-            return EmitFinalizedOutput(destination, ref bytesWritten);
+            if (_inputBuffer.Length == 0 && _finalized)
+            {
+                return OperationStatus.Done;
+            }
+
+            return EmitOutput(destination, ref bytesWritten, finalizeStream: false);
         }
 
         private OperationStatus EmitFinalizedOutput(Span<byte> destination, ref int bytesWritten)
+            => EmitOutput(destination, ref bytesWritten, finalizeStream: true);
+
+        private OperationStatus EmitOutput(Span<byte> destination, ref int bytesWritten, bool finalizeStream)
         {
-            if (!_finalized)
+            if (!_finalized || !finalizeStream)
             {
                 byte[] raw = _inputBuffer.ToArray();
+                _inputBuffer.SetLength(0);
                 using var outputStream = new MemoryStream();
                 using (Stream encoderStream = CompressionCodecHelpers.CreateStream(
                     _kind,
@@ -648,6 +677,7 @@ namespace System.IO.Compression
                     bytesWritten += toDest;
                 }
 
+                if (finalizeStream) _finalized = true;
                 int remaining = available - toDest;
                 if (remaining > 0)
                 {
@@ -657,8 +687,6 @@ namespace System.IO.Compression
                     _pendingCount = remaining;
                     return OperationStatus.DestinationTooSmall;
                 }
-
-                _finalized = true;
             }
 
             return OperationStatus.Done;
@@ -666,6 +694,7 @@ namespace System.IO.Compression
 
         public void Reset()
         {
+            if (_disposed) throw new ObjectDisposedException("CodecEncoder");
             _inputBuffer.Dispose();
             _inputBuffer = new MemoryStream();
             _pendingOutput = Array.Empty<byte>();
@@ -676,6 +705,8 @@ namespace System.IO.Compression
 
         public void Dispose()
         {
+            if (_disposed) return;
+            _disposed = true;
             _inputBuffer.Dispose();
             _pendingOutput = Array.Empty<byte>();
             _pendingOffset = 0;

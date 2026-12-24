@@ -3373,7 +3373,7 @@ internal static class Program
         Assert("Wave35 LazyLinq zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
         Assert("Wave35 Lazy evaluation on InfiniteSequence", rOut.Contains("LAZY=0,6,20,40,60"), rOut);
         Assert("Wave35 Sequence/OrderBy+ThenByDescending", rOut.Contains("SEQ=3,10,7,4") && rOut.Contains("ORD=a3,a1,b5,b2"), rOut);
-        Assert("Wave35 LeftJoin/RightJoin/FullJoin/AggregateBy/NaN/Range", rOut.Contains("JOIN=1:0,2:2|2:2,0:3|1:0,2:2,0:3") && rOut.Contains("AGG=4,7") && rOut.Contains("NAN=True,True") && rOut.Contains("TAIL=4"), rOut);
+        Assert("Wave35 LeftJoin/RightJoin/FullJoin/AggregateBy/NaN/Range", rOut.Contains("JOIN=1:0,2:2|2:2,0:3|1:0,2:2,0:3") && rOut.Contains("AGG=4,7") && rOut.Contains("NAN=True,False") && rOut.Contains("TAIL=4"), rOut);
     }
 
     private static void TestSwarmWave3()

@@ -407,6 +407,15 @@ namespace System.Collections.Concurrent
                 ((ICollection<KeyValuePair<TKey, TValue>>)this).CopyTo(pairs, index);
                 return;
             }
+            if (array is DictionaryEntry[] entries)
+            {
+                KeyValuePair<TKey, TValue>[] snapshot = ToArray();
+                if (index + snapshot.Length > entries.Length)
+                    throw new ArgumentException("The index is equal to or greater than the length of the array, or the number of elements in the dictionary is greater than the available space from index to the end of the destination array.");
+                for (int i = 0; i < snapshot.Length; i++)
+                    entries[index + i] = new DictionaryEntry(snapshot[i].Key, snapshot[i].Value);
+                return;
+            }
             if (array is object[] objects)
             {
                 KeyValuePair<TKey, TValue>[] snapshot = ToArray();

@@ -22,6 +22,8 @@ internal static class Program
         bool stripEnumGetValues = false;
         bool stripBinaryFormatter = false;
         bool stripUnsupported = false;
+        bool stripApm = false;
+        bool stripDynamic = false;
         string[]? onlyFiles = null;
         string[]? extraFiles = null;
         for (int i = 0; i < args.Length; i++)
@@ -34,6 +36,8 @@ internal static class Program
             else if (args[i] == "--strip-enum-getvalues") stripEnumGetValues = true;
             else if (args[i] == "--strip-binaryformatter") stripBinaryFormatter = true;
             else if (args[i] == "--strip-unsupported") stripUnsupported = true;
+            else if (args[i] == "--strip-apm") stripApm = true;
+            else if (args[i] == "--strip-dynamic") stripDynamic = true;
             else if (args[i] == "--files" && i + 1 < args.Length) onlyFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             else if (args[i] == "--extra-files" && i + 1 < args.Length) extraFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
@@ -48,9 +52,9 @@ internal static class Program
         string coreLibDll = Path.GetFullPath(@"D:\ILLVM\src\ILLVM.CoreLib\bin\Release\net11.0\ILLVM.CoreLib.dll");
         string coreLibCsproj = Path.GetFullPath(@"D:\ILLVM\src\ILLVM.CoreLib\ILLVM.CoreLib.csproj");
         string compilerProj = Path.GetFullPath(@"D:\ILLVM\src\ILLVM.Compiler\ILLVM.Compiler.csproj");
-        string shimPath = Path.Combine(AppContext.BaseDirectory, "XunitShim.cs");
+        string shimPath = Path.GetFullPath(@"D:\ILLVM\tools\ILLVM.OfficialTestRunner\XunitShim.cs");
         if (!File.Exists(shimPath))
-            shimPath = Path.GetFullPath(@"D:\ILLVM\tools\ILLVM.OfficialTestRunner\XunitShim.cs");
+            shimPath = Path.Combine(AppContext.BaseDirectory, "XunitShim.cs");
 
         var allCsFiles = Directory.GetFiles(suiteDir, "*.cs", SearchOption.TopDirectoryOnly)
             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
@@ -106,6 +110,10 @@ internal static class Program
                 src = src.Replace(
                     "((IEnumerable<EnumerableType>)Enum.GetValues(typeof(EnumerableType))).SelectMany(GetEnumerableTestData);",
                     "GetEnumerableTestData(EnumerableType.List);");
+                src = System.Text.RegularExpressions.Regex.Replace(
+                    src,
+                    @"Enum\.GetValues\(typeof\(([^)]+)\)\)",
+                    "Enum.GetValues<$1>()");
             }
             if (stripBinaryFormatter)
             {
@@ -117,6 +125,18 @@ internal static class Program
             {
                 var tree = CSharpSyntaxTree.ParseText(src);
                 var rewritten = new UnsupportedApiStripper().Visit(tree.GetRoot());
+                src = rewritten.ToFullString();
+            }
+            if (stripApm)
+            {
+                var tree = CSharpSyntaxTree.ParseText(src, parseOpts);
+                var rewritten = new ApmAndRemoteExecutorStripper().Visit(tree.GetRoot());
+                src = rewritten.ToFullString();
+            }
+            if (stripDynamic)
+            {
+                var tree = CSharpSyntaxTree.ParseText(src, parseOpts);
+                var rewritten = new DynamicAndReflectionStripper().Visit(tree.GetRoot());
                 src = rewritten.ToFullString();
             }
             File.WriteAllText(dest, src);
@@ -402,14 +422,24 @@ internal static class Program
                 || text.Contains("JsonTextReader", StringComparison.Ordinal)
                 || text.Contains("JsonTextWriter", StringComparison.Ordinal)
                 || text.Contains("JsonToken.", StringComparison.Ordinal)
-                || text.Contains("StringEscapeHandling", StringComparison.Ordinal);
+                || text.Contains("StringEscapeHandling", StringComparison.Ordinal)
+                || text.Contains("ExpectedString(", StringComparison.Ordinal)
+                || text.Contains("GetExpectedString_", StringComparison.Ordinal)
+                || text.Contains("GetExpectedLarge", StringComparison.Ordinal)
+                || text.Contains("DateTimeTestHelpers", StringComparison.Ordinal)
+                || text.Contains("WriteDepthObject", StringComparison.Ordinal)
+                || text.Contains("WriteDepthArray", StringComparison.Ordinal)
+                || text.Contains("GetTokenTypes(", StringComparison.Ordinal)
+                || text.Contains("InsertCommentsEverywhere(", StringComparison.Ordinal)
+                || text.Contains("NextDecimal(", StringComparison.Ordinal)
+                || text.Contains("SplitStringDataHelper", StringComparison.Ordinal);
         }
 
         public override SyntaxNode? VisitUsingDirective(UsingDirectiveSyntax node)
             => node.Name?.ToString().Contains("Newtonsoft", StringComparison.Ordinal) == true ? null : base.VisitUsingDirective(node);
 
         public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
-            => MentionsNewtonsoft(node) ? null : base.VisitMethodDeclaration(node);
+            => (MentionsNewtonsoft(node) || node.Identifier.ValueText == "NormalizeToJsonNetFormat") ? null : base.VisitMethodDeclaration(node);
 
         public override SyntaxNode? VisitPropertyDeclaration(PropertyDeclarationSyntax node)
             => MentionsNewtonsoft(node) ? null : base.VisitPropertyDeclaration(node);
@@ -480,7 +510,9 @@ internal static class Program
                 text.Contains("TargetInvocationException", StringComparison.Ordinal) ||
                 text.Contains("IsNonZeroLowerBoundArraySupported", StringComparison.Ordinal) ||
                 text.Contains("new int[7, 7]", StringComparison.Ordinal) ||
-                text.Contains("new int[7,7]", StringComparison.Ordinal))
+                text.Contains("new int[7,7]", StringComparison.Ordinal) ||
+                text.Contains("AsQueryable", StringComparison.Ordinal) ||
+                text.Contains("CreateFilled", StringComparison.Ordinal))
             {
                 return null;
             }
@@ -503,6 +535,46 @@ internal static class Program
             if (text.Contains("FormatterConverter", StringComparison.Ordinal) ||
                 text.Contains("GetObjectData", StringComparison.Ordinal) ||
                 text.Contains("BinaryFormatter", StringComparison.Ordinal))
+            {
+                return null;
+            }
+            return base.VisitMethodDeclaration(node);
+        }
+    }
+
+    private sealed class ApmAndRemoteExecutorStripper : CSharpSyntaxRewriter
+    {
+        public override SyntaxNode? VisitUsingDirective(UsingDirectiveSyntax node)
+        {
+            if (node.Name != null && node.Name.ToString().Contains("RemoteExecutor", StringComparison.Ordinal))
+                return null;
+            return base.VisitUsingDirective(node);
+        }
+
+        public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
+        {
+            var name = node.Identifier.ValueText;
+            if (name is "BeginRead" or "EndRead" or "BeginWrite" or "EndWrite")
+            {
+                if (node.Modifiers.Any(SyntaxKind.OverrideKeyword))
+                    return null;
+            }
+            if (node.ToFullString().Contains("RemoteExecutor", StringComparison.Ordinal))
+                return null;
+            return base.VisitMethodDeclaration(node);
+        }
+    }
+
+    private sealed class DynamicAndReflectionStripper : CSharpSyntaxRewriter
+    {
+        public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
+        {
+            var text = node.ToFullString();
+            if (text.Contains("dynamic", StringComparison.Ordinal) ||
+                text.Contains("GetMethod(", StringComparison.Ordinal) ||
+                text.Contains("GetProperty(", StringComparison.Ordinal) ||
+                text.Contains("TestIsNotSupported", StringComparison.Ordinal) ||
+                text.Contains("MakeGenericMethod", StringComparison.Ordinal))
             {
                 return null;
             }

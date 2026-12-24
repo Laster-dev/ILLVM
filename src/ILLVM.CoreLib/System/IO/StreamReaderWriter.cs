@@ -133,16 +133,13 @@ namespace System.IO
         private readonly bool _leaveOpen;
         private bool _autoFlush;
 
-        public StreamWriter(Stream stream) : this(stream, Encoding.UTF8, 1024, false) { }
-        public StreamWriter(Stream stream, Encoding encoding) : this(stream, encoding, 1024, false) { }
-        public StreamWriter(Stream stream, Encoding encoding, int bufferSize) : this(stream, encoding, bufferSize, false) { }
-        public StreamWriter(Stream stream, Encoding encoding, bool leaveOpen) : this(stream, encoding, 1024, leaveOpen) { }
-        public StreamWriter(Stream stream, Encoding encoding, int bufferSize = -1, bool leaveOpen = false)
+        public StreamWriter(Stream stream, Encoding encoding = null, int bufferSize = -1, bool leaveOpen = false)
         {
             _stream = stream ?? throw new ArgumentNullException("stream");
             _encoding = encoding ?? Encoding.UTF8;
             _leaveOpen = leaveOpen;
         }
+        public StreamWriter(Stream stream, Encoding encoding, bool leaveOpen) : this(stream, encoding, 1024, leaveOpen) { }
 
         public StreamWriter(string path) : this(path, false, Encoding.UTF8, 1024) { }
         public StreamWriter(string path, bool append) : this(path, append, Encoding.UTF8, 1024) { }

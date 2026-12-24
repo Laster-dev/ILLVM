@@ -114,7 +114,7 @@ namespace System.Linq
                 if (_next == null) return 0;
                 return _next.CompareAnyKeys(index1, index2);
             }
-            return _descending ? -c : c;
+            return (_descending != (c > 0)) ? 1 : -1;
         }
     }
 

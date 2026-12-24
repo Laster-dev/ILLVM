@@ -1439,7 +1439,7 @@ namespace System.Linq
             {
                 if (!e.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
                 float m = e.Current;
-                while (e.MoveNext()) { float v = e.Current; if (v > m || float.IsNaN(v)) m = v; }
+                while (e.MoveNext()) { float v = e.Current; if (v > m || float.IsNaN(m)) m = v; }
                 return m;
             }
         }
@@ -1452,7 +1452,7 @@ namespace System.Linq
             {
                 if (!e.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
                 float m = selector(e.Current);
-                while (e.MoveNext()) { float v = selector(e.Current); if (v > m || float.IsNaN(v)) m = v; }
+                while (e.MoveNext()) { float v = selector(e.Current); if (v > m || float.IsNaN(m)) m = v; }
                 return m;
             }
         }
@@ -1461,7 +1461,7 @@ namespace System.Linq
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             float? m = null;
-            foreach (float? v in source) if (v.HasValue && (!m.HasValue || v.Value > m.Value || float.IsNaN(v.Value))) m = v;
+            foreach (float? v in source) if (v.HasValue && (!m.HasValue || v.Value > m.Value || float.IsNaN(m.Value))) m = v;
             return m;
         }
 
@@ -1470,7 +1470,7 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (selector == null) throw new ArgumentNullException(nameof(selector));
             float? m = null;
-            foreach (TSource item in source) { float? v = selector(item); if (v.HasValue && (!m.HasValue || v.Value > m.Value || float.IsNaN(v.Value))) m = v; }
+            foreach (TSource item in source) { float? v = selector(item); if (v.HasValue && (!m.HasValue || v.Value > m.Value || float.IsNaN(m.Value))) m = v; }
             return m;
         }
 
@@ -1481,7 +1481,7 @@ namespace System.Linq
             {
                 if (!e.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
                 double m = e.Current;
-                while (e.MoveNext()) { double v = e.Current; if (v > m || double.IsNaN(v)) m = v; }
+                while (e.MoveNext()) { double v = e.Current; if (v > m || double.IsNaN(m)) m = v; }
                 return m;
             }
         }
@@ -1494,7 +1494,7 @@ namespace System.Linq
             {
                 if (!e.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
                 double m = selector(e.Current);
-                while (e.MoveNext()) { double v = selector(e.Current); if (v > m || double.IsNaN(v)) m = v; }
+                while (e.MoveNext()) { double v = selector(e.Current); if (v > m || double.IsNaN(m)) m = v; }
                 return m;
             }
         }
@@ -1503,7 +1503,7 @@ namespace System.Linq
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             double? m = null;
-            foreach (double? v in source) if (v.HasValue && (!m.HasValue || v.Value > m.Value || double.IsNaN(v.Value))) m = v;
+            foreach (double? v in source) if (v.HasValue && (!m.HasValue || v.Value > m.Value || double.IsNaN(m.Value))) m = v;
             return m;
         }
 
@@ -1512,7 +1512,7 @@ namespace System.Linq
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (selector == null) throw new ArgumentNullException(nameof(selector));
             double? m = null;
-            foreach (TSource item in source) { double? v = selector(item); if (v.HasValue && (!m.HasValue || v.Value > m.Value || double.IsNaN(v.Value))) m = v; }
+            foreach (TSource item in source) { double? v = selector(item); if (v.HasValue && (!m.HasValue || v.Value > m.Value || double.IsNaN(m.Value))) m = v; }
             return m;
         }
 

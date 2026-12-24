@@ -52,6 +52,29 @@ internal static class ReflectionMetadataEmitter
             return valReg;
         }
 
+        if (valType is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+        {
+            var innerType = ngit.GenericArguments[0];
+            var innerLlvm = mod.Types.MapType(innerType);
+            var id = tmpId++;
+            var hasVal = $"%rnhas_{id}";
+            var resSlot = $"%rnres_{id}";
+            var innerVal = $"%rniv_{id}";
+            sb.AppendLine($"  {resSlot} = alloca ptr");
+            sb.AppendLine($"  store ptr null, ptr {resSlot}");
+            sb.AppendLine($"  {hasVal} = extractvalue {llvmType} {valReg}, 0");
+            sb.AppendLine($"  br i1 {hasVal}, label %bb_rnbox_y_{id}, label %bb_rnbox_end_{id}");
+            sb.AppendLine($"bb_rnbox_y_{id}:");
+            sb.AppendLine($"  {innerVal} = extractvalue {llvmType} {valReg}, 1");
+            var innerBoxed = EmitBoxValue(mod, sb, innerType, innerVal, innerLlvm, ref tmpId);
+            sb.AppendLine($"  store ptr {innerBoxed}, ptr {resSlot}");
+            sb.AppendLine($"  br label %bb_rnbox_end_{id}");
+            sb.AppendLine($"bb_rnbox_end_{id}:");
+            var loadedRes = $"%rnbox_{id}";
+            sb.AppendLine($"  {loadedRes} = load ptr, ptr {resSlot}");
+            return loadedRes;
+        }
+
         var box = mod.GetOrCreateBoxType(valType);
         var szPtr = $"%rsz_{tmpId++}";
         var szI64 = $"%rszi_{tmpId++}";
@@ -75,6 +98,30 @@ internal static class ReflectionMetadataEmitter
         llvmType = mod.Types.MapType(targetType);
         if (!targetType.IsValueType)
             return ptrReg;
+        if (targetType is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+        {
+            var innerType = ngit.GenericArguments[0];
+            var id = tmpId++;
+            var resSlot = $"%rnures_{id}";
+            var isNull = $"%rnunull_{id}";
+            sb.AppendLine($"  {resSlot} = alloca {llvmType}");
+            sb.AppendLine($"  store {llvmType} zeroinitializer, ptr {resSlot}");
+            sb.AppendLine($"  {isNull} = icmp eq ptr {ptrReg}, null");
+            sb.AppendLine($"  br i1 {isNull}, label %bb_rnunbox_end_{id}, label %bb_rnunbox_y_{id}");
+            sb.AppendLine($"bb_rnunbox_y_{id}:");
+            var innerVal = EmitUnboxOrPass(mod, sb, innerType, ptrReg, out var innerLlvm, ref tmpId);
+            var n1 = $"%rnu1_{id}";
+            var n2 = $"%rnu2_{id}";
+            sb.AppendLine($"  {n1} = insertvalue {llvmType} zeroinitializer, i1 true, 0");
+            sb.AppendLine($"  {n2} = insertvalue {llvmType} {n1}, {innerLlvm} {innerVal}, 1");
+            sb.AppendLine($"  store {llvmType} {n2}, ptr {resSlot}");
+            sb.AppendLine($"  br label %bb_rnunbox_end_{id}");
+            sb.AppendLine($"bb_rnunbox_end_{id}:");
+            var loadedRes = $"%rnuout_{id}";
+            sb.AppendLine($"  {loadedRes} = load {llvmType}, ptr {resSlot}");
+            return loadedRes;
+        }
+
         var box = mod.GetOrCreateBoxType(targetType);
         var payPtr = $"%rup_{tmpId++}";
         var val = $"%ruv_{tmpId++}";

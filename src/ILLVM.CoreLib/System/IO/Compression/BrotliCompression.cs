@@ -625,7 +625,7 @@ namespace ILLVM.CoreLib.System.IO.Compression
         }
 
         public override void Dispose() { Dispose(true); GC.SuppressFinalize(this); }
-        private void Dispose(bool disposing)
+        protected override void Dispose(bool disposing)
         {
             if (_disposed)
                 return;
@@ -839,7 +839,7 @@ namespace ILLVM.CoreLib.System.IO.Compression
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Dispose() { Dispose(true); GC.SuppressFinalize(this); }
-        private void Dispose(bool disposing)
+        protected override void Dispose(bool disposing)
         {
             if (_disposed)
                 return;

@@ -193,7 +193,8 @@ namespace System.IO
         }
 
         public virtual void Close() => Dispose();
-        public virtual void Dispose() { }
+        public virtual void Dispose() => Dispose(true);
+        protected virtual void Dispose(bool disposing) { }
 
         private sealed class NullStream : Stream
         {

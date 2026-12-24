@@ -76,6 +76,7 @@ namespace System.IO.Compression
             {
                 _disposed = true;
                 _entry.SetRawData(_ms.ToArray());
+                _entry.FlushCreateEntry();
                 _ms.Dispose();
             }
             base.Dispose();
@@ -182,6 +183,17 @@ namespace System.IO.Compression
         public ZipEncryptionMethod EncryptionMethod => _encryptionMethod;
         public bool IsEncrypted => _encryptionMethod != ZipEncryptionMethod.None;
         public ushort VersionMadeBy => _versionMadeBy;
+
+        internal bool WrittenToArchive;
+        internal uint LocalHeaderOffset;
+        internal ushort BitFlags;
+        internal CompressionLevel CompressionLevel => _level;
+
+        internal void FlushCreateEntry()
+        {
+            if (_archiveWeak != null && _archiveWeak.TryGetTarget(out ZipArchive archive))
+                archive.WriteCreateEntry(this);
+        }
 
         public string FullName { get; }
         public string Name
@@ -365,8 +377,88 @@ namespace System.IO.Compression
         private readonly bool _leaveOpen;
         private readonly Encoding _entryNameEncoding;
         private readonly List<ZipArchiveEntry> _entries = new List<ZipArchiveEntry>();
+        private readonly List<ZipArchiveEntry> _createWritten = new List<ZipArchiveEntry>();
+        private long _createOffset;
         private string _comment = string.Empty;
         private bool _disposed;
+
+        internal static bool NeedsUtf8Flag(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] > 127) return true;
+            }
+            return false;
+        }
+
+        internal static ushort GetGeneralPurposeFlags(CompressionLevel level, bool useUtf8, bool useDataDescriptor)
+        {
+            ushort flags = 0;
+            if (useDataDescriptor) flags |= 0x0008;
+            if (useUtf8) flags |= 0x0800;
+            if (level == CompressionLevel.SmallestSize) flags |= 0x0002;
+            else if (level == CompressionLevel.Fastest) flags |= 0x0006;
+            return flags;
+        }
+
+        internal void WriteCreateEntry(ZipArchiveEntry e)
+        {
+            if (_mode != ZipArchiveMode.Create || e.WrittenToArchive || e.Deleted) return;
+            e.WrittenToArchive = true;
+            byte[] nameBytes = Encoding.UTF8.GetBytes(e.FullName);
+            byte[] compBytes = e.GetCompressedBytes(out ushort method);
+            bool useDataDescriptor = !_stream.CanSeek;
+            bool useUtf8 = NeedsUtf8Flag(e.FullName) || NeedsUtf8Flag(e.Comment);
+            ushort flags = GetGeneralPurposeFlags(e.CompressionLevel, useUtf8, useDataDescriptor);
+
+            e.LocalHeaderOffset = (uint)_createOffset;
+            e.BitFlags = flags;
+            _createWritten.Add(e);
+
+            using var bw = new BinaryWriter(_stream, Encoding.UTF8, leaveOpen: true);
+            bw.Write(0x04034B50u);
+            bw.Write((ushort)(useDataDescriptor ? 45 : 20)); // version needed (45 = ZIP64 for non-seekable data descriptor)
+            bw.Write(flags);
+            bw.Write(method);
+            bw.Write((ushort)0); // mod time
+            bw.Write((ushort)0); // mod date
+            if (useDataDescriptor)
+            {
+                bw.Write(0u);
+                bw.Write(uint.MaxValue);
+                bw.Write(uint.MaxValue);
+            }
+            else
+            {
+                bw.Write(e.Crc32);
+                bw.Write((uint)compBytes.Length);
+                bw.Write((uint)e.Length);
+            }
+            bw.Write((ushort)nameBytes.Length);
+            bw.Write((ushort)(useDataDescriptor ? 20 : 0)); // extra len (ZIP64 extra field when using data descriptor)
+            bw.Write(nameBytes);
+            if (useDataDescriptor)
+            {
+                bw.Write((ushort)0x0001); // ZIP64 extended information extra field tag
+                bw.Write((ushort)16);     // size of extra data block
+                bw.Write(0L);             // placeholder uncompressed size
+                bw.Write(0L);             // placeholder compressed size
+                _createOffset += 20;
+            }
+            bw.Write(compBytes);
+            _createOffset += 30 + nameBytes.Length + compBytes.Length;
+
+            if (useDataDescriptor)
+            {
+                bw.Write(0x08074B50u);
+                bw.Write(e.Crc32);
+                bw.Write((long)compBytes.Length);
+                bw.Write((long)e.Length);
+                _createOffset += 24;
+            }
+            bw.Flush();
+        }
 
         public ZipArchive(Stream stream) : this(stream, ZipArchiveMode.Read, false, null) { }
         public ZipArchive(Stream stream, ZipArchiveMode mode) : this(stream, mode, false, null) { }
@@ -405,6 +497,8 @@ namespace System.IO.Compression
         {
             get
             {
+                if (_mode == ZipArchiveMode.Create)
+                    throw new NotSupportedException("Cannot access entries in Create mode.");
                 int count = 0;
                 for (int i = 0; i < _entries.Count; i++)
                     if (!_entries[i].Deleted) count++;
@@ -444,6 +538,8 @@ namespace System.IO.Compression
 
         public ZipArchiveEntry GetEntry(string entryName)
         {
+            if (_mode == ZipArchiveMode.Create)
+                throw new NotSupportedException("Cannot access entries in Create mode.");
             if (entryName == null) throw new ArgumentNullException("entryName");
             for (int i = 0; i < _entries.Count; i++)
                 if (!_entries[i].Deleted && _entries[i].FullName == entryName) return _entries[i];
@@ -511,6 +607,8 @@ namespace System.IO.Compression
                 ushort versionMadeBy = ReadU16(data, pos + 4);
                 ushort flags = ReadU16(data, pos + 8);
                 ushort method = ReadU16(data, pos + 10);
+                ushort modTime = ReadU16(data, pos + 12);
+                ushort modDate = ReadU16(data, pos + 14);
                 uint crc32 = ReadU32(data, pos + 16);
                 long compSize = ReadU32(data, pos + 20);
                 long uncompSize = ReadU32(data, pos + 24);
@@ -542,17 +640,108 @@ namespace System.IO.Compression
                 ushort lNameLen = ReadU16(data, localOffInt + 26);
                 ushort lExtraLen = ReadU16(data, localOffInt + 28);
                 int dataOff = localOffInt + 30 + lNameLen + lExtraLen;
-                byte[] compBytes = new byte[compSize];
-                for (int k = 0; k < (int)compSize; k++) compBytes[k] = data[dataOff + k];
+                long copyLen = (method == 0 && uncompSize >= 0 && uncompSize < compSize) ? uncompSize : compSize;
+                if (copyLen < 0 || dataOff + copyLen > data.Length)
+                    throw new InvalidDataException("ZIP entry data exceeds archive bounds.");
+                byte[] compBytes = new byte[copyLen];
+                for (int k = 0; k < (int)copyLen; k++) compBytes[k] = data[dataOff + k];
 
                 var entry = new ZipArchiveEntry(this, name, method, versionMadeBy, encMethod, crc32, compSize, uncompSize, compBytes, _mode, entryComment);
+                entry.BitFlags = flags;
                 entry.ExternalAttributes = extAttrs;
+                entry.LastWriteTime = DosDateTimeToDateTimeOffset(modDate, modTime);
                 _entries.Add(entry);
             }
         }
 
+        private static DateTimeOffset DosDateTimeToDateTimeOffset(ushort dosDate, ushort dosTime)
+        {
+            if (dosDate == 0 && dosTime == 0)
+                return new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            int year = ((dosDate >> 9) & 0x7F) + 1980;
+            int month = (dosDate >> 5) & 0x0F;
+            int day = dosDate & 0x1F;
+            int hour = (dosTime >> 11) & 0x1F;
+            int minute = (dosTime >> 5) & 0x3F;
+            int second = (dosTime & 0x1F) * 2;
+            if (month < 1 || month > 12 || day < 1 || day > DateTime.DaysInMonth(year, month) || hour > 23 || minute > 59 || second > 59)
+                return new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            return new DateTimeOffset(year, month, day, hour, minute, second, TimeSpan.Zero);
+        }
+
         private void WriteArchive()
         {
+            if (_mode == ZipArchiveMode.Create)
+            {
+                using var bwCreate = new BinaryWriter(_stream, Encoding.UTF8, leaveOpen: true);
+                for (int i = 0; i < _entries.Count; i++)
+                {
+                    var e = _entries[i];
+                    if (!e.Deleted && !e.WrittenToArchive)
+                        WriteCreateEntry(e);
+                }
+
+                uint cdStartCreate = (uint)_createOffset;
+                long cdSizeCreate = 0;
+                for (int i = 0; i < _createWritten.Count; i++)
+                {
+                    var e = _createWritten[i];
+                    byte[] nameBytes = Encoding.UTF8.GetBytes(e.FullName);
+                    byte[] commentBytes = string.IsNullOrEmpty(e.Comment)
+                        ? Array.Empty<byte>()
+                        : Encoding.UTF8.GetBytes(e.Comment);
+                    if (commentBytes.Length > 0xFFFF)
+                    {
+                        byte[] truncated = new byte[0xFFFF];
+                        Array.Copy(commentBytes, 0, truncated, 0, 0xFFFF);
+                        commentBytes = truncated;
+                    }
+                    byte[] compBytes = e.GetCompressedBytes(out ushort method);
+
+                    bwCreate.Write(0x02014B50u);
+                    bwCreate.Write((ushort)20);
+                    bwCreate.Write((ushort)20);
+                    bwCreate.Write(e.BitFlags);
+                    bwCreate.Write(method);
+                    bwCreate.Write((ushort)0);
+                    bwCreate.Write((ushort)0);
+                    bwCreate.Write(e.Crc32);
+                    bwCreate.Write((uint)compBytes.Length);
+                    bwCreate.Write((uint)e.Length);
+                    bwCreate.Write((ushort)nameBytes.Length);
+                    bwCreate.Write((ushort)0);
+                    bwCreate.Write((ushort)commentBytes.Length);
+                    bwCreate.Write((ushort)0);
+                    bwCreate.Write((ushort)0);
+                    bwCreate.Write(unchecked((uint)e.ExternalAttributes));
+                    bwCreate.Write(e.LocalHeaderOffset);
+                    bwCreate.Write(nameBytes);
+                    if (commentBytes.Length > 0) bwCreate.Write(commentBytes);
+                    cdSizeCreate += 46 + nameBytes.Length + commentBytes.Length;
+                }
+
+                byte[] archiveCommentCreate = string.IsNullOrEmpty(_comment)
+                    ? Array.Empty<byte>()
+                    : Encoding.UTF8.GetBytes(_comment);
+                if (archiveCommentCreate.Length > 0xFFFF)
+                {
+                    byte[] truncated = new byte[0xFFFF];
+                    Array.Copy(archiveCommentCreate, 0, truncated, 0, 0xFFFF);
+                    archiveCommentCreate = truncated;
+                }
+                bwCreate.Write(0x06054B50u);
+                bwCreate.Write((ushort)0);
+                bwCreate.Write((ushort)0);
+                bwCreate.Write((ushort)_createWritten.Count);
+                bwCreate.Write((ushort)_createWritten.Count);
+                bwCreate.Write((uint)cdSizeCreate);
+                bwCreate.Write(cdStartCreate);
+                bwCreate.Write((ushort)archiveCommentCreate.Length);
+                if (archiveCommentCreate.Length > 0) bwCreate.Write(archiveCommentCreate);
+                bwCreate.Flush();
+                return;
+            }
+
             if (_stream.CanSeek) { _stream.SetLength(0); _stream.Position = 0; }
             using var bw = new BinaryWriter(_stream, Encoding.UTF8, leaveOpen: true);
             var offsets = new List<uint>(_entries.Count);
@@ -565,6 +754,9 @@ namespace System.IO.Compression
                 if (e.Deleted) continue;
                 byte[] nameBytes = Encoding.UTF8.GetBytes(e.FullName);
                 byte[] compBytes = e.GetCompressedBytes(out ushort method);
+                bool useUtf8 = NeedsUtf8Flag(e.FullName) || NeedsUtf8Flag(e.Comment);
+                ushort flags = GetGeneralPurposeFlags(e.CompressionLevel, useUtf8, useDataDescriptor: false);
+                e.BitFlags = flags;
 
                 offsets.Add((uint)curOffset);
                 written.Add(e);
@@ -572,7 +764,7 @@ namespace System.IO.Compression
                 // Local File Header
                 bw.Write(0x04034B50u);
                 bw.Write((ushort)20); // version needed
-                bw.Write((ushort)0x0800); // UTF-8 flag
+                bw.Write(flags);
                 bw.Write(method);
                 bw.Write((ushort)0); // mod time
                 bw.Write((ushort)0); // mod date
@@ -606,7 +798,7 @@ namespace System.IO.Compression
                 bw.Write(0x02014B50u);
                 bw.Write((ushort)20); // version made by
                 bw.Write((ushort)20); // version needed
-                bw.Write((ushort)0x0800); // UTF-8 flag
+                bw.Write(e.BitFlags);
                 bw.Write(method);
                 bw.Write((ushort)0);
                 bw.Write((ushort)0);

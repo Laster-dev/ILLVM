@@ -52,7 +52,7 @@ namespace System.Text.Json.Nodes
         internal void AssignParent(JsonNode parent)
         {
             JsonNode existing = GetParent();
-            if (existing != null && existing != parent)
+            if (existing != null)
                 throw new InvalidOperationException("The node already has a parent.");
             if (parent == null)
                 _parent = null;
@@ -315,6 +315,7 @@ namespace System.Text.Json.Nodes
         {
             if (value == null) return null;
             if (value is JsonNode node) return node;
+            if (value is JsonElement elem) return FromElement(elem, options);
             return JsonValue.Create(value, options);
         }
 
@@ -391,7 +392,7 @@ namespace System.Text.Json.Nodes
         public static explicit operator DateTimeOffset?(JsonNode value) => value == null ? (DateTimeOffset?)null : value.GetValue<DateTimeOffset>();
     }
 
-    public sealed class JsonObject : JsonNode
+    public sealed class JsonObject : JsonNode, IDictionary<string, JsonNode>, IEnumerable<KeyValuePair<string, JsonNode>>
     {
         private readonly List<string> _keys = new List<string>();
         private readonly List<JsonNode> _values = new List<JsonNode>();
@@ -557,6 +558,36 @@ namespace System.Text.Json.Nodes
                 yield return new KeyValuePair<string, JsonNode>(_keys[i], _values[i]);
         }
 
+        Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        ICollection<string> IDictionary<string, JsonNode>.Keys => new List<string>(_keys);
+        ICollection<JsonNode> IDictionary<string, JsonNode>.Values => new List<JsonNode>(_values);
+        bool IDictionary<string, JsonNode>.TryGetValue(string propertyName, out JsonNode value) => TryGetPropertyValue(propertyName, out value);
+        bool ICollection<KeyValuePair<string, JsonNode>>.IsReadOnly => false;
+
+        bool ICollection<KeyValuePair<string, JsonNode>>.Contains(KeyValuePair<string, JsonNode> item)
+        {
+            int idx = FindIndex(item.Key);
+            return idx >= 0 && ReferenceEquals(_values[idx], item.Value);
+        }
+
+        void ICollection<KeyValuePair<string, JsonNode>>.CopyTo(KeyValuePair<string, JsonNode>[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (arrayIndex < 0) throw new ArgumentOutOfRangeException("arrayIndex");
+            if (arrayIndex + _keys.Count > array.Length) throw new ArgumentException("Destination array is not long enough.");
+            for (int i = 0; i < _keys.Count; i++)
+                array[arrayIndex + i] = new KeyValuePair<string, JsonNode>(_keys[i], _values[i]);
+        }
+
+        bool ICollection<KeyValuePair<string, JsonNode>>.Remove(KeyValuePair<string, JsonNode> item)
+        {
+            int idx = FindIndex(item.Key);
+            if (idx < 0 || !ReferenceEquals(_values[idx], item.Value)) return false;
+            RemoveAt(idx);
+            return true;
+        }
+
         internal string FindPropertyName(JsonNode node)
         {
             for (int i = 0; i < _values.Count; i++)
@@ -609,7 +640,7 @@ namespace System.Text.Json.Nodes
         }
     }
 
-    public sealed class JsonArray : JsonNode
+    public sealed class JsonArray : JsonNode, IList<JsonNode>, IEnumerable<JsonNode>
     {
         private readonly List<JsonNode> _items = new List<JsonNode>();
 
@@ -746,6 +777,19 @@ namespace System.Text.Json.Nodes
 
         public IEnumerator<JsonNode> GetEnumerator() => _items.GetEnumerator();
 
+        Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        bool ICollection<JsonNode>.IsReadOnly => false;
+
+        void ICollection<JsonNode>.CopyTo(JsonNode[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (arrayIndex < 0) throw new ArgumentOutOfRangeException("arrayIndex");
+            if (arrayIndex + _items.Count > array.Length) throw new ArgumentException("Destination array is not long enough.");
+            for (int i = 0; i < _items.Count; i++)
+                array[arrayIndex + i] = _items[i];
+        }
+
         public override JsonNode DeepClone()
         {
             var copy = new JsonArray(Options);
@@ -816,9 +860,39 @@ namespace System.Text.Json.Nodes
         public static JsonValue Create(Guid value, JsonNodeOptions? options = null)
             => new JsonValue(JsonValueKind.String, value.ToString(), options);
         public static JsonValue Create(DateTime value, JsonNodeOptions? options = null)
-            => new JsonValue(JsonValueKind.String, value.ToString(), options);
+            => new JsonValue(JsonValueKind.String, FormatIso8601(value), options);
         public static JsonValue Create(DateTimeOffset value, JsonNodeOptions? options = null)
-            => new JsonValue(JsonValueKind.String, value.ToString(), options);
+            => new JsonValue(JsonValueKind.String, FormatIso8601(value), options);
+
+        private static string FormatIso8601(DateTime dt)
+        {
+            string s = dt.ToString("yyyy-MM-dd'T'HH:mm:ss");
+            int frac = (int)(dt.Ticks % TimeSpan.TicksPerSecond);
+            if (frac != 0)
+            {
+                string f = frac.ToString("D7").TrimEnd('0');
+                s = s + "." + f;
+            }
+            if (dt.Kind == DateTimeKind.Utc) s += "Z";
+            return s;
+        }
+
+        private static string FormatIso8601(DateTimeOffset dto)
+        {
+            DateTime dt = dto.DateTime;
+            string s = dt.ToString("yyyy-MM-dd'T'HH:mm:ss");
+            int frac = (int)(dt.Ticks % TimeSpan.TicksPerSecond);
+            if (frac != 0)
+            {
+                string f = frac.ToString("D7").TrimEnd('0');
+                s = s + "." + f;
+            }
+            TimeSpan off = dto.Offset;
+            if (off == TimeSpan.Zero) return s + "+00:00";
+            char sign = off < TimeSpan.Zero ? '-' : '+';
+            TimeSpan abs = off < TimeSpan.Zero ? off.Negate() : off;
+            return s + sign + abs.Hours.ToString("D2") + ":" + abs.Minutes.ToString("D2");
+        }
 
         public static JsonValue Create(JsonElement value, JsonNodeOptions? options = null)
         {

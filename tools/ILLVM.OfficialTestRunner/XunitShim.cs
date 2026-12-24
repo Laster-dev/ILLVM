@@ -156,11 +156,18 @@ public sealed class SkipOnPlatformAttribute : Attribute
     public SkipOnPlatformAttribute(TestPlatforms platforms, string reason) { }
 }
 
+public static class TestEnvironment
+{
+    public static bool IsStressModeEnabled => false;
+}
+
 public static class PlatformDetection
 {
     public static bool IsWindows => true;
     public static bool IsLinux => false;
     public static bool IsOSX => false;
+    public static bool IsiOS => false;
+    public static bool IstvOS => false;
     public static bool Is64BitProcess => true;
     public static bool Is32BitProcess => false;
     public static bool IsArmProcess => false;
@@ -226,6 +233,14 @@ namespace System.Tests
 
 namespace Xunit
 {
+    public class TheoryData<T1> : IEnumerable<object?[]>
+    {
+        private readonly List<object?[]> _rows = new List<object?[]>();
+        public void Add(T1 p1) => _rows.Add(new object?[] { p1 });
+        public IEnumerator<object?[]> GetEnumerator() => _rows.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     public class TheoryData<T1, T2> : IEnumerable<object?[]>
     {
         private readonly List<object?[]> _rows = new List<object?[]>();
@@ -342,6 +357,18 @@ namespace Xunit
         public static void Equal<T>(T[]? expected, T[]? actual)
             => Equal((IEnumerable<T>?)expected, (IEnumerable<T>?)actual);
 
+        public static void Equal<T>(ReadOnlySpan<T> expected, ReadOnlySpan<T> actual)
+        {
+            if (expected.Length != actual.Length)
+                throw new Xunit.Sdk.XunitException($"Assert.Equal(Span) Failure: lengths differ (expected {expected.Length}, actual {actual.Length})");
+            var cmp = EqualityComparer<T>.Default;
+            for (int i = 0; i < expected.Length; i++)
+            {
+                if (!cmp.Equals(expected[i], actual[i]))
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal(Span) Failure at index {i}: expected {expected[i]}, actual {actual[i]}");
+            }
+        }
+
         public static void Equal<T>(List<T>? expected, List<T>? actual)
             => Equal((IEnumerable<T>?)expected, (IEnumerable<T>?)actual);
 
@@ -412,6 +439,25 @@ namespace Xunit
         public static void Equal(string? expected, string? actual)
         {
             if (!string.Equals(expected, actual, StringComparison.Ordinal))
+                throw new Xunit.Sdk.XunitException($"Assert.Equal(string) Failure: Expected [{expected}], Actual [{actual}]");
+        }
+
+        public static void Equal(string? expected, string? actual, bool ignoreCase = false, bool ignoreLineEndingDifferences = false, bool ignoreWhiteSpaceDifferences = false)
+        {
+            string? e = expected;
+            string? a = actual;
+            if (ignoreLineEndingDifferences)
+            {
+                e = e?.Replace("\r\n", "\n").Replace("\r", "\n");
+                a = a?.Replace("\r\n", "\n").Replace("\r", "\n");
+            }
+            if (ignoreWhiteSpaceDifferences)
+            {
+                e = e?.Replace(" ", "").Replace("\t", "");
+                a = a?.Replace(" ", "").Replace("\t", "");
+            }
+            var cmp = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!string.Equals(e, a, cmp))
                 throw new Xunit.Sdk.XunitException($"Assert.Equal(string) Failure: Expected [{expected}], Actual [{actual}]");
         }
 
@@ -751,6 +797,18 @@ namespace Xunit
                 return;
             throw new Xunit.Sdk.XunitException(message ?? $"AssertExtensions.Equal failed: expected {expected} +/- {variance}, got {actual}");
         }
+
+        public static void SequenceEqual<T>(ReadOnlySpan<T> expected, ReadOnlySpan<T> actual)
+            => Assert.Equal(expected, actual);
+
+        public static void SequenceEqual<T>(T[] expected, T[] actual)
+            => Assert.Equal(expected, actual);
+
+        public static void TrueExpression(bool condition, string? expression = null)
+        {
+            if (!condition)
+                throw new Xunit.Sdk.XunitException($"AssertExtensions.TrueExpression Failure: {expression}");
+        }
     }
 }
 
@@ -767,6 +825,85 @@ namespace System.Linq.Tests
         private static IEnumerable<T> RunOnceCore<T>(IEnumerable<T> source)
         {
             foreach (var item in source) yield return item;
+        }
+    }
+}
+
+namespace System.IO.Tests
+{
+    public readonly struct StreamPair
+    {
+        public Stream Stream1 { get; }
+        public Stream Stream2 { get; }
+        public StreamPair(Stream stream1, Stream stream2) { Stream1 = stream1; Stream2 = stream2; }
+        public static implicit operator StreamPair((Stream s1, Stream s2) pair) => new StreamPair(pair.s1, pair.s2);
+    }
+
+    public static class ConnectedStreams
+    {
+        public static (Stream, Stream) CreateBidirectional(int initialCapacity, int maxBufferSize)
+        {
+            _ = initialCapacity; _ = maxBufferSize;
+            var ms = new MemoryStream();
+            return (ms, ms);
+        }
+    }
+
+    public abstract class WrappingConnectedStreamConformanceTests
+    {
+        protected virtual int BufferedSize => 0;
+        protected virtual bool UsableAfterCanceledReads => false;
+        protected virtual Type UnsupportedReadWriteExceptionType => typeof(NotSupportedException);
+        protected virtual bool WrappedUsableAfterClose => false;
+        protected virtual bool FlushRequiredToWriteData => false;
+        protected virtual bool BlocksOnZeroByteReads => false;
+        protected abstract System.Threading.Tasks.Task<StreamPair> CreateConnectedStreamsAsync();
+        protected abstract System.Threading.Tasks.Task<StreamPair> CreateWrappedConnectedStreamsAsync(StreamPair wrapped, bool leaveOpen);
+    }
+}
+namespace System.IO
+{
+    public abstract class FileCleanupTestBase : IDisposable
+    {
+        protected string TestDirectory { get; }
+        protected FileCleanupTestBase()
+        {
+            TestDirectory = Path.Combine(Path.GetTempPath(), "illvm_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(TestDirectory);
+        }
+        protected string GetTestFilePath(int? index = null, string memberName = "test", int lineNumber = 0)
+            => Path.Combine(TestDirectory, $"{memberName}_{lineNumber}_{Guid.NewGuid():N}");
+        public void Dispose()
+        {
+            try { if (Directory.Exists(TestDirectory)) Directory.Delete(TestDirectory, true); }
+            catch { }
+        }
+    }
+}
+namespace System.IO.Compression.Tests.Utilities { }
+
+namespace Xunit.Sdk
+{
+    public sealed class ThrowsException : XunitException
+    {
+        public ThrowsException(string message) : base(message) { }
+        public static ThrowsException ForNoException(Type expected)
+            => new ThrowsException($"Assert.Throws({expected.Name}) Failure: no exception thrown");
+        public static ThrowsException ForIncorrectExceptionType(Type expected, Exception actual)
+            => new ThrowsException($"Assert.Throws({expected.Name}) Failure: threw {actual.GetType().Name}: {actual.Message}");
+    }
+}
+
+namespace System.Text.Json.Serialization.Tests { }
+
+namespace System.Text.Json.Tests
+{
+    public static class JsonNetShimExtensions
+    {
+        public static string NormalizeToJsonNetFormat(this string value, bool skipSpecialRules = false)
+        {
+            _ = skipSpecialRules;
+            return value;
         }
     }
 }
