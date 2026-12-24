@@ -25,6 +25,10 @@ void    illvm_arc_enter_multithreaded(void);
 void*   illvm_cwso_alloc(size_t total_size, const IllvmVTable* vtable);
 void    illvm_cwso_store_edge(void* owner, void** field_ptr, void* new_val);
 int64_t illvm_cwso_group_count(void);
+int32_t illvm_cwso_is_member(void* obj);
+
+/** 委托统一分配：目标为 CWSO 群组成员时委托加入群组（打破闭包↔委托缓存环） */
+void*   illvm_delegate_alloc(void* target, void* fn_ptr);
 
 #ifdef __cplusplus
 }

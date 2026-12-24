@@ -50,6 +50,9 @@ public sealed class LlvmIrEmitter
 
         // 1.6 闭世界引用类型泛型 __Canon 代码共享分析
         mod.CanonMethodRedirects = GenericCanonAnalyzer.Analyze(reachability, delegateTargets, ownership);
+        mod.CanonTargetSymbols = mod.CanonMethodRedirects != null
+            ? new HashSet<string>(mod.CanonMethodRedirects.Values, StringComparer.Ordinal)
+            : null;
 
         // 2. 生成类型定义、VTable 全局常量与静态字段
         mod.EmitTypeDefinitions();
@@ -89,6 +92,7 @@ public sealed class LlvmIrEmitter
         // 6. 生成原生入口包装函数 @illvm_user_main 与按需类型辅助函数
         mod.EmitNativeMain(reachability.EntryPoint, reachability.StaticConstructors, reachability.StaticFields, releaseStaticsOnExit: _debugArc);
         mod.FinalizeTypeHelpers(reachability);
+        mod.EmitMemberwiseCloneSupport();
 
         // 7. 拼接最终 LLVM IR 文本
         var sb = new StringBuilder();

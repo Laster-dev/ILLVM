@@ -133,8 +133,9 @@ static int32_t         g_pool_inited = 0;
 static int32_t         g_pool_shutdown = 0;
 static void*           g_work_lock = (void*)0;
 static void*           g_work_sem = (void*)0;
+/* 后进先出（LIFO）工作栈：对齐 .NET ThreadPool 的线程本地队列语义，
+ * 使递归 QueueUserWorkItem 深度优先执行，避免全局 FIFO 广度优先导致队列指数膨胀。 */
 static WorkNode*       g_work_head = (WorkNode*)0;
-static WorkNode*       g_work_tail = (WorkNode*)0;
 static void*           g_workers[ILLVM_MAX_WORKERS];
 static int32_t         g_worker_count = 0;
 
@@ -157,7 +158,6 @@ static void worker_loop(void* arg) {
         WorkNode* node = g_work_head;
         if (node) {
             g_work_head = node->next;
-            if (!g_work_head) g_work_tail = (WorkNode*)0;
         }
         int32_t stop = __atomic_load_n(&g_pool_shutdown, __ATOMIC_ACQUIRE);
         illvm_pal_lock_exit(g_work_lock);
@@ -286,9 +286,8 @@ void illvm_async_post_work(void* action_delegate) {
     node->next = (WorkNode*)0;
 
     illvm_pal_lock_enter(g_work_lock);
-    if (g_work_tail) g_work_tail->next = node;
-    else g_work_head = node;
-    g_work_tail = node;
+    node->next = g_work_head;
+    g_work_head = node;
     illvm_pal_lock_exit(g_work_lock);
 
     illvm_pal_semaphore_release(g_work_sem, 1);
@@ -443,7 +442,6 @@ void illvm_async_shutdown(void) {
             if (n->action) illvm_arc_release(n->action);
             illvm_pal_free(n);
         }
-        g_work_tail = (WorkNode*)0;
         for (int32_t i = 0; i < g_timer_count; i++) {
             if (g_timer_heap[i].action) illvm_arc_release(g_timer_heap[i].action);
         }

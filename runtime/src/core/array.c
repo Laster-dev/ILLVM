@@ -52,6 +52,24 @@ IllvmArray* illvm_array_alloc(int32_t length, int32_t elem_size, int32_t is_arc_
     return arr;
 }
 
+IllvmArray* illvm_array_alloc_ref(int32_t length, int32_t elem_size, int32_t (*elem_check)(void* val)) {
+    if (length < 0) length = 0;
+    size_t total = sizeof(IllvmArray) + (size_t)length * (size_t)elem_size;
+    IllvmArray* arr = (IllvmArray*)illvm_arc_alloc(total, &illvm_vtable_array_arc);
+    arr->length = length;
+    arr->elem_size = elem_size;
+    arr->elem_retain = (void (*)(void*))elem_check;
+    arr->elem_release = (void (*)(void*))0;
+    return arr;
+}
+
+int32_t illvm_array_check_elem(IllvmArray* arr, void* val) {
+    if (!arr || !val) return 1;
+    if (arr->header.vtable != &illvm_vtable_array_arc) return 1;
+    int32_t (*check)(void*) = (int32_t (*)(void*))arr->elem_retain;
+    return check ? check(val) : 1;
+}
+
 int32_t illvm_array_length(IllvmArray* arr) {
     return arr ? arr->length : 0;
 }

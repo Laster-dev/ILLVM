@@ -828,6 +828,10 @@ public static class EscapeAnalyzer
         // 排除 String / WeakReference<T>（WeakReference 内部涉及弱引用指针，String 由运行时分配）
         if (declDef.FullName is "System.String" or "System.WeakReference`1" or "System.WeakReference")
             return false;
+        // Thread 的 IDisposable.Dispose() 会 Join 原生线程；其原生执行生命周期可能超出创建栈帧，
+        // 因此不能降级为栈分配并在栈帧退出时自动 Dispose。
+        if (declDef.FullName == "System.Threading.Thread")
+            return false;
         return true;
     }
 

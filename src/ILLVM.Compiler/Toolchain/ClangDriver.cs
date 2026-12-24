@@ -484,7 +484,7 @@ public static class ClangDriver
         else
         {
             args.Add("\"-Wl,/OPT:REF\"");
-            args.Add("\"-Wl,/OPT:ICF=10\"");
+            args.Add("\"-Wl,/OPT:SAFEICF\"");
             args.Add("\"-Wl,/MERGE:.pdata=.rdata\"");
         }
 

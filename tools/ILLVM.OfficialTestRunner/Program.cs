@@ -21,6 +21,7 @@ internal static class Program
         bool fixUnsafe = false;
         bool stripEnumGetValues = false;
         bool stripBinaryFormatter = false;
+        bool stripUnsupported = false;
         string[]? onlyFiles = null;
         string[]? extraFiles = null;
         for (int i = 0; i < args.Length; i++)
@@ -32,6 +33,7 @@ internal static class Program
             else if (args[i] == "--fix-unsafe") fixUnsafe = true;
             else if (args[i] == "--strip-enum-getvalues") stripEnumGetValues = true;
             else if (args[i] == "--strip-binaryformatter") stripBinaryFormatter = true;
+            else if (args[i] == "--strip-unsupported") stripUnsupported = true;
             else if (args[i] == "--files" && i + 1 < args.Length) onlyFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             else if (args[i] == "--extra-files" && i + 1 < args.Length) extraFiles = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
@@ -109,6 +111,12 @@ internal static class Program
             {
                 var tree = CSharpSyntaxTree.ParseText(src);
                 var rewritten = new BinaryFormatterStripper().Visit(tree.GetRoot());
+                src = rewritten.ToFullString();
+            }
+            if (stripUnsupported)
+            {
+                var tree = CSharpSyntaxTree.ParseText(src);
+                var rewritten = new UnsupportedApiStripper().Visit(tree.GetRoot());
                 src = rewritten.ToFullString();
             }
             File.WriteAllText(dest, src);
@@ -459,6 +467,25 @@ internal static class Program
         using var p = Process.Start(psi)!;
         p.WaitForExit();
         return p.ExitCode;
+    }
+
+    private sealed class UnsupportedApiStripper : CSharpSyntaxRewriter
+    {
+        public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
+        {
+            var text = node.ToFullString();
+            if (text.Contains("Array.CreateInstance", StringComparison.Ordinal) ||
+                text.Contains("DebuggerAttributes", StringComparison.Ordinal) ||
+                text.Contains("DebuggerAttributeInfo", StringComparison.Ordinal) ||
+                text.Contains("TargetInvocationException", StringComparison.Ordinal) ||
+                text.Contains("IsNonZeroLowerBoundArraySupported", StringComparison.Ordinal) ||
+                text.Contains("new int[7, 7]", StringComparison.Ordinal) ||
+                text.Contains("new int[7,7]", StringComparison.Ordinal))
+            {
+                return null;
+            }
+            return base.VisitMethodDeclaration(node);
+        }
     }
 
     private sealed class BinaryFormatterStripper : CSharpSyntaxRewriter

@@ -454,6 +454,10 @@ int64_t illvm_cwso_group_count(void) {
     return __atomic_load_n(&g_cwso_group_count, __ATOMIC_RELAXED);
 }
 
+int32_t illvm_cwso_is_member(void* obj) {
+    return cwso_is_group_member(obj);
+}
+
 ILLVM_PRESERVE_MOST void illvm_arc_release(void* obj) {
     if (!obj) return;
     IllvmObjectHeader* hdr = (IllvmObjectHeader*)obj;

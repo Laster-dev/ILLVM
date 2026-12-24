@@ -47,9 +47,6 @@ public partial class Task
     public TaskCreationOptions CreationOptions
         => throw new PlatformNotSupportedException();
 
-    public static TaskFactory Factory
-        => throw new PlatformNotSupportedException();
-
     public int Id
         => throw new PlatformNotSupportedException();
 
@@ -192,16 +189,55 @@ public partial class Task
         => throw new PlatformNotSupportedException();
 
     public static void WaitAll(IEnumerable<Task> tasks, CancellationToken cancellationToken)
-        => throw new PlatformNotSupportedException();
+    {
+        if (tasks == null) throw new ArgumentNullException("tasks");
+        if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+        var list = new List<Task>();
+        foreach (Task task in tasks)
+        {
+            if (task == null) throw new ArgumentException("The tasks argument contains a null reference.", "tasks");
+            list.Add(task);
+        }
+        Exception[]? errors = null;
+        for (int i = 0; i < list.Count; i++)
+        {
+            Task task = list[i];
+            while (!task.IsCompleted)
+            {
+                if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+                task.Wait(10);
+            }
+            if (task.IsFaulted || task.IsCanceled)
+            {
+                try { task.Wait(); }
+                catch (Exception ex)
+                {
+                    if (errors == null)
+                    {
+                        errors = new Exception[list.Count];
+                    }
+                    errors[i] = ex;
+                }
+            }
+        }
+        if (errors != null)
+        {
+            var actual = new List<Exception>();
+            for (int i = 0; i < errors.Length; i++)
+            {
+                if (errors[i] != null) actual.Add(errors[i]);
+            }
+            throw new AggregateException(actual.ToArray());
+        }
+    }
 
-    public static void WaitAll(params ReadOnlySpan<Task> tasks)
-        => throw new PlatformNotSupportedException();
+    public static void WaitAll(IEnumerable<Task> tasks) => WaitAll(tasks, CancellationToken.None);
 
-    public static void WaitAll(params Task[] tasks)
-        => throw new PlatformNotSupportedException();
+    public static void WaitAll(params ReadOnlySpan<Task> tasks) => WaitAll(tasks.ToArray(), CancellationToken.None);
 
-    public static void WaitAll(Task[] tasks, CancellationToken cancellationToken)
-        => throw new PlatformNotSupportedException();
+    public static void WaitAll(params Task[] tasks) => WaitAll((IEnumerable<Task>)tasks, CancellationToken.None);
+
+    public static void WaitAll(Task[] tasks, CancellationToken cancellationToken) => WaitAll((IEnumerable<Task>)tasks, cancellationToken);
 
     public static int WaitAny(params Task[] tasks)
         => throw new PlatformNotSupportedException();

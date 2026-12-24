@@ -226,6 +226,21 @@ namespace System.Tests
 
 namespace Xunit
 {
+    public class TheoryData<T1, T2> : IEnumerable<object?[]>
+    {
+        private readonly List<object?[]> _rows = new List<object?[]>();
+        public void Add(T1 p1, T2 p2) => _rows.Add(new object?[] { p1, p2 });
+        public IEnumerator<object?[]> GetEnumerator() => _rows.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    public class TheoryData<T1, T2, T3> : IEnumerable<object?[]>
+    {
+        private readonly List<object?[]> _rows = new List<object?[]>();
+        public void Add(T1 p1, T2 p2, T3 p3) => _rows.Add(new object?[] { p1, p2, p3 });
+        public IEnumerator<object?[]> GetEnumerator() => _rows.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     public static class Assert
     {
@@ -436,11 +451,25 @@ namespace Xunit
             }
         }
 
+        public static void Empty(Array array)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (array.Length != 0)
+                throw new Xunit.Sdk.XunitException("Assert.Empty() Failure: collection was not empty");
+        }
+
         public static void Empty(IEnumerable collection)
         {
             var e = collection.GetEnumerator();
             if (e.MoveNext())
                 throw new Xunit.Sdk.XunitException("Assert.Empty() Failure: collection was not empty");
+        }
+
+        public static void NotEmpty(Array array)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (array.Length == 0)
+                throw new Xunit.Sdk.XunitException("Assert.NotEmpty() Failure: collection was empty");
         }
 
         public static void NotEmpty(IEnumerable collection)

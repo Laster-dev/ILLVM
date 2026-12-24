@@ -91,13 +91,13 @@ namespace System.Threading
         public static bool QueueUserWorkItem(WaitCallback callBack, object state)
         {
             if (callBack == null) throw new ArgumentNullException("callBack");
-            Tasks.Task.Run(() => callBack(state));
+            Tasks.AsyncRuntimeNative.PostWork(() => callBack(state));
             return true;
         }
         public static bool QueueUserWorkItem<TState>(Action<TState> callBack, TState state, bool preferLocal)
         {
             if (callBack == null) throw new ArgumentNullException("callBack");
-            Tasks.Task.Run(() => callBack(state));
+            Tasks.AsyncRuntimeNative.PostWork(() => callBack(state));
             return true;
         }
         public static bool UnsafeQueueUserWorkItem(WaitCallback callBack, object state) => QueueUserWorkItem(callBack, state);

@@ -168,7 +168,7 @@ namespace System.Collections.Generic
     }
 
     /// <summary>提供 IComparer&lt;T&gt; 泛型接口实现的基类（编译期单态化，零装箱）。</summary>
-    public abstract class Comparer<T> : IComparer<T>
+    public abstract class Comparer<T> : IComparer<T>, System.Collections.IComparer
     {
         private static Comparer<T> s_default;
 
@@ -189,9 +189,19 @@ namespace System.Collections.Generic
 
         public abstract int Compare(T x, T y);
 
+        int System.Collections.IComparer.Compare(object x, object y)
+        {
+            if (x == null) return y == null ? 0 : -1;
+            if (y == null) return 1;
+            if (x is T tx && y is T ty) return Compare(tx, ty);
+            throw new ArgumentException("Object must be of type " + typeof(T).FullName + ".");
+        }
+
         private sealed class DefaultComparer : Comparer<T>
         {
             public override int Compare(T x, T y) => CompilerIntrinsics.GenericCompare(x, y);
+            public override bool Equals(object obj) => obj is DefaultComparer;
+            public override int GetHashCode() => typeof(DefaultComparer).GetHashCode();
         }
 
         private sealed class ComparisonComparer : Comparer<T>
@@ -203,7 +213,7 @@ namespace System.Collections.Generic
     }
 
     /// <summary>提供 IEqualityComparer&lt;T&gt; 泛型接口实现的基类（编译期单态化，零装箱）。</summary>
-    public abstract class EqualityComparer<T> : IEqualityComparer<T>
+    public abstract class EqualityComparer<T> : IEqualityComparer<T>, System.Collections.IEqualityComparer
     {
         private static EqualityComparer<T> s_default;
 
@@ -225,23 +235,40 @@ namespace System.Collections.Generic
         public abstract bool Equals(T x, T y);
         public abstract int GetHashCode(T obj);
 
+        bool System.Collections.IEqualityComparer.Equals(object x, object y)
+        {
+            if (x == y) return true;
+            if (x == null || y == null) return false;
+            if (x is T tx && y is T ty) return Equals(tx, ty);
+            throw new ArgumentException("Object must be of type " + typeof(T).FullName + ".");
+        }
+
+        int System.Collections.IEqualityComparer.GetHashCode(object obj)
+        {
+            if (obj == null) return 0;
+            if (obj is T t) return GetHashCode(t);
+            throw new ArgumentException("Object must be of type " + typeof(T).FullName + ".");
+        }
+
         public static EqualityComparer<T> Create(Func<T, T, bool> equals, Func<T, int> getHashCode = null)
         {
             if (equals == null) throw new ArgumentNullException(nameof(equals));
-            return new DelegateEqualityComparer(equals, getHashCode ?? (_ => throw new NotSupportedException()));
+            return new DelegateEqualityComparer(equals, getHashCode);
         }
 
-        public static EqualityComparer<T> Create<TKey>(Func<T, TKey> keySelector, IEqualityComparer<TKey> comparer)
+        public static EqualityComparer<T> Create<TKey>(Func<T, TKey> keySelector, IEqualityComparer<TKey> keyComparer = null)
         {
             if (keySelector == null) throw new ArgumentNullException(nameof(keySelector));
-            comparer ??= EqualityComparer<TKey>.Default;
-            return new KeySelectorEqualityComparer<TKey>(keySelector, comparer);
+            keyComparer ??= EqualityComparer<TKey>.Default;
+            return new KeySelectorEqualityComparer<TKey>(keySelector, keyComparer);
         }
 
         private sealed class DefaultEqualityComparer : EqualityComparer<T>
         {
             public override bool Equals(T x, T y) => CompilerIntrinsics.GenericEquals(x, y);
             public override int GetHashCode(T obj) => CompilerIntrinsics.GenericGetHashCode(obj);
+            public override bool Equals(object obj) => obj is DefaultEqualityComparer;
+            public override int GetHashCode() => typeof(DefaultEqualityComparer).GetHashCode();
         }
 
         private sealed class DelegateEqualityComparer : EqualityComparer<T>
@@ -256,7 +283,15 @@ namespace System.Collections.Generic
             }
 
             public override bool Equals(T x, T y) => _equals(x, y);
-            public override int GetHashCode(T obj) => _getHashCode(obj);
+            public override int GetHashCode(T obj)
+            {
+                if (_getHashCode == null) throw new NotSupportedException();
+                return _getHashCode(obj);
+            }
+            public override bool Equals(object obj)
+                => obj is DelegateEqualityComparer other && _equals == other._equals && _getHashCode == other._getHashCode;
+            public override int GetHashCode()
+                => _equals.GetHashCode() ^ (_getHashCode == null ? 0 : _getHashCode.GetHashCode() * 397);
         }
 
         private sealed class KeySelectorEqualityComparer<TKey> : EqualityComparer<T>
@@ -279,10 +314,25 @@ namespace System.Collections.Generic
         }
     }
 
+    internal static class ComparerHelpers
+    {
+        public static int CompareObjects(object x, object y)
+        {
+            if (ReferenceEquals(x, y)) return 0;
+            if (x == null) return -1;
+            if (y == null) return 1;
+            if (x is System.IComparable comparableX) return comparableX.CompareTo(y);
+            if (y is System.IComparable comparableY) return -comparableY.CompareTo(x);
+            throw new ArgumentException("At least one object must implement IComparable.");
+        }
+    }
+
     internal sealed class StringEqualityComparer : EqualityComparer<string>, IAlternateEqualityComparer<ReadOnlySpan<char>, string>
     {
         public override bool Equals(string x, string y) => string.Equals(x, y);
         public override int GetHashCode(string obj) => obj == null ? 0 : obj.GetHashCode();
+        public override bool Equals(object obj) => obj is StringEqualityComparer;
+        public override int GetHashCode() => typeof(StringEqualityComparer).GetHashCode();
 
         public bool Equals(ReadOnlySpan<char> alternate, string other)
             => other != null && alternate.SequenceEqual(other.AsSpan());

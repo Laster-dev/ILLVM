@@ -229,17 +229,53 @@ public static class OwnershipAnalyzer
         foreach (var key in nodes.Keys)
             graph[key] = new List<(string, bool)>();
 
+        // 预计算所有“持有委托字段”的类型，以及这些类型可被赋值到的基类/接口特化键。
+        // 闭包若持有这类类型的字段，委托 Target 回指闭包时会形成 闭包->宿主->委托->闭包 环，
+        // 需将闭包与宿主一并纳入 Layer 3 群组回收。
+        var delegateHolderKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (key, spec) in nodes)
+        {
+            foreach (var (_, _, concreteFieldType) in GetAllInstanceFieldsWithOwner(spec))
+            {
+                var fieldDefResolved = SafeResolve(concreteFieldType);
+                if (fieldDefResolved != null && TypeLayoutEngine.IsDelegateType(fieldDefResolved))
+                {
+                    delegateHolderKeys.Add(key);
+                    break;
+                }
+            }
+        }
+        var delegateHolderAssignableKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var holderKey in delegateHolderKeys)
+        {
+            if (nodes.TryGetValue(holderKey, out var holderSpec))
+                CollectAssignableTypeKeys(holderSpec, delegateHolderAssignableKeys);
+        }
+
         foreach (var (key, spec) in nodes)
         {
             var edges = graph[key];
+            bool hasDelegateField = false;
+            bool closureHoldsDelegateHolder = false;
+            bool isClosure = spec.Definition.Name.StartsWith("<>", StringComparison.Ordinal);
             foreach (var (ownerKey, fieldDef, concreteFieldType) in GetAllInstanceFieldsWithOwner(spec))
             {
+                var fieldDefResolved = SafeResolve(concreteFieldType);
+                if (fieldDefResolved != null && TypeLayoutEngine.IsDelegateType(fieldDefResolved))
+                    hasDelegateField = true;
+                else if (isClosure && fieldDefResolved != null && !fieldDefResolved.IsValueType &&
+                         !fieldDefResolved.IsSealed &&
+                         delegateHolderAssignableKeys.Contains(new SpecializedType(fieldDefResolved, GenericContext.ExtractTypeArgs(concreteFieldType)).Key))
+                    closureHoldsDelegateHolder = true;
                 if (nonOwningFields.Contains($"{ownerKey}::{fieldDef.Name}") ||
                     nonOwningFields.Contains($"{fieldDef.DeclaringType.FullName}::{fieldDef.Name}"))
                     continue;
                 var visitedStructs = new HashSet<string>(StringComparer.Ordinal);
                 ExtractTargets(concreteFieldType, nodes, visitedStructs, edges);
             }
+            // 持有委托字段的类型，或持有此类宿主的闭包，可能与委托 Target 构成环。
+            if (hasDelegateField || closureHoldsDelegateHolder)
+                edges.Add((key, false));
         }
 
         // 多态子类型边（Base -> Derived）仅在可达的具体类型之间连接
@@ -259,6 +295,33 @@ public static class OwnershipAnalyzer
         }
 
         return graph;
+    }
+
+    private static void CollectAssignableTypeKeys(SpecializedType spec, HashSet<string> keys)
+    {
+        var cur = spec;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        while (cur != null && seen.Add(cur.Key))
+        {
+            var baseRefRaw = cur.Definition.BaseType;
+            if (baseRefRaw == null) break;
+            var baseRef = cur.Context.Substitute(baseRefRaw);
+            var baseDef = SafeResolve(baseRef);
+            if (baseDef == null || IsIgnoredNode(baseDef)) break;
+            var baseSpec = new SpecializedType(baseDef, GenericContext.ExtractTypeArgs(baseRef));
+            keys.Add(baseSpec.Key);
+            cur = baseSpec;
+        }
+
+        // 接口实现（含泛型实例特化）
+        var ifaceCtx = spec;
+        foreach (var iface in spec.Definition.Interfaces)
+        {
+            var ifaceRef = ifaceCtx.Context.Substitute(iface.InterfaceType);
+            var ifaceDef = SafeResolve(ifaceRef);
+            if (ifaceDef == null) continue;
+            keys.Add(new SpecializedType(ifaceDef, GenericContext.ExtractTypeArgs(ifaceRef)).Key);
+        }
     }
 
     private static IEnumerable<(string OwnerKey, FieldDefinition Field, TypeReference FieldType)> GetAllInstanceFieldsWithOwner(SpecializedType spec)

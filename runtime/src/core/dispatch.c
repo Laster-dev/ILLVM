@@ -58,6 +58,32 @@ typedef struct IllvmDelegate {
     struct IllvmDelegate* next;
 } IllvmDelegate;
 
+static void illvm_delegate_destroy(void* obj) {
+    IllvmDelegate* del = (IllvmDelegate*)obj;
+    void* target = del->target;
+    void* next = del->next;
+    illvm_arc_release_2(target, next);
+}
+
+static const IllvmVTable illvm_vtable_delegate = { illvm_delegate_destroy, -20, 0 };
+
+void* illvm_delegate_alloc(void* target, void* fn_ptr) {
+    if (illvm_cwso_is_member(target)) {
+        IllvmDelegate* del = (IllvmDelegate*)illvm_cwso_alloc((uint64_t)sizeof(IllvmDelegate), &illvm_vtable_delegate);
+        if (!del) return (void*)0;
+        del->fn_ptr = fn_ptr;
+        del->next = (IllvmDelegate*)0;
+        /* 调用方已持有 target 的一份 +1 所有权，作为群组内边转入 target 字段并合并群组 */
+        illvm_cwso_store_edge(del, &del->target, target);
+        return (void*)del;
+    }
+    IllvmDelegate* del = (IllvmDelegate*)illvm_arc_alloc((uint64_t)sizeof(IllvmDelegate), &illvm_vtable_delegate);
+    del->target = target;
+    del->fn_ptr = fn_ptr;
+    del->next = (IllvmDelegate*)0;
+    return (void*)del;
+}
+
 static IllvmDelegate* illvm_delegate_clone_chain(const IllvmDelegate* src, IllvmDelegate** out_tail) {
     IllvmDelegate* head = (IllvmDelegate*)0;
     IllvmDelegate* tail = (IllvmDelegate*)0;

@@ -186,7 +186,7 @@ internal static class ReflectionMetadataEmitter
 
     private static void EmitPropertyGetterThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition getter, TypeReference propType)
     {
-        var sb = mod.HelperFuncs;
+        var sb = new StringBuilder();
         var specGetter = new SpecializedMethod(getter, owner.TypeArgs, []);
         var callee = mod.ResolveMethodSymbol(specGetter);
         var retLlvm = mod.Types.MapType(propType);
@@ -203,11 +203,12 @@ internal static class ReflectionMetadataEmitter
         sb.AppendLine($"  ret ptr {boxed}");
         sb.AppendLine("}");
         sb.AppendLine();
+        mod.HelperFuncs.Append(sb);
     }
 
     private static void EmitPropertySetterThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition setter, TypeReference propType)
     {
-        var sb = mod.HelperFuncs;
+        var sb = new StringBuilder();
         var specSetter = new SpecializedMethod(setter, owner.TypeArgs, []);
         var callee = mod.ResolveMethodSymbol(specSetter);
 
@@ -224,6 +225,7 @@ internal static class ReflectionMetadataEmitter
         sb.AppendLine("  ret void");
         sb.AppendLine("}");
         sb.AppendLine();
+        mod.HelperFuncs.Append(sb);
     }
 
     private static void EmitFields(IrModuleContext mod, ReflectionReachability refl)
@@ -271,7 +273,7 @@ internal static class ReflectionMetadataEmitter
             ownerLayout.FieldLookup.TryGetValue(field.Name, out fieldLayout);
 
         // Getter
-        var sb = mod.HelperFuncs;
+        var sb = new StringBuilder();
         sb.AppendLine($"define internal ptr @__refl_fget_{idx}(ptr %obj, ptr swifterror %eh.err) unnamed_addr {{");
         sb.AppendLine("entry:");
         int tmpId = 0;
@@ -339,6 +341,7 @@ internal static class ReflectionMetadataEmitter
         sb.AppendLine("  ret void");
         sb.AppendLine("}");
         sb.AppendLine();
+        mod.HelperFuncs.Append(sb);
     }
 
     private static void EmitConstructors(IrModuleContext mod, ReflectionReachability refl)
@@ -375,7 +378,7 @@ internal static class ReflectionMetadataEmitter
 
     private static void EmitConstructorThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition ctor)
     {
-        var sb = mod.HelperFuncs;
+        var sb = new StringBuilder();
         var specCtor = new SpecializedMethod(ctor, owner.TypeArgs, []);
         var callee = mod.ResolveMethodSymbol(specCtor);
         var layout = mod.Types.GetOrCreateLayout(owner);
@@ -416,6 +419,7 @@ internal static class ReflectionMetadataEmitter
         sb.AppendLine("  ret ptr %inst");
         sb.AppendLine("}");
         sb.AppendLine();
+        mod.HelperFuncs.Append(sb);
     }
 
     private static void EmitMethods(IrModuleContext mod, ReflectionReachability refl)
@@ -454,7 +458,7 @@ internal static class ReflectionMetadataEmitter
 
     private static void EmitMethodThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition method, TypeReference retType)
     {
-        var sb = mod.HelperFuncs;
+        var sb = new StringBuilder();
         var specMethod = new SpecializedMethod(method, owner.TypeArgs, []);
         var callee = mod.ResolveMethodSymbol(specMethod);
         bool isVoid = retType.MetadataType == MetadataType.Void;
@@ -489,6 +493,7 @@ internal static class ReflectionMetadataEmitter
         }
         sb.AppendLine("}");
         sb.AppendLine();
+        mod.HelperFuncs.Append(sb);
     }
 
     private static void EmitActivator(IrModuleContext mod, ReflectionReachability refl)

@@ -192,10 +192,11 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 ### 四、后续开发与测试规划
 
 #### 1. 阶段一：`System.Collections` 剩余集合与 ARC 零泄漏收口
-- [ ] **`OrderedDictionary<TKey, TValue>` 官方测试对齐**：基于已纳入仓库的 `third_party/dotnet-runtime/src/libraries/System.Collections/tests/Generic/OrderedDictionary`，对齐插入序语义、按索引读写/插入/移除及 `KeyCollection`/`ValueCollection` 行为
-- [ ] **`ReadOnlySet<T>` 与 `Comparers` 官方测试**：运行并对齐 `Generic/ReadOnlySet` 与 `Generic/Comparers` 官方套件
-- [ ] **`SortedList` 测试集 ARC 残留排查**：定位并消除 `SortedList.Generic.Tests` 结束时报告的 270 个存活对象残留，确保全部已通过集合套件达成 `--debug-arc` 零泄漏
-- [ ] **并发集合官方测试接入**：拉取并跑通 `System.Collections.Concurrent`（`ConcurrentQueue<T>` / `ConcurrentStack<T>` / `ConcurrentBag<T>` / `ConcurrentDictionary<K,V>`）多线程官方测试，验证并发场景下 ARC 引用计数与无锁/细粒度锁正确性
+- [x] **`OrderedDictionary<TKey, TValue>` 官方测试对齐**：独立重写 `OrderedDictionary.cs`（哈希桶 + 按插入序紧凑 `Entry[]`、`_version` 保护枚举、空枚举器单例、`KeyCollection`/`ValueCollection` 全量接口），官方泛型测试套件 **2,815 passed, 0 failed, 0 skipped, 0 泄漏**；并修复编译器 CWSO 闭包↔缓存委托自环泄漏（`<>c`/`<>c__DisplayClass` 的 `<>9__*` 委托字段进入 Layer 3 群组，`illvm_delegate_alloc` 在目标为群组成员时将委托并入群组）
+- [x] **`ReadOnlySet<T>` 与 `Comparers` 官方测试**：`ReadOnlySet<T>` 官方套件 **10 passed, 0 failed, 0 泄漏**（补齐 `CollectionBuilder`/`Create`/`Set` 与非泛型 `ICollection`）；`Comparers` 官方套件 **606 passed, 0 failed, 0 泄漏**（对齐 .NET 11 `Comparer`/`EqualityComparer` 非泛型接口及 `Default` 的 `Equals`/`GetHashCode`、`Create` 可选比较器；实现 `Object.MemberwiseClone` 编译期按虚表分派克隆与 ARC 字段 retain、`String.Length` 空引用校验、引用类型 `IComparable` 左右优先级回退、`Nullable<T>` 比较、类 `IEquatable<T>` 直接分派、`DelegateEqualityComparer` 委托等价与哈希；链接器改用 `/OPT:SAFEICF` 保留委托目标方法地址唯一性；CWSO 将委托宿主及持有其字段的闭包纳入群组回收，消除 闭包↔比较器↔委托 环泄漏）
+- [x] **`SortedList` 测试集 ARC 残留排查**：随 CWSO 闭包↔委托群组修复一并消除，`SortedList.Generic.Tests` **1,365 passed, 0 failed, 0 泄漏**
+- [x] **并发集合官方测试（`ConcurrentQueue<T>` / `ConcurrentStack<T>` / `ConcurrentBag<T>`）**：`System.Collections.Concurrent` 官方测试套件（含 `ConcurrentBagTests`、`ConcurrentQueueTests`、`ConcurrentStackTests`、`ProducerConsumerCollectionTests`、`IEnumerable.Generic.Tests`、`IGenericSharedAPI.Tests`）**468 passed, 0 failed, 0 PNSE, 3 skipped**（`ConcurrentBag<T>` 按 work-stealing deque 重写并改用原生 `Lock` 消除 `Monitor`/`ConditionalWeakTable` 争用挂起；`ThreadPool.QueueUserWorkItem` 直连 `AsyncRuntimeNative.PostWork` 并改为 LIFO 工作栈避免指数膨胀；编译器对 `Thread` 禁用栈分配/自动 Dispose；运行时新增 `illvm_array_alloc_ref` / `illvm_array_check_elem` 为非共享泛型引用数组提供协变元素类型检查并抛 `ArrayTypeMismatchException`）
+- [ ] **`ConcurrentDictionary<K,V>` 官方测试收口**：已补齐 `IDictionary<TKey,TValue>` / `ICollection<KeyValuePair<TKey,TValue>>` / `ICollection` 接口、`concurrencyLevel == -1` 与空键 `ArgumentNullException` 校验；待收口 `TestNullComparer`（`EqualityComparer<T>.Default` 对引用类型 `IEquatable<T>` 分派）与 `TestICollection`（`object[]` 拆箱 / `DictionaryEntry[]` 拷贝），非泛型 `IDictionary` 与 `.NET 9+ AlternateLookup` 保持按需/架构红线处理
 
 #### 2. 阶段二：`System.IO.Compression` 全量流式与 ZIP 官方测试
 - [ ] **压缩流与编解码器套件**：基于已纳入仓库的 `System.IO.Compression/tests`，推进 `DeflateEncoderDecoderTests`、`GZipEncoderDecoderTests`、`ZLibEncoderDecoderTests` 与 `CompressionStreamUnitTests`（Deflate / Gzip / ZLib）原生编译跑通

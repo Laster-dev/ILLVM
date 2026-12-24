@@ -156,7 +156,9 @@ namespace System.Runtime.CompilerServices
         public static int GenericGetHashCode<T>(T value) => 0;
         public static bool GenericEquals<T>(T a, T b) => false;
         public static int GenericCompare<T>(T a, T b) => 0;
+        public static object MemberwiseClone(object obj) => null;
         public static int ThrowNotComparable() => throw new ArgumentException("At least one object must implement IComparable.");
+        public static void ThrowArrayTypeMismatch() => throw new ArrayTypeMismatchException("Attempted to access an element as a type incompatible with the array.");
 
         public static byte* GetArrayDataPointer<T>(T[] array) => null;
         public static byte* GetStringDataPointer(string s) => null;

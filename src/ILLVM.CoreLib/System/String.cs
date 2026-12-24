@@ -38,7 +38,14 @@ namespace System
         }
 
         /// <summary>获取字符串中的字符数。</summary>
-        public int Length => RuntimeHelpers.StringLength(this);
+        public int Length
+        {
+            get
+            {
+                if (ReferenceEquals(this, null)) throw new NullReferenceException();
+                return RuntimeHelpers.StringLength(this);
+            }
+        }
 
         /// <summary>获取当前字符串中位于指定字符位置的字符（元数据属性名 Chars，与原版 .NET 一致）。</summary>
         [IndexerName("Chars")]

@@ -7,7 +7,7 @@ namespace System.Collections.Concurrent
     /// <summary>
     /// 线程安全的键值对哈希字典（100% 对齐 System.Collections.Concurrent.ConcurrentDictionary&lt;TKey, TValue&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class ConcurrentDictionary<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>, IReadOnlyDictionary<TKey, TValue>
+    public class ConcurrentDictionary<TKey, TValue> : IDictionary<TKey, TValue>, ICollection<KeyValuePair<TKey, TValue>>, IReadOnlyDictionary<TKey, TValue>, ICollection, IEnumerable<KeyValuePair<TKey, TValue>>
     {
         private readonly Lock _lock = new Lock();
         private readonly IEqualityComparer<TKey> _comparer;
@@ -45,7 +45,7 @@ namespace System.Collections.Concurrent
 
         public ConcurrentDictionary(int concurrencyLevel, int capacity, IEqualityComparer<TKey> comparer)
         {
-            if (concurrencyLevel < 1) throw new ArgumentOutOfRangeException("concurrencyLevel");
+            if (concurrencyLevel < 1 && concurrencyLevel != -1) throw new ArgumentOutOfRangeException("concurrencyLevel");
             if (capacity < 0) throw new ArgumentOutOfRangeException("capacity");
             _comparer = comparer ?? EqualityComparer<TKey>.Default;
             int cap = 16;
@@ -86,12 +86,14 @@ namespace System.Collections.Concurrent
         {
             get
             {
+                if (key == null) throw new ArgumentNullException("key");
                 if (!TryGetValue(key, out TValue value))
                     throw new KeyNotFoundException("The given key was not present in the dictionary.");
                 return value;
             }
             set
             {
+                if (key == null) throw new ArgumentNullException("key");
                 _lock.Enter();
                 try { InsertInternal(key, value, overwrite: true); }
                 finally { _lock.Exit(); }
@@ -141,6 +143,7 @@ namespace System.Collections.Concurrent
 
         public bool ContainsKey(TKey key)
         {
+            if (key == null) throw new ArgumentNullException("key");
             _lock.Enter();
             try { return FindSlot(key) >= 0; }
             finally { _lock.Exit(); }
@@ -148,6 +151,7 @@ namespace System.Collections.Concurrent
 
         public bool TryAdd(TKey key, TValue value)
         {
+            if (key == null) throw new ArgumentNullException("key");
             _lock.Enter();
             try { return InsertInternal(key, value, overwrite: false); }
             finally { _lock.Exit(); }
@@ -155,6 +159,7 @@ namespace System.Collections.Concurrent
 
         public bool TryGetValue(TKey key, out TValue value)
         {
+            if (key == null) throw new ArgumentNullException("key");
             _lock.Enter();
             try
             {
@@ -172,6 +177,7 @@ namespace System.Collections.Concurrent
 
         public bool TryRemove(TKey key, out TValue value)
         {
+            if (key == null) throw new ArgumentNullException("key");
             _lock.Enter();
             try
             {
@@ -193,6 +199,7 @@ namespace System.Collections.Concurrent
 
         public bool TryRemove(KeyValuePair<TKey, TValue> item)
         {
+            if (item.Key == null) throw new ArgumentNullException("item");
             _lock.Enter();
             try
             {
@@ -210,6 +217,7 @@ namespace System.Collections.Concurrent
 
         public bool TryUpdate(TKey key, TValue newValue, TValue comparisonValue)
         {
+            if (key == null) throw new ArgumentNullException("key");
             _lock.Enter();
             try
             {
@@ -224,6 +232,7 @@ namespace System.Collections.Concurrent
 
         public TValue GetOrAdd(TKey key, TValue value)
         {
+            if (key == null) throw new ArgumentNullException("key");
             _lock.Enter();
             try
             {
@@ -237,6 +246,7 @@ namespace System.Collections.Concurrent
 
         public TValue GetOrAdd(TKey key, Func<TKey, TValue> valueFactory)
         {
+            if (key == null) throw new ArgumentNullException("key");
             if (valueFactory == null) throw new ArgumentNullException("valueFactory");
             if (TryGetValue(key, out TValue existing)) return existing;
             TValue created = valueFactory(key);
@@ -245,6 +255,7 @@ namespace System.Collections.Concurrent
 
         public TValue GetOrAdd<TArg>(TKey key, Func<TKey, TArg, TValue> valueFactory, TArg factoryArgument)
         {
+            if (key == null) throw new ArgumentNullException("key");
             if (valueFactory == null) throw new ArgumentNullException("valueFactory");
             if (TryGetValue(key, out TValue existing)) return existing;
             TValue created = valueFactory(key, factoryArgument);
@@ -253,6 +264,7 @@ namespace System.Collections.Concurrent
 
         public TValue AddOrUpdate(TKey key, TValue addValue, Func<TKey, TValue, TValue> updateValueFactory)
         {
+            if (key == null) throw new ArgumentNullException("key");
             if (updateValueFactory == null) throw new ArgumentNullException("updateValueFactory");
             while (true)
             {
@@ -270,6 +282,7 @@ namespace System.Collections.Concurrent
 
         public TValue AddOrUpdate(TKey key, Func<TKey, TValue> addValueFactory, Func<TKey, TValue, TValue> updateValueFactory)
         {
+            if (key == null) throw new ArgumentNullException("key");
             if (addValueFactory == null) throw new ArgumentNullException("addValueFactory");
             if (updateValueFactory == null) throw new ArgumentNullException("updateValueFactory");
             while (true)
@@ -289,6 +302,7 @@ namespace System.Collections.Concurrent
 
         public TValue AddOrUpdate<TArg>(TKey key, Func<TKey, TArg, TValue> addValueFactory, Func<TKey, TValue, TArg, TValue> updateValueFactory, TArg factoryArgument)
         {
+            if (key == null) throw new ArgumentNullException("key");
             if (addValueFactory == null) throw new ArgumentNullException("addValueFactory");
             if (updateValueFactory == null) throw new ArgumentNullException("updateValueFactory");
             while (true)
@@ -342,6 +356,68 @@ namespace System.Collections.Concurrent
 
         public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator()
             => new ArraySnapshotEnumerator<KeyValuePair<TKey, TValue>>(ToArray());
+
+        bool ICollection<KeyValuePair<TKey, TValue>>.IsReadOnly => false;
+
+        void IDictionary<TKey, TValue>.Add(TKey key, TValue value)
+        {
+            if (!TryAdd(key, value))
+                throw new ArgumentException("The key already existed in the dictionary.");
+        }
+
+        bool IDictionary<TKey, TValue>.Remove(TKey key) => TryRemove(key, out _);
+
+        void ICollection<KeyValuePair<TKey, TValue>>.Add(KeyValuePair<TKey, TValue> keyValuePair)
+        {
+            ((IDictionary<TKey, TValue>)this).Add(keyValuePair.Key, keyValuePair.Value);
+        }
+
+        bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> keyValuePair)
+        {
+            if (!TryGetValue(keyValuePair.Key, out TValue value))
+                return false;
+            return EqualityComparer<TValue>.Default.Equals(value, keyValuePair.Value);
+        }
+
+        void ICollection<KeyValuePair<TKey, TValue>>.CopyTo(KeyValuePair<TKey, TValue>[] array, int index)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (index < 0) throw new ArgumentOutOfRangeException("index");
+            KeyValuePair<TKey, TValue>[] snapshot = ToArray();
+            if (index + snapshot.Length > array.Length)
+                throw new ArgumentException("The index is equal to or greater than the length of the array, or the number of elements in the dictionary is greater than the available space from index to the end of the destination array.");
+            for (int i = 0; i < snapshot.Length; i++)
+                array[index + i] = snapshot[i];
+        }
+
+        bool ICollection<KeyValuePair<TKey, TValue>>.Remove(KeyValuePair<TKey, TValue> keyValuePair)
+            => TryRemove(keyValuePair);
+
+        bool ICollection.IsSynchronized => false;
+
+        object ICollection.SyncRoot => throw new NotSupportedException("The SyncRoot property may not be used for the synchronization of concurrent collections.");
+
+        void ICollection.CopyTo(Array array, int index)
+        {
+            if (array == null) throw new ArgumentNullException("array");
+            if (index < 0) throw new ArgumentOutOfRangeException("index");
+            if (array.Rank != 1) throw new ArgumentException("Only single dimensional arrays are supported.", "array");
+            if (array is KeyValuePair<TKey, TValue>[] pairs)
+            {
+                ((ICollection<KeyValuePair<TKey, TValue>>)this).CopyTo(pairs, index);
+                return;
+            }
+            if (array is object[] objects)
+            {
+                KeyValuePair<TKey, TValue>[] snapshot = ToArray();
+                if (index + snapshot.Length > objects.Length)
+                    throw new ArgumentException("The index is equal to or greater than the length of the array, or the number of elements in the dictionary is greater than the available space from index to the end of the destination array.");
+                for (int i = 0; i < snapshot.Length; i++)
+                    objects[index + i] = snapshot[i];
+                return;
+            }
+            throw new ArgumentException("Target array type is not compatible with the type of items in the collection.", "array");
+        }
 
         private int FindSlot(TKey key)
         {

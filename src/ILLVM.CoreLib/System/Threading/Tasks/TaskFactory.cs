@@ -130,6 +130,8 @@ namespace System.Threading.Tasks
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled(cancellationToken);
 
+            if ((creationOptions & TaskCreationOptions.LongRunning) != 0)
+                return Task.RunLongRunning(action, cancellationToken);
             return Task.Run(action, cancellationToken);
         }
 
@@ -153,6 +155,8 @@ namespace System.Threading.Tasks
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled(cancellationToken);
 
+            if ((creationOptions & TaskCreationOptions.LongRunning) != 0)
+                return Task.RunLongRunning(() => action(state), cancellationToken);
             return Task.Run(() => action(state), cancellationToken);
         }
 
@@ -176,6 +180,8 @@ namespace System.Threading.Tasks
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled<TResult>(cancellationToken);
 
+            if ((creationOptions & TaskCreationOptions.LongRunning) != 0)
+                return Task.RunLongRunning(function, cancellationToken);
             return Task.Run(function, cancellationToken);
         }
 
@@ -199,6 +205,8 @@ namespace System.Threading.Tasks
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled<TResult>(cancellationToken);
 
+            if ((creationOptions & TaskCreationOptions.LongRunning) != 0)
+                return Task.RunLongRunning(() => function(state), cancellationToken);
             return Task.Run(() => function(state), cancellationToken);
         }
 

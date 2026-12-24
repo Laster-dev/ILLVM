@@ -1555,7 +1555,13 @@ public sealed class MethodCompiler
             }
 
             // Arrays
-            case Code.Newarr: EmitNewarr(ctx.Substitute((TypeReference)instr.Operand), stack); return false;
+            case Code.Newarr:
+            {
+                var rawElem = (TypeReference)instr.Operand;
+                bool isSharedGenericElem = rawElem.IsGenericParameter && _mod.IsCanonTarget(_mod.ResolveMethodSymbol(method));
+                EmitNewarr(ctx.Substitute(rawElem), stack, skipRefCheck: isSharedGenericElem);
+                return false;
+            }
             case Code.Ldlen:
             {
                 var (arrPtr, arrSlot) = Pop(stack);
@@ -1591,11 +1597,11 @@ public sealed class MethodCompiler
             case Code.Stelem_R4: EmitStelem(stack, "float", isArc: false); return false;
             case Code.Stelem_R8: EmitStelem(stack, "double", isArc: false); return false;
             case Code.Stelem_I: EmitStelem(stack, "ptr", isArc: false); return false;
-            case Code.Stelem_Ref: EmitStelem(stack, "ptr", isArc: true); return false;
+            case Code.Stelem_Ref: EmitStelem(method, instr.Offset, stack, handlers, "ptr", isArc: true); return false;
             case Code.Stelem_Any:
             {
                 var elemType = ctx.Substitute((TypeReference)instr.Operand);
-                EmitStelem(stack, _types.MapType(elemType), TypeLayoutEngine.IsArcManaged(elemType), elemType);
+                EmitStelem(method, instr.Offset, stack, handlers, _types.MapType(elemType), TypeLayoutEngine.IsArcManaged(elemType), elemType);
                 return false;
             }
             case Code.Ldelema:
@@ -1864,7 +1870,7 @@ public sealed class MethodCompiler
         }
     }
 
-    private void EmitNewarr(TypeReference elemType, List<StackSlot> stack)
+    private void EmitNewarr(TypeReference elemType, List<StackSlot> stack, bool skipRefCheck = false)
     {
         var elemLlvm = _types.MapType(elemType);
         bool isArcElem = TypeLayoutEngine.IsArcManaged(elemType);
@@ -1882,6 +1888,11 @@ public sealed class MethodCompiler
         {
             var (retainSym, releaseSym) = _mod.GetOrEmitArrayStructHelpers(elemType);
             _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc_ex(i32 {len32}, i32 {sz32}, ptr @{retainSym}, ptr @{releaseSym})");
+        }
+        else if (!skipRefCheck && isArcElem && elemType != null && elemType.FullName != "System.Object" && !elemType.IsArray && !elemType.IsGenericParameter)
+        {
+            var checkSym = _mod.GetOrEmitArrayElemCheckHelper(elemType);
+            _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc_ref(i32 {len32}, i32 {sz32}, ptr @{checkSym})");
         }
         else
         {
@@ -1912,36 +1923,73 @@ public sealed class MethodCompiler
     }
 
     private void EmitStelem(List<StackSlot> stack, string elemLlvm, bool isArc, TypeReference? elemType = null)
+        => EmitStelem(default!, 0, stack, [], elemLlvm, isArc, elemType);
+
+    private void EmitStelem(
+        SpecializedMethod method,
+        int ilOffset,
+        List<StackSlot> stack,
+        List<ExceptionHandler> handlers,
+        string elemLlvm,
+        bool isArc,
+        TypeReference? elemType = null)
     {
         var (val, valSlot) = Pop(stack);
         var (idxVal, idxSlot) = Pop(stack);
         var (arrPtr, arrSlot) = Pop(stack);
         var idx64 = CoerceValue(idxVal, idxSlot.LlvmType, "i64", unsigned: false);
-        var basePtr = NextTemp();
-        var elemPtr = NextTemp();
-        _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 40");
-        _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {elemLlvm}, ptr {basePtr}, i64 {idx64}");
 
         if (isArc)
         {
             EnsureOwned(val, valSlot);
+            var intrinsicsType = method.Definition.Module.TypeSystem.Object.Resolve()?.Module.GetType("System.Runtime.CompilerServices.CompilerIntrinsics");
+            var throwMismatch = intrinsicsType?.Methods.FirstOrDefault(m => m.IsStatic && m.Name == "ThrowArrayTypeMismatch");
+            if (throwMismatch != null)
+            {
+                int id = _nextLabelId++;
+                var chk = NextTemp();
+                _funcs.AppendLine($"  {chk} = call i32 @illvm_array_check_elem(ptr {arrPtr}, ptr {val})");
+                var okBool = NextTemp();
+                _funcs.AppendLine($"  {okBool} = icmp ne i32 {chk}, 0");
+                _funcs.AppendLine($"  br i1 {okBool}, label %bb_stelem_ok_{id}, label %bb_stelem_bad_{id}");
+                _funcs.AppendLine($"bb_stelem_bad_{id}:");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
+                if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
+                var throwSym = _mod.ResolveMethodSymbol(new SpecializedMethod(throwMismatch, [], []));
+                _funcs.AppendLine($"  call void @{throwSym}(ptr swifterror %eh.err)");
+                EmitCheckExceptionAfterCall(method, ilOffset, stack, handlers);
+                _funcs.AppendLine($"  br label %bb_stelem_ok_{id}");
+                _funcs.AppendLine($"bb_stelem_ok_{id}:");
+            }
+            var basePtr = NextTemp();
+            var elemPtr = NextTemp();
+            _funcs.AppendLine($"  {basePtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 40");
+            _funcs.AppendLine($"  {elemPtr} = getelementptr inbounds {elemLlvm}, ptr {basePtr}, i64 {idx64}");
             var old = NextTemp();
             _funcs.AppendLine($"  {old} = load ptr, ptr {elemPtr}");
             _funcs.AppendLine($"  store ptr {val}, ptr {elemPtr}");
             _funcs.AppendLine($"  call void @illvm_arc_release(ptr {old})");
+            if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
+            return;
         }
-        else if (elemType != null && LlvmTypeMapper.IsAggregate(elemLlvm) && HasStructArcFields(elemType))
+
+        var bPtr = NextTemp();
+        var ePtr = NextTemp();
+        _funcs.AppendLine($"  {bPtr} = getelementptr inbounds i8, ptr {arrPtr}, i64 40");
+        _funcs.AppendLine($"  {ePtr} = getelementptr inbounds {elemLlvm}, ptr {bPtr}, i64 {idx64}");
+
+        if (elemType != null && LlvmTypeMapper.IsAggregate(elemLlvm) && HasStructArcFields(elemType))
         {
             var old = NextTemp();
             var coerced = CoerceValue(val, valSlot.LlvmType, elemLlvm, unsigned: false);
-            _funcs.AppendLine($"  {old} = load {elemLlvm}, ptr {elemPtr}");
-            _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {elemPtr}");
+            _funcs.AppendLine($"  {old} = load {elemLlvm}, ptr {ePtr}");
+            _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {ePtr}");
             EmitReleaseStructValueArcFields(elemType, old);
         }
         else
         {
             var coerced = CoerceValue(val, valSlot.LlvmType, elemLlvm, unsigned: false);
-            _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {elemPtr}");
+            _funcs.AppendLine($"  store {elemLlvm} {coerced}, ptr {ePtr}");
         }
 
         if (arrSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {arrPtr})");
@@ -2060,21 +2108,8 @@ public sealed class MethodCompiler
             var (fnPtrVal, _) = Pop(stack);
             var (targetVal, targetSlot) = Pop(stack); // 若为借用引用则先 retain 转为 +1 所有权再转入委托
             EnsureOwned(targetVal, targetSlot);
-            var szPtr = NextTemp();
-            var sz = NextTemp();
             var dlg = NextTemp();
-            var tp = NextTemp();
-            var fp = NextTemp();
-            var np = NextTemp();
-            _funcs.AppendLine($"  {szPtr} = getelementptr %IllvmDelegate, ptr null, i32 1");
-            _funcs.AppendLine($"  {sz} = ptrtoint ptr {szPtr} to i64");
-            _funcs.AppendLine($"  {dlg} = call ptr @illvm_arc_alloc(i64 {sz}, ptr @illvm_vtable_delegate)");
-            _funcs.AppendLine($"  {tp} = getelementptr inbounds %IllvmDelegate, ptr {dlg}, i32 0, i32 1");
-            _funcs.AppendLine($"  store ptr {targetVal}, ptr {tp}");
-            _funcs.AppendLine($"  {fp} = getelementptr inbounds %IllvmDelegate, ptr {dlg}, i32 0, i32 2");
-            _funcs.AppendLine($"  store ptr {fnPtrVal}, ptr {fp}");
-            _funcs.AppendLine($"  {np} = getelementptr inbounds %IllvmDelegate, ptr {dlg}, i32 0, i32 3");
-            _funcs.AppendLine($"  store ptr null, ptr {np}");
+            _funcs.AppendLine($"  {dlg} = call ptr @illvm_delegate_alloc(ptr {targetVal}, ptr {fnPtrVal})");
             Push(stack, new StackSlot("ptr", true), dlg);
             return;
         }
@@ -3217,6 +3252,16 @@ public sealed class MethodCompiler
         // 零开销泛型内建方法展开
         if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.CompilerIntrinsics")
         {
+            if (resolved.Name == "MemberwiseClone" && resolved.Parameters.Count == 1)
+            {
+                var (objVal, objSlot) = Pop(stack);
+                _mod.RequestMemberwiseCloneSupport();
+                var cloneRes = NextTemp();
+                _funcs.AppendLine($"  {cloneRes} = call ptr @illvm_memberwise_clone(ptr {objVal})");
+                if (objSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
+                Push(stack, new StackSlot("ptr", true), cloneRes);
+                return false;
+            }
             if (resolved.Name == "GenericGetHashCode" && methodArgs.Length == 1)
             {
                 return EmitIntrinsicHashCode(methodArgs[0], stack);
@@ -3506,16 +3551,7 @@ public sealed class MethodCompiler
                 var (ptrVal, ptrSlot) = Pop(stack);
                 var fnPtr = CoerceValue(ptrVal, ptrSlot.LlvmType, "ptr", unsigned: true);
                 var delObj = NextTemp();
-                var tgtField = NextTemp();
-                var fnField = NextTemp();
-                var nextField = NextTemp();
-                _funcs.AppendLine($"  {delObj} = call ptr @illvm_arc_alloc(i64 40, ptr @illvm_vtable_delegate)");
-                _funcs.AppendLine($"  {tgtField} = getelementptr inbounds %IllvmDelegate, ptr {delObj}, i32 0, i32 1");
-                _funcs.AppendLine($"  store ptr null, ptr {tgtField}");
-                _funcs.AppendLine($"  {fnField} = getelementptr inbounds %IllvmDelegate, ptr {delObj}, i32 0, i32 2");
-                _funcs.AppendLine($"  store ptr {fnPtr}, ptr {fnField}");
-                _funcs.AppendLine($"  {nextField} = getelementptr inbounds %IllvmDelegate, ptr {delObj}, i32 0, i32 3");
-                _funcs.AppendLine($"  store ptr null, ptr {nextField}");
+                _funcs.AppendLine($"  {delObj} = call ptr @illvm_delegate_alloc(ptr null, ptr {fnPtr})");
                 Push(stack, new StackSlot("ptr", true), delObj);
                 return false;
             }
@@ -4377,8 +4413,62 @@ public sealed class MethodCompiler
     {
         var (rhs, rhsSlot) = Pop(stack);
         var (lhs, lhsSlot) = Pop(stack);
+        string cmpRes = EmitIntrinsicCompareCore(keyType, lhs, lhsSlot.LlvmType, rhs, rhsSlot.LlvmType, intrinsicsType, out bool mayThrow);
+
+        if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, lhs);
+        if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, rhs);
+        Push(stack, new StackSlot("i32", false), cmpRes);
+        return mayThrow;
+    }
+
+    private string EmitIntrinsicCompareCore(TypeReference keyType, string lhs, string lhsLlvm, string rhs, string rhsLlvm, TypeDefinition intrinsicsType, out bool mayThrow)
+    {
+        mayThrow = false;
+        if (keyType is GenericInstanceType nullableGit &&
+            nullableGit.ElementType.FullName == "System.Nullable`1" && nullableGit.GenericArguments.Count == 1)
+        {
+            var innerType = nullableGit.GenericArguments[0];
+            var innerLlvm = _types.MapType(innerType);
+            var nullLlvm = _types.MapType(keyType);
+            int nid = _nextLabelId++;
+            var rSlot = NextTemp();
+            var lHas = NextTemp();
+            var rHas = NextTemp();
+            _funcs.AppendLine($"  {rSlot} = alloca i32");
+            _funcs.AppendLine($"  {lHas} = extractvalue {nullLlvm} {lhs}, 0");
+            _funcs.AppendLine($"  {rHas} = extractvalue {nullLlvm} {rhs}, 0");
+            _funcs.AppendLine($"  br i1 {lHas}, label %bb_ncmp_lh_{nid}, label %bb_ncmp_lf_{nid}");
+            _funcs.AppendLine($"bb_ncmp_lf_{nid}:");
+            _funcs.AppendLine($"  br i1 {rHas}, label %bb_ncmp_ln_{nid}, label %bb_ncmp_bn_{nid}");
+            _funcs.AppendLine($"bb_ncmp_ln_{nid}:");
+            _funcs.AppendLine($"  store i32 -1, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_ncmp_end_{nid}");
+            _funcs.AppendLine($"bb_ncmp_bn_{nid}:");
+            _funcs.AppendLine($"  store i32 0, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_ncmp_end_{nid}");
+            _funcs.AppendLine($"bb_ncmp_lh_{nid}:");
+            _funcs.AppendLine($"  br i1 {rHas}, label %bb_ncmp_both_{nid}, label %bb_ncmp_rn_{nid}");
+            _funcs.AppendLine($"bb_ncmp_rn_{nid}:");
+            _funcs.AppendLine($"  store i32 1, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_ncmp_end_{nid}");
+            _funcs.AppendLine($"bb_ncmp_both_{nid}:");
+            var lVal = NextTemp();
+            var rVal = NextTemp();
+            _funcs.AppendLine($"  {lVal} = extractvalue {nullLlvm} {lhs}, 1");
+            _funcs.AppendLine($"  {rVal} = extractvalue {nullLlvm} {rhs}, 1");
+            var innerCmp = EmitIntrinsicCompareCore(innerType, lVal, innerLlvm, rVal, innerLlvm, intrinsicsType, out bool innerThrow);
+            mayThrow = innerThrow;
+            _funcs.AppendLine($"  store i32 {innerCmp}, ptr {rSlot}");
+            _funcs.AppendLine($"  br label %bb_ncmp_end_{nid}");
+            _funcs.AppendLine($"bb_ncmp_end_{nid}:");
+            var nullRes = NextTemp();
+            _funcs.AppendLine($"  {nullRes} = load i32, ptr {rSlot}");
+            return nullRes;
+        }
+
         string cmpRes;
-        bool mayThrow = false;
         var directCmp = InterfaceDispatchResolver.FindDirectComparableCompareTo(keyType);
         if (keyType.MetadataType == MetadataType.String)
         {
@@ -4389,8 +4479,8 @@ public sealed class MethodCompiler
         {
             var callee = _mod.ResolveMethodSymbol(directCmp);
             var keyLlvm = _types.MapType(keyType);
-            var lCoerced = CoerceValue(lhs, lhsSlot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
-            var rCoerced = CoerceValue(rhs, rhsSlot.LlvmType, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+            var lCoerced = CoerceValue(lhs, lhsLlvm, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
+            var rCoerced = CoerceValue(rhs, rhsLlvm, keyLlvm, LlvmTypeMapper.IsUnsigned(keyType));
             var tmp = NextTemp();
             _funcs.AppendLine($"  {tmp} = alloca {keyLlvm}");
             _funcs.AppendLine($"  store {keyLlvm} {lCoerced}, ptr {tmp}");
@@ -4398,7 +4488,7 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {cmpRes} = call i32 @{callee}(ptr {tmp}, {keyLlvm} {rCoerced}, ptr swifterror %eh.err)");
             mayThrow = true;
         }
-        else if (directCmp != null && !IsValueTypeReference(keyType) && lhsSlot.LlvmType == "ptr")
+        else if (directCmp != null && !IsValueTypeReference(keyType) && lhsLlvm == "ptr")
         {
             var callee = _mod.ResolveMethodSymbol(directCmp);
             int cid = _nextLabelId++;
@@ -4434,7 +4524,23 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {cmpRes} = load i32, ptr {rSlot}");
             mayThrow = true;
         }
-        else if (LlvmTypeMapper.IsFloatingPoint(lhsSlot.LlvmType))
+        else if (!IsValueTypeReference(keyType) && keyType.MetadataType != MetadataType.String && lhsLlvm == "ptr")
+        {
+            var helperDef = intrinsicsType.Module.GetType("System.Collections.Generic.ComparerHelpers");
+            var helperMethod = helperDef?.Methods.FirstOrDefault(m => m.IsStatic && m.Name == "CompareObjects" && m.Parameters.Count == 2);
+            if (helperMethod != null)
+            {
+                var callee = _mod.ResolveMethodSymbol(new SpecializedMethod(helperMethod, [], []));
+                cmpRes = NextTemp();
+                _funcs.AppendLine($"  {cmpRes} = call i32 @{callee}(ptr {lhs}, ptr {rhs}, ptr swifterror %eh.err)");
+                mayThrow = true;
+            }
+            else
+            {
+                cmpRes = "0";
+            }
+        }
+        else if (LlvmTypeMapper.IsFloatingPoint(lhsLlvm))
         {
             var lt = NextTemp();
             var gt = NextTemp();
@@ -4444,10 +4550,10 @@ public sealed class MethodCompiler
             var selLt = NextTemp();
             var selRNan = NextTemp();
             cmpRes = NextTemp();
-            _funcs.AppendLine($"  {lt} = fcmp olt {lhsSlot.LlvmType} {lhs}, {rhs}");
-            _funcs.AppendLine($"  {gt} = fcmp ogt {lhsSlot.LlvmType} {lhs}, {rhs}");
-            _funcs.AppendLine($"  {lNan} = fcmp uno {lhsSlot.LlvmType} {lhs}, {lhs}");
-            _funcs.AppendLine($"  {rNan} = fcmp uno {lhsSlot.LlvmType} {rhs}, {rhs}");
+            _funcs.AppendLine($"  {lt} = fcmp olt {lhsLlvm} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {gt} = fcmp ogt {lhsLlvm} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {lNan} = fcmp uno {lhsLlvm} {lhs}, {lhs}");
+            _funcs.AppendLine($"  {rNan} = fcmp uno {lhsLlvm} {rhs}, {rhs}");
             _funcs.AppendLine($"  {selGt} = select i1 {gt}, i32 1, i32 0");
             _funcs.AppendLine($"  {selLt} = select i1 {lt}, i32 -1, i32 {selGt}");
             _funcs.AppendLine($"  {selRNan} = select i1 {rNan}, i32 1, i32 {selLt}");
@@ -4457,7 +4563,7 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {lOnlyNan} = select i1 {lNan}, i32 -1, i32 {selRNan}");
             _funcs.AppendLine($"  {cmpRes} = select i1 {bothNan}, i32 0, i32 {lOnlyNan}");
         }
-        else if (lhsSlot.LlvmType == "ptr")
+        else if (lhsLlvm == "ptr")
         {
             var lt = NextTemp();
             var gt = NextTemp();
@@ -4468,7 +4574,7 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {selGt} = select i1 {gt}, i32 1, i32 0");
             _funcs.AppendLine($"  {cmpRes} = select i1 {lt}, i32 -1, i32 {selGt}");
         }
-        else if (lhsSlot.LlvmType.StartsWith("%struct.", StringComparison.Ordinal))
+        else if (lhsLlvm.StartsWith("%struct.", StringComparison.Ordinal))
         {
             var throwMethod = intrinsicsType.Methods.FirstOrDefault(m => m.Name == "ThrowNotComparable");
             if (throwMethod != null)
@@ -4490,18 +4596,12 @@ public sealed class MethodCompiler
             var gt = NextTemp();
             var selGt = NextTemp();
             cmpRes = NextTemp();
-            _funcs.AppendLine($"  {lt} = icmp {(unsigned ? "ult" : "slt")} {lhsSlot.LlvmType} {lhs}, {rhs}");
-            _funcs.AppendLine($"  {gt} = icmp {(unsigned ? "ugt" : "sgt")} {lhsSlot.LlvmType} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {lt} = icmp {(unsigned ? "ult" : "slt")} {lhsLlvm} {lhs}, {rhs}");
+            _funcs.AppendLine($"  {gt} = icmp {(unsigned ? "ugt" : "sgt")} {lhsLlvm} {lhs}, {rhs}");
             _funcs.AppendLine($"  {selGt} = select i1 {gt}, i32 1, i32 0");
             _funcs.AppendLine($"  {cmpRes} = select i1 {lt}, i32 -1, i32 {selGt}");
         }
-
-        if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
-        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, lhs);
-        if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
-        else if (HasStructArcFields(keyType)) EmitReleaseStructValueArcFields(keyType, rhs);
-        Push(stack, new StackSlot("i32", false), cmpRes);
-        return mayThrow;
+        return cmpRes;
     }
 
     private void EmitDelegateInvoke(SpecializedMethod invokeMethod, List<StackSlot> stack)

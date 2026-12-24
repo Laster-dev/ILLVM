@@ -436,14 +436,14 @@ public static class InterfaceDispatchResolver
     {
         if (typeRef.IsPrimitive || typeRef.MetadataType == MetadataType.String) return null;
         var def = typeRef.Resolve();
-        if (def == null || def.IsEnum || def.IsPrimitive || def.IsInterface) return null;
-        if (!def.IsValueType && !def.IsSealed) return null;
+        if (def == null || def.IsEnum || def.IsPrimitive || def.IsInterface || def.FullName == "System.Object") return null;
         var tArgs = GenericContext.ExtractTypeArgs(typeRef);
         var tCtx = new GenericContext(tArgs, []);
         var targetKey = GenericContext.FormatTypeKey(typeRef);
         foreach (var m in def.Methods)
         {
             if (m.IsStatic || m.IsAbstract || m.HasGenericParameters || !m.HasBody) continue;
+            if (!def.IsValueType && m.IsVirtual && !m.IsFinal) continue;
             if (m.Name != "Equals" || m.Parameters.Count != 1 || m.ReturnType.MetadataType != MetadataType.Boolean) continue;
             var pt = tCtx.Substitute(m.Parameters[0].ParameterType);
             if (GenericContext.FormatTypeKey(pt) == targetKey)

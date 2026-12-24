@@ -113,6 +113,9 @@ namespace System.Threading.Tasks
         }
 
         private static Task s_completedTask;
+        private static TaskFactory s_factory;
+
+        public static TaskFactory Factory => s_factory ?? (s_factory = new TaskFactory());
 
         private int _state;
         private Exception _exception;
@@ -388,6 +391,51 @@ namespace System.Threading.Tasks
         }
 
         public static Task Run(Action action) => Run(action, CancellationToken.None);
+
+        internal static Task RunLongRunning(Action action, CancellationToken cancellationToken)
+        {
+            if (action == null) throw new ArgumentNullException("action");
+            if (cancellationToken.IsCancellationRequested) return FromCanceled(cancellationToken);
+            var t = new Task();
+            var thread = new Thread(() =>
+            {
+                if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
+                try
+                {
+                    action();
+                    t.TrySetCompleted();
+                }
+                catch (Exception ex)
+                {
+                    t.TrySetException(ex);
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+            return t;
+        }
+
+        internal static Task<TResult> RunLongRunning<TResult>(Func<TResult> function, CancellationToken cancellationToken)
+        {
+            if (function == null) throw new ArgumentNullException("function");
+            if (cancellationToken.IsCancellationRequested) return FromCanceled<TResult>(cancellationToken);
+            var t = new Task<TResult>();
+            var thread = new Thread(() =>
+            {
+                if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
+                try
+                {
+                    t.TrySetResult(function());
+                }
+                catch (Exception ex)
+                {
+                    t.TrySetException(ex);
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+            return t;
+        }
 
         public static Task Run(Action action, CancellationToken cancellationToken)
         {

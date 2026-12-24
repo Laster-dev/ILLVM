@@ -10,7 +10,7 @@ namespace System
         public virtual bool Equals(object obj) => this == obj;
         public virtual int GetHashCode() => Runtime.CompilerServices.RuntimeHelpers.ObjectHash(this);
         public Type GetType() => null; // 编译器内建：闭世界静态 Type 标识（按需零开销）
-        protected object MemberwiseClone() => throw new NotSupportedException("Object.MemberwiseClone requires runtime type metadata and is not supported in ILLVM.");
+        protected object MemberwiseClone() => Runtime.CompilerServices.CompilerIntrinsics.MemberwiseClone(this);
         public static bool ReferenceEquals(object objA, object objB) => objA == objB;
         public static bool Equals(object objA, object objB)
         {

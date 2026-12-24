@@ -398,6 +398,14 @@ public static class ReachabilityAnalyzer
                     continue;
                 }
 
+                if (instr.OpCode.Code is Code.Stelem_Ref or Code.Stelem_Any)
+                {
+                    var intrinsicsType = def.Module.TypeSystem.Object.Resolve()?.Module.GetType("System.Runtime.CompilerServices.CompilerIntrinsics");
+                    var throwMismatch = intrinsicsType?.Methods.FirstOrDefault(m => m.IsStatic && m.Name == "ThrowArrayTypeMismatch");
+                    if (throwMismatch != null)
+                        EnqueueMethod(new SpecializedMethod(throwMismatch, [], []));
+                }
+
                 if (instr.Operand is MethodReference methodRef)
                 {
                     var activeConstrained = constrainedType;
@@ -497,10 +505,19 @@ public static class ReachabilityAnalyzer
                             }
                             else if (resolved.Name == "GenericCompare")
                             {
+                                if (keyT is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+                                    keyT = ngit.GenericArguments[0];
                                 var directCmp = InterfaceDispatchResolver.FindDirectComparableCompareTo(keyT);
                                 if (directCmp != null)
                                 {
                                     EnqueueMethod(directCmp);
+                                }
+                                else if (!keyT.IsValueType && keyT.MetadataType != MetadataType.String)
+                                {
+                                    var helperDef = resolved.Module.GetType("System.Collections.Generic.ComparerHelpers");
+                                    var helperMethod = helperDef?.Methods.FirstOrDefault(m => m.IsStatic && m.Name == "CompareObjects" && m.Parameters.Count == 2);
+                                    if (helperMethod != null)
+                                        EnqueueMethod(new SpecializedMethod(helperMethod, [], []));
                                 }
                                 else
                                 {
@@ -533,10 +550,12 @@ public static class ReachabilityAnalyzer
                             if (rmi != null) RegisterType(rmi);
                         }
 
+                        bool isTypeInfoGetDeclared = resolved.DeclaringType.FullName == "System.Reflection.TypeInfo" && resolved.Name == "GetDeclaredMethod";
                         if (def.DeclaringType.FullName != "System.Type" &&
-                            resolved.DeclaringType.FullName == "System.Type" &&
-                            resolved.Name is "GetProperty" or "GetProperties" or "GetField" or "GetFields"
-                                or "GetMethod" or "GetMethods" or "GetConstructor" or "GetConstructors")
+                            ((resolved.DeclaringType.FullName == "System.Type" &&
+                              resolved.Name is "GetProperty" or "GetProperties" or "GetField" or "GetFields"
+                                  or "GetMethod" or "GetMethods" or "GetConstructor" or "GetConstructors")
+                             || isTypeInfoGetDeclared))
                         {
                             result.NeedsTypeNames = true;
                             var (litTypeKey, litName) = TryPeekReflectionArgs(instr, ctx);
@@ -591,7 +610,7 @@ public static class ReachabilityAnalyzer
                                     if (litTypeKey != null) result.Reflection.ConstructorTypes.Add(litTypeKey);
                                     else result.Reflection.HasDynamicConstructors = true;
                                     break;
-                                case "GetMethod":
+                                case "GetMethod" or "GetDeclaredMethod":
                                     result.Reflection.NeedsMethods = true;
                                     if (litTypeKey != null && litName != null)
                                     {

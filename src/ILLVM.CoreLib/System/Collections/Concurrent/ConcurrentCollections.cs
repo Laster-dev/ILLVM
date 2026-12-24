@@ -7,7 +7,10 @@ namespace System.Collections.Concurrent
     internal sealed class ArraySnapshotEnumerator<T> : IEnumerator<T>
     {
         private readonly T[] _items;
+        private readonly bool _throwOnReset;
+        private readonly bool _throwOnInvalidCurrent;
         private int _index;
+        private bool _disposed;
 
         public ArraySnapshotEnumerator(T[] items)
         {
@@ -15,17 +18,44 @@ namespace System.Collections.Concurrent
             _index = -1;
         }
 
-        public T Current => _items[_index];
+        internal ArraySnapshotEnumerator(T[] items, bool throwOnReset, bool throwOnInvalidCurrent)
+        {
+            _items = items;
+            _throwOnReset = throwOnReset;
+            _throwOnInvalidCurrent = throwOnInvalidCurrent;
+            _index = -1;
+        }
+
+        public T Current
+        {
+            get
+            {
+                if (_throwOnInvalidCurrent && (_index < 0 || _index >= _items.Length))
+                    throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                return _items[_index];
+            }
+        }
+
+        object IEnumerator.Current => Current;
 
         public bool MoveNext()
         {
+            if (_disposed) return false;
             _index++;
             return _index < _items.Length;
         }
 
-        public void Reset() => _index = -1;
+        public void Reset()
+        {
+            if (_throwOnReset)
+                throw new NotSupportedException("The enumerator does not support Reset.");
+            _index = -1;
+        }
 
-        public void Dispose() { }
+        public void Dispose()
+        {
+            _disposed = true;
+        }
     }
 
     internal sealed class SnapshotReadOnlyCollection<T> : ICollection<T>
@@ -56,12 +86,13 @@ namespace System.Collections.Concurrent
         public void CopyTo(T[] array, int arrayIndex)
         {
             if (array == null) throw new ArgumentNullException("array");
-            if (arrayIndex < 0 || arrayIndex + _items.Length > array.Length)
-                throw new ArgumentOutOfRangeException("arrayIndex");
+            if (arrayIndex < 0) throw new ArgumentOutOfRangeException("arrayIndex");
+            if (arrayIndex + _items.Length > array.Length)
+                throw new ArgumentException("Destination array is not long enough.", "arrayIndex");
             for (int i = 0; i < _items.Length; i++) array[arrayIndex + i] = _items[i];
         }
 
-        public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(_items);
+        public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(_items, throwOnReset: false, throwOnInvalidCurrent: false);
     }
 
     /// <summary>
@@ -194,11 +225,12 @@ namespace System.Collections.Concurrent
             if (array == null) throw new ArgumentNullException("array");
             if (index < 0) throw new ArgumentOutOfRangeException("index");
             T[] snapshot = ToArray();
-            if (index + snapshot.Length > array.Length) throw new ArgumentException("Destination array is not long enough.");
+            if (index + snapshot.Length > array.Length)
+                throw new ArgumentException("Destination array is not long enough.");
             for (int i = 0; i < snapshot.Length; i++) array[index + i] = snapshot[i];
         }
 
-        public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(ToArray());
+        public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(ToArray(), throwOnReset: true, throwOnInvalidCurrent: false);
 
         bool IProducerConsumerCollection<T>.TryAdd(T item)
         {
@@ -215,12 +247,22 @@ namespace System.Collections.Concurrent
         void ICollection.CopyTo(Array array, int index)
         {
             if (array == null) throw new ArgumentNullException("array");
+            if (array.Rank != 1) throw new ArgumentException("Only single dimensional arrays are supported.", "array");
             if (array is T[] typed)
             {
                 CopyTo(typed, index);
                 return;
             }
-            throw new ArgumentException("Invalid array type.");
+            if (array is object[] objects)
+            {
+                T[] snapshot = ToArray();
+                if (index < 0) throw new ArgumentOutOfRangeException("index");
+                if (index + snapshot.Length > objects.Length)
+                    throw new ArgumentException("Destination array is not long enough.");
+                for (int i = 0; i < snapshot.Length; i++) objects[index + i] = snapshot[i];
+                return;
+            }
+            throw new InvalidCastException("Incompatible array type.");
         }
 
         private void Grow()
@@ -291,7 +333,8 @@ namespace System.Collections.Concurrent
         {
             if (items == null) throw new ArgumentNullException("items");
             if (startIndex < 0 || startIndex > items.Length) throw new ArgumentOutOfRangeException("startIndex");
-            if (count < 0 || startIndex + count > items.Length) throw new ArgumentOutOfRangeException("count");
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (startIndex + count > items.Length) throw new ArgumentException("Start index and count are out of bounds.");
             if (count == 0) return;
 
             _lock.Enter();
@@ -334,7 +377,8 @@ namespace System.Collections.Concurrent
         {
             if (items == null) throw new ArgumentNullException("items");
             if (startIndex < 0 || startIndex > items.Length) throw new ArgumentOutOfRangeException("startIndex");
-            if (count < 0 || startIndex + count > items.Length) throw new ArgumentOutOfRangeException("count");
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (startIndex + count > items.Length) throw new ArgumentException("Start index and count are out of bounds.");
             if (count == 0) return 0;
 
             _lock.Enter();
@@ -399,11 +443,12 @@ namespace System.Collections.Concurrent
             if (array == null) throw new ArgumentNullException("array");
             if (index < 0) throw new ArgumentOutOfRangeException("index");
             T[] snapshot = ToArray();
-            if (index + snapshot.Length > array.Length) throw new ArgumentException("Destination array is not long enough.");
+            if (index + snapshot.Length > array.Length)
+                throw new ArgumentException("Destination array is not long enough.", "destinationArray");
             for (int i = 0; i < snapshot.Length; i++) array[index + i] = snapshot[i];
         }
 
-        public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(ToArray());
+        public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(ToArray(), throwOnReset: true, throwOnInvalidCurrent: false);
 
         bool IProducerConsumerCollection<T>.TryAdd(T item)
         {
@@ -420,12 +465,22 @@ namespace System.Collections.Concurrent
         void ICollection.CopyTo(Array array, int index)
         {
             if (array == null) throw new ArgumentNullException("array");
+            if (array.Rank != 1) throw new ArgumentException("Only single dimensional arrays are supported.", "array");
             if (array is T[] typed)
             {
                 CopyTo(typed, index);
                 return;
             }
-            throw new ArgumentException("Invalid array type.");
+            if (array is object[] objects)
+            {
+                T[] snapshot = ToArray();
+                if (index < 0) throw new ArgumentOutOfRangeException("index");
+                if (index + snapshot.Length > objects.Length)
+                    throw new ArgumentException("Destination array is not long enough.", "destinationArray");
+                for (int i = 0; i < snapshot.Length; i++) objects[index + i] = snapshot[i];
+                return;
+            }
+            throw new InvalidCastException("Incompatible array type.");
         }
 
         private void EnsureCapacity(int needed)
@@ -444,29 +499,210 @@ namespace System.Collections.Concurrent
     /// </summary>
     public class ConcurrentBag<T> : IProducerConsumerCollection<T>, IEnumerable<T>, IReadOnlyCollection<T>
     {
-        private readonly Lock _lock = new Lock();
-        private T[] _items;
-        private int _count;
-
-        public ConcurrentBag()
+        private sealed class WorkStealingQueue
         {
-            _items = new T[8];
+            private readonly Lock _lock = new Lock();
+            private T[] _items = new T[32];
+            private int _head;
+            private int _count;
+
+            public readonly int OwnerThreadId;
+
+            public WorkStealingQueue(int ownerThreadId)
+            {
+                OwnerThreadId = ownerThreadId;
+            }
+
+            public void Push(T item)
+            {
+                _lock.Enter();
+                try
+                {
+                    if (_count == _items.Length)
+                    {
+                        T[] next = new T[_items.Length < 32 ? 32 : _items.Length * 2];
+                        for (int i = 0; i < _count; i++)
+                            next[i] = _items[(_head + i) % _items.Length];
+                        _items = next;
+                        _head = 0;
+                    }
+                    _items[(_head + _count) % _items.Length] = item;
+                    _count++;
+                }
+                finally { _lock.Exit(); }
+            }
+
+            public bool TryTakeLifo(out T result)
+            {
+                _lock.Enter();
+                try
+                {
+                    if (_count == 0)
+                    {
+                        result = default(T);
+                        return false;
+                    }
+                    int idx = (_head + _count - 1) % _items.Length;
+                    result = _items[idx];
+                    _items[idx] = default(T);
+                    _count--;
+                    if (_count == 0) _head = 0;
+                    return true;
+                }
+                finally { _lock.Exit(); }
+            }
+
+            public bool TryTakeFifo(out T result)
+            {
+                _lock.Enter();
+                try
+                {
+                    if (_count == 0)
+                    {
+                        result = default(T);
+                        return false;
+                    }
+                    result = _items[_head];
+                    _items[_head] = default(T);
+                    _head = (_head + 1) % _items.Length;
+                    _count--;
+                    if (_count == 0) _head = 0;
+                    return true;
+                }
+                finally { _lock.Exit(); }
+            }
+
+            public bool TryPeekLifo(out T result)
+            {
+                _lock.Enter();
+                try
+                {
+                    if (_count == 0)
+                    {
+                        result = default(T);
+                        return false;
+                    }
+                    result = _items[(_head + _count - 1) % _items.Length];
+                    return true;
+                }
+                finally { _lock.Exit(); }
+            }
+
+            public bool TryPeekFifo(out T result)
+            {
+                _lock.Enter();
+                try
+                {
+                    if (_count == 0)
+                    {
+                        result = default(T);
+                        return false;
+                    }
+                    result = _items[_head];
+                    return true;
+                }
+                finally { _lock.Exit(); }
+            }
+
+            public int Count
+            {
+                get
+                {
+                    _lock.Enter();
+                    try { return _count; }
+                    finally { _lock.Exit(); }
+                }
+            }
+
+            public void Clear()
+            {
+                _lock.Enter();
+                try
+                {
+                    for (int i = 0; i < _count; i++)
+                        _items[(_head + i) % _items.Length] = default(T);
+                    _head = 0;
+                    _count = 0;
+                }
+                finally { _lock.Exit(); }
+            }
+
+            public T[] SnapshotLifo()
+            {
+                _lock.Enter();
+                try
+                {
+                    T[] result = new T[_count];
+                    for (int i = 0; i < _count; i++)
+                        result[i] = _items[(_head + _count - 1 - i) % _items.Length];
+                    return result;
+                }
+                finally { _lock.Exit(); }
+            }
         }
 
-        public ConcurrentBag(IEnumerable<T> collection) : this()
+        private sealed class EmptyEnumerator : IEnumerator<T>
+        {
+            public static readonly EmptyEnumerator Instance = new EmptyEnumerator();
+
+            public T Current => throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+
+            object IEnumerator.Current => Current;
+
+            public bool MoveNext() => false;
+
+            public void Reset() { }
+
+            public void Dispose() { }
+        }
+
+        private readonly Lock _queuesLock = new Lock();
+        private readonly List<WorkStealingQueue> _queues = new List<WorkStealingQueue>();
+        private readonly ConcurrentDictionary<int, WorkStealingQueue> _locals = new ConcurrentDictionary<int, WorkStealingQueue>();
+
+        public ConcurrentBag() { }
+
+        public ConcurrentBag(IEnumerable<T> collection)
         {
             if (collection == null) throw new ArgumentNullException("collection");
             using var e = collection.GetEnumerator();
             while (e.MoveNext()) Add(e.Current);
         }
 
+        private WorkStealingQueue[] SnapshotQueues()
+        {
+            _queuesLock.Enter();
+            try
+            {
+                return _queues.ToArray();
+            }
+            finally { _queuesLock.Exit(); }
+        }
+
+        private WorkStealingQueue GetLocalQueue()
+        {
+            int tid = Thread.CurrentThreadId;
+            _queuesLock.Enter();
+            try
+            {
+                if (_locals.TryGetValue(tid, out WorkStealingQueue existing))
+                    return existing;
+                WorkStealingQueue q = new WorkStealingQueue(tid);
+                _queues.Add(q);
+                _locals[tid] = q;
+                return q;
+            }
+            finally { _queuesLock.Exit(); }
+        }
+
         public int Count
         {
             get
             {
-                _lock.Enter();
-                try { return _count; }
-                finally { _lock.Exit(); }
+                WorkStealingQueue[] queues = SnapshotQueues();
+                int total = 0;
+                for (int i = 0; i < queues.Length; i++) total += queues[i].Count;
+                return total;
             }
         }
 
@@ -474,76 +710,63 @@ namespace System.Collections.Concurrent
 
         public void Add(T item)
         {
-            _lock.Enter();
-            try
-            {
-                if (_count == _items.Length)
-                {
-                    int newCap = _items.Length < 4 ? 8 : _items.Length * 2;
-                    T[] next = new T[newCap];
-                    for (int i = 0; i < _count; i++) next[i] = _items[i];
-                    _items = next;
-                }
-                _items[_count++] = item;
-            }
-            finally { _lock.Exit(); }
+            GetLocalQueue().Push(item);
         }
 
         public bool TryTake(out T result)
         {
-            _lock.Enter();
-            try
+            WorkStealingQueue local = GetLocalQueue();
+            if (local.TryTakeLifo(out result)) return true;
+
+            WorkStealingQueue[] queues = SnapshotQueues();
+            for (int i = 0; i < queues.Length; i++)
             {
-                if (_count == 0)
-                {
-                    result = default(T);
-                    return false;
-                }
-                _count--;
-                result = _items[_count];
-                _items[_count] = default(T);
-                return true;
+                WorkStealingQueue q = queues[i];
+                if (!ReferenceEquals(q, local) && q.TryTakeFifo(out result)) return true;
             }
-            finally { _lock.Exit(); }
+            result = default(T);
+            return false;
         }
 
         public bool TryPeek(out T result)
         {
-            _lock.Enter();
-            try
+            WorkStealingQueue local = GetLocalQueue();
+            if (local.TryPeekLifo(out result)) return true;
+
+            WorkStealingQueue[] queues = SnapshotQueues();
+            for (int i = 0; i < queues.Length; i++)
             {
-                if (_count == 0)
-                {
-                    result = default(T);
-                    return false;
-                }
-                result = _items[_count - 1];
-                return true;
+                WorkStealingQueue q = queues[i];
+                if (!ReferenceEquals(q, local) && q.TryPeekFifo(out result)) return true;
             }
-            finally { _lock.Exit(); }
+            result = default(T);
+            return false;
         }
 
         public void Clear()
         {
-            _lock.Enter();
-            try
-            {
-                for (int i = 0; i < _count; i++) _items[i] = default(T);
-                _count = 0;
-            }
-            finally { _lock.Exit(); }
+            WorkStealingQueue[] queues = SnapshotQueues();
+            for (int i = 0; i < queues.Length; i++) queues[i].Clear();
         }
 
         public T[] ToArray()
         {
-            _lock.Enter();
-            try
+            WorkStealingQueue[] queues = SnapshotQueues();
+            T[][] snapshots = new T[queues.Length][];
+            int total = 0;
+            for (int i = 0; i < queues.Length; i++)
             {
-                T[] result = new T[_count];
-                for (int i = 0; i < _count; i++) result[i] = _items[_count - 1 - i];
-                return result;
+                snapshots[i] = queues[i].SnapshotLifo();
+                total += snapshots[i].Length;
             }
-            finally { _lock.Exit(); }
+            T[] result = new T[total];
+            int pos = 0;
+            for (int i = 0; i < snapshots.Length; i++)
+            {
+                T[] part = snapshots[i];
+                for (int j = 0; j < part.Length; j++) result[pos++] = part[j];
+            }
+            return result;
         }
 
         public void CopyTo(T[] array, int index)
@@ -551,17 +774,34 @@ namespace System.Collections.Concurrent
             if (array == null) throw new ArgumentNullException("array");
             if (index < 0) throw new ArgumentOutOfRangeException("index");
             T[] snapshot = ToArray();
-            if (index + snapshot.Length > array.Length) throw new ArgumentException("Destination array is not long enough.");
-            for (int i = 0; i < snapshot.Length; i++) array[index + i] = snapshot[i];
+            if (index + snapshot.Length > array.Length)
+                throw new ArgumentException("Destination array is not long enough.", "index");
+            try
+            {
+                for (int i = 0; i < snapshot.Length; i++) array[index + i] = snapshot[i];
+            }
+            catch (ArrayTypeMismatchException)
+            {
+                // 数组协变（如 Exception[] 形参收到 InvalidOperationException[]）时，
+                // 标准集合 API 暴露 InvalidCastException。
+                throw new InvalidCastException("Incompatible array type.");
+            }
         }
 
-        public IEnumerator<T> GetEnumerator() => new ArraySnapshotEnumerator<T>(ToArray());
+        public IEnumerator<T> GetEnumerator()
+        {
+            T[] snapshot = ToArray();
+            if (snapshot.Length == 0) return EmptyEnumerator.Instance;
+            return new ArraySnapshotEnumerator<T>(snapshot, throwOnReset: false, throwOnInvalidCurrent: true);
+        }
 
         bool IProducerConsumerCollection<T>.TryAdd(T item)
         {
             Add(item);
             return true;
         }
+
+        bool IProducerConsumerCollection<T>.TryTake(out T item) => TryTake(out item);
 
         bool ICollection.IsSynchronized => false;
 
@@ -570,12 +810,22 @@ namespace System.Collections.Concurrent
         void ICollection.CopyTo(Array array, int index)
         {
             if (array == null) throw new ArgumentNullException("array");
+            if (array.Rank != 1) throw new ArgumentException("Only single dimensional arrays are supported.", "array");
             if (array is T[] typed)
             {
                 CopyTo(typed, index);
                 return;
             }
-            throw new ArgumentException("Invalid array type.");
+            if (array is object[] objects)
+            {
+                T[] snapshot = ToArray();
+                if (index < 0) throw new ArgumentOutOfRangeException("index");
+                if (index + snapshot.Length > objects.Length)
+                    throw new ArgumentException("Destination array is not long enough.", "index");
+                for (int i = 0; i < snapshot.Length; i++) objects[index + i] = snapshot[i];
+                return;
+            }
+            throw new InvalidCastException("Incompatible array type.");
         }
     }
 }

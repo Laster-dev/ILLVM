@@ -145,9 +145,13 @@ namespace System.Threading
         public static void VolatileWrite(ref UIntPtr address, UIntPtr value) => Volatile.Write(ref address, value);
 
         /// <summary>启动操作系统线程执行委托。</summary>
+        // 原生线程执行期间必须保持 Thread 实例存活：委托的 target 持有 this，
+        // 原生线程退出时释放委托，Thread 才随最后一个引用确定销毁。
+        private void RunStart() => _start();
+
         public void Start()
         {
-            _handle = NativeStartThread(_start);
+            _handle = NativeStartThread(RunStart);
             _started = true;
             _joined = false;
             if (_priority != ThreadPriority.Normal && (nint)_handle != (nint)0)

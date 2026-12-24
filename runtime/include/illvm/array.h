@@ -25,6 +25,9 @@ extern const IllvmVTable illvm_vtable_array_arc;
 IllvmArray* illvm_array_alloc(int32_t length, int32_t elem_size, int32_t is_arc_elem);
 IllvmArray* illvm_array_alloc_ex(int32_t length, int32_t elem_size,
                                  void (*elem_retain)(void*), void (*elem_release)(void*));
+/** ARC 引用数组分配：复用 elem_retain 槽位保存元素协变类型检查回调（可为空）。 */
+IllvmArray* illvm_array_alloc_ref(int32_t length, int32_t elem_size, int32_t (*elem_check)(void* val));
+int32_t     illvm_array_check_elem(IllvmArray* arr, void* val);
 int32_t     illvm_array_length(IllvmArray* arr);
 
 #ifdef __cplusplus

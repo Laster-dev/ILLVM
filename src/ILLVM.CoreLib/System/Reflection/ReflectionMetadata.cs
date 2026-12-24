@@ -52,6 +52,10 @@ namespace System.Reflection
     {
         public virtual bool IsPublic => false;
         public virtual bool IsPrivate => false;
+        public virtual bool IsFamily => false;
+        public virtual bool IsFamilyOrAssembly => false;
+        public virtual bool IsAssembly => false;
+        public virtual bool IsFamilyAndAssembly => false;
         public virtual bool IsStatic => false;
         public virtual bool IsAbstract => false;
         public virtual bool IsVirtual => false;
@@ -69,6 +73,37 @@ namespace System.Reflection
         public override MemberTypes MemberType => MemberTypes.Constructor;
         public override string Name => IsStatic ? ".cctor" : ".ctor";
         public virtual object Invoke(object[] parameters) => Invoke(null, parameters);
+    }
+
+    public class TypeInfo : MemberInfo
+    {
+        private readonly Type _type;
+
+        internal TypeInfo(Type type) { _type = type; }
+
+        public override Type DeclaringType => _type;
+        public override string Name => _type.Name;
+        public virtual Type AsType() => _type;
+        public virtual MethodInfo GetDeclaredMethod(string name)
+        {
+            if (name == null) throw new ArgumentNullException(nameof(name));
+            MethodInfo[] candidates = Runtime.CompilerServices.CompilerIntrinsics.GetMethodsForType(_type._typeId);
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (candidates[i].Name == name && ReferenceEquals(candidates[i].DeclaringType, _type))
+                    return candidates[i];
+            }
+            return null;
+        }
+    }
+
+    public static class IntrospectionExtensions
+    {
+        public static TypeInfo GetTypeInfo(this Type type)
+        {
+            if (type == null) throw new ArgumentNullException(nameof(type));
+            return new TypeInfo(type);
+        }
     }
 
     public abstract class FieldInfo : MemberInfo

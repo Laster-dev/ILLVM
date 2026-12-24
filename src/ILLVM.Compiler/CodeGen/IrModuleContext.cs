@@ -29,8 +29,12 @@ public sealed class IrModuleContext
 
     /// <summary>闭世界引用类型泛型 __Canon 方法重定向表：原特化符号 -> 规范代表符号。</summary>
     public Dictionary<string, string>? CanonMethodRedirects { get; set; }
+    public HashSet<string>? CanonTargetSymbols { get; set; }
+    public bool IsCanonTarget(string sym) => CanonTargetSymbols != null && CanonTargetSymbols.Contains(sym);
     public HashSet<string>? ReachableMethodKeys { get; set; }
     public HashSet<string>? DelegateTargetSymbols { get; set; }
+    public bool MemberwiseCloneRequested { get; private set; }
+    public void RequestMemberwiseCloneSupport() { MemberwiseCloneRequested = true; }
     public string HelperFnAttrs { get; set; } = "nounwind";
 
     public string ResolveMethodSymbol(SpecializedMethod method)
@@ -44,6 +48,8 @@ public sealed class IrModuleContext
     private readonly HashSet<string> _declaredSymbols = new();
     private readonly Dictionary<string, string> _isInstanceHelpers = new();
     private readonly List<(string FnName, TypeReference TargetType)> _pendingIsInstanceHelpers = new();
+    private readonly Dictionary<string, string> _arrayElemCheckHelpers = new();
+    private readonly List<(string CheckFn, string IsInstFn)> _pendingArrayElemCheckHelpers = new();
     private readonly Dictionary<string, string> _enumToStringHelpers = new();
     private readonly Dictionary<string, (string TableSym, int Count)> _enumParseTables = new();
     private readonly Dictionary<string, string> _enumIsDefinedHelpers = new();
@@ -108,6 +114,8 @@ public sealed class IrModuleContext
         DeclareRaw("illvm_arc_live_count", "declare i64 @illvm_arc_live_count()");
         DeclareRaw("illvm_array_alloc", "declare ptr @illvm_array_alloc(i32, i32, i32)");
         DeclareRaw("illvm_array_alloc_ex", "declare ptr @illvm_array_alloc_ex(i32, i32, ptr, ptr)");
+        DeclareRaw("illvm_array_alloc_ref", "declare ptr @illvm_array_alloc_ref(i32, i32, ptr)");
+        DeclareRaw("illvm_array_check_elem", "declare i32 @illvm_array_check_elem(ptr, ptr)");
         DeclareRaw("illvm_array_length", "declare i32 @illvm_array_length(ptr)");
         DeclareRaw("illvm_get_args", "declare ptr @illvm_get_args()");
         DeclareRaw("illvm_string_from_char_count", "declare ptr @illvm_string_from_char_count(i32, i32)");
@@ -132,17 +140,7 @@ public sealed class IrModuleContext
             DeclareRaw("llvm.dbg.declare", "declare void @llvm.dbg.declare(metadata, metadata, metadata)");
         }
         TypeDefs.AppendLine("%IllvmDelegate = type { %IllvmObjectHeader, ptr, ptr, ptr }");
-        Globals.AppendLine("@illvm_vtable_delegate = internal unnamed_addr constant %IllvmVTable { ptr @__destroy_illvm_delegate, i32 -20, i32 0 }");
-        Funcs.AppendLine($"define internal void @__destroy_illvm_delegate(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
-        Funcs.AppendLine("entry:");
-        Funcs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %obj, i32 0, i32 1");
-        Funcs.AppendLine("  %tv = load ptr, ptr %tp");
-        Funcs.AppendLine("  %np = getelementptr inbounds %IllvmDelegate, ptr %obj, i32 0, i32 3");
-        Funcs.AppendLine("  %nv = load ptr, ptr %np");
-        Funcs.AppendLine("  call void @illvm_arc_release_2(ptr %tv, ptr %nv)");
-        Funcs.AppendLine("  ret void");
-        Funcs.AppendLine("}");
-        Funcs.AppendLine();
+        DeclareRaw("illvm_delegate_alloc", "declare ptr @illvm_delegate_alloc(ptr, ptr)");
     }
 
     /// <summary>按 Microsoft Windows x64 C ABI 规则对外部 P/Invoke 值类型结构体参数/返回值进行分类。</summary>
@@ -355,6 +353,92 @@ public sealed class IrModuleContext
         if (!def.Name.StartsWith("<", StringComparison.Ordinal)) return false;
         return InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, "System.Collections.IEnumerator", [])
             || InterfaceDispatchResolver.ImplementsInterface(layout.SpecType, "System.Collections.Generic.IEnumerator`1", []);
+    }
+
+    public void EmitMemberwiseCloneSupport()
+    {
+        if (!MemberwiseCloneRequested) return;
+        var cases = new List<(TypeLayoutInfo Layout, string CloneFn, string Label)>();
+        foreach (var layout in Types.OrderedLayouts)
+        {
+            bool isSystemType = layout.Type.FullName == "System.Type";
+            if (!isSystemType && (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract || TypeLayoutEngine.IsDelegateType(layout.Type)))
+                continue;
+            if (layout.Type.FullName == "System.String" || layout.Type.FullName == "System.Array")
+                continue;
+            var cloneFn = $"__clone_{TypeLayoutInfo.Sanitize(layout.SpecType.Key)}";
+            var label = $"bb_clone_{layout.TypeId}";
+            cases.Add((layout, cloneFn, label));
+            HelperFuncs.AppendLine($"define internal ptr @{cloneFn}(ptr %src) unnamed_addr {HelperFnAttrs} {{");
+            HelperFuncs.AppendLine("entry:");
+            HelperFuncs.AppendLine($"  %szp = getelementptr {layout.LlvmTypeName}, ptr null, i32 1");
+            HelperFuncs.AppendLine("  %szi = ptrtoint ptr %szp to i64");
+            HelperFuncs.AppendLine($"  %dst = call ptr @illvm_arc_alloc(i64 %szi, ptr {layout.VTableGlobalName})");
+            int idx = 0;
+            foreach (var field in layout.InstanceFields)
+            {
+                if (field.IsArcManaged)
+                {
+                    int id = idx++;
+                    var sp = $"%srcp.{id}";
+                    var dp = $"%dstp.{id}";
+                    var fv = $"%srcv.{id}";
+                    HelperFuncs.AppendLine($"  {sp} = getelementptr inbounds {layout.LlvmTypeName}, ptr %src, i32 0, i32 {field.LlvmFieldIndex}");
+                    HelperFuncs.AppendLine($"  {dp} = getelementptr inbounds {layout.LlvmTypeName}, ptr %dst, i32 0, i32 {field.LlvmFieldIndex}");
+                    HelperFuncs.AppendLine($"  {fv} = load ptr, ptr {sp}");
+                    HelperFuncs.AppendLine($"  store ptr {fv}, ptr {dp}");
+                    if (Ownership == null || !Ownership.IsNonOwningField(layout.SpecType, field.Field))
+                        HelperFuncs.AppendLine($"  call void @illvm_arc_retain(ptr {fv})");
+                }
+                else if (field.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(field.LlvmType))
+                {
+                    int id = idx++;
+                    var sp = $"%srcp.{id}";
+                    var dp = $"%dstp.{id}";
+                    var fv = $"%srcv.{id}";
+                    HelperFuncs.AppendLine($"  {sp} = getelementptr inbounds {layout.LlvmTypeName}, ptr %src, i32 0, i32 {field.LlvmFieldIndex}");
+                    HelperFuncs.AppendLine($"  {dp} = getelementptr inbounds {layout.LlvmTypeName}, ptr %dst, i32 0, i32 {field.LlvmFieldIndex}");
+                    HelperFuncs.AppendLine($"  {fv} = load {field.LlvmType}, ptr {sp}");
+                    HelperFuncs.AppendLine($"  store {field.LlvmType} {fv}, ptr {dp}");
+                    if (StructHasArcFields(field.ConcreteFieldType))
+                        EmitRetainStructFields(field.ConcreteFieldType, dp, HelperFuncs, ref idx);
+                }
+                else
+                {
+                    int id = idx++;
+                    var sp = $"%srcp.{id}";
+                    var dp = $"%dstp.{id}";
+                    var fv = $"%srcv.{id}";
+                    HelperFuncs.AppendLine($"  {sp} = getelementptr inbounds {layout.LlvmTypeName}, ptr %src, i32 0, i32 {field.LlvmFieldIndex}");
+                    HelperFuncs.AppendLine($"  {dp} = getelementptr inbounds {layout.LlvmTypeName}, ptr %dst, i32 0, i32 {field.LlvmFieldIndex}");
+                    HelperFuncs.AppendLine($"  {fv} = load {field.LlvmType}, ptr {sp}");
+                    HelperFuncs.AppendLine($"  store {field.LlvmType} {fv}, ptr {dp}");
+                }
+            }
+            HelperFuncs.AppendLine("  ret ptr %dst");
+            HelperFuncs.AppendLine("}");
+            HelperFuncs.AppendLine();
+        }
+
+        HelperFuncs.AppendLine($"define internal ptr @illvm_memberwise_clone(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
+        HelperFuncs.AppendLine("entry:");
+        HelperFuncs.AppendLine("  %vt = load ptr, ptr %obj");
+        HelperFuncs.AppendLine("  %tidp = getelementptr i8, ptr %vt, i32 8");
+        HelperFuncs.AppendLine("  %tid = load i32, ptr %tidp");
+        var switchCases = string.Join(" ", cases
+            .OrderBy(c => c.Layout.TypeId)
+            .Select(c => $"i32 {c.Layout.TypeId}, label %{c.Label}"));
+        HelperFuncs.AppendLine($"  switch i32 %tid, label %bb_clone_unsupported [ {switchCases} ]");
+        foreach (var c in cases.OrderBy(c => c.Layout.TypeId))
+        {
+            HelperFuncs.AppendLine($"{c.Label}:");
+            HelperFuncs.AppendLine($"  %cloned_{c.Layout.TypeId} = call ptr @{c.CloneFn}(ptr %obj)");
+            HelperFuncs.AppendLine($"  ret ptr %cloned_{c.Layout.TypeId}");
+        }
+        HelperFuncs.AppendLine("bb_clone_unsupported:");
+        HelperFuncs.AppendLine("  ret ptr null");
+        HelperFuncs.AppendLine("}");
+        HelperFuncs.AppendLine();
     }
 
     private bool NeedsClassDestroy(TypeLayoutInfo layout)
@@ -1592,6 +1676,19 @@ public sealed class IrModuleContext
         return fnName;
     }
 
+    public string GetOrEmitArrayElemCheckHelper(TypeReference elemType)
+    {
+        var key = GenericContext.FormatTypeKey(elemType);
+        if (_arrayElemCheckHelpers.TryGetValue(key, out var existing))
+            return existing;
+
+        var isInstFn = GetOrEmitIsInstanceHelper(elemType);
+        var checkFn = "illvm_arr_check_" + LlvmTypeMapper.SanitizeIdentifier(key);
+        _arrayElemCheckHelpers[key] = checkFn;
+        _pendingArrayElemCheckHelpers.Add((checkFn, isInstFn));
+        return checkFn;
+    }
+
     private void EmitIsInstanceHelper(string fnName, TypeReference targetType)
     {
         _helperFuncs.AppendLine($"define internal i1 @{fnName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
@@ -2083,6 +2180,17 @@ public sealed class IrModuleContext
     {
         foreach (var (fnName, targetType) in _pendingIsInstanceHelpers)
             EmitIsInstanceHelper(fnName, targetType);
+
+        foreach (var (checkFn, isInstFn) in _pendingArrayElemCheckHelpers)
+        {
+            _helperFuncs.AppendLine($"define internal i32 @{checkFn}(ptr %val) unnamed_addr {HelperFnAttrs} {{");
+            _helperFuncs.AppendLine("entry:");
+            _helperFuncs.AppendLine($"  %ok = call i1 @{isInstFn}(ptr %val)");
+            _helperFuncs.AppendLine("  %res = zext i1 %ok to i32");
+            _helperFuncs.AppendLine("  ret i32 %res");
+            _helperFuncs.AppendLine("}");
+            _helperFuncs.AppendLine();
+        }
 
         if (_emittedEmbeddedResources)
         {
