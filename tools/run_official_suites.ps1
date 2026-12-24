@@ -26,6 +26,13 @@ $suites = @(
         Extra = ""
     },
     @{
+        Name = "linq_groupby_tolookup"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Linq\tests"
+        Flags = @("--strip-enum-getvalues", "--strip-unsupported", "--strip-dynamic")
+        Files = "GroupByTests.cs,ToLookupTests.cs,EnumerableTests.cs"
+        Extra = ""
+    },
+    @{
         Name = "compression_codecs"
         SuiteDir = "third_party\dotnet-runtime\src\libraries\System.IO.Compression\tests"
         Flags = @()
@@ -37,6 +44,27 @@ $suites = @(
         SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests"
         Flags = @("--strip-newtonsoft")
         Files = "JsonElementWriteTests.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
+        Extra = ""
+    },
+    @{
+        Name = "stj_element_parse"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests"
+        Flags = @("--strip-newtonsoft", "--strip-enum-getvalues")
+        Files = "JsonElementParseTests.cs,JsonDateTimeTestData.cs,JsonGuidTestData.cs,JsonBase64TestData.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
+        Extra = ""
+    },
+    @{
+        Name = "stj_node"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests\JsonNode"
+        Flags = @("--strip-newtonsoft")
+        Files = "Common.cs,JsonArrayTests.cs,JsonNodeOperatorTests.cs,JsonNodeTests.cs,ParentPathRootTests.cs,ToStringTests.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests\JsonTestHelper.cs,third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests\BufferFactory.cs,third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests\BufferSegment.cs,third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests\FixedSizedBufferWriter.cs,third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests\InvalidBufferWriter.cs,third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests\TestCaseType.cs"
+    },
+    @{
+        Name = "stj_writer"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests"
+        Flags = @("--strip-newtonsoft", "--strip-enum-getvalues")
+        Files = "Utf8JsonWriterTests.cs,JsonDateTimeTestData.cs,JsonGuidTestData.cs,JsonBase64TestData.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
         Extra = ""
     },
     @{

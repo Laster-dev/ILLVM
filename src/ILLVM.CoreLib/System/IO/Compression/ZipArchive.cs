@@ -416,13 +416,14 @@ namespace System.IO.Compression
             e.BitFlags = flags;
             _createWritten.Add(e);
 
+            DateTimeOffsetToDosDateTime(e.LastWriteTime, out ushort dosDate, out ushort dosTime);
             using var bw = new BinaryWriter(_stream, Encoding.UTF8, leaveOpen: true);
             bw.Write(0x04034B50u);
             bw.Write((ushort)(useDataDescriptor ? 45 : 20)); // version needed (45 = ZIP64 for non-seekable data descriptor)
             bw.Write(flags);
             bw.Write(method);
-            bw.Write((ushort)0); // mod time
-            bw.Write((ushort)0); // mod date
+            bw.Write(dosTime);
+            bw.Write(dosDate);
             if (useDataDescriptor)
             {
                 bw.Write(0u);
@@ -654,6 +655,20 @@ namespace System.IO.Compression
             }
         }
 
+        private static void DateTimeOffsetToDosDateTime(DateTimeOffset dto, out ushort dosDate, out ushort dosTime)
+        {
+            DateTime dt = dto.DateTime;
+            int year = dt.Year;
+            if (year < 1980 || year > 2107)
+            {
+                dosDate = (ushort)((0 << 9) | (1 << 5) | 1);
+                dosTime = 0;
+                return;
+            }
+            dosDate = (ushort)(((year - 1980) << 9) | (dt.Month << 5) | dt.Day);
+            dosTime = (ushort)((dt.Hour << 11) | (dt.Minute << 5) | (dt.Second / 2));
+        }
+
         private static DateTimeOffset DosDateTimeToDateTimeOffset(ushort dosDate, ushort dosTime)
         {
             if (dosDate == 0 && dosTime == 0)
@@ -698,13 +713,14 @@ namespace System.IO.Compression
                     }
                     byte[] compBytes = e.GetCompressedBytes(out ushort method);
 
+                    DateTimeOffsetToDosDateTime(e.LastWriteTime, out ushort dosDateC, out ushort dosTimeC);
                     bwCreate.Write(0x02014B50u);
                     bwCreate.Write((ushort)20);
                     bwCreate.Write((ushort)20);
                     bwCreate.Write(e.BitFlags);
                     bwCreate.Write(method);
-                    bwCreate.Write((ushort)0);
-                    bwCreate.Write((ushort)0);
+                    bwCreate.Write(dosTimeC);
+                    bwCreate.Write(dosDateC);
                     bwCreate.Write(e.Crc32);
                     bwCreate.Write((uint)compBytes.Length);
                     bwCreate.Write((uint)e.Length);
@@ -762,12 +778,13 @@ namespace System.IO.Compression
                 written.Add(e);
 
                 // Local File Header
+                DateTimeOffsetToDosDateTime(e.LastWriteTime, out ushort dosDateL, out ushort dosTimeL);
                 bw.Write(0x04034B50u);
                 bw.Write((ushort)20); // version needed
                 bw.Write(flags);
                 bw.Write(method);
-                bw.Write((ushort)0); // mod time
-                bw.Write((ushort)0); // mod date
+                bw.Write(dosTimeL);
+                bw.Write(dosDateL);
                 bw.Write(e.Crc32);
                 bw.Write((uint)compBytes.Length);
                 bw.Write((uint)e.Length);
@@ -795,13 +812,14 @@ namespace System.IO.Compression
                 }
                 byte[] compBytes = e.GetCompressedBytes(out ushort method);
 
+                DateTimeOffsetToDosDateTime(e.LastWriteTime, out ushort dosDateCd, out ushort dosTimeCd);
                 bw.Write(0x02014B50u);
                 bw.Write((ushort)20); // version made by
                 bw.Write((ushort)20); // version needed
                 bw.Write(e.BitFlags);
                 bw.Write(method);
-                bw.Write((ushort)0);
-                bw.Write((ushort)0);
+                bw.Write(dosTimeCd);
+                bw.Write(dosDateCd);
                 bw.Write(e.Crc32);
                 bw.Write((uint)compBytes.Length);
                 bw.Write((uint)e.Length);

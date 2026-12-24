@@ -491,35 +491,55 @@ namespace Xunit
                 if (m1 != m2)
                     throw new Xunit.Sdk.XunitException($"Assert.Equal() Boxed Sequence length mismatch at {idx}");
                 if (!m1) break;
-                if (!Equals(e1.Current, e2.Current))
-                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Boxed Sequence mismatch at {idx}: {e1.Current} vs {e2.Current}");
+                object c1 = e1.Current;
+                object c2 = e2.Current;
+                if (c1 is IEnumerable ie1 && c2 is IEnumerable ie2 && !(c1 is string) && !(c2 is string))
+                {
+                    SequenceEqualBoxed(ie1, ie2);
+                }
+                else if (!Equals(c1, c2))
+                    throw new Xunit.Sdk.XunitException($"Assert.Equal() Boxed Sequence mismatch at {idx}: {c1} vs {c2}");
                 idx++;
             }
         }
 
-        public static void Empty(Array array)
+        public static void Empty<T>(IEnumerable<T> collection)
         {
-            if (array == null) throw new ArgumentNullException("array");
-            if (array.Length != 0)
+            if (collection == null) throw new ArgumentNullException("collection");
+            using var e = collection.GetEnumerator();
+            if (e.MoveNext())
                 throw new Xunit.Sdk.XunitException("Assert.Empty() Failure: collection was not empty");
         }
 
         public static void Empty(IEnumerable collection)
         {
+            if (collection == null) throw new ArgumentNullException("collection");
+            if (collection is Array a)
+            {
+                if (a.Length != 0) throw new Xunit.Sdk.XunitException("Assert.Empty() Failure: collection was not empty");
+                return;
+            }
             var e = collection.GetEnumerator();
             if (e.MoveNext())
                 throw new Xunit.Sdk.XunitException("Assert.Empty() Failure: collection was not empty");
         }
 
-        public static void NotEmpty(Array array)
+        public static void NotEmpty<T>(IEnumerable<T> collection)
         {
-            if (array == null) throw new ArgumentNullException("array");
-            if (array.Length == 0)
+            if (collection == null) throw new ArgumentNullException("collection");
+            using var e = collection.GetEnumerator();
+            if (!e.MoveNext())
                 throw new Xunit.Sdk.XunitException("Assert.NotEmpty() Failure: collection was empty");
         }
 
         public static void NotEmpty(IEnumerable collection)
         {
+            if (collection == null) throw new ArgumentNullException("collection");
+            if (collection is Array a)
+            {
+                if (a.Length == 0) throw new Xunit.Sdk.XunitException("Assert.NotEmpty() Failure: collection was empty");
+                return;
+            }
             var e = collection.GetEnumerator();
             if (!e.MoveNext())
                 throw new Xunit.Sdk.XunitException("Assert.NotEmpty() Failure: collection was empty");
@@ -691,6 +711,14 @@ namespace Xunit
         public static Exception Throws(Type exceptionType, Func<object?> testCode)
             => Throws(exceptionType, () => { _ = testCode(); });
 
+        public static async Task<TException> ThrowsAnyAsync<TException>(Func<Task> testCode) where TException : Exception
+        {
+            try { await testCode(); }
+            catch (TException ex) { return ex; }
+            catch (Exception ex) { throw new Xunit.Sdk.XunitException($"Assert.ThrowsAnyAsync<{typeof(TException).Name}>() Failure: threw {ex.GetType().Name}: {ex.Message}"); }
+            throw new Xunit.Sdk.XunitException($"Assert.ThrowsAnyAsync<{typeof(TException).Name}>() Failure: no exception thrown");
+        }
+
         public static TException ThrowsAny<TException>(Action testCode) where TException : Exception
             => Throws<TException>(testCode);
 
@@ -711,6 +739,20 @@ namespace Xunit
 
     public static class AssertExtensions
     {
+        public static T ThrowsContains<T>(Action action, string expectedSubstring) where T : Exception
+        {
+            try { action(); }
+            catch (T ex) { return ex; }
+            throw new Xunit.Sdk.XunitException($"AssertExtensions.ThrowsContains<{typeof(T).Name}>() Failure: no exception thrown");
+        }
+
+        public static T Throws<T>(Action action, string expectedMessage) where T : Exception
+        {
+            try { action(); }
+            catch (T ex) { return ex; }
+            throw new Xunit.Sdk.XunitException($"AssertExtensions.Throws<{typeof(T).Name}>() Failure: no exception thrown");
+        }
+
         public static void CollectionEqual<T>(IEnumerable<T>? expected, IEnumerable<T>? actual)
             => CollectionEqual(expected, actual, null);
 

@@ -57,23 +57,101 @@ namespace System.Linq
             Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
 
-        private sealed class RepeatIteratorImpl<TResult> : IEnumerable<TResult>, IIListProvider<TResult>
+        internal sealed class RepeatIteratorImpl<TResult> : IEnumerable<TResult>, IEnumerator<TResult>, IList<TResult>, IReadOnlyList<TResult>, IIListProvider<TResult>
         {
-            private readonly TResult _element;
-            private readonly int _count;
-            public RepeatIteratorImpl(TResult element, int count) { _element = element; _count = count; }
+            internal readonly TResult _element;
+            internal readonly int _count;
+            private int _state; // 0 = initial, 1 = iterating, -1 = disposed/done
+            private int _index;
+            private TResult _current;
+
+            public RepeatIteratorImpl(TResult element, int count)
+            {
+                _element = element;
+                _count = count;
+                _state = 0;
+                _index = 0;
+            }
+
             public int GetCount(bool onlyIfCheap) => _count;
             public bool TryElementAt(int index, out TResult element)
             {
                 if ((uint)index < (uint)_count) { element = _element; return true; }
                 element = default; return false;
             }
+
             public IEnumerator<TResult> GetEnumerator()
             {
-                for (int i = 0; i < _count; i++)
-                    yield return _element;
+                if (_state == 0)
+                {
+                    _state = 1;
+                    _index = 0;
+                    return this;
+                }
+                var clone = new RepeatIteratorImpl<TResult>(_element, _count);
+                clone._state = 1;
+                return clone;
             }
+
             Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+            public TResult Current => _current;
+            object Collections.IEnumerator.Current => _current;
+
+            public bool MoveNext()
+            {
+                if (_state == 1 && _index < _count)
+                {
+                    _current = _element;
+                    _index++;
+                    return true;
+                }
+                _state = -1;
+                _current = default;
+                return false;
+            }
+
+            public void Reset() => throw new NotSupportedException();
+            public void Dispose()
+            {
+                _state = -1;
+                _current = default;
+            }
+
+            int ICollection<TResult>.Count => _count;
+            int IReadOnlyCollection<TResult>.Count => _count;
+            bool ICollection<TResult>.IsReadOnly => true;
+            TResult IReadOnlyList<TResult>.this[int index]
+            {
+                get
+                {
+                    if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+                    return _element;
+                }
+            }
+            TResult IList<TResult>.this[int index]
+            {
+                get
+                {
+                    if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+                    return _element;
+                }
+                set => throw new NotSupportedException();
+            }
+            int IList<TResult>.IndexOf(TResult item) => _count > 0 && EqualityComparer<TResult>.Default.Equals(_element, item) ? 0 : -1;
+            void IList<TResult>.Insert(int index, TResult item) => throw new NotSupportedException();
+            void IList<TResult>.RemoveAt(int index) => throw new NotSupportedException();
+            void ICollection<TResult>.Add(TResult item) => throw new NotSupportedException();
+            void ICollection<TResult>.Clear() => throw new NotSupportedException();
+            bool ICollection<TResult>.Contains(TResult item) => _count > 0 && EqualityComparer<TResult>.Default.Equals(_element, item);
+            void ICollection<TResult>.CopyTo(TResult[] array, int arrayIndex)
+            {
+                if (array == null) throw new ArgumentNullException(nameof(array));
+                if (arrayIndex < 0) throw new ArgumentOutOfRangeException(nameof(arrayIndex));
+                if (array.Length - arrayIndex < _count) throw new ArgumentException("Destination array is not long enough.");
+                for (int i = 0; i < _count; i++) array[arrayIndex + i] = _element;
+            }
+            bool ICollection<TResult>.Remove(TResult item) => throw new NotSupportedException();
         }
 
         public static IEnumerable<T> Sequence<T>(T start, T endInclusive, T step)

@@ -165,6 +165,8 @@ namespace System.Linq
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (count <= 0) return Empty<TSource>();
+            if (source is RepeatIteratorImpl<TSource> rep)
+                return count >= rep._count ? rep : new RepeatIteratorImpl<TSource>(rep._element, count);
             return TakeIterator(source, count);
         }
 
@@ -270,6 +272,8 @@ namespace System.Linq
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (count <= 0) return source;
+            if (source is RepeatIteratorImpl<TSource> rep)
+                return count >= rep._count ? Empty<TSource>() : new RepeatIteratorImpl<TSource>(rep._element, rep._count - count);
             return SkipIterator(source, count);
         }
 

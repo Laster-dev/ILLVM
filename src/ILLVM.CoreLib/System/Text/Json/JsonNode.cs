@@ -54,6 +54,14 @@ namespace System.Text.Json.Nodes
             JsonNode existing = GetParent();
             if (existing != null)
                 throw new InvalidOperationException("The node already has a parent.");
+            if (parent != null)
+            {
+                for (JsonNode anc = parent; anc != null; anc = anc.GetParent())
+                {
+                    if (ReferenceEquals(anc, this))
+                        throw new InvalidOperationException("A cycle was detected in the JsonNode hierarchy.");
+                }
+            }
             if (parent == null)
                 _parent = null;
             else if (_parent == null)
@@ -102,7 +110,7 @@ namespace System.Text.Json.Nodes
         {
             if (this is JsonValue val && val.GetValueKind() == JsonValueKind.String)
                 return val.GetString();
-            return ToJsonString(indented: false);
+            return ToJsonString(indented: true);
         }
 
         public JsonObject AsObject()
@@ -163,7 +171,7 @@ namespace System.Text.Json.Nodes
                 {
                     string name = obj.FindPropertyName(cur) ?? string.Empty;
                     if (NeedsBracketPath(name))
-                        parts.Add("['" + name + "']");
+                        parts.Add("['" + EscapePathPropertyName(name) + "']");
                     else
                         parts.Add("." + name);
                 }
@@ -175,12 +183,27 @@ namespace System.Text.Json.Nodes
             return sb.ToString();
         }
 
-        private static bool NeedsBracketPath(string name)
+        private static string EscapePathPropertyName(string name)
         {
+            var sb = new StringBuilder(name.Length + 4);
             for (int i = 0; i < name.Length; i++)
             {
                 char c = name[i];
-                if (c == '.' || c == '[' || c == ']' || c == ' ' || c == '\'') return true;
+                if (c == '\\') sb.Append("\\\\");
+                else if (c == '\'') sb.Append("\\'");
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static bool NeedsBracketPath(string name)
+        {
+            if (name.Length == 0) return true;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (c == '.' || c == '[' || c == ']' || c == '\'' || c == '"' || c == '\\' || c == '$' || c <= ' ')
+                    return true;
             }
             return false;
         }
@@ -230,12 +253,7 @@ namespace System.Text.Json.Nodes
             if (node1 is JsonValue v1 && node2 is JsonValue v2)
             {
                 if (k1 == JsonValueKind.Number)
-                {
-                    if (v1.RawValue == v2.RawValue) return true;
-                    return double.TryParse(v1.RawValue, out double d1)
-                        && double.TryParse(v2.RawValue, out double d2)
-                        && d1 == d2;
-                }
+                    return JsonParser.JsonNumbersEqual(v1.RawValue, v2.RawValue);
                 return v1.RawValue == v2.RawValue;
             }
             return false;
@@ -770,7 +788,11 @@ namespace System.Text.Json.Nodes
             for (int i = 0; i < _items.Count; i++)
             {
                 JsonNode item = _items[i];
-                if (item == null) yield return default;
+                if (item == null)
+                {
+                    if (default(T) != null) throw new NullReferenceException();
+                    yield return default;
+                }
                 else yield return item.GetValue<T>();
             }
         }
@@ -817,12 +839,14 @@ namespace System.Text.Json.Nodes
     {
         private readonly JsonValueKind _kind;
         private readonly string _str;
+        private readonly bool _rawUnescapedString;
 
-        private JsonValue(JsonValueKind kind, string str, JsonNodeOptions? options = null)
+        private JsonValue(JsonValueKind kind, string str, JsonNodeOptions? options = null, bool rawUnescapedString = false)
             : base(options)
         {
             _kind = kind;
             _str = str;
+            _rawUnescapedString = rawUnescapedString;
         }
 
         internal string RawValue => _str;
@@ -860,33 +884,33 @@ namespace System.Text.Json.Nodes
         public static JsonValue Create(Guid value, JsonNodeOptions? options = null)
             => new JsonValue(JsonValueKind.String, value.ToString(), options);
         public static JsonValue Create(DateTime value, JsonNodeOptions? options = null)
-            => new JsonValue(JsonValueKind.String, FormatIso8601(value), options);
+            => new JsonValue(JsonValueKind.String, FormatIso8601(value), options, rawUnescapedString: true);
         public static JsonValue Create(DateTimeOffset value, JsonNodeOptions? options = null)
-            => new JsonValue(JsonValueKind.String, FormatIso8601(value), options);
+            => new JsonValue(JsonValueKind.String, FormatIso8601(value), options, rawUnescapedString: true);
 
-        private static string FormatIso8601(DateTime dt)
+        private static string FormatIso8601DateCore(DateTime dt)
         {
-            string s = dt.ToString("yyyy-MM-dd'T'HH:mm:ss");
+            string s = dt.Year.ToString("D4") + "-" + dt.Month.ToString("D2") + "-" + dt.Day.ToString("D2")
+                + "T" + dt.Hour.ToString("D2") + ":" + dt.Minute.ToString("D2") + ":" + dt.Second.ToString("D2");
             int frac = (int)(dt.Ticks % TimeSpan.TicksPerSecond);
             if (frac != 0)
             {
                 string f = frac.ToString("D7").TrimEnd('0');
                 s = s + "." + f;
             }
+            return s;
+        }
+
+        private static string FormatIso8601(DateTime dt)
+        {
+            string s = FormatIso8601DateCore(dt);
             if (dt.Kind == DateTimeKind.Utc) s += "Z";
             return s;
         }
 
         private static string FormatIso8601(DateTimeOffset dto)
         {
-            DateTime dt = dto.DateTime;
-            string s = dt.ToString("yyyy-MM-dd'T'HH:mm:ss");
-            int frac = (int)(dt.Ticks % TimeSpan.TicksPerSecond);
-            if (frac != 0)
-            {
-                string f = frac.ToString("D7").TrimEnd('0');
-                s = s + "." + f;
-            }
+            string s = FormatIso8601DateCore(dto.DateTime);
             TimeSpan off = dto.Offset;
             if (off == TimeSpan.Zero) return s + "+00:00";
             char sign = off < TimeSpan.Zero ? '-' : '+';
@@ -1066,14 +1090,14 @@ namespace System.Text.Json.Nodes
             }
             if (typeof(T) == typeof(DateTime) || typeof(T) == typeof(DateTime?))
             {
-                if (_kind == JsonValueKind.String && DateTime.TryParse(_str, out DateTime v)) { value = (T)(object)v; return true; }
+                if (_kind == JsonValueKind.String && TryParseIso8601DateTime(_str, out DateTime v)) { value = (T)(object)v; return true; }
                 value = default; return false;
             }
             if (typeof(T) == typeof(DateTimeOffset) || typeof(T) == typeof(DateTimeOffset?))
             {
-                if (_kind == JsonValueKind.String && DateTime.TryParse(_str, out DateTime dt))
+                if (_kind == JsonValueKind.String && TryParseIso8601DateTimeOffset(_str, out DateTimeOffset dto))
                 {
-                    value = (T)(object)new DateTimeOffset(dt, TimeSpan.Zero);
+                    value = (T)(object)dto;
                     return true;
                 }
                 value = default; return false;
@@ -1094,14 +1118,114 @@ namespace System.Text.Json.Nodes
             throw new InvalidOperationException("Cannot convert JsonValue of kind " + _kind.ToString() + " to " + typeof(T).Name + ".");
         }
 
-        public override JsonNode DeepClone() => new JsonValue(_kind, _str, Options);
+        private static bool TryParseIso8601DateTime(string s, out DateTime result)
+        {
+            if (TryParseIso8601Parts(s, out DateTime dt, out bool hasZ, out bool hasOffset, out TimeSpan offset))
+            {
+                if (hasZ) result = new DateTime(dt.Ticks, DateTimeKind.Utc);
+                else if (hasOffset) result = new DateTime(dt.Ticks - offset.Ticks, DateTimeKind.Utc).ToLocalTime();
+                else result = new DateTime(dt.Ticks, DateTimeKind.Unspecified);
+                return true;
+            }
+            return DateTime.TryParse(s, out result);
+        }
 
-        public override void WriteTo(Utf8JsonWriter writer)
+        private static bool TryParseIso8601DateTimeOffset(string s, out DateTimeOffset result)
+        {
+            if (TryParseIso8601Parts(s, out DateTime dt, out bool hasZ, out bool hasOffset, out TimeSpan offset))
+            {
+                if (hasZ) result = new DateTimeOffset(dt.Ticks, TimeSpan.Zero);
+                else if (hasOffset) result = new DateTimeOffset(dt.Ticks, offset);
+                else result = new DateTimeOffset(dt, TimeSpan.Zero);
+                return true;
+            }
+            if (DateTime.TryParse(s, out DateTime fallback))
+            {
+                result = new DateTimeOffset(fallback, TimeSpan.Zero);
+                return true;
+            }
+            result = default;
+            return false;
+        }
+
+        private static bool TryParseIso8601Parts(string s, out DateTime dt, out bool hasZ, out bool hasOffset, out TimeSpan offset)
+        {
+            dt = default; hasZ = false; hasOffset = false; offset = TimeSpan.Zero;
+            if (string.IsNullOrEmpty(s) || s.Length < 10) return false;
+            if (s[4] != '-' || s[7] != '-') return false;
+            if (!int.TryParse(s.Substring(0, 4), out int y) ||
+                !int.TryParse(s.Substring(5, 2), out int m) ||
+                !int.TryParse(s.Substring(8, 2), out int d)) return false;
+            int hh = 0, mm = 0, ss = 0;
+            long fracTicks = 0;
+            int pos = 10;
+            if (pos < s.Length && (s[pos] == 'T' || s[pos] == 't' || s[pos] == ' '))
+            {
+                pos++;
+                if (pos + 5 > s.Length || s[pos + 2] != ':') return false;
+                if (!int.TryParse(s.Substring(pos, 2), out hh) || !int.TryParse(s.Substring(pos + 3, 2), out mm)) return false;
+                pos += 5;
+                if (pos < s.Length && s[pos] == ':')
+                {
+                    pos++;
+                    if (pos + 2 > s.Length || !int.TryParse(s.Substring(pos, 2), out ss)) return false;
+                    pos += 2;
+                    if (pos < s.Length && s[pos] == '.')
+                    {
+                        pos++;
+                        int fStart = pos;
+                        while (pos < s.Length && s[pos] >= '0' && s[pos] <= '9') pos++;
+                        int fLen = pos - fStart;
+                        if (fLen > 0)
+                        {
+                            string fracStr = s.Substring(fStart, fLen > 7 ? 7 : fLen);
+                            while (fracStr.Length < 7) fracStr += "0";
+                            long.TryParse(fracStr, out fracTicks);
+                        }
+                    }
+                }
+            }
+            if (pos < s.Length)
+            {
+                if (s[pos] == 'Z' || s[pos] == 'z')
+                {
+                    hasZ = true;
+                    pos++;
+                }
+                else if ((s[pos] == '+' || s[pos] == '-') && pos + 6 <= s.Length && s[pos + 3] == ':')
+                {
+                    int sign = s[pos] == '-' ? -1 : 1;
+                    if (!int.TryParse(s.Substring(pos + 1, 2), out int oh) || !int.TryParse(s.Substring(pos + 4, 2), out int om)) return false;
+                    hasOffset = true;
+                    offset = new TimeSpan(sign * oh, sign * om, 0);
+                    pos += 6;
+                }
+            }
+            if (pos != s.Length) return false;
+            dt = new DateTime(y, m, d, hh, mm, ss).AddTicks(fracTicks);
+            return true;
+        }
+
+        public override JsonNode DeepClone() => new JsonValue(_kind, _str, Options, _rawUnescapedString);
+
+        public override void WriteTo(Utf8JsonWriter writer) => WriteTo(writer, null);
+
+        public override void WriteTo(Utf8JsonWriter writer, JsonSerializerOptions options)
         {
             switch (_kind)
             {
-                case JsonValueKind.String: writer.WriteStringValue(_str); break;
-                case JsonValueKind.Number: writer.WriteRawValue(_str, skipInputValidation: true); break;
+                case JsonValueKind.String:
+                    if (_rawUnescapedString)
+                        writer.WriteRawValue("\"" + _str + "\"", skipInputValidation: true);
+                    else
+                        writer.WriteStringValue(_str);
+                    break;
+                case JsonValueKind.Number:
+                    if (options != null && (options.NumberHandling & Serialization.JsonNumberHandling.WriteAsString) != 0)
+                        writer.WriteStringValue(_str);
+                    else
+                        writer.WriteRawValue(_str, skipInputValidation: true);
+                    break;
                 case JsonValueKind.True: writer.WriteBooleanValue(true); break;
                 case JsonValueKind.False: writer.WriteBooleanValue(false); break;
                 default: writer.WriteNullValue(); break;

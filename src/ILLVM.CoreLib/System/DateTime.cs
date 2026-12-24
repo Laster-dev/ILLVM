@@ -272,8 +272,25 @@ namespace System
             int h = Hour, mi = Minute, s = Second;
             if (string.IsNullOrEmpty(format) || format == "G")
                 return FormatIso(y, mo, d, h, mi, s, ' ');
-            if (format == "O" || format == "o" || format == "s")
-                return FormatIso(y, mo, d, h, mi, s, 'T') + (_kind == DateTimeKind.Utc && format != "s" ? "Z" : "");
+            if (format == "O" || format == "o" || format == "s" ||
+                format == "yyyy-MM-ddTHH:mm:ss" || format == "yyyy-MM-dd'T'HH:mm:ss" ||
+                format.StartsWith("yyyy-MM-ddTHH:mm:ss") || format.StartsWith("yyyy-MM-dd'T'HH:mm:ss"))
+            {
+                string res = FormatIso(y, mo, d, h, mi, s, 'T');
+                int frac = (int)(_ticks % TimeSpan.TicksPerSecond);
+                if (format == "O" || format == "o" || format.Contains(".fffffff"))
+                {
+                    string f = frac.ToString("D7");
+                    res = res + "." + f;
+                }
+                else if (frac != 0 && format.Contains(".FFF"))
+                {
+                    res = res + "." + frac.ToString("D7").TrimEnd('0');
+                }
+                if (_kind == DateTimeKind.Utc && format != "s" && (format == "O" || format == "o" || format.EndsWith("K") || format.EndsWith("Z")))
+                    res += "Z";
+                return res;
+            }
             if (format == "d" || format == "yyyy-MM-dd")
                 return Pad4(y) + "-" + Pad2(mo) + "-" + Pad2(d);
             if (format == "t" || format == "HH:mm")

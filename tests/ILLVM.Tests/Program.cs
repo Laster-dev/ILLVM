@@ -2063,7 +2063,7 @@ internal static class Program
                              && dt.Year == 2024 && dt.Month == 2 && dt.Day == 29 && dt.DayOfWeek == DayOfWeek.Thursday
                              && dtNextYear.Year == 2025 && dtNextYear.Month == 2 && dtNextYear.Day == 28
                              && dtParsed == dt && dtRoundTrip == dt
-                             && dt.ToString("O") == "2024-02-29T14:30:00Z";
+                             && dt.ToString("O") == "2024-02-29T14:30:00.0000000Z";
                     Console.WriteLine($"Time={tsOk},{dtOk}");
 
                     // 3. Int32 & Double: BitOps / Hex Parse / Format / Scientific Double.Parse / Math

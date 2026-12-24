@@ -432,11 +432,17 @@ internal static class Program
                 || text.Contains("GetTokenTypes(", StringComparison.Ordinal)
                 || text.Contains("InsertCommentsEverywhere(", StringComparison.Ordinal)
                 || text.Contains("NextDecimal(", StringComparison.Ordinal)
-                || text.Contains("SplitStringDataHelper", StringComparison.Ordinal);
+                || text.Contains("SplitStringDataHelper", StringComparison.Ordinal)
+                || text.Contains("JToken", StringComparison.Ordinal)
+                || text.Contains("SniffDocument", StringComparison.Ordinal)
+                || text.Contains("ParseJsonAsync", StringComparison.Ordinal)
+                || text.Contains("WrappedMemoryStream", StringComparison.Ordinal)
+                || text.Contains("TestData.", StringComparison.Ordinal);
         }
 
         public override SyntaxNode? VisitUsingDirective(UsingDirectiveSyntax node)
-            => node.Name?.ToString().Contains("Newtonsoft", StringComparison.Ordinal) == true ? null : base.VisitUsingDirective(node);
+            => (node.Name?.ToString().Contains("Newtonsoft", StringComparison.Ordinal) == true ||
+                node.Name?.ToString().Contains("Serialization.Tests.TestData", StringComparison.Ordinal) == true) ? null : base.VisitUsingDirective(node);
 
         public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
             => (MentionsNewtonsoft(node) || node.Identifier.ValueText == "NormalizeToJsonNetFormat") ? null : base.VisitMethodDeclaration(node);

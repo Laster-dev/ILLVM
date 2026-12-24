@@ -13,7 +13,6 @@ namespace System.IO.Compression
         private readonly CompressionLevel _level;
         private readonly bool _leaveOpen;
         private MemoryStream _writeBuf;
-        private bool _flushedBlock;
         private int _activeAsyncOps;
         private byte[] _readData;
         private int _readPos;
@@ -71,6 +70,27 @@ namespace System.IO.Compression
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException("DeflateStream does not support Seek.");
         public override void SetLength(long value) => throw new NotSupportedException("DeflateStream does not support SetLength.");
 
+        internal static byte[] EncodeNonFinalStoredBlocks(byte[] raw)
+        {
+            if (raw.Length == 0) return Array.Empty<byte>();
+            using var ms = new MemoryStream(raw.Length + 16);
+            int offset = 0;
+            while (offset < raw.Length)
+            {
+                int chunk = raw.Length - offset;
+                if (chunk > 65535) chunk = 65535;
+                ms.WriteByte(0x00); // BFINAL=0, BTYPE=00 (stored)
+                ms.WriteByte((byte)(chunk & 0xFF));
+                ms.WriteByte((byte)((chunk >> 8) & 0xFF));
+                int nlen = ~chunk;
+                ms.WriteByte((byte)(nlen & 0xFF));
+                ms.WriteByte((byte)((nlen >> 8) & 0xFF));
+                ms.Write(raw, offset, chunk);
+                offset += chunk;
+            }
+            return ms.ToArray();
+        }
+
         public override void Write(byte[] buffer, int offset, int count)
         {
             if (_disposed) throw new ObjectDisposedException("DeflateStream");
@@ -80,9 +100,8 @@ namespace System.IO.Compression
             {
                 byte[] raw = _writeBuf.ToArray();
                 _writeBuf.SetLength(0);
-                byte[] compressed = DeflateCodec.Compress(raw, _level);
-                _stream.Write(compressed, 0, compressed.Length);
-                _flushedBlock = true;
+                byte[] block = EncodeNonFinalStoredBlocks(raw);
+                _stream.Write(block, 0, block.Length);
             }
         }
 
@@ -141,9 +160,8 @@ namespace System.IO.Compression
             {
                 byte[] raw = _writeBuf.ToArray();
                 _writeBuf.SetLength(0);
-                byte[] compressed = DeflateCodec.Compress(raw, _level);
-                _stream.Write(compressed, 0, compressed.Length);
-                _flushedBlock = true;
+                byte[] block = EncodeNonFinalStoredBlocks(raw);
+                _stream.Write(block, 0, block.Length);
             }
             _stream.Flush();
         }
@@ -164,8 +182,8 @@ namespace System.IO.Compression
                 {
                     byte[] raw = _writeBuf.ToArray();
                     _writeBuf.SetLength(0);
-                    byte[] compressed = DeflateCodec.Compress(raw, _level);
-                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                    byte[] block = EncodeNonFinalStoredBlocks(raw);
+                    await _stream.WriteAsync(block, 0, block.Length, cancellationToken).ConfigureAwait(false);
                 }
                 await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -197,8 +215,8 @@ namespace System.IO.Compression
                 {
                     byte[] raw = _writeBuf.ToArray();
                     _writeBuf.SetLength(0);
-                    byte[] compressed = DeflateCodec.Compress(raw, _level);
-                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                    byte[] block = DeflateStream.EncodeNonFinalStoredBlocks(raw);
+                    await _stream.WriteAsync(block, 0, block.Length, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -237,12 +255,9 @@ namespace System.IO.Compression
                 _disposed = true;
                 if (_mode == CompressionMode.Compress && _writeBuf != null)
                 {
-                    if (_writeBuf.Length > 0 || !_flushedBlock)
-                    {
-                        byte[] raw = _writeBuf.ToArray();
-                        byte[] compressed = DeflateCodec.Compress(raw, _level);
-                        _stream.Write(compressed, 0, compressed.Length);
-                    }
+                    byte[] raw = _writeBuf.ToArray();
+                    byte[] compressed = DeflateCodec.Compress(raw, _level);
+                    _stream.Write(compressed, 0, compressed.Length);
                     _stream.Flush();
                     _writeBuf.Dispose();
                     _writeBuf = null;
@@ -417,8 +432,8 @@ namespace System.IO.Compression
                 {
                     byte[] raw = _writeBuf.ToArray();
                     _writeBuf.SetLength(0);
-                    byte[] compressed = DeflateCodec.Compress(raw, _level);
-                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                    byte[] block = DeflateStream.EncodeNonFinalStoredBlocks(raw);
+                    await _stream.WriteAsync(block, 0, block.Length, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -660,8 +675,8 @@ namespace System.IO.Compression
                 {
                     byte[] raw = _writeBuf.ToArray();
                     _writeBuf.SetLength(0);
-                    byte[] compressed = DeflateCodec.Compress(raw, _level);
-                    await _stream.WriteAsync(compressed, 0, compressed.Length, cancellationToken).ConfigureAwait(false);
+                    byte[] block = DeflateStream.EncodeNonFinalStoredBlocks(raw);
+                    await _stream.WriteAsync(block, 0, block.Length, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally

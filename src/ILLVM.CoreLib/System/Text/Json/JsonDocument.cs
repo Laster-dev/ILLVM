@@ -260,6 +260,68 @@ namespace System.Text.Json
             return new JsonDomNode { Kind = JsonValueKind.Number, RawText = s.Substring(start, pos - start) };
         }
 
+        internal static bool JsonNumbersEqual(string a, string b)
+        {
+            if (a == b) return true;
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            if (!TryNormalizeJsonNumber(a, out bool negA, out string sigA, out long expA)) return false;
+            if (!TryNormalizeJsonNumber(b, out bool negB, out string sigB, out long expB)) return false;
+            if (sigA.Length == 0 && sigB.Length == 0) return true; // -0.0 == 0
+            return negA == negB && expA == expB && sigA == sigB;
+        }
+
+        private static bool TryNormalizeJsonNumber(string s, out bool neg, out string sig, out long exp)
+        {
+            neg = false;
+            sig = "";
+            exp = 0;
+            int i = 0, n = s.Length;
+            if (i < n && s[i] == '-') { neg = true; i++; }
+            if (i >= n) return false;
+            var sb = new StringBuilder(n);
+            int fracDigits = 0;
+            bool inFrac = false;
+            while (i < n && s[i] != 'e' && s[i] != 'E')
+            {
+                char c = s[i++];
+                if (c == '.') { if (inFrac) return false; inFrac = true; continue; }
+                if (c < '0' || c > '9') return false;
+                sb.Append(c);
+                if (inFrac) fracDigits++;
+            }
+            long parsedExp = 0;
+            if (i < n && (s[i] == 'e' || s[i] == 'E'))
+            {
+                i++;
+                bool expNeg = false;
+                if (i < n && (s[i] == '+' || s[i] == '-')) { expNeg = s[i] == '-'; i++; }
+                if (i >= n) return false;
+                while (i < n)
+                {
+                    char c = s[i++];
+                    if (c < '0' || c > '9') return false;
+                    parsedExp = parsedExp * 10 + (c - '0');
+                }
+                if (expNeg) parsedExp = -parsedExp;
+            }
+            string digits = sb.ToString();
+            int firstNonZero = 0;
+            while (firstNonZero < digits.Length && digits[firstNonZero] == '0') firstNonZero++;
+            if (firstNonZero == digits.Length)
+            {
+                neg = false;
+                sig = "";
+                exp = 0;
+                return true;
+            }
+            int lastNonZero = digits.Length - 1;
+            while (lastNonZero > firstNonZero && digits[lastNonZero] == '0') lastNonZero--;
+            int trailingZeros = (digits.Length - 1) - lastNonZero;
+            sig = digits.Substring(firstNonZero, lastNonZero - firstNonZero + 1);
+            exp = parsedExp - fracDigits + trailingZeros;
+            return true;
+        }
+
         private static void SkipTrivia(string s, ref int pos, JsonCommentHandling comments)
         {
             while (pos < s.Length)
@@ -316,6 +378,18 @@ namespace System.Text.Json
         public static JsonDocument Parse(ReadOnlyMemory<char> json, JsonDocumentOptions options = default)
             => new JsonDocument(JsonParser.Parse(new string(json.Span), options));
 
+        public static JsonDocument Parse(Buffers.ReadOnlySequence<byte> utf8Json, JsonDocumentOptions options = default)
+        {
+            byte[] arr = new byte[(int)utf8Json.Length];
+            int offset = 0;
+            foreach (ReadOnlyMemory<byte> seg in utf8Json)
+            {
+                seg.Span.CopyTo(new Span<byte>(arr, offset, seg.Length));
+                offset += seg.Length;
+            }
+            return new JsonDocument(JsonParser.Parse(Encoding.UTF8.GetString(arr), options));
+        }
+
         public static Task<JsonDocument> ParseAsync(Stream utf8Json, JsonDocumentOptions options = default, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<JsonDocument>(cancellationToken);
@@ -334,24 +408,65 @@ namespace System.Text.Json
 
         public static JsonDocument ParseValue(ref Utf8JsonReader reader)
         {
-            string raw = Encoding.UTF8.GetString(reader.RemainingFromTokenStart);
-            int pos = 0;
-            // Read current value using reader.Skip to advance reader
-            reader.Skip();
-            int len = (int)(reader.BytesConsumed - reader.TokenStartIndex);
-            string slice = raw.Length >= len && len > 0 ? raw.Substring(pos, len) : raw;
-            return Parse(slice);
+            Utf8JsonReader saved = reader;
+            try
+            {
+                if (reader.TokenType == JsonTokenType.None)
+                {
+                    if (!reader.Read())
+                        throw new JsonException("Unexpected end of JSON.");
+                }
+                long startByte = reader.TokenStartIndex;
+                ReadOnlySpan<byte> rem = reader.RemainingFromTokenStart;
+                reader.Skip();
+                int byteLen = (int)(reader.BytesConsumed - startByte);
+                ReadOnlySpan<byte> slice = byteLen > 0 && byteLen <= rem.Length ? rem.Slice(0, byteLen) : rem;
+                return Parse(Encoding.UTF8.GetString(slice));
+            }
+            catch
+            {
+                reader = saved;
+                throw;
+            }
         }
 
         public static bool TryParseValue(ref Utf8JsonReader reader, out JsonDocument document)
         {
+            Utf8JsonReader saved = reader;
             try
             {
-                document = ParseValue(ref reader);
+                if (reader.TokenType == JsonTokenType.None)
+                {
+                    if (!reader.Read())
+                    {
+                        reader = saved;
+                        document = null;
+                        return false;
+                    }
+                }
+                long startByte = reader.TokenStartIndex;
+                ReadOnlySpan<byte> rem = reader.RemainingFromTokenStart;
+                if (!reader.TrySkip())
+                {
+                    reader = saved;
+                    document = null;
+                    return false;
+                }
+                int byteLen = (int)(reader.BytesConsumed - startByte);
+                ReadOnlySpan<byte> slice = byteLen > 0 && byteLen <= rem.Length ? rem.Slice(0, byteLen) : rem;
+                document = Parse(Encoding.UTF8.GetString(slice));
                 return true;
+            }
+            catch (JsonException)
+            {
+                reader = saved;
+                document = null;
+                if (!reader.IsFinalBlock) return false;
+                throw;
             }
             catch
             {
+                reader = saved;
                 document = null;
                 return false;
             }
@@ -603,8 +718,7 @@ namespace System.Text.Json
                 case JsonValueKind.String:
                     return element1._node.StringValue == element2._node.StringValue;
                 case JsonValueKind.Number:
-                    if (element1._node.RawText == element2._node.RawText) return true;
-                    return element1.TryGetDouble(out double d1) && element2.TryGetDouble(out double d2) && d1 == d2;
+                    return JsonParser.JsonNumbersEqual(element1._node.RawText, element2._node.RawText);
                 case JsonValueKind.Array:
                     int len = element1.GetArrayLength();
                     if (len != element2.GetArrayLength()) return false;

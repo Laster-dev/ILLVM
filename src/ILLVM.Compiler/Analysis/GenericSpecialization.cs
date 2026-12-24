@@ -200,6 +200,8 @@ public sealed class SpecializedMethod
             sb.Append(GenericContext.FormatTypeKey(Context.Substitute(def.Parameters[i].ParameterType)));
         }
         sb.Append(')');
+        if (def.Name is "op_Explicit" or "op_Implicit" or "op_CheckedExplicit")
+            sb.Append("->").Append(GenericContext.FormatTypeKey(Context.Substitute(def.ReturnType)));
         Key = sb.ToString();
     }
 }

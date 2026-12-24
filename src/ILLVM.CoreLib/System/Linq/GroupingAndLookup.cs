@@ -9,7 +9,7 @@ namespace System.Linq
     }
 
     /// <summary>表示按键分组的元素集合。</summary>
-    public sealed class Grouping<TKey, TElement> : IGrouping<TKey, TElement>
+    public sealed class Grouping<TKey, TElement> : IGrouping<TKey, TElement>, IList<TElement>
     {
         private readonly TKey _key;
         private readonly List<TElement> _elements;
@@ -28,7 +28,15 @@ namespace System.Linq
 
         public TKey Key => _key;
         public int Count => _elements.Count;
-        public TElement this[int index] => _elements[index];
+        public TElement this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)_elements.Count)
+                    throw new ArgumentOutOfRangeException(nameof(index));
+                return _elements[index];
+            }
+        }
 
         internal List<TElement> Elements => _elements;
 
@@ -46,6 +54,28 @@ namespace System.Linq
         public List<TElement>.Enumerator GetEnumerator() => _elements.GetEnumerator();
 
         IEnumerator<TElement> IEnumerable<TElement>.GetEnumerator() => ((IEnumerable<TElement>)_elements).GetEnumerator();
+        Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => ((IEnumerable<TElement>)_elements).GetEnumerator();
+
+        int ICollection<TElement>.Count => _elements.Count;
+        bool ICollection<TElement>.IsReadOnly => true;
+        void ICollection<TElement>.Add(TElement item) => throw new NotSupportedException();
+        void ICollection<TElement>.Clear() => throw new NotSupportedException();
+        bool ICollection<TElement>.Contains(TElement item) => _elements.Contains(item);
+        void ICollection<TElement>.CopyTo(TElement[] array, int arrayIndex) => _elements.CopyTo(array, arrayIndex);
+        bool ICollection<TElement>.Remove(TElement item) => throw new NotSupportedException();
+        int IList<TElement>.IndexOf(TElement item) => _elements.IndexOf(item);
+        void IList<TElement>.Insert(int index, TElement item) => throw new NotSupportedException();
+        void IList<TElement>.RemoveAt(int index) => throw new NotSupportedException();
+        TElement IList<TElement>.this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)_elements.Count)
+                    throw new ArgumentOutOfRangeException(nameof(index));
+                return _elements[index];
+            }
+            set => throw new NotSupportedException();
+        }
     }
 
     /// <summary>定义将数据结构的键映射到值序列的索引器、大小属性和布尔搜索方法。</summary>
@@ -57,7 +87,7 @@ namespace System.Linq
     }
 
     /// <summary>表示键映射到值集合的只读集合。</summary>
-    public sealed class Lookup<TKey, TElement> : ILookup<TKey, TElement>
+    public sealed class Lookup<TKey, TElement> : ILookup<TKey, TElement>, ICollection<IGrouping<TKey, TElement>>
     {
         private readonly List<Grouping<TKey, TElement>> _groups;
         private readonly Dictionary<TKey, int> _keyToIndex;
@@ -132,6 +162,27 @@ namespace System.Linq
         }
 
         public IEnumerator<IGrouping<TKey, TElement>> GetEnumerator() => new RefEnumerator(_groups);
+        Collections.IEnumerator Collections.IEnumerable.GetEnumerator() => new RefEnumerator(_groups);
+
+        bool ICollection<IGrouping<TKey, TElement>>.IsReadOnly => true;
+        void ICollection<IGrouping<TKey, TElement>>.Add(IGrouping<TKey, TElement> item) => throw new NotSupportedException();
+        void ICollection<IGrouping<TKey, TElement>>.Clear() => throw new NotSupportedException();
+        bool ICollection<IGrouping<TKey, TElement>>.Remove(IGrouping<TKey, TElement> item) => throw new NotSupportedException();
+        bool ICollection<IGrouping<TKey, TElement>>.Contains(IGrouping<TKey, TElement> item)
+        {
+            if (item == null) return false;
+            for (int i = 0; i < _groups.Count; i++)
+                if (ReferenceEquals(_groups[i], item)) return true;
+            return false;
+        }
+        void ICollection<IGrouping<TKey, TElement>>.CopyTo(IGrouping<TKey, TElement>[] array, int arrayIndex)
+        {
+            if (array == null) throw new ArgumentNullException(nameof(array));
+            if (arrayIndex < 0) throw new ArgumentOutOfRangeException(nameof(arrayIndex));
+            if (array.Length - arrayIndex < _groups.Count) throw new ArgumentException("Destination array is not long enough.");
+            for (int i = 0; i < _groups.Count; i++)
+                array[arrayIndex + i] = _groups[i];
+        }
 
         private sealed class RefEnumerator : IEnumerator<IGrouping<TKey, TElement>>
         {
