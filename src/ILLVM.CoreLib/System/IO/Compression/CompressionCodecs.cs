@@ -13,12 +13,12 @@ namespace System.IO.Compression
 
         public DeflateDecoder()
         {
-            _state = new CodecDecoderState(CodecKind.Deflate);
+            _state = new CodecDecoderState(StreamingCodecFormat.Deflate);
         }
 
         public OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten)
         {
-            _state ??= new CodecDecoderState(CodecKind.Deflate);
+            _state ??= new CodecDecoderState(StreamingCodecFormat.Deflate);
             return _state.Decompress(source, destination, out bytesConsumed, out bytesWritten);
         }
 
@@ -46,12 +46,12 @@ namespace System.IO.Compression
 
         public GZipDecoder()
         {
-            _state = new CodecDecoderState(CodecKind.GZip);
+            _state = new CodecDecoderState(StreamingCodecFormat.GZip);
         }
 
         public OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten)
         {
-            _state ??= new CodecDecoderState(CodecKind.GZip);
+            _state ??= new CodecDecoderState(StreamingCodecFormat.GZip);
             return _state.Decompress(source, destination, out bytesConsumed, out bytesWritten);
         }
 
@@ -79,12 +79,12 @@ namespace System.IO.Compression
 
         public ZLibDecoder()
         {
-            _state = new CodecDecoderState(CodecKind.ZLib);
+            _state = new CodecDecoderState(StreamingCodecFormat.ZLib);
         }
 
         public OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten)
         {
-            _state ??= new CodecDecoderState(CodecKind.ZLib);
+            _state ??= new CodecDecoderState(StreamingCodecFormat.ZLib);
             return _state.Decompress(source, destination, out bytesConsumed, out bytesWritten);
         }
 
@@ -112,37 +112,38 @@ namespace System.IO.Compression
 
         public DeflateEncoder()
         {
-            _state = new CodecEncoderState(CodecKind.Deflate, CompressionLevel.Optimal, windowLog: 15);
+            _state = new CodecEncoderState(StreamingCodecFormat.Deflate, CompressionLevel.Optimal, windowLog: 15);
         }
 
         public DeflateEncoder(ZLibCompressionOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
-            _state = new CodecEncoderState(CodecKind.Deflate, CompressionCodecHelpers.QualityToLevel(options.CompressionLevel), windowLog: 15);
+            int wLog = options.WindowLog2 == -1 ? 15 : options.WindowLog2;
+            _state = new CodecEncoderState(StreamingCodecFormat.Deflate, CompressionCodecHelpers.QualityToLevel(options.CompressionLevel), windowLog: wLog);
         }
 
         public DeflateEncoder(int quality)
         {
             CompressionCodecHelpers.ValidateQuality(quality);
-            _state = new CodecEncoderState(CodecKind.Deflate, CompressionCodecHelpers.QualityToLevel(quality), windowLog: 15);
+            _state = new CodecEncoderState(StreamingCodecFormat.Deflate, CompressionCodecHelpers.QualityToLevel(quality), windowLog: 15);
         }
 
         public DeflateEncoder(int quality, int windowLog)
         {
             CompressionCodecHelpers.ValidateQuality(quality);
             CompressionCodecHelpers.ValidateWindowLog(windowLog);
-            _state = new CodecEncoderState(CodecKind.Deflate, CompressionCodecHelpers.QualityToLevel(quality), windowLog);
+            _state = new CodecEncoderState(StreamingCodecFormat.Deflate, CompressionCodecHelpers.QualityToLevel(quality), windowLog);
         }
 
         public OperationStatus Compress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten, bool isFinalBlock)
         {
-            _state ??= new CodecEncoderState(CodecKind.Deflate, CompressionLevel.Optimal, windowLog: 15);
+            _state ??= new CodecEncoderState(StreamingCodecFormat.Deflate, CompressionLevel.Optimal, windowLog: 15);
             return _state.Compress(source, destination, out bytesConsumed, out bytesWritten, isFinalBlock);
         }
 
         public OperationStatus Flush(Span<byte> destination, out int bytesWritten)
         {
-            _state ??= new CodecEncoderState(CodecKind.Deflate, CompressionLevel.Optimal, windowLog: 15);
+            _state ??= new CodecEncoderState(StreamingCodecFormat.Deflate, CompressionLevel.Optimal, windowLog: 15);
             return _state.Flush(destination, out bytesWritten);
         }
 
@@ -189,37 +190,38 @@ namespace System.IO.Compression
 
         public GZipEncoder()
         {
-            _state = new CodecEncoderState(CodecKind.GZip, CompressionLevel.Optimal, windowLog: 15);
+            _state = new CodecEncoderState(StreamingCodecFormat.GZip, CompressionLevel.Optimal, windowLog: 15);
         }
 
         public GZipEncoder(ZLibCompressionOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
-            _state = new CodecEncoderState(CodecKind.GZip, CompressionCodecHelpers.QualityToLevel(options.CompressionLevel), windowLog: 15);
+            int wLog = options.WindowLog2 == -1 ? 15 : options.WindowLog2;
+            _state = new CodecEncoderState(StreamingCodecFormat.GZip, CompressionCodecHelpers.QualityToLevel(options.CompressionLevel), windowLog: wLog);
         }
 
         public GZipEncoder(int quality)
         {
             CompressionCodecHelpers.ValidateQuality(quality);
-            _state = new CodecEncoderState(CodecKind.GZip, CompressionCodecHelpers.QualityToLevel(quality), windowLog: 15);
+            _state = new CodecEncoderState(StreamingCodecFormat.GZip, CompressionCodecHelpers.QualityToLevel(quality), windowLog: 15);
         }
 
         public GZipEncoder(int quality, int windowLog)
         {
             CompressionCodecHelpers.ValidateQuality(quality);
             CompressionCodecHelpers.ValidateWindowLog(windowLog);
-            _state = new CodecEncoderState(CodecKind.GZip, CompressionCodecHelpers.QualityToLevel(quality), windowLog);
+            _state = new CodecEncoderState(StreamingCodecFormat.GZip, CompressionCodecHelpers.QualityToLevel(quality), windowLog);
         }
 
         public OperationStatus Compress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten, bool isFinalBlock)
         {
-            _state ??= new CodecEncoderState(CodecKind.GZip, CompressionLevel.Optimal, windowLog: 15);
+            _state ??= new CodecEncoderState(StreamingCodecFormat.GZip, CompressionLevel.Optimal, windowLog: 15);
             return _state.Compress(source, destination, out bytesConsumed, out bytesWritten, isFinalBlock);
         }
 
         public OperationStatus Flush(Span<byte> destination, out int bytesWritten)
         {
-            _state ??= new CodecEncoderState(CodecKind.GZip, CompressionLevel.Optimal, windowLog: 15);
+            _state ??= new CodecEncoderState(StreamingCodecFormat.GZip, CompressionLevel.Optimal, windowLog: 15);
             return _state.Flush(destination, out bytesWritten);
         }
 
@@ -266,37 +268,38 @@ namespace System.IO.Compression
 
         public ZLibEncoder()
         {
-            _state = new CodecEncoderState(CodecKind.ZLib, CompressionLevel.Optimal, windowLog: 15);
+            _state = new CodecEncoderState(StreamingCodecFormat.ZLib, CompressionLevel.Optimal, windowLog: 15);
         }
 
         public ZLibEncoder(ZLibCompressionOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
-            _state = new CodecEncoderState(CodecKind.ZLib, CompressionCodecHelpers.QualityToLevel(options.CompressionLevel), windowLog: 15);
+            int wLog = options.WindowLog2 == -1 ? 15 : options.WindowLog2;
+            _state = new CodecEncoderState(StreamingCodecFormat.ZLib, CompressionCodecHelpers.QualityToLevel(options.CompressionLevel), windowLog: wLog);
         }
 
         public ZLibEncoder(int quality)
         {
             CompressionCodecHelpers.ValidateQuality(quality);
-            _state = new CodecEncoderState(CodecKind.ZLib, CompressionCodecHelpers.QualityToLevel(quality), windowLog: 15);
+            _state = new CodecEncoderState(StreamingCodecFormat.ZLib, CompressionCodecHelpers.QualityToLevel(quality), windowLog: 15);
         }
 
         public ZLibEncoder(int quality, int windowLog)
         {
             CompressionCodecHelpers.ValidateQuality(quality);
             CompressionCodecHelpers.ValidateWindowLog(windowLog);
-            _state = new CodecEncoderState(CodecKind.ZLib, CompressionCodecHelpers.QualityToLevel(quality), windowLog);
+            _state = new CodecEncoderState(StreamingCodecFormat.ZLib, CompressionCodecHelpers.QualityToLevel(quality), windowLog);
         }
 
         public OperationStatus Compress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten, bool isFinalBlock)
         {
-            _state ??= new CodecEncoderState(CodecKind.ZLib, CompressionLevel.Optimal, windowLog: 15);
+            _state ??= new CodecEncoderState(StreamingCodecFormat.ZLib, CompressionLevel.Optimal, windowLog: 15);
             return _state.Compress(source, destination, out bytesConsumed, out bytesWritten, isFinalBlock);
         }
 
         public OperationStatus Flush(Span<byte> destination, out int bytesWritten)
         {
-            _state ??= new CodecEncoderState(CodecKind.ZLib, CompressionLevel.Optimal, windowLog: 15);
+            _state ??= new CodecEncoderState(StreamingCodecFormat.ZLib, CompressionLevel.Optimal, windowLog: 15);
             return _state.Flush(destination, out bytesWritten);
         }
 
@@ -337,13 +340,6 @@ namespace System.IO.Compression
         }
     }
 
-    internal enum CodecKind
-    {
-        Deflate,
-        GZip,
-        ZLib,
-    }
-
     internal static class CompressionCodecHelpers
     {
         internal static void ValidateQuality(int quality)
@@ -378,7 +374,6 @@ namespace System.IO.Compression
         {
             if (inputLength < 0)
                 throw new ArgumentOutOfRangeException("inputLength", "Input length must be non-negative.");
-            // Stored block overhead: 5 bytes per 65535 bytes + format header/trailer margin.
             long blocks = (inputLength / 65535L) + 1L;
             long maxDeflate = checked(inputLength + (blocks * 5L) + overheadBytes);
             return maxDeflate;
@@ -401,316 +396,73 @@ namespace System.IO.Compression
             OperationStatus status = encoder.Compress(source, destination, out _, out bytesWritten, isFinalBlock: true);
             return status == OperationStatus.Done;
         }
-
-        internal static Stream CreateStream(CodecKind kind, Stream inner, CompressionMode mode, CompressionLevel level, bool leaveOpen)
-        {
-            return (kind, mode) switch
-            {
-                (CodecKind.Deflate, CompressionMode.Decompress) => new DeflateStream(inner, CompressionMode.Decompress, leaveOpen),
-                (CodecKind.GZip, CompressionMode.Decompress) => new GZipStream(inner, CompressionMode.Decompress, leaveOpen),
-                (CodecKind.ZLib, CompressionMode.Decompress) => new ZLibStream(inner, CompressionMode.Decompress, leaveOpen),
-                (CodecKind.Deflate, CompressionMode.Compress) => new DeflateStream(inner, level, leaveOpen),
-                (CodecKind.GZip, CompressionMode.Compress) => new GZipStream(inner, level, leaveOpen),
-                (CodecKind.ZLib, CompressionMode.Compress) => new ZLibStream(inner, level, leaveOpen),
-                _ => throw new ArgumentOutOfRangeException(nameof(mode)),
-            };
-        }
     }
 
+    /// <summary>
+    /// 零 MemoryStream 缓冲的增量流式解码器状态封装（直接委托给 StreamingCompressionDecoder）。
+    /// </summary>
     internal sealed class CodecDecoderState : IDisposable
     {
-        private readonly CodecKind _kind;
-        private MemoryStream _inputBuffer;
-        private byte[] _pendingOutput;
-        private int _pendingOffset;
-        private int _pendingCount;
-        private bool _finished;
-        private bool _faulted;
+        private readonly StreamingCompressionDecoder _decoder;
         private bool _disposed;
 
-        public CodecDecoderState(CodecKind kind)
+        public CodecDecoderState(StreamingCodecFormat format)
         {
-            _kind = kind;
-            _inputBuffer = new MemoryStream();
-            _pendingOutput = Array.Empty<byte>();
+            _decoder = new StreamingCompressionDecoder(format);
         }
 
         public OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten)
         {
             if (_disposed) throw new ObjectDisposedException("CodecDecoder");
-            bytesConsumed = 0;
-            bytesWritten = 0;
-
-            if (_faulted)
-            {
-                return OperationStatus.InvalidData;
-            }
-
-            if (_pendingCount > 0)
-            {
-                if (destination.IsEmpty)
-                    return OperationStatus.DestinationTooSmall;
-                int copy = Math.Min(_pendingCount, destination.Length);
-                _pendingOutput.AsSpan(_pendingOffset, copy).CopyTo(destination);
-                _pendingOffset += copy;
-                _pendingCount -= copy;
-                bytesWritten += copy;
-                if (_pendingCount > 0)
-                    return OperationStatus.DestinationTooSmall;
-                if (_finished)
-                    return OperationStatus.Done;
-            }
-
-            if (destination.IsEmpty && (!source.IsEmpty || _inputBuffer.Length > 0))
-            {
-                return OperationStatus.DestinationTooSmall;
-            }
-
-            if (!source.IsEmpty)
-            {
-                if (_finished) _finished = false;
-                byte[] rented = ArrayPool<byte>.Shared.Rent(source.Length);
-                source.CopyTo(rented);
-                _inputBuffer.Write(rented, 0, source.Length);
-                ArrayPool<byte>.Shared.Return(rented);
-                bytesConsumed = source.Length;
-            }
-
-            if (_inputBuffer.Length == 0)
-            {
-                return _finished ? OperationStatus.Done : OperationStatus.NeedMoreData;
-            }
-
-            try
-            {
-                byte[] compressed = _inputBuffer.ToArray();
-                using var compressedStream = new MemoryStream(compressed, writable: false);
-                using Stream decoderStream = CompressionCodecHelpers.CreateStream(
-                    _kind,
-                    compressedStream,
-                    CompressionMode.Decompress,
-                    CompressionLevel.Optimal,
-                    leaveOpen: false);
-
-                using var outputStream = new MemoryStream();
-                decoderStream.CopyTo(outputStream);
-
-                byte[] decompressed = outputStream.ToArray();
-                int available = decompressed.Length;
-                int toDest = Math.Min(available, destination.Length - bytesWritten);
-                if (toDest > 0)
-                {
-                    decompressed.AsSpan(0, toDest).CopyTo(destination.Slice(bytesWritten));
-                    bytesWritten += toDest;
-                }
-
-                _inputBuffer.SetLength(0);
-                _finished = true;
-                int remaining = available - toDest;
-                if (remaining > 0)
-                {
-                    _pendingOutput = new byte[remaining];
-                    decompressed.AsSpan(toDest, remaining).CopyTo(_pendingOutput);
-                    _pendingOffset = 0;
-                    _pendingCount = remaining;
-                    return OperationStatus.DestinationTooSmall;
-                }
-
-                return OperationStatus.Done;
-            }
-            catch (InvalidDataException)
-            {
-                _faulted = true;
-                return OperationStatus.InvalidData;
-            }
-            catch (IOException)
-            {
-                return OperationStatus.NeedMoreData;
-            }
+            return _decoder.Decompress(source, destination, out bytesConsumed, out bytesWritten);
         }
 
         public void Reset()
         {
             if (_disposed) throw new ObjectDisposedException("CodecDecoder");
-            _inputBuffer.Dispose();
-            _inputBuffer = new MemoryStream();
-            _pendingOutput = Array.Empty<byte>();
-            _pendingOffset = 0;
-            _pendingCount = 0;
-            _finished = false;
-            _faulted = false;
+            _decoder.Reset();
         }
 
         public void Dispose()
         {
-            if (_disposed) return;
             _disposed = true;
-            _inputBuffer.Dispose();
-            _pendingOutput = Array.Empty<byte>();
-            _pendingOffset = 0;
-            _pendingCount = 0;
         }
     }
 
+    /// <summary>
+    /// 零 MemoryStream 缓冲的增量流式编码器状态封装（直接委托给 StreamingCompressionEncoder）。
+    /// </summary>
     internal sealed class CodecEncoderState : IDisposable
     {
-        private readonly CodecKind _kind;
-        private readonly CompressionLevel _level;
-        private readonly int _windowLog;
-        private MemoryStream _inputBuffer;
-        private byte[] _pendingOutput;
-        private int _pendingOffset;
-        private int _pendingCount;
-        private bool _finalized;
+        private readonly StreamingCompressionEncoder _encoder;
         private bool _disposed;
 
-        public CodecEncoderState(CodecKind kind, CompressionLevel level, int windowLog)
+        public CodecEncoderState(StreamingCodecFormat format, CompressionLevel level, int windowLog)
         {
-            _kind = kind;
-            _level = level;
-            _windowLog = windowLog;
-            _inputBuffer = new MemoryStream();
-            _pendingOutput = Array.Empty<byte>();
+            _encoder = new StreamingCompressionEncoder(format, level, windowLog);
         }
 
         public OperationStatus Compress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten, bool isFinalBlock)
         {
             if (_disposed) throw new ObjectDisposedException("CodecEncoder");
-            _ = _windowLog;
-            bytesConsumed = 0;
-            bytesWritten = 0;
-
-            if (_pendingCount > 0)
-            {
-                if (destination.IsEmpty)
-                    return OperationStatus.DestinationTooSmall;
-                int copy = Math.Min(_pendingCount, destination.Length);
-                _pendingOutput.AsSpan(_pendingOffset, copy).CopyTo(destination);
-                _pendingOffset += copy;
-                _pendingCount -= copy;
-                bytesWritten += copy;
-                if (_pendingCount > 0)
-                    return OperationStatus.DestinationTooSmall;
-                if (_finalized)
-                    return OperationStatus.Done;
-            }
-
-            if (destination.IsEmpty && (!source.IsEmpty || isFinalBlock))
-            {
-                return OperationStatus.DestinationTooSmall;
-            }
-
-            if (!source.IsEmpty)
-            {
-                byte[] rented = ArrayPool<byte>.Shared.Rent(source.Length);
-                source.CopyTo(rented);
-                _inputBuffer.Write(rented, 0, source.Length);
-                ArrayPool<byte>.Shared.Return(rented);
-                bytesConsumed = source.Length;
-            }
-
-            if (!isFinalBlock)
-            {
-                return OperationStatus.Done;
-            }
-
-            return EmitFinalizedOutput(destination, ref bytesWritten);
+            return _encoder.Compress(source, destination, out bytesConsumed, out bytesWritten, isFinalBlock ? DeflateFlushMode.Finish : DeflateFlushMode.None);
         }
 
         public OperationStatus Flush(Span<byte> destination, out int bytesWritten)
         {
             if (_disposed) throw new ObjectDisposedException("CodecEncoder");
-            bytesWritten = 0;
-
-            if (_pendingCount > 0)
-            {
-                if (destination.IsEmpty)
-                    return OperationStatus.DestinationTooSmall;
-                int copy = Math.Min(_pendingCount, destination.Length);
-                _pendingOutput.AsSpan(_pendingOffset, copy).CopyTo(destination);
-                _pendingOffset += copy;
-                _pendingCount -= copy;
-                bytesWritten += copy;
-                if (_pendingCount > 0)
-                    return OperationStatus.DestinationTooSmall;
-                return OperationStatus.Done;
-            }
-
-            if (_inputBuffer.Length == 0 && _finalized)
-            {
-                return OperationStatus.Done;
-            }
-
-            return EmitOutput(destination, ref bytesWritten, finalizeStream: false);
-        }
-
-        private OperationStatus EmitFinalizedOutput(Span<byte> destination, ref int bytesWritten)
-            => EmitOutput(destination, ref bytesWritten, finalizeStream: true);
-
-        private OperationStatus EmitOutput(Span<byte> destination, ref int bytesWritten, bool finalizeStream)
-        {
-            if (!_finalized || !finalizeStream)
-            {
-                byte[] raw = _inputBuffer.ToArray();
-                _inputBuffer.SetLength(0);
-                using var outputStream = new MemoryStream();
-                using (Stream encoderStream = CompressionCodecHelpers.CreateStream(
-                    _kind,
-                    outputStream,
-                    CompressionMode.Compress,
-                    _level,
-                    leaveOpen: true))
-                {
-                    if (raw.Length > 0)
-                    {
-                        encoderStream.Write(raw, 0, raw.Length);
-                    }
-                    encoderStream.Flush();
-                }
-
-                byte[] encoded = outputStream.ToArray();
-                int available = encoded.Length;
-                int toDest = Math.Min(available, destination.Length - bytesWritten);
-                if (toDest > 0)
-                {
-                    encoded.AsSpan(0, toDest).CopyTo(destination.Slice(bytesWritten));
-                    bytesWritten += toDest;
-                }
-
-                if (finalizeStream) _finalized = true;
-                int remaining = available - toDest;
-                if (remaining > 0)
-                {
-                    _pendingOutput = new byte[remaining];
-                    encoded.AsSpan(toDest, remaining).CopyTo(_pendingOutput);
-                    _pendingOffset = 0;
-                    _pendingCount = remaining;
-                    return OperationStatus.DestinationTooSmall;
-                }
-            }
-
-            return OperationStatus.Done;
+            return _encoder.Compress(ReadOnlySpan<byte>.Empty, destination, out _, out bytesWritten, DeflateFlushMode.SyncFlush);
         }
 
         public void Reset()
         {
             if (_disposed) throw new ObjectDisposedException("CodecEncoder");
-            _inputBuffer.Dispose();
-            _inputBuffer = new MemoryStream();
-            _pendingOutput = Array.Empty<byte>();
-            _pendingOffset = 0;
-            _pendingCount = 0;
-            _finalized = false;
+            _encoder.Reset();
         }
 
         public void Dispose()
         {
-            if (_disposed) return;
             _disposed = true;
-            _inputBuffer.Dispose();
-            _pendingOutput = Array.Empty<byte>();
-            _pendingOffset = 0;
-            _pendingCount = 0;
         }
     }
 }

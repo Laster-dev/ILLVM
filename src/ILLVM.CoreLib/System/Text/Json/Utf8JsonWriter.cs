@@ -7,14 +7,19 @@ using System.Threading.Tasks;
 namespace System.Text.Json
 {
     /// <summary>
-    /// 高性能只进 UTF-8 JSON 写入器（对齐 .NET 11 System.Text.Json.Utf8JsonWriter，零反射、零 GC、全 ARC 托管）。
+    /// 高性能零拷贝只进 UTF-8 JSON 写入器（直接写入 IBufferWriter&lt;byte&gt; 租借内存或 Stream 池化缓冲，零 MemoryStream 二次拷贝，全 ARC 托管）。
     /// </summary>
     public sealed class Utf8JsonWriter : IDisposable
     {
+        private const int DefaultStreamBufferSize = 16384;
+        private const int DefaultGrowthSize = 4096;
+
         private Stream _stream;
         private IBufferWriter<byte> _output;
         private JsonWriterOptions _options;
-        private MemoryStream _buffer;
+        private byte[] _streamBuffer;
+        private Memory<byte> _memory;
+        private int _bytesPending;
         private long _bytesCommitted;
         private int _depth;
         private bool[] _inObjectStack;
@@ -30,7 +35,8 @@ namespace System.Text.Json
             if (!utf8Json.CanWrite) throw new ArgumentException("Stream is not writable.", "utf8Json");
             _stream = utf8Json;
             _options = options;
-            _buffer = new MemoryStream();
+            _streamBuffer = ArrayPool<byte>.Shared.Rent(DefaultStreamBufferSize);
+            _memory = _streamBuffer.AsMemory();
             _inObjectStack = new bool[64];
             _hasItemsStack = new bool[64];
         }
@@ -40,67 +46,79 @@ namespace System.Text.Json
             if (bufferWriter == null) throw new ArgumentNullException("bufferWriter");
             _output = bufferWriter;
             _options = options;
-            _buffer = new MemoryStream();
+            _memory = Memory<byte>.Empty;
             _inObjectStack = new bool[64];
             _hasItemsStack = new bool[64];
         }
 
         public JsonWriterOptions Options => _options;
         public int CurrentDepth => _depth;
-        public int BytesPending => _buffer == null ? 0 : (int)_buffer.Length;
+        public int BytesPending => _bytesPending;
         public long BytesCommitted => _bytesCommitted;
 
         public void Flush()
         {
             if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
-            if (_buffer == null) return;
-            if (_buffer.Length > 0)
+            if (_bytesPending > 0)
             {
-                byte[] data = _buffer.ToArray();
                 if (_output != null)
                 {
-                    int offset = 0;
-                    while (offset < data.Length)
-                    {
-                        Span<byte> dest = _output.GetSpan(data.Length - offset);
-                        if (dest.Length == 0)
-                            throw new InvalidOperationException("IBufferWriter.GetSpan returned an empty span.");
-                        int toCopy = dest.Length < (data.Length - offset) ? dest.Length : (data.Length - offset);
-                        new ReadOnlySpan<byte>(data, offset, toCopy).CopyTo(dest);
-                        _output.Advance(toCopy);
-                        offset += toCopy;
-                    }
+                    _output.Advance(_bytesPending);
+                    _memory = Memory<byte>.Empty;
                 }
-                else if (_stream != null)
+                else if (_stream != null && _streamBuffer != null)
                 {
-                    _stream.Write(data, 0, data.Length);
+                    _stream.Write(_streamBuffer, 0, _bytesPending);
                 }
-                _bytesCommitted += data.Length;
-                _buffer.SetLength(0);
+                _bytesCommitted += _bytesPending;
+                _bytesPending = 0;
             }
             _stream?.Flush();
         }
 
-        public Task FlushAsync(CancellationToken cancellationToken = default)
+        public async Task FlushAsync(CancellationToken cancellationToken = default)
         {
             if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
-            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
-            Flush();
-            return Task.CompletedTask;
+            if (cancellationToken.IsCancellationRequested)
+            {
+                await Task.FromCanceled(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            if (_bytesPending > 0)
+            {
+                if (_output != null)
+                {
+                    _output.Advance(_bytesPending);
+                    _memory = Memory<byte>.Empty;
+                }
+                else if (_stream != null && _streamBuffer != null)
+                {
+                    await _stream.WriteAsync(_streamBuffer, 0, _bytesPending, cancellationToken).ConfigureAwait(false);
+                }
+                _bytesCommitted += _bytesPending;
+                _bytesPending = 0;
+            }
+            if (_stream != null)
+            {
+                await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
         }
 
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
-            Dispose();
-            return ValueTask.CompletedTask;
+            if (!_disposed)
+            {
+                await FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                DisposeCore();
+            }
         }
 
         public void Reset()
         {
             if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
-            if (_buffer == null) _buffer = new MemoryStream();
-            else _buffer.SetLength(0);
+            _bytesPending = 0;
             _bytesCommitted = 0;
+            _memory = _streamBuffer != null ? _streamBuffer.AsMemory() : Memory<byte>.Empty;
             _depth = 0;
             _justWrotePropertyName = false;
             _hasRootValue = false;
@@ -114,6 +132,10 @@ namespace System.Text.Json
             if (!utf8Json.CanWrite) throw new ArgumentException("Stream is not writable.", "utf8Json");
             _stream = utf8Json;
             _output = null;
+            if (_streamBuffer == null)
+            {
+                _streamBuffer = ArrayPool<byte>.Shared.Rent(DefaultStreamBufferSize);
+            }
             Reset();
         }
 
@@ -130,6 +152,11 @@ namespace System.Text.Json
             if (bufferWriter == null) throw new ArgumentNullException("bufferWriter");
             _output = bufferWriter;
             _stream = null;
+            if (_streamBuffer != null)
+            {
+                ArrayPool<byte>.Shared.Return(_streamBuffer);
+                _streamBuffer = null;
+            }
             Reset();
         }
 
@@ -144,14 +171,21 @@ namespace System.Text.Json
         {
             if (!_disposed)
             {
-                if (_buffer != null)
-                {
-                    Flush();
-                    _buffer.Dispose();
-                    _buffer = null;
-                }
-                _disposed = true;
+                Flush();
+                DisposeCore();
             }
+        }
+
+        private void DisposeCore()
+        {
+            _disposed = true;
+            if (_streamBuffer != null)
+            {
+                ArrayPool<byte>.Shared.Return(_streamBuffer);
+                _streamBuffer = null;
+            }
+            _memory = Memory<byte>.Empty;
+            _bytesPending = 0;
             _bytesCommitted = 0;
             _depth = 0;
             _justWrotePropertyName = false;
@@ -161,43 +195,93 @@ namespace System.Text.Json
             _output = null;
         }
 
-        private void EnsureOutputCapacity(int additionalBytes)
+        private Span<byte> GetWritableSpan(int requiredBytes)
         {
             if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
+            if (_memory.Length - _bytesPending < requiredBytes)
+            {
+                Grow(requiredBytes);
+            }
+            return _memory.Span.Slice(_bytesPending, requiredBytes);
+        }
+
+        private void Grow(int requiredBytes)
+        {
             if (_output != null)
             {
-                int needed = (int)_buffer.Length + additionalBytes;
-                if (needed > 0)
+                if (_bytesPending > 0)
                 {
-                    Span<byte> span = _output.GetSpan(needed);
-                    if (span.Length < needed)
-                        throw new InvalidOperationException("IBufferWriter.GetSpan returned a span smaller than requested.");
+                    _output.Advance(_bytesPending);
+                    _bytesCommitted += _bytesPending;
+                    _bytesPending = 0;
                 }
+                int sizeHint = requiredBytes > DefaultGrowthSize ? requiredBytes : DefaultGrowthSize;
+                _memory = _output.GetMemory(sizeHint);
+                if (_memory.Length < requiredBytes)
+                {
+                    _memory = Memory<byte>.Empty;
+                    throw new InvalidOperationException("IBufferWriter.GetMemory returned a buffer smaller than requested.");
+                }
+            }
+            else if (_stream != null)
+            {
+                if (_bytesPending > 0 && _streamBuffer != null)
+                {
+                    _stream.Write(_streamBuffer, 0, _bytesPending);
+                    _bytesCommitted += _bytesPending;
+                    _bytesPending = 0;
+                }
+                if (_streamBuffer == null || _streamBuffer.Length < requiredBytes)
+                {
+                    int newSize = requiredBytes > DefaultStreamBufferSize ? requiredBytes : DefaultStreamBufferSize;
+                    if (_streamBuffer != null) ArrayPool<byte>.Shared.Return(_streamBuffer);
+                    _streamBuffer = ArrayPool<byte>.Shared.Rent(newSize);
+                }
+                _memory = _streamBuffer.AsMemory();
             }
         }
 
         private void WriteAscii(string s)
         {
-            byte[] b = Encoding.UTF8.GetBytes(s);
-            EnsureOutputCapacity(b.Length);
-            _buffer.Write(b, 0, b.Length);
+            if (string.IsNullOrEmpty(s)) return;
+            // Fast path: check if pure ASCII to avoid UTF-8 byte-count pass
+            bool pureAscii = true;
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] >= 0x80) { pureAscii = false; break; }
+            }
+            if (pureAscii)
+            {
+                Span<byte> dst = GetWritableSpan(s.Length);
+                for (int i = 0; i < s.Length; i++) dst[i] = (byte)s[i];
+                _bytesPending += s.Length;
+                return;
+            }
+            int byteCount = Encoding.UTF8.GetByteCount(s);
+            Span<byte> utf8Dst = GetWritableSpan(byteCount);
+            Encoding.UTF8.GetBytes(s.AsSpan(), utf8Dst);
+            _bytesPending += byteCount;
         }
 
         private void WriteByte(byte b)
         {
-            EnsureOutputCapacity(1);
-            _buffer.WriteByte(b);
+            Span<byte> dst = GetWritableSpan(1);
+            dst[0] = b;
+            _bytesPending++;
         }
 
         private void WriteIndent()
         {
             if (!_options.Indented) return;
             string nl = string.IsNullOrEmpty(_options.NewLine) ? Environment.NewLine : _options.NewLine;
-            WriteAscii(nl);
             char ch = _options.IndentCharacter == '\0' ? ' ' : _options.IndentCharacter;
             int sz = _options.IndentSize > 0 ? _options.IndentSize : 2;
-            int total = _depth * sz;
-            for (int i = 0; i < total; i++) WriteByte((byte)ch);
+            int spaces = _depth * sz;
+            int total = nl.Length + spaces;
+            Span<byte> dst = GetWritableSpan(total);
+            for (int i = 0; i < nl.Length; i++) dst[i] = (byte)nl[i];
+            for (int i = 0; i < spaces; i++) dst[nl.Length + i] = (byte)ch;
+            _bytesPending += total;
         }
 
         private void ValidateWritingValue()

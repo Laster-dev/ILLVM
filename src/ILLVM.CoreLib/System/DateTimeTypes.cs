@@ -139,9 +139,11 @@ namespace System
         {
             DateTime dt = DateTime;
             if (format == "O" || format == "o")
-                return dt.ToString("O", formatProvider) + (_offset == TimeSpan.Zero ? "Z" : FormatOffset(_offset));
+                return dt.ToString("O", formatProvider) + FormatOffset(_offset);
             if (format == "d" || format == "t" || format == "T")
                 return dt.ToString(format, formatProvider);
+            if (format != null && (format.EndsWith("K") || format.EndsWith("zzz") || format.Contains("'T'") || format.Contains("THH")))
+                return dt.ToString(format, formatProvider) + FormatOffset(_offset);
             return dt.ToString(format, formatProvider) + " " + FormatOffset(_offset);
         }
 
