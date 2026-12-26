@@ -5,9 +5,11 @@ namespace ILLVM.Compiler.CodeGen;
 /// <summary>
 /// 函数级 LLVM IR ARC 窥孔优化器（100% 保守安全）：
 /// 1. 消除对 null 与永生全局常量（@.str.* / @illvm_type_* / @illvm_mi_*）的无意义 retain/release；
-/// 2. 在单基本块内跟踪栈槽 %s.* 别名（store -> load），消除成对冗余的 retain/release：
+/// 2. 在单基本块内跟踪栈槽 %s.* 别名（store -> load）与未取地址局部 %l.* 所有权，消除成对冗余的 retain/release：
 ///    - 若目标为只读借用参数（%arg.k，调用方保证整个被调期间存活），可跨任意非释放同块指令配对消除；
-///    - 若目标为普通 SSA 指针，在无任何 call 指令介入的安全区间内配对消除。
+///    - 若目标由未取地址且未被覆盖的局部变量（%l.k）强持有，可在 %l.k 被覆盖前跨任意 call 安全配对消除；
+///    - 若刚分配/返回的新鲜拥有值（freshOwned）直接存入未取地址局部变量（%l.k）且无别名逃逸，store 消费新鲜所有权并将待配对 retain 绑定到 %l.k 生命周期；
+///    - 对纯只读/非释放 runtime call 与 LLVM 纯数学内建函数，允许普通 pending retain 安全跨越。
 /// </summary>
 internal static class ArcPeepholeOptimizer
 {
@@ -195,6 +197,11 @@ internal static class ArcPeepholeOptimizer
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         // %tN -> 来源局部变量 %l.k（仅记录未被取地址的 ptr 局部变量的直接 load）
         var localSourceOf = new Dictionary<string, string>(StringComparer.Ordinal);
+        // 规范 SSA 值 -> 当前强持有该值的未取地址局部变量 %l.k（store ptr X, ptr %l.k 后建立，覆写 %l.k 时失效）
+        var localHoldsValue = new Dictionary<string, string>(StringComparer.Ordinal);
+        // 尚未逃逸的新鲜拥有返回值（allocator / @illvm_fn_* / @illvm_iface_* 返回的 +1 指针）；
+        // 在首次存入未取地址局部变量 %l.k 时，其 +1 转移给 %l.k，不会误消费同值上的 pending retain。
+        var freshOwned = new HashSet<string>(StringComparer.Ordinal);
         // 规范 SSA 值 -> 未配对的 retain 行号栈（OwnerLocal 非空表示由未被覆盖的局部变量持有强引用）
         var pendingRetains = new Dictionary<string, Stack<(int LineIdx, bool IsBorrowed, string? OwnerLocal)>>(StringComparer.Ordinal);
 
@@ -203,6 +210,15 @@ internal static class ArcPeepholeOptimizer
             while (aliases.TryGetValue(operand, out var next) && next != operand)
                 operand = next;
             return operand;
+        }
+
+        string? FindOwnerLocal(string canon)
+        {
+            if (localSourceOf.TryGetValue(canon, out var loc))
+                return loc;
+            if (localHoldsValue.TryGetValue(canon, out var hloc))
+                return hloc;
+            return null;
         }
 
         for (int i = start; i < end; i++)
@@ -223,7 +239,7 @@ internal static class ArcPeepholeOptimizer
                         continue;
                     }
                     bool isBorrowed = borrowedArgNames.Contains(canon);
-                    string? ownerLocal = (!isBorrowed && localSourceOf.TryGetValue(canon, out var loc)) ? loc : null;
+                    string? ownerLocal = isBorrowed ? null : FindOwnerLocal(canon);
                     if (!pendingRetains.TryGetValue(canon, out var stk))
                     {
                         stk = new Stack<(int, bool, string?)>();
@@ -255,11 +271,14 @@ internal static class ArcPeepholeOptimizer
                     }
                     // 外部 release 可能降低非借用/非局部对象的引用计数：清空所有非借用且非局部持有的 pending retains
                     ClearNonBorrowedPending(pendingRetains);
+                    freshOwned.Clear();
                     continue;
                 }
             }
 
-            // 3. 跟踪栈槽 store ptr <val>, ptr %s_<k>_ptr；若写入非栈槽（如局部/字段/数组），则消费 1 个所有权（弹出不删除）
+            // 3. 跟踪栈槽 store ptr <val>, ptr %s_<k>_ptr；
+            //    若写入未取地址局部变量 %l.k 且值为未逃逸的 freshOwned，则 freshOwned 的 +1 归 %l.k 持有，
+            //    待配对 retain 绑定到 OwnerLocal=%l.k；否则保守消费 1 个所有权（弹出不删除）。
             if (line.StartsWith("  store ptr ", StringComparison.Ordinal))
             {
                 if (TryParseStackSlotStore(line, out var val, out var slot))
@@ -267,13 +286,38 @@ internal static class ArcPeepholeOptimizer
                     slotValues[slot] = Resolve(val);
                     continue;
                 }
-                if (TryParseLocalPtrStore(line, out var locDst))
+                if (TryParseLocalPtrStore(line, out var locDst) && !addressTakenLocals.Contains(locDst))
                 {
-                    InvalidateOwnerLocal(pendingRetains, localSourceOf, locDst);
+                    InvalidateOwnerLocal(pendingRetains, localSourceOf, localHoldsValue, locDst);
+                    if (TryParseNonStackPtrStoreVal(line, out var localStoredVal))
+                    {
+                        var canon = Resolve(localStoredVal);
+                        if (!IsImmortalOrNull(canon))
+                        {
+                            if (freshOwned.Remove(canon))
+                            {
+                                // 新鲜拥有值的 +1 由本次 store 转移给 %l.k，既有 pending retain 全部受 %l.k 强持有保护
+                                localHoldsValue[canon] = locDst;
+                                BindPendingRetainsToLocal(pendingRetains, canon, locDst);
+                            }
+                            else
+                            {
+                                if (pendingRetains.TryGetValue(canon, out var stk) && stk.Count > 0)
+                                    stk.Pop();
+                                localHoldsValue[canon] = locDst;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (TryParseLocalPtrStore(line, out var takenLocDst))
+                {
+                    InvalidateOwnerLocal(pendingRetains, localSourceOf, localHoldsValue, takenLocDst);
                 }
                 if (TryParseNonStackPtrStoreVal(line, out var storedVal))
                 {
                     var canon = Resolve(storedVal);
+                    freshOwned.Remove(canon);
                     if (pendingRetains.TryGetValue(canon, out var stk) && stk.Count > 0)
                         stk.Pop();
                     continue;
@@ -313,14 +357,14 @@ internal static class ArcPeepholeOptimizer
                 }
             }
 
-            // 6. 其他任何 call 指令：非借用且非局部变量持有的对象生命周期可能被被调函数改变，清空之
-            //    注：@illvm_eh_peek() 仅读取 TLS 异常指针，不修改任何对象引用计数，可安全跨越。
-            if (line.Contains(" call ", StringComparison.Ordinal) &&
-                !line.Contains("@illvm_eh_peek()", StringComparison.Ordinal) &&
-                !line.Contains("@illvm_eh_has()", StringComparison.Ordinal) &&
-                !line.Contains("@llvm.expect.i1(", StringComparison.Ordinal))
+            // 6. 其他任何 call 指令：仅纯只读/非释放 runtime call 与 LLVM 纯数学内建函数可安全跨越；
+            //    其余 call 可能改变非借用且非局部变量持有对象的生命周期，保守清空 pending 与 freshOwned。
+            if (line.Contains(" call ", StringComparison.Ordinal) && !IsNonReleasingCall(line))
             {
                 ClearNonBorrowedPending(pendingRetains);
+                freshOwned.Clear();
+                if (TryParseFreshOwnedCall(line, out var freshDst))
+                    freshOwned.Add(freshDst);
             }
         }
 
@@ -343,22 +387,53 @@ internal static class ArcPeepholeOptimizer
         }
     }
 
+    private static void BindPendingRetainsToLocal(
+        Dictionary<string, Stack<(int LineIdx, bool IsBorrowed, string? OwnerLocal)>> pending,
+        string canon,
+        string localName)
+    {
+        if (!pending.TryGetValue(canon, out var stk) || stk.Count == 0)
+            return;
+        var items = stk.ToArray(); // top-first
+        stk.Clear();
+        for (int idx = items.Length - 1; idx >= 0; idx--)
+        {
+            var entry = items[idx];
+            stk.Push((entry.LineIdx, entry.IsBorrowed, entry.IsBorrowed ? null : localName));
+        }
+    }
+
     private static void InvalidateOwnerLocal(
         Dictionary<string, Stack<(int LineIdx, bool IsBorrowed, string? OwnerLocal)>> pending,
         Dictionary<string, string> localSourceOf,
+        Dictionary<string, string> localHoldsValue,
         string localName)
     {
         foreach (var kv in pending)
         {
             if (kv.Value.Count == 0) continue;
-            if (kv.Value.Peek().OwnerLocal == localName)
+            bool affected = false;
+            foreach (var entry in kv.Value)
+            {
+                if (entry.OwnerLocal == localName)
+                {
+                    affected = true;
+                    break;
+                }
+            }
+            if (affected)
                 kv.Value.Clear();
         }
-        // 同时移除已过期的 localSourceOf 映射，防止后续 retain 误认
+        RemoveByValue(localSourceOf, localName);
+        RemoveByValue(localHoldsValue, localName);
+    }
+
+    private static void RemoveByValue(Dictionary<string, string> map, string targetValue)
+    {
         List<string>? toRemove = null;
-        foreach (var kv in localSourceOf)
+        foreach (var kv in map)
         {
-            if (kv.Value == localName)
+            if (kv.Value == targetValue)
             {
                 toRemove ??= new List<string>();
                 toRemove.Add(kv.Key);
@@ -367,8 +442,61 @@ internal static class ArcPeepholeOptimizer
         if (toRemove != null)
         {
             for (int i = 0; i < toRemove.Count; i++)
-                localSourceOf.Remove(toRemove[i]);
+                map.Remove(toRemove[i]);
         }
+    }
+
+    private static bool IsNonReleasingCall(string line)
+    {
+        return line.Contains("@illvm_eh_peek()", StringComparison.Ordinal) ||
+               line.Contains("@illvm_eh_has()", StringComparison.Ordinal) ||
+               line.Contains("@illvm_array_length(", StringComparison.Ordinal) ||
+               line.Contains("@illvm_array_check_elem(", StringComparison.Ordinal) ||
+               line.Contains("@illvm_string_hash(", StringComparison.Ordinal) ||
+               line.Contains("@illvm_string_equals(", StringComparison.Ordinal) ||
+               line.Contains("@illvm_string_compare(", StringComparison.Ordinal) ||
+               line.Contains("@illvm_iface_lookup(", StringComparison.Ordinal) ||
+               line.Contains("@illvm_arc_live_count()", StringComparison.Ordinal) ||
+               line.Contains("@llvm.expect.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.cttz.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.ctlz.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.ctpop.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.abs.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.smin.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.smax.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.umin.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.umax.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.fabs.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.sqrt.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.floor.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.ceil.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.round.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.trunc.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.fma.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.minnum.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.maxnum.", StringComparison.Ordinal) ||
+               line.Contains("@llvm.copysign.", StringComparison.Ordinal);
+    }
+
+    private static bool TryParseFreshOwnedCall(string line, out string dst)
+    {
+        dst = string.Empty;
+        if (!line.StartsWith("  %", StringComparison.Ordinal))
+            return false;
+        int eq = line.IndexOf(" = call ptr @", StringComparison.Ordinal);
+        if (eq < 0) return false;
+        if (!line.Contains("@illvm_arc_alloc(", StringComparison.Ordinal) &&
+            !line.Contains("@illvm_cwso_alloc(", StringComparison.Ordinal) &&
+            !line.Contains("@illvm_array_alloc(", StringComparison.Ordinal) &&
+            !line.Contains("@illvm_array_alloc_ex(", StringComparison.Ordinal) &&
+            !line.Contains("@illvm_array_alloc_ref(", StringComparison.Ordinal) &&
+            !line.Contains("@illvm_string_from_", StringComparison.Ordinal) &&
+            !line.Contains("@illvm_delegate_alloc(", StringComparison.Ordinal) &&
+            !line.Contains("@illvm_fn_", StringComparison.Ordinal) &&
+            !line.Contains("@illvm_iface_", StringComparison.Ordinal))
+            return false;
+        dst = line.Substring(2, eq - 2).Trim();
+        return dst.StartsWith('%');
     }
 
     private static bool TryParseLocalPtrLoad(string line, out string dst, out string locName)

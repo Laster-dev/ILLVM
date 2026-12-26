@@ -87,10 +87,101 @@ internal static class ReflectionMetadataEmitter
         sb.AppendLine($"  store {box.PayloadLlvmType} {valReg}, ptr {payPtr}");
         if (retainStructFields && mod.StructHasArcFields(valType))
         {
-            int idx = 0;
-            mod.EmitRetainStructFields(valType, payPtr, sb, ref idx);
+            EmitRetainStructOrNullableFields(mod, sb, valType, payPtr, ref tmpId);
         }
         return boxPtr;
+    }
+
+    private static bool IsNullableType(TypeReference t, out TypeReference innerType)
+    {
+        if (t is GenericInstanceType ngit && ngit.ElementType.FullName == "System.Nullable`1" && ngit.GenericArguments.Count == 1)
+        {
+            innerType = ngit.GenericArguments[0];
+            return true;
+        }
+        innerType = null!;
+        return false;
+    }
+
+    private static void EmitRetainStructOrNullableFields(IrModuleContext mod, StringBuilder sb, TypeReference structType, string structPtrExpr, ref int tmpId)
+        => EmitStructOrNullableArcOp(mod, sb, structType, structPtrExpr, retain: true, ref tmpId);
+
+    private static void EmitReleaseStructOrNullableFields(IrModuleContext mod, StringBuilder sb, TypeReference structType, string structPtrExpr, ref int tmpId)
+        => EmitStructOrNullableArcOp(mod, sb, structType, structPtrExpr, retain: false, ref tmpId);
+
+    private static void EmitStructOrNullableArcOp(IrModuleContext mod, StringBuilder sb, TypeReference structType, string structPtrExpr, bool retain, ref int tmpId)
+    {
+        var resolved = structType.Resolve();
+        if (resolved == null || resolved.IsEnum) return;
+
+        var layout = mod.Types.GetOrCreateLayout(structType);
+        if (IsNullableType(structType, out var innerType))
+        {
+            if (!mod.StructHasArcFields(innerType)) return;
+            var hasField = layout.InstanceFields.FirstOrDefault(f => f.Field.Name == "_hasValue");
+            var valField = layout.InstanceFields.FirstOrDefault(f => f.Field.Name == "_value");
+            if (hasField == null || valField == null) return;
+
+            int id = tmpId++;
+            string tag = retain ? "ret" : "rel";
+            sb.AppendLine($"  %rn_hp_{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {hasField.LlvmFieldIndex}");
+            sb.AppendLine($"  %rn_hv_{id} = load {hasField.LlvmType}, ptr %rn_hp_{id}");
+            string cond = $"%rn_hv_{id}";
+            if (hasField.LlvmType != "i1")
+            {
+                cond = $"%rn_hc_{id}";
+                sb.AppendLine($"  {cond} = icmp ne {hasField.LlvmType} %rn_hv_{id}, 0");
+            }
+            sb.AppendLine($"  br i1 {cond}, label %bb_rn_{tag}_y_{id}, label %bb_rn_{tag}_end_{id}");
+            sb.AppendLine($"bb_rn_{tag}_y_{id}:");
+            sb.AppendLine($"  %rn_vp_{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {valField.LlvmFieldIndex}");
+            EmitStructOrNullableArcOp(mod, sb, innerType, $"%rn_vp_{id}", retain, ref tmpId);
+            sb.AppendLine($"  br label %bb_rn_{tag}_end_{id}");
+            sb.AppendLine($"bb_rn_{tag}_end_{id}:");
+            return;
+        }
+
+        string arcFn = retain ? "@illvm_arc_retain" : "@illvm_arc_release";
+        foreach (var f in layout.InstanceFields)
+        {
+            if (f.IsArcManaged)
+            {
+                int id = tmpId++;
+                sb.AppendLine($"  %rsa_p_{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
+                sb.AppendLine($"  %rsa_v_{id} = load ptr, ptr %rsa_p_{id}");
+                sb.AppendLine($"  call void {arcFn}(ptr %rsa_v_{id})");
+            }
+            else if (f.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(f.LlvmType))
+            {
+                int id = tmpId++;
+                sb.AppendLine($"  %rsa_p_{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
+                EmitStructOrNullableArcOp(mod, sb, f.ConcreteFieldType, $"%rsa_p_{id}", retain, ref tmpId);
+            }
+        }
+
+        if (layout.IsValueType && layout.InlineArrayLength > 1 && layout.InstanceFields.Count == 1)
+        {
+            var elem = layout.InstanceFields[0];
+            bool isManaged = elem.IsArcManaged;
+            bool isNestedStruct = !isManaged && elem.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(elem.LlvmType);
+            if (isManaged || isNestedStruct)
+            {
+                for (int k = 0; k < layout.InlineArrayLength - 1; k++)
+                {
+                    int id = tmpId++;
+                    sb.AppendLine($"  %rsa_ep_{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 1, i32 {k}");
+                    if (isManaged)
+                    {
+                        sb.AppendLine($"  %rsa_ev_{id} = load ptr, ptr %rsa_ep_{id}");
+                        sb.AppendLine($"  call void {arcFn}(ptr %rsa_ev_{id})");
+                    }
+                    else
+                    {
+                        EmitStructOrNullableArcOp(mod, sb, elem.ConcreteFieldType, $"%rsa_ep_{id}", retain, ref tmpId);
+                    }
+                }
+            }
+        }
     }
 
     private static string EmitUnboxOrPass(IrModuleContext mod, StringBuilder sb, TypeReference targetType, string ptrReg, out string llvmType, ref int tmpId)
@@ -246,6 +337,12 @@ internal static class ReflectionMetadataEmitter
             args.Add($"ptr {EmitReceiverArg(mod, sb, owner, "%obj", ref tmpId)}");
         args.Add("ptr swifterror %eh.err");
         sb.AppendLine($"  %raw = call {retLlvm} @{callee}({string.Join(", ", args)})");
+        sb.AppendLine("  %err.v = load ptr, ptr %eh.err");
+        sb.AppendLine("  %err.b = icmp ne ptr %err.v, null");
+        sb.AppendLine("  br i1 %err.b, label %bb_rpget_err, label %bb_rpget_ok");
+        sb.AppendLine("bb_rpget_err:");
+        sb.AppendLine("  ret ptr null");
+        sb.AppendLine("bb_rpget_ok:");
         var boxed = EmitBoxValue(mod, sb, propType, "%raw", retLlvm, ref tmpId, retainStructFields: false);
         sb.AppendLine($"  ret ptr {boxed}");
         sb.AppendLine("}");
@@ -314,6 +411,7 @@ internal static class ReflectionMetadataEmitter
     {
         var fieldLlvm = mod.Types.MapType(fieldType);
         bool isArcRef = !fieldType.IsValueType && fieldLlvm == "ptr";
+        bool hasStructArc = fieldType.IsValueType && mod.StructHasArcFields(fieldType);
         TypeLayoutInfo? ownerLayout = field.IsStatic ? null : mod.Types.GetOrCreateLayout(owner);
         FieldLayoutInfo? fieldLayout = null;
         if (ownerLayout != null)
@@ -363,6 +461,10 @@ internal static class ReflectionMetadataEmitter
                 sb.AppendLine($"  store ptr {newVal}, ptr @{sfSym}");
                 sb.AppendLine("  call void @illvm_arc_release(ptr %old)");
             }
+            else if (hasStructArc)
+            {
+                EmitStructArcFieldAssign(mod, sb, fieldType, fieldLlvm, $"@{sfSym}", newVal, ref tmpId);
+            }
             else
             {
                 sb.AppendLine($"  store {fieldLlvm} {newVal}, ptr @{sfSym}");
@@ -380,6 +482,10 @@ internal static class ReflectionMetadataEmitter
                 sb.AppendLine($"  store ptr {newVal}, ptr %fp");
                 sb.AppendLine("  call void @illvm_arc_release(ptr %old)");
             }
+            else if (hasStructArc)
+            {
+                EmitStructArcFieldAssign(mod, sb, fieldType, fieldLlvm, "%fp", newVal, ref tmpId);
+            }
             else
             {
                 sb.AppendLine($"  store {fieldLlvm} {newVal}, ptr %fp");
@@ -389,6 +495,23 @@ internal static class ReflectionMetadataEmitter
         sb.AppendLine("}");
         sb.AppendLine();
         mod.HelperFuncs.Append(sb);
+    }
+
+    private static void EmitStructArcFieldAssign(IrModuleContext mod, StringBuilder sb, TypeReference fieldType, string fieldLlvm, string dstPtr, string newVal, ref int tmpId)
+    {
+        // Retain new struct ARC fields before releasing old struct ARC fields (safe for self-assignment & Nullable<StructWithArc>).
+        int id = tmpId++;
+        var oldVal = $"%rfs_old_{id}";
+        var oldTmp = $"%rfs_otmp_{id}";
+        var newTmp = $"%rfs_ntmp_{id}";
+        sb.AppendLine($"  {oldVal} = load {fieldLlvm}, ptr {dstPtr}");
+        sb.AppendLine($"  {oldTmp} = alloca {fieldLlvm}");
+        sb.AppendLine($"  store {fieldLlvm} {oldVal}, ptr {oldTmp}");
+        sb.AppendLine($"  {newTmp} = alloca {fieldLlvm}");
+        sb.AppendLine($"  store {fieldLlvm} {newVal}, ptr {newTmp}");
+        EmitRetainStructOrNullableFields(mod, sb, fieldType, newTmp, ref tmpId);
+        sb.AppendLine($"  store {fieldLlvm} {newVal}, ptr {dstPtr}");
+        EmitReleaseStructOrNullableFields(mod, sb, fieldType, oldTmp, ref tmpId);
     }
 
     private static void EmitConstructors(IrModuleContext mod, ReflectionReachability refl)
@@ -491,6 +614,13 @@ internal static class ReflectionMetadataEmitter
         }
         callArgs.Add("ptr swifterror %eh.err");
         sb.AppendLine($"  call void @{callee}({string.Join(", ", callArgs)})");
+        sb.AppendLine("  %err.v = load ptr, ptr %eh.err");
+        sb.AppendLine("  %err.b = icmp ne ptr %err.v, null");
+        sb.AppendLine("  br i1 %err.b, label %bb_rctor_err, label %bb_rctor_ok");
+        sb.AppendLine("bb_rctor_err:");
+        sb.AppendLine("  call void @illvm_arc_release(ptr %inst)");
+        sb.AppendLine("  ret ptr null");
+        sb.AppendLine("bb_rctor_ok:");
         sb.AppendLine("  ret ptr %inst");
         sb.AppendLine("}");
         sb.AppendLine();
@@ -563,6 +693,12 @@ internal static class ReflectionMetadataEmitter
         else
         {
             sb.AppendLine($"  %raw = call {retLlvm} @{callee}({string.Join(", ", callArgs)})");
+            sb.AppendLine("  %err.v = load ptr, ptr %eh.err");
+            sb.AppendLine("  %err.b = icmp ne ptr %err.v, null");
+            sb.AppendLine("  br i1 %err.b, label %bb_rminv_err, label %bb_rminv_ok");
+            sb.AppendLine("bb_rminv_err:");
+            sb.AppendLine("  ret ptr null");
+            sb.AppendLine("bb_rminv_ok:");
             var boxed = EmitBoxValue(mod, sb, retType, "%raw", retLlvm, ref tmpId, retainStructFields: false);
             sb.AppendLine($"  ret ptr {boxed}");
         }
