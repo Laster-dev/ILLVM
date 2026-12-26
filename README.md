@@ -129,6 +129,17 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ## 未完成清单与后续路线图（Roadmap）
 
+### 总体进度概览
+
+> **综合总进度：~86%**（**Windows x64 单平台达成度：~95%**）
+
+| 维度 | 进度 | 客观基线与现状 |
+| :--- | ---: | :--- |
+| **1. 核心编译器、CWSO 零 GC 与零 CRT 运行时（Win64）** | **~99–100%** | TLS 双弹匣 Slab 缓存与线程退出回刷、CWSO Layer 3 并发加固、反射/IL 含 ARC 结构体全路径闭环、强化块内 ARC 窥孔优化、ECMA-335 III.4.1 嵌套 `when` 异常过滤器、2D–32D 多维数组、确定性多 TU 并行分片编译（1.7x–2.06x 冷编译提速）。 |
+| **2. .NET 11 核心 API 签名对齐（19 个核心程序集）** | **100.0%** | **18,334 / 18,334**（`Missing = 0`，999 条架构红线排除于 [docs/api_exclusions.json](docs/api_exclusions.json)）；另含 `Pipelines` **65/65**、`DiagnosticSource` **358/358**。 |
+| **3. BCL 语义真实度与 `dotnet/runtime` 官方测试验证** | **~85%** | 阶段一至三收口；`ILLVM.Tests` **363/363**、`ILLVM.Analyzers.Tests` **35/35**、[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 12 个官方套件 **9,653/9,653**（0 泄漏、0 PNSE）；尚存 759 处冷门重载 PNSE 存根与部分 BCL 官方套件待导入。 |
+| **4. 阶段四：跨平台零 CRT PAL（Linux / macOS）** | **0%** | 当前 `runtime/src/pal/win32/` 共 27 个模块；Linux `x86_64`/`aarch64` `syscall`/`epoll` 与 macOS `arm64` `kqueue` 待启动。 |
+
 以下基于 `ILLVM.ApiDiff --strict` 对官方 **.NET 11 参考程序集（`Microsoft.NETCore.App.Ref\11.0.1\ref\net11.0`）** 的全量扫描结果持续维护更新，作为后续逐波补全与回归核查的唯一基线。
 
 ### 一、全量 API 对齐度基线（19 个核心程序集）
@@ -216,6 +227,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 - [x] **`System.Numerics.Vectors` `GenericVectorTests`**：新增 128 位零 GC/零 CRT `Vector<T>` 与 `Vector` 静态类（[`src/ILLVM.CoreLib/System/Numerics/GenericVector.cs`](src/ILLVM.CoreLib/System/Numerics/GenericVector.cs)，对齐 .NET 8+ 无 `where T : struct` 约束），`OfficialTestRunner` 新增 `--strip-dynamic` 剥离 `dynamic` 与反射调用；`StaticGenericVectorTests` **4 passed, 0 failed, 0 leaks**、`GenericVectorUnsupportedTests` **46 passed, 0 failed, 0 PNSE, 0 skipped**；并完成 `GenericVectorTests.cs` 静态化评估（剩余依赖为基元类型尚未实现 .NET 7+ `INumber<T>`/`IMinMaxValue<T>` 泛型数学接口与 .NET 9+ `Vector<T>` 数学常量）
 
 #### 4. 阶段四：编译器吞吐、运行时补实与跨平台 PAL
+- [x] **编译器吞吐与 Win64 运行时/IL 收口**：确定性多 TU LLVM IR 分片并行编译（冷编译 1.7x–2.06x 提速）、零 CRT PE TLS Slab 双弹匣缓存、CWSO Layer 3 并发加固、反射与 IL 含 ARC 结构体全路径审计、ECMA-335 嵌套异常过滤器及 2D–32D 多维数组
 - [ ] **按需补实 `PlatformNotSupportedException` 冷门重载**：依据真实开源项目与官方测试暴露项，逐步将暂抛 `PNSE` 的冷门重载替换为原生零 CRT 实现
 - [ ] **跨平台 PAL（Linux / macOS）**：在 `runtime/src/pal/` 下扩展 Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `epoll` / `kqueue`），保持绝对零 CRT 约束
 
