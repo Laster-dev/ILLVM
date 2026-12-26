@@ -590,10 +590,11 @@ public sealed class LlvmIrEmitter
                 continue;
             }
 
-            // 跳过 linkage / unnamed_addr，定位 constant 或 global 关键字
+            // 跳过 linkage / unnamed_addr / thread_local，定位 constant 或 global 关键字
             int cursor = 0;
             int linkageRemoveStart = -1;
             int linkageRemoveEnd = -1;
+            string? threadLocalToken = null;
             while (cursor < rhs.Length)
             {
                 int sp = rhs[cursor..].IndexOf(' ');
@@ -604,6 +605,10 @@ public sealed class LlvmIrEmitter
                     linkageRemoveStart = rhsStart + cursor;
                     linkageRemoveEnd = rhsStart + cursor + sp + 1;
                 }
+                else if (tok.SequenceEqual("thread_local") || tok.StartsWith("thread_local(", StringComparison.Ordinal))
+                {
+                    threadLocalToken = tok.ToString();
+                }
                 else if (tok.SequenceEqual("constant") || tok.SequenceEqual("global"))
                 {
                     string kind = tok.ToString();
@@ -611,7 +616,8 @@ public sealed class LlvmIrEmitter
                     while (typeStart < rhs.Length && rhs[typeStart] == ' ')
                         typeStart++;
                     string llvmType = ReadLlvmTypeToken(rhs[typeStart..]);
-                    string declareLine = $"@{symbol} = external {kind} {llvmType}";
+                    string tlPrefix = threadLocalToken != null ? $"{threadLocalToken} " : string.Empty;
+                    string declareLine = $"@{symbol} = external {tlPrefix}{kind} {llvmType}";
                     string? exportedLine = linkageRemoveStart >= 0
                         ? string.Concat(line[..linkageRemoveStart], line[linkageRemoveEnd..])
                         : originalLine;
