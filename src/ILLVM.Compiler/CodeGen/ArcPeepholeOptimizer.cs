@@ -269,7 +269,11 @@ internal static class ArcPeepholeOptimizer
                         deleted[i] = true;
                         continue;
                     }
-                    // 外部 release 可能降低非借用/非局部对象的引用计数：清空所有非借用且非局部持有的 pending retains
+                    // 外部 release 可能降低非借用/非局部对象的引用计数：
+                    // 若被释放指针仍归属某个未取地址局部变量（尚未被覆写），该局部的强引用可能已被释放，保守失效之。
+                    var relOwner = FindOwnerLocal(canon);
+                    if (relOwner != null)
+                        InvalidateOwnerLocal(pendingRetains, localSourceOf, localHoldsValue, relOwner);
                     ClearNonBorrowedPending(pendingRetains);
                     freshOwned.Clear();
                     continue;
@@ -300,10 +304,9 @@ internal static class ArcPeepholeOptimizer
                                 localHoldsValue[canon] = locDst;
                                 BindPendingRetainsToLocal(pendingRetains, canon, locDst);
                             }
-                            else
+                            else if (pendingRetains.TryGetValue(canon, out var stk) && stk.Count > 0)
                             {
-                                if (pendingRetains.TryGetValue(canon, out var stk) && stk.Count > 0)
-                                    stk.Pop();
+                                stk.Pop();
                                 localHoldsValue[canon] = locDst;
                             }
                         }
