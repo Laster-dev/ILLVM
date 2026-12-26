@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text;
+using ILLVM.Compiler.CodeGen;
 
 namespace ILLVM.Compiler.Toolchain;
 
@@ -149,11 +151,39 @@ public static class ClangDriver
     }
 
     /// <summary>
-    /// 使用内容寻址缓存与可选 ThinLTO 将 LLVM IR (.ll) 与运行时编译链接为零 CRT 原生可执行文件。
+    /// 使用内容寻址缓存与可选 ThinLTO 将单个 LLVM IR 文件 (.ll) 与运行时编译链接为零 CRT 原生可执行文件。
     /// </summary>
     public static void CompileAndLink(
         string clangPath,
         string irFilePath,
+        string runtimeDir,
+        string outputExePath,
+        ClangCompileOptions options)
+    {
+        CompileAndLinkCore(clangPath, irFilePath, shards: null, runtimeDir, outputExePath, options);
+    }
+
+    /// <summary>
+    /// 将已确定性拆分的多个 LLVM IR 翻译单元分片并行编译为目标文件（按内容哈希缓存），
+    /// 并通过 ThinLTO 或 COFF 链接为零 CRT 原生可执行文件。
+    /// </summary>
+    public static void CompileAndLinkShards(
+        string clangPath,
+        IReadOnlyList<LlvmIrShard> shards,
+        string runtimeDir,
+        string outputExePath,
+        ClangCompileOptions options)
+    {
+        if (shards.Count == 0)
+            throw new ArgumentException("At least one LLVM IR shard is required.", nameof(shards));
+
+        CompileAndLinkCore(clangPath, irFilePath: null, shards, runtimeDir, outputExePath, options);
+    }
+
+    private static void CompileAndLinkCore(
+        string clangPath,
+        string? irFilePath,
+        IReadOnlyList<LlvmIrShard>? shards,
         string runtimeDir,
         string outputExePath,
         ClangCompileOptions options)
@@ -188,14 +218,18 @@ public static class ClangDriver
                 clangPath, runtimeDir, cache, optFlag,
                 options.DebugArc, options.DebugInfo, useThinLto, clangVersion, noCacheWorkDir);
 
-            // 2. 将用户 LLVM IR (.ll) 编译为目标文件 (.obj / ThinLTO bitcode)，按内容哈希缓存
-            string userObj = CompileIrToObject(
-                clangPath, irFilePath, cache, optFlag,
-                options.DebugInfo, useThinLto, clangVersion, noCacheWorkDir);
+            // 2. 将用户 LLVM IR 编译为目标文件 (.obj / ThinLTO bitcode)，多 TU 时多核并行且按内容哈希缓存
+            string[] userObjs = shards != null
+                ? CompileIrShardsToObjects(
+                    clangPath, shards, cache, optFlag,
+                    options.DebugInfo, useThinLto, clangVersion, noCacheWorkDir)
+                : [CompileIrToObject(
+                    clangPath, irFilePath!, cache, optFlag,
+                    options.DebugInfo, useThinLto, clangVersion, noCacheWorkDir)];
 
-            // 3. 链接最终零 CRT 原生可执行文件（ThinLTO 模式启用 /lldltocache）
+            // 3. 链接最终零 CRT 原生可执行文件（ThinLTO 模式启用 /lldltocache，所有分片按确定性顺序传入）
             LinkExecutable(
-                clangPath, lldLinkPath, userObj, runtimeLib, fullOutputExe,
+                clangPath, lldLinkPath, userObjs, runtimeLib, fullOutputExe,
                 cache, options.DebugInfo, useThinLto, options.OptimizationLevel ?? (options.DebugInfo ? "-O0" : "-O2"), options.NativeLibraries);
         }
         finally
@@ -365,15 +399,7 @@ public static class ClangDriver
         return libPath;
     }
 
-    private static string CompileIrToObject(
-        string clangPath,
-        string irFilePath,
-        BuildCache cache,
-        string optFlag,
-        bool debugInfo,
-        bool thinLto,
-        string clangVersion,
-        string? noCacheWorkDir)
+    private static List<string> BuildIrCompileFlags(string optFlag, bool debugInfo, bool thinLto)
     {
         var irFlags = new List<string>
         {
@@ -399,6 +425,94 @@ public static class ClangDriver
         {
             irFlags.Add("-flto=thin");
         }
+        return irFlags;
+    }
+
+    private static string[] CompileIrShardsToObjects(
+        string clangPath,
+        IReadOnlyList<LlvmIrShard> shards,
+        BuildCache cache,
+        string optFlag,
+        bool debugInfo,
+        bool thinLto,
+        string clangVersion,
+        string? noCacheWorkDir)
+    {
+        var irFlags = BuildIrCompileFlags(optFlag, debugInfo, thinLto);
+        string flagsKey = string.Join(" ", irFlags);
+        string irFlagsPrefix = string.Join(" ", irFlags);
+        var objPaths = new string[shards.Count];
+        var misses = new ConcurrentBag<int>();
+
+        // 并发在内存中计算每个分片的 SHA-256 键；命中缓存时完全零写盘
+        Parallel.For(0, shards.Count, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, i =>
+        {
+            string irHash = BuildCache.ComputeIrObjectKeyFromText(clangVersion, flagsKey, shards[i].Content);
+            string objPath = cache.Enabled
+                ? cache.GetUserObjectPath(irHash)
+                : Path.Combine(noCacheWorkDir!, $"shard-{shards[i].Name}-{irHash}.obj");
+            objPaths[i] = objPath;
+
+            if (!cache.Enabled || !BuildCache.IsUsableCacheFile(objPath))
+                misses.Add(i);
+        });
+
+        var missIndices = misses.ToArray();
+        if (missIndices.Length > 0)
+        {
+            string tempDir = cache.Enabled ? cache.ObjectDir : noCacheWorkDir!;
+            Directory.CreateDirectory(tempDir);
+            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+            Parallel.ForEach(
+                missIndices,
+                new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+                idx =>
+                {
+                    string objPath = objPaths[idx];
+                    string tempIr = BuildCache.CreateTempPath(tempDir, ".ll");
+                    string compileOutput = cache.Enabled
+                        ? BuildCache.CreateTempPath(cache.ObjectDir, ".obj")
+                        : objPath;
+
+                    try
+                    {
+                        File.WriteAllText(tempIr, shards[idx].Content, utf8NoBom);
+                        string args = $"{irFlagsPrefix} -c \"{tempIr}\" -o \"{compileOutput}\"";
+                        RunTool(clangPath, args, $"clang (ir:{shards[idx].Name})");
+                        if (cache.Enabled)
+                            BuildCache.PublishAtomically(compileOutput, objPath);
+                    }
+                    catch
+                    {
+                        if (cache.Enabled)
+                            BuildCache.TryDeleteQuietly(compileOutput);
+                        throw;
+                    }
+                    finally
+                    {
+                        BuildCache.TryDeleteQuietly(tempIr);
+                    }
+                });
+
+            if (cache.Enabled)
+                BuildCache.PruneDirectoryIfNeeded(cache.ObjectDir);
+        }
+
+        return objPaths;
+    }
+
+    private static string CompileIrToObject(
+        string clangPath,
+        string irFilePath,
+        BuildCache cache,
+        string optFlag,
+        bool debugInfo,
+        bool thinLto,
+        string clangVersion,
+        string? noCacheWorkDir)
+    {
+        var irFlags = BuildIrCompileFlags(optFlag, debugInfo, thinLto);
 
         string flagsKey = string.Join(" ", irFlags);
         string irHash = BuildCache.ComputeIrObjectKey(clangVersion, flagsKey, irFilePath);
@@ -443,7 +557,7 @@ public static class ClangDriver
     private static void LinkExecutable(
         string clangPath,
         string? lldLinkPath,
-        string userObjPath,
+        IReadOnlyList<string> userObjPaths,
         string runtimeLibPath,
         string outputExePath,
         BuildCache cache,
@@ -466,7 +580,8 @@ public static class ClangDriver
             args.Add("-gcodeview");
         }
 
-        args.Add($"\"{userObjPath}\"");
+        foreach (var objPath in userObjPaths)
+            args.Add($"\"{objPath}\"");
         args.Add($"\"{runtimeLibPath}\"");
 
         args.Add("\"-Wl,/NODEFAULTLIB\"");
