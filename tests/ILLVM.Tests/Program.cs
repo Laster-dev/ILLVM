@@ -83,6 +83,9 @@ internal static class Program
         TestEcosystemParityFoundations();
         TestConstrainedReflection();
         TestNumericDateSequenceAndJsonRegressions();
+        TestSwarmRuntimeArcAndCwsoStress();
+        TestSwarmReflectionAndIlStructArc();
+        TestSwarmShardedMultiTuBuildAndThreadStatic();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -7331,6 +7334,493 @@ internal static class Program
         Assert("NumericDateSeqJson DateTime ±14:00 UTC offset boundary validation", rOut.Contains("DATETIME=True"), rOut);
         Assert("NumericDateSeqJson ReadOnlySequence<T> multi-segment ToString & default(SequencePosition) slicing", rOut.Contains("ROS=True"), rOut);
         Assert("NumericDateSeqJson Deep BitStack (>64) TrySkip rollback, JsonSerializer & cold Task cancellation", rOut.Contains("JSON=True,True,True,True"), rOut);
+    }
+
+    private static void TestSwarmRuntimeArcAndCwsoStress()
+    {
+        Console.WriteLine("\n[Test] Swarm Runtime-ARC (TLS Slab Magazine Drain & Concurrent CWSO Layer 3 Stress)");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Threading;
+
+            public sealed class SmallBox
+            {
+                public int A;
+                public int B;
+                public SmallBox(int a, int b) { A = a; B = b; }
+            }
+
+            public sealed class CwsoNode
+            {
+                public CwsoNode Next;
+                public CwsoNode Prev;
+                public int Id;
+                public string Tag;
+                public CwsoNode(int id, string tag) { Id = id; Tag = tag; }
+            }
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. Multi-wave TLS slab magazine fill, cross-thread free & automatic PE TLS exit drain
+                    int slabOk = 1;
+                    var sharedCross = new SmallBox[64];
+                    for (int wave = 0; wave < 8; wave++)
+                    {
+                        var threads = new Thread[4];
+                        int[] waveResults = new int[4];
+                        for (int t = 0; t < 4; t++)
+                        {
+                            int tid = t;
+                            int w = wave;
+                            threads[t] = new Thread(() =>
+                            {
+                                var local = new SmallBox[80];
+                                long sum = 0;
+                                for (int i = 0; i < local.Length; i++)
+                                {
+                                    local[i] = new SmallBox(w * 100 + tid, i);
+                                    sum += local[i].A + local[i].B;
+                                }
+                                // Cross-thread handoff & overwrite
+                                for (int i = 0; i < 16; i++)
+                                {
+                                    int idx = (tid * 16 + i) & 63;
+                                    sharedCross[idx] = new SmallBox(w, idx);
+                                }
+                                // Drop references before thread exit
+                                for (int i = 0; i < local.Length; i++) local[i] = null;
+                                if (sum <= 0 && w > 0) waveResults[tid] = 0;
+                                else waveResults[tid] = 1;
+                            });
+                            threads[t].Start();
+                        }
+                        for (int t = 0; t < 4; t++)
+                        {
+                            threads[t].Join();
+                            if (waveResults[t] != 1) slabOk = 0;
+                        }
+                    }
+                    int crossSum = 0;
+                    for (int i = 0; i < sharedCross.Length; i++)
+                    {
+                        if (sharedCross[i] == null || sharedCross[i].A != 7) slabOk = 0;
+                        crossSum += sharedCross[i].B;
+                        sharedCross[i] = null;
+                    }
+                    if (crossSum != 63 * 64 / 2) slabOk = 0;
+
+                    // 2. Concurrent CWSO Layer 3 Union-by-Size merge, store_edge race & weak_load race
+                    int cwsoOk = 1;
+                    var hub = new CwsoNode(0, "hub");
+                    var nodes = new CwsoNode[16];
+                    var weaks = new WeakReference<CwsoNode>[16];
+                    for (int i = 0; i < nodes.Length; i++)
+                    {
+                        nodes[i] = new CwsoNode(i + 1, "n-" + (i + 1).ToString());
+                        weaks[i] = new WeakReference<CwsoNode>(nodes[i]);
+                    }
+
+                    var workers = new Thread[4];
+                    for (int t = 0; t < 4; t++)
+                    {
+                        int tid = t;
+                        workers[t] = new Thread(() =>
+                        {
+                            for (int round = 0; round < 50; round++)
+                            {
+                                for (int i = tid; i < nodes.Length; i += 4)
+                                {
+                                    var a = nodes[i];
+                                    var b = nodes[(i + 1) & 15];
+                                    a.Next = b;
+                                    b.Prev = a;
+                                    hub.Next = a;
+                                    if (weaks[(i + round) & 15].TryGetTarget(out var target))
+                                    {
+                                        if (target.Id < 1) cwsoOk = 0;
+                                    }
+                                }
+                            }
+                        });
+                        workers[t].Start();
+                    }
+                    for (int t = 0; t < 4; t++) workers[t].Join();
+
+                    // Break external roots; CWSO group must collect entire cycle deterministically with 0 group leaks
+                    for (int i = 0; i < nodes.Length; i++) nodes[i] = null;
+                    hub = null;
+                    for (int i = 0; i < weaks.Length; i++)
+                    {
+                        if (weaks[i].TryGetTarget(out _)) cwsoOk = 0;
+                    }
+
+                    // 3. Concurrent CWSO cycle churn with weak readers
+                    for (int iter = 0; iter < 40; iter++)
+                    {
+                        var pairA = new CwsoNode(iter, "A");
+                        var pairB = new CwsoNode(iter + 1, "B");
+                        pairA.Next = pairB;
+                        pairB.Prev = pairA;
+                        pairB.Next = pairA;
+                        pairA.Prev = pairB;
+                        var wa = new WeakReference<CwsoNode>(pairA);
+                        var wb = new WeakReference<CwsoNode>(pairB);
+                        pairA = null;
+                        pairB = null;
+                        if (wa.TryGetTarget(out _) || wb.TryGetTarget(out _)) cwsoOk = 0;
+                    }
+
+                    Console.WriteLine($"SLAB_OK={slabOk} CWSO_OK={cwsoOk}");
+                    return (slabOk == 1 && cwsoOk == 1) ? 0 : 1;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SwarmRuntimeArcCwsoTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SwarmRuntimeArcCwsoTest", code);
+        var exe = Path.Combine(dir, "SwarmRuntimeArcCwsoTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("SwarmRuntimeArcCwso compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("SwarmRuntimeArcCwso native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("SwarmRuntimeArcCwso zero ARC & CWSO group leaks", !rErr.Contains("MEMORY LEAK") && !rErr.Contains("GROUP LEAK"), $"STDERR:\n{rErr}");
+        Assert("SwarmRuntimeArcCwso TLS slab & concurrent CWSO checks pass", rOut.Contains("SLAB_OK=1 CWSO_OK=1"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+    }
+
+    private static void TestSwarmReflectionAndIlStructArc()
+    {
+        Console.WriteLine("\n[Test] Swarm Reflection Struct-ARC, IL Struct-ARC, Nested Filter & Multi-Dimensional Arrays");
+        const string code = """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+            using System.Reflection;
+            using System.Runtime.CompilerServices;
+
+            public struct Tag
+            {
+                public string Name;
+                public int Id;
+                public Tag(string name, int id) { Name = name; Id = id; }
+                public override string ToString() => $"{Name}:{Id}";
+            }
+
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)]
+            public sealed class ReflArcHost
+            {
+                public static Tag StaticTag;
+                public static Tag? StaticOptTag;
+                public Tag InstanceTag;
+                public Tag? InstanceOptTag;
+                public Tag PropTag { get; set; }
+                public ReflArcHost() { }
+                public ReflArcHost(string msg, bool fail)
+                {
+                    InstanceTag = new Tag(msg, 1);
+                    if (fail) throw new InvalidOperationException("ctor-boom:" + msg);
+                }
+                public Tag Echo(Tag t, bool fail)
+                {
+                    if (fail) throw new InvalidOperationException("method-boom:" + t.Name);
+                    return new Tag(t.Name + "-ok", t.Id + 1);
+                }
+            }
+
+            public static class Program
+            {
+                private static bool ThrowFilter(string msg)
+                {
+                    throw new ArgumentException("filter-boom:" + msg);
+                }
+
+                private static bool ThrowInInnerTry(string msg)
+                {
+                    try
+                    {
+                        throw new InvalidOperationException("inner-try:" + msg);
+                    }
+                    catch (ArgumentException)
+                    {
+                        return true;
+                    }
+                }
+
+                private static string FormatConstrained<T>(T value) => value.ToString();
+
+                private static void MutateByRef(ref Tag dst, in Tag src, out Tag backup)
+                {
+                    backup = dst;
+                    dst = src;
+                }
+
+                public static int Main()
+                {
+                    // 1. Reflection FieldInfo/PropertyInfo/ConstructorInfo/MethodInfo with Struct-ARC & Nullable<StructWithArc>
+                    var host = new ReflArcHost();
+                    var fStatic = typeof(ReflArcHost).GetField("StaticTag");
+                    var fStaticOpt = typeof(ReflArcHost).GetField("StaticOptTag");
+                    var fInst = typeof(ReflArcHost).GetField("InstanceTag");
+                    var fInstOpt = typeof(ReflArcHost).GetField("InstanceOptTag");
+                    var pTag = typeof(ReflArcHost).GetProperty("PropTag");
+                    var mEcho = typeof(ReflArcHost).GetMethod("Echo");
+                    ConstructorInfo ctorFail = null;
+                    foreach (var ci in typeof(ReflArcHost).GetConstructors())
+                    {
+                        if (ci.GetParameters().Length == 2) { ctorFail = ci; break; }
+                    }
+
+                    var t1 = new Tag("alpha-" + 1.ToString(), 10);
+                    var t2 = new Tag("beta-" + 2.ToString(), 20);
+                    fStatic!.SetValue(null, t1);
+                    fStatic.SetValue(null, fStatic.GetValue(null)); // self-assign
+                    fStatic.SetValue(null, t2);
+                    fStaticOpt!.SetValue(null, t1);
+                    fStaticOpt.SetValue(null, null);
+                    fStaticOpt.SetValue(null, t2);
+
+                    fInst!.SetValue(host, t1);
+                    fInst.SetValue(host, fInst.GetValue(host)); // self-assign
+                    fInst.SetValue(host, t2);
+                    fInstOpt!.SetValue(host, t1);
+                    fInstOpt.SetValue(host, fInstOpt.GetValue(host));
+                    fInstOpt.SetValue(host, null);
+                    fInstOpt.SetValue(host, t2);
+
+                    pTag!.SetValue(host, t1);
+                    pTag.SetValue(host, t2);
+                    var echoRes = (Tag)mEcho!.Invoke(host, new object[] { t1, false });
+
+                    bool ctorThrew = false;
+                    try { ctorFail!.Invoke(new object[] { "partial-" + 9.ToString(), true }); }
+                    catch (InvalidOperationException) { ctorThrew = true; }
+
+                    bool methodThrew = false;
+                    try { mEcho.Invoke(host, new object[] { t2, true }); }
+                    catch (InvalidOperationException) { methodThrew = true; }
+
+                    bool reflOk =
+                        ReflArcHost.StaticTag.Name == "beta-2" &&
+                        ReflArcHost.StaticOptTag.HasValue && ReflArcHost.StaticOptTag.Value.Id == 20 &&
+                        host.InstanceTag.Name == "beta-2" &&
+                        host.InstanceOptTag.HasValue && host.InstanceOptTag.Value.Id == 20 &&
+                        host.PropTag.Id == 20 &&
+                        echoRes.Name == "alpha-1-ok" && echoRes.Id == 11 &&
+                        ctorThrew && methodThrew;
+
+                    ReflArcHost.StaticTag = default;
+                    ReflArcHost.StaticOptTag = null;
+
+                    // 2. IL Struct-ARC ownership: constrained ToString boxing, ref/in/out/initobj, InlineArray4<string>, Unsafe.Read/Write
+                    string cStr = FormatConstrained(new Tag("box-" + 3.ToString(), 30));
+                    Tag cur = new Tag("cur-" + 4.ToString(), 40);
+                    MutateByRef(ref cur, in t1, out Tag prev);
+                    cur = default; // initobj release
+                    InlineArray4<string> buf = default;
+                    buf[0] = "s-" + 0.ToString();
+                    buf[1] = "s-" + 1.ToString();
+                    buf[2] = "s-" + 2.ToString();
+                    buf[3] = "s-" + 3.ToString();
+                    Tag uSlot = new Tag("old-" + 5.ToString(), 50);
+                    Tag uRead;
+                    unsafe
+                    {
+                        void* uPtr = Unsafe.AsPointer(ref uSlot);
+                        Unsafe.Write(uPtr, new Tag("new-" + 6.ToString(), 60));
+                        uRead = Unsafe.Read<Tag>(uPtr);
+                    }
+                    uSlot = default;
+
+                    bool ilArcOk =
+                        cStr == "box-3:30" &&
+                        prev.Name == "cur-4" &&
+                        buf[0] == "s-0" && buf[3] == "s-3" &&
+                        uRead.Name == "new-6" && uRead.Id == 60;
+
+                    // 3. ECMA-335 III.4.1 Exception filter fault swallowing (including nested try/when inside outer try)
+                    string caughtOuter = "";
+                    try
+                    {
+                        try
+                        {
+                            throw new InvalidOperationException("original-" + 7.ToString());
+                        }
+                        catch (Exception) when (ThrowFilter("f1"))
+                        {
+                            caughtOuter = "bad-1";
+                        }
+                        catch (Exception) when (ThrowInInnerTry("f2"))
+                        {
+                            caughtOuter = "bad-2";
+                        }
+                        catch (Exception ex) when (ex.Message == "original-7" && ThrowFilter("f3"))
+                        {
+                            caughtOuter = "bad-3";
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        caughtOuter = ex.Message;
+                    }
+                    bool filterOk = caughtOuter == "original-7";
+
+                    // 4. Multi-dimensional arrays (int[,], string[,], Tag[,], int[,,])
+                    int[,] mat = new int[2, 3];
+                    mat[0, 1] = 11;
+                    mat[1, 2] = 22;
+                    ref int cell = ref mat[1, 0];
+                    cell = 33;
+                    int matSum = 0;
+                    foreach (int v in mat) matSum += v;
+
+                    string[,] smat = new string[2, 2];
+                    smat[0, 0] = "hello-" + 1.ToString();
+                    smat[0, 0] = "world-" + 2.ToString();
+                    smat[1, 1] = "md-" + 3.ToString();
+
+                    Tag[,] tmat = new Tag[2, 2];
+                    tmat[0, 1] = new Tag("cell-" + 4.ToString(), 44);
+                    tmat[0, 1] = new Tag("cell-" + 5.ToString(), 55);
+                    Tag tcopy = tmat[0, 1];
+
+                    int[,,] cube = new int[2, 3, 4];
+                    cube[1, 2, 3] = 99;
+
+                    bool oobThrew = false;
+                    try { _ = mat.GetLength(2); }
+                    catch (IndexOutOfRangeException) { oobThrew = true; }
+
+                    bool mdOk =
+                        mat.Rank == 2 && mat.Length == 6 && mat.GetLength(0) == 2 && mat.GetLength(1) == 3 &&
+                        mat.GetLongLength(1) == 3L && mat.GetLowerBound(0) == 0 && mat.GetUpperBound(1) == 2 &&
+                        matSum == 66 &&
+                        smat[0, 0] == "world-2" && smat[1, 1] == "md-3" &&
+                        tcopy.Name == "cell-5" && tcopy.Id == 55 &&
+                        cube.Rank == 3 && cube.GetLength(2) == 4 && cube[1, 2, 3] == 99 &&
+                        (object)mat is Array && typeof(int[,]) != typeof(int[]) &&
+                        oobThrew;
+
+                    Console.WriteLine($"REFL_OK={reflOk} ILARC_OK={ilArcOk} FILTER_OK={filterOk} MD_OK={mdOk}");
+                    return (reflOk && ilArcOk && filterOk && mdOk) ? 0 : 1;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SwarmReflIlStructArcTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SwarmReflIlStructArcTest", code, allowUnsafe: true);
+        var exe = Path.Combine(dir, "SwarmReflIlStructArcTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("SwarmReflIlStructArc compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("SwarmReflIlStructArc native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("SwarmReflIlStructArc zero ARC & CWSO leaks", !rErr.Contains("MEMORY LEAK") && !rErr.Contains("GROUP LEAK"), $"STDERR:\n{rErr}");
+        Assert("SwarmReflIlStructArc all checks pass", rOut.Contains("REFL_OK=True ILARC_OK=True FILTER_OK=True MD_OK=True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+    }
+
+    private static void TestSwarmShardedMultiTuBuildAndThreadStatic()
+    {
+        Console.WriteLine("\n[Test] Swarm Multi-TU Sharded Build (>=256 fns, [ThreadStatic] int+string?, ThinLTO vs No-LTO, Zero-CRT)");
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("""
+            using System;
+            using System.Runtime.CompilerServices;
+            using System.Threading;
+
+            public static class TlsState
+            {
+                [ThreadStatic] public static int Slot;
+                [ThreadStatic] public static string Tag;
+            }
+
+            public static class ShardedFns
+            {
+            """);
+        for (int i = 0; i < 280; i++)
+        {
+            sb.AppendLine($"    [MethodImpl(MethodImplOptions.NoInlining)]");
+            sb.AppendLine($"    public static int F{i:D3}(int x) => x + {i} + (TlsState.Slot & 1);");
+        }
+        sb.AppendLine("    public static int RunAll(int seed) {");
+        sb.AppendLine("        int acc = seed;");
+        for (int i = 0; i < 280; i++)
+            sb.AppendLine($"        acc += F{i:D3}(1);");
+        sb.AppendLine("        return acc;");
+        sb.AppendLine("    }");
+        sb.AppendLine("}");
+        sb.AppendLine("""
+            public static class Program
+            {
+                public static int Main()
+                {
+                    TlsState.Slot = 42;
+                    TlsState.Tag = "main-" + 42.ToString();
+                    int r1 = 0, r2 = 0;
+                    string s1 = "", s2 = "";
+                    var t1 = new Thread(() =>
+                    {
+                        TlsState.Slot = 11;
+                        TlsState.Tag = "t1-" + 11.ToString();
+                        r1 = ShardedFns.RunAll(100);
+                        s1 = TlsState.Tag;
+                        TlsState.Tag = null;
+                    });
+                    var t2 = new Thread(() =>
+                    {
+                        TlsState.Slot = 20;
+                        TlsState.Tag = "t2-" + 20.ToString();
+                        r2 = ShardedFns.RunAll(200);
+                        s2 = TlsState.Tag;
+                        TlsState.Tag = null;
+                    });
+                    t1.Start();
+                    t2.Start();
+                    t1.Join();
+                    t2.Join();
+                    int expectedBase = 280 + (279 * 280) / 2;
+                    bool ok = TlsState.Slot == 42 && TlsState.Tag == "main-42"
+                        && r1 == 100 + expectedBase + 280
+                        && r2 == 200 + expectedBase
+                        && s1 == "t1-11" && s2 == "t2-20";
+                    TlsState.Tag = null;
+                    Console.WriteLine($"SHARDED_TLS_OK={ok} main={TlsState.Slot} r1={r1} r2={r2} s1={s1} s2={s2}");
+                    return ok ? 0 : 1;
+                }
+            }
+            """);
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_SwarmShardedTlsTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "SwarmShardedTlsTest", sb.ToString());
+        var cacheDir = Path.Combine(dir, "cache");
+        var exeThin = Path.Combine(dir, "SwarmShardedTls_thin.exe");
+        var exeCoff = Path.Combine(dir, "SwarmShardedTls_coff.exe");
+
+        var (c1, out1, err1) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exeThin}\" --runtime \"{RuntimeDir}\" --cache-dir \"{cacheDir}\" -O2 --debug-arc");
+        Assert("SwarmShardedTls ThinLTO compile succeeds", c1 == 0 && File.Exists(exeThin), $"exit={c1}\n{out1}\n{err1}");
+        if (c1 == 0)
+        {
+            var (r1, ro1, re1) = RunProcess(exeThin, "");
+            Assert("SwarmShardedTls ThinLTO exits 0 & passes", r1 == 0 && ro1.Contains("SHARDED_TLS_OK=True"), $"exit={r1}\nOUT:\n{ro1}\nERR:\n{re1}");
+            Assert("SwarmShardedTls ThinLTO zero ARC/CWSO leaks", !re1.Contains("MEMORY LEAK") && !re1.Contains("GROUP LEAK"), $"STDERR:\n{re1}");
+            var objCount = Directory.Exists(Path.Combine(cacheDir, "obj")) ? Directory.GetFiles(Path.Combine(cacheDir, "obj"), "*.obj").Length : 0;
+            Assert("SwarmShardedTls produced multiple shard .obj files (>=5)", objCount >= 5, $"objCount={objCount}");
+        }
+
+        var (c2, out2, err2) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exeCoff}\" --runtime \"{RuntimeDir}\" --no-cache --lto=none -O2 --debug-arc");
+        Assert("SwarmShardedTls No-LTO compile succeeds", c2 == 0 && File.Exists(exeCoff), $"exit={c2}\n{out2}\n{err2}");
+        if (c2 == 0)
+        {
+            var (r2, ro2, re2) = RunProcess(exeCoff, "");
+            Assert("SwarmShardedTls No-LTO exits 0 & passes", r2 == 0 && ro2.Contains("SHARDED_TLS_OK=True"), $"exit={r2}\nOUT:\n{ro2}\nERR:\n{re2}");
+            Assert("SwarmShardedTls No-LTO zero ARC/CWSO leaks", !re2.Contains("MEMORY LEAK") && !re2.Contains("GROUP LEAK"), $"STDERR:\n{re2}");
+        }
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)

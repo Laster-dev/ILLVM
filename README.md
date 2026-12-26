@@ -51,7 +51,7 @@ dotnet build src\ILLVM.Compiler\ILLVM.Compiler.csproj -c Release
 # 运行静态分析器测试套件（当前 35 passed, 0 failed）
 dotnet run --project tests\ILLVM.Analyzers.Tests\ILLVM.Analyzers.Tests.csproj -c Release
 
-# 运行全量原生 AOT 端到端测试（当前 348 passed, 0 failed，全部 0 ARC 内存泄漏）
+# 运行全量原生 AOT 端到端测试（当前 363 passed, 0 failed，全部 0 ARC / CWSO 泄漏）
 dotnet run --project tests\ILLVM.Tests\ILLVM.Tests.csproj -c Release
 ```
 
@@ -65,7 +65,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ---
 
-## 当前已完成能力（348/348 E2E + 35/35 静态分析测试通过，0 警告、0 泄漏）
+## 当前已完成能力（363/363 E2E + 35/35 静态分析测试通过，0 警告、0 泄漏）
 
 ### 1. 已通过 `ILLVM.ApiDiff --strict` 100.0% 对齐的核心类型（约 60 个）
 - **基元与核心值类型**：`Boolean`、`Byte`、`SByte`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`、`Single`、`Double`、`Decimal`、`Guid`（含 RFC 9562 v7）、`Random`、`DateTime`、`TimeSpan`、`ref struct Span<T>` / `ReadOnlySpan<T>`（零拷贝 `String -> ReadOnlySpan<char>` / `AsSpan` / `Slice` / `CastUp` / `stackalloc`，全量 ARC 引用与结构体成员安全）、`Array`、`String`、`Char`、`Math`、`MathF`、`Convert`、`Console`（完整对齐 .NET `WindowsConsoleStream` 的 `OutputEncoding`/`InputEncoding`、`WriteConsoleW`/`ReadConsoleW` 与重定向流代码页读写）
@@ -107,7 +107,9 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
   - **泛型接口型变（`in`/`out`）**：完整支持 `IEqualityComparer<in T>`、`IComparer<in T>`、`IEnumerable<out T>`、`IReadOnlyList<out T>` 等协变/逆变闭世界接口分派，并补齐 `HashSet<T>` / `SortedSet<T>` / `LinkedList<T>` / `Queue<T>` / `Stack<T>` / `SortedList` / `SortedDictionary` / `OrderedDictionary` 标准集合接口；
   - **不可变链表多播委托**：完整支持 `Delegate.Combine` / `Remove`（精确移除最后匹配子链）/ `Equals` / `GetHashCode` / `Target` 及按签名外提的无循环 `@illvm_dlg_invoke_<sig>`；
   - **零反射编译期 `Enum` 与 `Type` 内建**：支持 `Enum.ToString()`、`GetValues<T>()`、`GetNames<T>()`、`IsDefined<T>()`、`TryParse<T>()`、`Nullable.GetUnderlyingType`、`Type.IsInstanceOfType(Nullable<T>)`、`Type.IsDefined(CompilerGeneratedAttribute/FlagsAttribute)`，以及 `GenericGetHashCode<T>` / `GenericEquals<T>` / `GenericCompare<T>`（支持结构体自定义 `Equals`/`GetHashCode`/`CompareTo`、无符号枚举扩展与 `NaN` 语义）。
-- **ThinLTO 与内容寻址增量编译缓存**：Release 默认启用 `--lto=thin` + `lld-link` `/lldltocache` 且严格保持 Zero-CRT；基于 SHA-256 的 `BuildCache` 支持冷缓存运行时 C 文件并行编译与 IR `.obj` 复用（热缓存编译提速约 4.3x），并通过 CLI（`--lto`/`--cache-dir`/`--no-cache`）及 MSBuild 属性（`IllvmLto`/`IllvmNoCache`/`IllvmCacheDir`）全面可控。
+- **ThinLTO、多 TU 并行分片编译与内容寻址增量缓存**：Release 默认启用 `--lto=thin` + `lld-link` `/lldltocache` 且严格保持 Zero-CRT；对大型模块（`>= 256` 个函数，非 `-g` 调试模式）按确定性 FNV-1a 分片（4/8/16 TU，保留 `thread_local` 等跨 TU 声明）并行执行内存 SHA-256 键计算与 `clang.exe -c` 编译，冷编译提速约 **1.7x–2.06x** 且分片 `.obj` 字节级可重现；小模块与 `-g -O2` CodeView PDB 自动回退单 TU；并通过 CLI（`--lto`/`--cache-dir`/`--no-cache`）及 MSBuild 属性（`IllvmLto`/`IllvmNoCache`/`IllvmCacheDir`）全面可控。
+- **零 CRT PE TLS Slab 双杂志缓存与加固 CWSO Layer 3**：多线程小对象（16/32/48/64B）热路径采用无锁 `_Thread_local` 双杂志缓存，经原生 PE TLS `DLL_THREAD_DETACH` 回调与 `illvm_arc_thread_drain()` 在线程退出时自动 O(1) 归还全局链表；CWSO Layer 3 加固并发 Union-by-Size、`store_edge` 锁序/重入与销毁前 `slot->group` 清空（杜绝并发 `weak_load` UAF），并提供调试期 `illvm_cwso_peak_group_size()` 与群组泄漏检测。
+- **受限静态反射结构体 ARC、强化块内窥孔优化与 Win64 IL 边缘补齐**：修复反射静态/实例字段与装箱路径的 `StructWithArc` / `Nullable<StructWithArc>` 强引用语义及静态字段符号前缀；强化 `ArcPeepholeOptimizer`（纯非释放调用白名单、`freshOwned` + 未取地址局部所有权追踪与外部释放失效）；补齐 `boxConstrainedValueType`、`Unsafe.Read`/`Write`、`InlineArray`、`EmitStelem` 等结构体 ARC 路径、ECMA-335 III.4.1 嵌套/内层 `try` 异常过滤器（`when`）故障吞没，以及零运行时改动的多维数组（`T[,]`/`T[,,]`，rank 2..32，含 ARC/结构体 ARC 析构、`Rank`/`GetLength`/`Address` 与类型 ID 隔离）。
 
 ### 4. 真实开源 C# 项目原生 AOT 验证（Zero-GC / Zero-CRT）
 
@@ -181,7 +183,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 通过 [ILLVM.OfficialTestRunner](tools/ILLVM.OfficialTestRunner/Program.cs) 稀疏检出微软官方 `dotnet/runtime` 测试源码并展开为无反射静态直调原生编译运行（不修改官方测试断言），持续推进运行时语义 100% 真实对齐：
 
 #### 已测试通过项
-- [x] **ILLVM 官方 CI 回归**：`ILLVM.Analyzers.Tests` **35 passed, 0 failed** + `ILLVM.Tests` **348 passed, 0 failed**（全部 `--debug-arc` 零内存泄漏）；`ILLVM.CoreLib`、`ILLVM.Compiler` 与 `ILLVM.Analyzers` 在 Release `-warnaserror` 下 **0 警告 0 错误**；[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 12 个官方回归套件 **9,653 passed, 0 failed, 0 PNSE**
+- [x] **ILLVM 官方 CI 回归**：`ILLVM.Analyzers.Tests` **35 passed, 0 failed** + `ILLVM.Tests` **363 passed, 0 failed**（全部 `--debug-arc` 零 ARC / CWSO 群组泄漏，含多线程 Slab/CWSO 并发压测、反射与 IL 结构体 ARC/嵌套 `when` 过滤器/多维数组、以及多 TU 分片 `[ThreadStatic]` 回归）；`ILLVM.CoreLib`、`ILLVM.Compiler` 与 `ILLVM.Analyzers` 在 Release `-warnaserror` 下 **0 警告 0 错误**；[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 12 个官方回归套件 **9,653 passed, 0 failed, 0 PNSE**
 - [x] **`System.IO.Compression`（`ZLibCompressionOptionsUnitTests.cs`）**：**15 passed, 0 failed**（对齐 `WindowLog2 = -1` 默认值及 `CompressionLevel`/`CompressionStrategy`/`WindowLog2` 越界校验）
 - [x] **`System.Linq` 第一批（`EnumerableTests` / `AnyTests` / `AllTests` / `CountTests` / `ChunkTests` / `ConcatTests` / `ContainsTests` / `DistinctTests`）**：**35,968 passed, 1 failed**（修复 `String` 接口分发 `type_id = -10`、`String : IEnumerable<char>`、`ArgumentOutOfRangeException(paramName)`、`Chunk` 容量上限、`ConcatNIterator` 64 元素分块链防栈溢出与计数溢出、`Contains(source, value, null)`；唯一失败为 `int[].Cast<object>()` 触及非泛型 `Array` 枚举红线）
 - [x] **`System.Linq` 第二批与第三批核心用例**：`AggregateTests`、`AggregateByTests`、`CountByTests`、`DefaultIfEmptyTests` 全通过；`AverageTests`（含 `Int`/`Long`/`Float`/`Double`/`Decimal`/`Nullable<decimal>` 全部重载）**293 passed, 0 failed**（真 96 位 `UInt128` 定点数算术 + 修复 `CompilerIntrinsics.GenericEquals` 对 `Nullable<T>` 内部 `IEquatable<T>` 解包与 `TakeLastIterator` 容量上限）；`ElementAtTests`/`ElementAtOrDefaultTests`/`FirstOrDefaultTests` **92 passed, 0 failed**（修复一维数组与 `String` `isinst` 泛型接口检查、延迟 `FinalizeTypeHelpers` 发射、`ElementAt(Index)` `^0` 顺序及 `ImmutableArray` 索引边界）；`AppendPrependTests` **28 passed, 0 failed**（实现 $O(1)$ 不可变链式 `AppendPrependNIterator<TSource>`）；`ExceptTests` **23 passed, 0 failed**；`JoinTests` **31 passed, 0 failed**（对齐 `(TOuter Outer, TInner Inner)` 命名元组、`Join` 系列跳过 `null` 键及 `String : IComparable/ICloneable`）
