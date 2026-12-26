@@ -39,6 +39,21 @@ namespace System
 
         public int Length => _length;
         public bool IsEmpty => _length == 0;
+
+        internal bool TryGetArray(out T[] array, out int start, out int length)
+        {
+            if (_array != null && _manager == null)
+            {
+                array = _array;
+                start = _start;
+                length = _length;
+                return true;
+            }
+            array = null;
+            start = 0;
+            length = 0;
+            return false;
+        }
         public ReadOnlySpan<T> Span => _manager != null
             ? _manager.GetSpan().Slice(_start, _length)
             : new ReadOnlySpan<T>(_array, _start, _length);

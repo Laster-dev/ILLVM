@@ -75,6 +75,9 @@ namespace System.Threading.Tasks
         [DllImport("illvm_runtime", EntryPoint = "illvm_async_run_or_enqueue_inline")]
         internal static extern void RunOrEnqueueInline(Action action);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_async_is_pool_thread")]
+        internal static extern int IsPoolThread();
+
         [DllImport("illvm_runtime", EntryPoint = "illvm_async_sock_recv")]
         internal static extern int SockRecvAsync(long sock, byte[] buffer, int offset, int count, Action<int, int> onComplete);
 
@@ -101,6 +104,7 @@ namespace System.Threading.Tasks
     /// </summary>
     public partial class Task
     {
+        private const int StateCreated = -1;
         private const int StateRunning = 0;
         private const int StateRanToCompletion = 1;
         private const int StateFaulted = 2;
@@ -122,10 +126,33 @@ namespace System.Threading.Tasks
         private readonly Lock _sync = new Lock();
         private ContinuationNode _continuations;
         private ManualResetEventSlim _waitEvent;
+        private Action _scheduledAction;
+        private Action<object> _scheduledStateAction;
+        private protected object _asyncState;
+        private protected CancellationToken _creationToken;
+        private protected TaskCreationOptions _creationOptions;
 
         internal Task()
         {
             _state = StateRunning;
+        }
+
+        internal Task(Action action, Action<object> stateAction, object state, CancellationToken cancellationToken, TaskCreationOptions creationOptions, bool isCreated)
+        {
+            _asyncState = state;
+            _creationToken = cancellationToken;
+            _creationOptions = creationOptions;
+            if (isCreated && cancellationToken.IsCancellationRequested)
+            {
+                _exception = new TaskCanceledException(this);
+                _state = StateCanceled;
+            }
+            else
+            {
+                _scheduledAction = action;
+                _scheduledStateAction = stateAction;
+                _state = isCreated ? StateCreated : StateRunning;
+            }
         }
 
         private Task(int completedState, Exception ex)
@@ -134,13 +161,44 @@ namespace System.Threading.Tasks
             _exception = ex;
         }
 
+        private static bool IsCompletedState(int s)
+            => s == StateRanToCompletion || s == StateFaulted || s == StateCanceled;
+
+        internal virtual void ClearScheduledWork()
+        {
+            _scheduledAction = null;
+            _scheduledStateAction = null;
+        }
+
+        private void SyncCreatedCancellation()
+        {
+            if (Volatile.Read(ref _state) != StateCreated || !_creationToken.IsCancellationRequested)
+                return;
+
+            ContinuationNode toRun = null;
+            _sync.Enter();
+            if (Interlocked.CompareExchange(ref _state, StateCanceled, StateCreated) == StateCreated)
+            {
+                _exception = new TaskCanceledException(this);
+                ClearScheduledWork();
+                toRun = _continuations;
+                _continuations = null;
+                if (_waitEvent != null) _waitEvent.Set();
+            }
+            _sync.Exit();
+
+            if (toRun != null) RunContinuations(toRun);
+        }
+
         public static Task CompletedTask => s_completedTask ?? (s_completedTask = new Task(StateRanToCompletion, null));
 
         public TaskStatus Status
         {
             get
             {
+                SyncCreatedCancellation();
                 int s = Volatile.Read(ref _state);
+                if (s == StateCreated) return TaskStatus.Created;
                 if (s == StateRanToCompletion) return TaskStatus.RanToCompletion;
                 if (s == StateFaulted) return TaskStatus.Faulted;
                 if (s == StateCanceled) return TaskStatus.Canceled;
@@ -148,10 +206,10 @@ namespace System.Threading.Tasks
             }
         }
 
-        public bool IsCompleted => Volatile.Read(ref _state) != StateRunning;
+        public bool IsCompleted { get { SyncCreatedCancellation(); return IsCompletedState(Volatile.Read(ref _state)); } }
         public bool IsCompletedSuccessfully => Volatile.Read(ref _state) == StateRanToCompletion;
         public bool IsFaulted => Volatile.Read(ref _state) == StateFaulted;
-        public bool IsCanceled => Volatile.Read(ref _state) == StateCanceled;
+        public bool IsCanceled { get { SyncCreatedCancellation(); return Volatile.Read(ref _state) == StateCanceled; } }
 
         public AggregateException Exception
         {
@@ -172,9 +230,8 @@ namespace System.Threading.Tasks
         internal bool TrySetCompleted()
         {
             ContinuationNode toRun = null;
-            ManualResetEventSlim ev = null;
             _sync.Enter();
-            if (_state != StateRunning)
+            if (IsCompletedState(_state))
             {
                 _sync.Exit();
                 return false;
@@ -182,10 +239,9 @@ namespace System.Threading.Tasks
             Volatile.Write(ref _state, StateRanToCompletion);
             toRun = _continuations;
             _continuations = null;
-            ev = _waitEvent;
+            if (_waitEvent != null) _waitEvent.Set();
             _sync.Exit();
 
-            if (ev != null) ev.Set();
             RunContinuations(toRun);
             return true;
         }
@@ -194,9 +250,8 @@ namespace System.Threading.Tasks
         {
             if (exception == null) exception = new Exception("Task faulted.");
             ContinuationNode toRun = null;
-            ManualResetEventSlim ev = null;
             _sync.Enter();
-            if (_state != StateRunning)
+            if (IsCompletedState(_state))
             {
                 _sync.Exit();
                 return false;
@@ -205,10 +260,9 @@ namespace System.Threading.Tasks
             Volatile.Write(ref _state, StateFaulted);
             toRun = _continuations;
             _continuations = null;
-            ev = _waitEvent;
+            if (_waitEvent != null) _waitEvent.Set();
             _sync.Exit();
 
-            if (ev != null) ev.Set();
             RunContinuations(toRun);
             return true;
         }
@@ -216,9 +270,8 @@ namespace System.Threading.Tasks
         internal bool TrySetCanceled()
         {
             ContinuationNode toRun = null;
-            ManualResetEventSlim ev = null;
             _sync.Enter();
-            if (_state != StateRunning)
+            if (IsCompletedState(_state))
             {
                 _sync.Exit();
                 return false;
@@ -227,10 +280,9 @@ namespace System.Threading.Tasks
             Volatile.Write(ref _state, StateCanceled);
             toRun = _continuations;
             _continuations = null;
-            ev = _waitEvent;
+            if (_waitEvent != null) _waitEvent.Set();
             _sync.Exit();
 
-            if (ev != null) ev.Set();
             RunContinuations(toRun);
             return true;
         }
@@ -238,9 +290,10 @@ namespace System.Threading.Tasks
         internal void AddContinuation(Action continuation)
         {
             if (continuation == null) return;
+            SyncCreatedCancellation();
             bool completedNow = false;
             _sync.Enter();
-            if (_state != StateRunning)
+            if (IsCompletedState(_state))
             {
                 completedNow = true;
             }
@@ -277,7 +330,13 @@ namespace System.Threading.Tasks
                 rev = next;
                 if (act != null)
                 {
-                    AsyncRuntimeNative.RunOrEnqueueInline(act);
+                    // 默认 TaskScheduler 只允许在线程池线程上内联执行 continuation；
+                    // 非线程池线程（如 LongRunning 专职线程）完成 Task 时必须派发到线程池，
+                    // 避免 continuation 占用完成线程的栈帧并阻塞其展开。
+                    if (AsyncRuntimeNative.IsPoolThread() != 0)
+                        AsyncRuntimeNative.RunOrEnqueueInline(act);
+                    else
+                        AsyncRuntimeNative.PostWork(act);
                 }
             }
         }
@@ -288,7 +347,7 @@ namespace System.Threading.Tasks
             {
                 ManualResetEventSlim ev = null;
                 _sync.Enter();
-                if (_state == StateRunning)
+                if (!IsCompletedState(_state))
                 {
                     if (_waitEvent == null) _waitEvent = new ManualResetEventSlim(false);
                     ev = _waitEvent;
@@ -308,7 +367,7 @@ namespace System.Threading.Tasks
             }
             ManualResetEventSlim ev = null;
             _sync.Enter();
-            if (_state == StateRunning)
+            if (!IsCompletedState(_state))
             {
                 if (_waitEvent == null) _waitEvent = new ManualResetEventSlim(false);
                 ev = _waitEvent;
@@ -317,6 +376,79 @@ namespace System.Threading.Tasks
             if (ev != null && !ev.Wait(millisecondsTimeout)) return false;
             ThrowIfExceptionalWrapped();
             return true;
+        }
+
+        internal virtual bool HasScheduledWork => _scheduledAction != null || _scheduledStateAction != null;
+
+        internal void StartCore()
+        {
+            SyncCreatedCancellation();
+            if (IsCompletedState(Volatile.Read(ref _state)))
+                throw new InvalidOperationException("Start may not be called on a task that has completed.");
+            if (!HasScheduledWork)
+                throw new InvalidOperationException("Start may not be called on a promise-style task.");
+            if (Interlocked.CompareExchange(ref _state, StateRunning, StateCreated) != StateCreated)
+                throw new InvalidOperationException("Start may not be called on a task that was already started.");
+            if ((_creationOptions & TaskCreationOptions.LongRunning) != 0)
+            {
+                var thread = new Thread(ExecuteScheduledWork);
+                thread.IsBackground = true;
+                thread.Start();
+            }
+            else
+            {
+                AsyncRuntimeNative.PostWork(ExecuteScheduledWork);
+            }
+        }
+
+        internal void RunSynchronouslyCore()
+        {
+            SyncCreatedCancellation();
+            if (IsCompletedState(Volatile.Read(ref _state)))
+                throw new InvalidOperationException("RunSynchronously may not be called on a task that has completed.");
+            if (!HasScheduledWork)
+                throw new InvalidOperationException("RunSynchronously may not be called on a task not bound to a delegate.");
+            if (Interlocked.CompareExchange(ref _state, StateRunning, StateCreated) != StateCreated)
+                throw new InvalidOperationException("RunSynchronously may not be called on a task that was already started.");
+            ExecuteScheduledWork();
+        }
+
+        internal virtual void ExecuteScheduledWork()
+        {
+            Action act = _scheduledAction;
+            Action<object> stateAct = _scheduledStateAction;
+            object state = _asyncState;
+            CancellationToken ct = _creationToken;
+            _scheduledAction = null;
+            _scheduledStateAction = null;
+
+            if (ct.IsCancellationRequested)
+            {
+                TrySetCanceled();
+                return;
+            }
+            try
+            {
+                if (act != null) act();
+                else if (stateAct != null) stateAct(state);
+                TrySetCompleted();
+            }
+            catch (Exception ex)
+            {
+                TrySetException(ex);
+            }
+        }
+
+        internal void DisposeCore()
+        {
+            if (!IsCompleted)
+                throw new InvalidOperationException("A task may only be disposed if it is in a completion state.");
+            ManualResetEventSlim ev;
+            _sync.Enter();
+            ev = _waitEvent;
+            _waitEvent = null;
+            _sync.Exit();
+            if (ev != null) ev.Dispose();
         }
 
         internal void ThrowIfExceptionalWrapped()
@@ -704,8 +836,53 @@ namespace System.Threading.Tasks
     public partial class Task<TResult> : Task
     {
         private TResult _result;
+        private Func<TResult> _scheduledFunc;
+        private Func<object, TResult> _scheduledStateFunc;
 
         internal Task() : base() { }
+
+        internal Task(Func<TResult> function, Func<object, TResult> stateFunction, object state, CancellationToken cancellationToken, TaskCreationOptions creationOptions)
+            : base(null, null, state, cancellationToken, creationOptions, isCreated: true)
+        {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                _scheduledFunc = function;
+                _scheduledStateFunc = stateFunction;
+            }
+        }
+
+        internal override bool HasScheduledWork => _scheduledFunc != null || _scheduledStateFunc != null;
+
+        internal override void ClearScheduledWork()
+        {
+            _scheduledFunc = null;
+            _scheduledStateFunc = null;
+        }
+
+        internal override void ExecuteScheduledWork()
+        {
+            Func<TResult> fn = _scheduledFunc;
+            Func<object, TResult> stateFn = _scheduledStateFunc;
+            object state = _asyncState;
+            CancellationToken ct = _creationToken;
+            _scheduledFunc = null;
+            _scheduledStateFunc = null;
+
+            if (ct.IsCancellationRequested)
+            {
+                TrySetCanceled();
+                return;
+            }
+            try
+            {
+                TResult res = fn != null ? fn() : stateFn(state);
+                TrySetResult(res);
+            }
+            catch (Exception ex)
+            {
+                TrySetException(ex);
+            }
+        }
 
         public TResult Result
         {

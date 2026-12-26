@@ -76,6 +76,16 @@ public static class OwnershipAnalyzer
         foreach (var key in dominatedClosureFields)
             result.NonOwningFields.Add(key);
 
+        // 显式 [IllvmNonOwning] 回指字段：父对象拥有子对象，子对象不允许反向持有父对象。
+        foreach (var spec in nodes.Values)
+        {
+            foreach (var (ownerKey, field, _) in GetAllInstanceFieldsWithOwner(spec))
+            {
+                if (HasNonOwningAttribute(field))
+                    result.NonOwningFields.Add($"{ownerKey}::{field.Name}");
+            }
+        }
+
         // ── Layer 1 & 3: 在移除 Layer 2 已弱化回边后的字段敏感强引用图上运行 Tarjan SCC ──
         var graph = BuildStrongGraph(nodes, result.NonOwningFields);
         var sccs = ComputeTarjanSccs(graph);
@@ -93,6 +103,25 @@ public static class OwnershipAnalyzer
             foreach (var key in scc)
             {
                 result.GroupRcTypes.Add(key);
+            }
+        }
+
+        // 抽象基类的字段（如 JsonNode._parent）也属于群组成员的布局；将其抽象基类键标记为
+        // Group-RC，使字段存储/读取按群组语义处理，避免基类声明字段退化为普通 ARC 强引用环。
+        var groupedKeys = new List<string>(result.GroupRcTypes);
+        foreach (var key in groupedKeys)
+        {
+            if (!nodes.TryGetValue(key, out var spec)) continue;
+            var cur = spec;
+            while (cur.Definition.BaseType != null)
+            {
+                var baseRef = cur.Context.Substitute(cur.Definition.BaseType);
+                var baseDef = SafeResolve(baseRef);
+                if (baseDef == null || IsIgnoredNode(baseDef)) break;
+                var baseSpec = new SpecializedType(baseDef, GenericContext.ExtractTypeArgs(baseRef));
+                if (baseDef.IsAbstract)
+                    result.GroupRcTypes.Add(baseSpec.Key);
+                cur = baseSpec;
             }
         }
 
@@ -229,6 +258,27 @@ public static class OwnershipAnalyzer
         foreach (var key in nodes.Keys)
             graph[key] = new List<(string, bool)>();
 
+        // 抽象基类的具体实现映射：字段类型为抽象类时可指向任一可达具体派生类型。
+        var concreteDerivedByAbstract = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var derived in nodes.Values)
+        {
+            var cur = derived;
+            while (cur.Definition.BaseType != null)
+            {
+                var baseRef = cur.Context.Substitute(cur.Definition.BaseType);
+                var baseDef = SafeResolve(baseRef);
+                if (baseDef == null || IsIgnoredNode(baseDef)) break;
+                var baseSpec = new SpecializedType(baseDef, GenericContext.ExtractTypeArgs(baseRef));
+                if (baseDef.IsAbstract && !baseDef.IsInterface)
+                {
+                    if (!concreteDerivedByAbstract.TryGetValue(baseSpec.Key, out var list))
+                        concreteDerivedByAbstract[baseSpec.Key] = list = new List<string>();
+                    list.Add(derived.Key);
+                }
+                cur = baseSpec;
+            }
+        }
+
         // 预计算所有“持有委托字段”的类型，以及这些类型可被赋值到的基类/接口特化键。
         // 闭包若持有这类类型的字段，委托 Target 回指闭包时会形成 闭包->宿主->委托->闭包 环，
         // 需将闭包与宿主一并纳入 Layer 3 群组回收。
@@ -271,7 +321,7 @@ public static class OwnershipAnalyzer
                     nonOwningFields.Contains($"{fieldDef.DeclaringType.FullName}::{fieldDef.Name}"))
                     continue;
                 var visitedStructs = new HashSet<string>(StringComparer.Ordinal);
-                ExtractTargets(concreteFieldType, nodes, visitedStructs, edges);
+                ExtractTargets(concreteFieldType, nodes, concreteDerivedByAbstract, visitedStructs, edges);
             }
             // 持有委托字段的类型，或持有此类宿主的闭包，可能与委托 Target 构成环。
             if (hasDelegateField || closureHoldsDelegateHolder)
@@ -346,6 +396,7 @@ public static class OwnershipAnalyzer
     private static void ExtractTargets(
         TypeReference typeRef,
         Dictionary<string, SpecializedType> nodes,
+        Dictionary<string, List<string>> concreteDerivedByAbstract,
         HashSet<string> visitedStructs,
         List<(string TargetKey, bool IsSubtype)> edges)
     {
@@ -355,7 +406,7 @@ public static class OwnershipAnalyzer
 
         if (typeRef is ArrayType arr)
         {
-            ExtractTargets(arr.ElementType, nodes, visitedStructs, edges);
+            ExtractTargets(arr.ElementType, nodes, concreteDerivedByAbstract, visitedStructs, edges);
             return;
         }
 
@@ -364,8 +415,14 @@ public static class OwnershipAnalyzer
 
         if (typeRef is GenericInstanceType git && KnownOwningCollectionNames.Contains(def.Name))
         {
+            // 集合对象本身也是所有权图节点：它的 entries 数组持有元素强引用。
+            // 若只把元素类型接到宿主而忽略容器节点，运行时容器会成为群组成员的外部持有者，
+            // 在“宿主 -> 容器 -> 群组成员”的环上抬高 ext_rc，导致群组永不销毁。
+            var collectionSpec = new SpecializedType(def, GenericContext.ExtractTypeArgs(typeRef));
+            if (nodes.ContainsKey(collectionSpec.Key))
+                edges.Add((collectionSpec.Key, false));
             foreach (var arg in git.GenericArguments)
-                ExtractTargets(arg, nodes, visitedStructs, edges);
+                ExtractTargets(arg, nodes, concreteDerivedByAbstract, visitedStructs, edges);
             return;
         }
 
@@ -376,7 +433,7 @@ public static class OwnershipAnalyzer
             foreach (var sf in def.Fields)
             {
                 if (!sf.IsStatic && !sf.HasConstant)
-                    ExtractTargets(structSpec.Context.Substitute(sf.FieldType), nodes, visitedStructs, edges);
+                    ExtractTargets(structSpec.Context.Substitute(sf.FieldType), nodes, concreteDerivedByAbstract, visitedStructs, edges);
             }
             return;
         }
@@ -386,6 +443,11 @@ public static class OwnershipAnalyzer
             var targetSpec = new SpecializedType(def, GenericContext.ExtractTypeArgs(typeRef));
             if (nodes.ContainsKey(targetSpec.Key))
                 edges.Add((targetSpec.Key, false));
+            else if (def.IsAbstract && concreteDerivedByAbstract.TryGetValue(targetSpec.Key, out var derivedKeys))
+            {
+                for (int i = 0; i < derivedKeys.Count; i++)
+                    edges.Add((derivedKeys[i], false));
+            }
         }
     }
 
@@ -447,6 +509,16 @@ public static class OwnershipAnalyzer
     }
 
     private static bool IsIgnoredNode(TypeDefinition def) => IgnoredRootTypes.Contains(def.FullName);
+
+    private static bool HasNonOwningAttribute(FieldDefinition field)
+    {
+        if (field == null || !field.HasCustomAttributes) return false;
+        foreach (var ca in field.CustomAttributes)
+        {
+            if (ca.AttributeType.Name == "IllvmNonOwningAttribute") return true;
+        }
+        return false;
+    }
 
     private static bool IsWeakReferenceType(TypeDefinition def)
     {

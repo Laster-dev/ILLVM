@@ -43,6 +43,7 @@ IllvmString* illvm_string_from_chars(IllvmArray* chars, int32_t start, int32_t l
 IllvmString* illvm_i32_to_string(int32_t value);
 IllvmString* illvm_i64_to_string(int64_t value);
 IllvmString* illvm_f64_to_string(double value);
+IllvmString* illvm_f32_to_string(float value);
 int32_t      illvm_parse_i32(IllvmString* s);
 int64_t      illvm_parse_i64(IllvmString* s);
 

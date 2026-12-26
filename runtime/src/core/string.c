@@ -336,37 +336,401 @@ IllvmString* illvm_i64_to_string(int64_t value) {
     return alloc_from_ascii(buf, len);
 }
 
-IllvmString* illvm_f64_to_string(double value) {
-    if (value != value) {
-        return alloc_from_ascii("NaN", 3);
-    }
-    char buf[64];
-    int pos = 0;
-    if (value < 0.0) {
-        buf[pos++] = '-';
-        value = -value;
-    }
-    int64_t int_part = (int64_t)value;
-    pos += illvm_format_i64(int_part, buf + pos);
+#define ILLVM_BIGINT_MAX_BLOCKS 42
 
-    double frac = value - (double)int_part;
-    if (frac > 1e-9) {
-        int64_t scaled = (int64_t)(frac * 1000000.0 + 0.5);
-        if (scaled > 0) {
-            char fbuf[8];
-            int flen = 6;
-            for (int i = 5; i >= 0; i--) {
-                fbuf[i] = (char)('0' + (scaled % 10));
-                scaled /= 10;
-            }
-            while (flen > 0 && fbuf[flen - 1] == '0') flen--;
-            if (flen > 0) {
-                buf[pos++] = '.';
-                for (int i = 0; i < flen; i++) buf[pos++] = fbuf[i];
-            }
+typedef struct {
+    uint32_t len;
+    uint32_t blocks[ILLVM_BIGINT_MAX_BLOCKS];
+} IllvmBigInt;
+
+static void bi_set_u64(IllvmBigInt* a, uint64_t v) {
+    if (v == 0) {
+        a->len = 0;
+    } else if (v <= 0xFFFFFFFFULL) {
+        a->blocks[0] = (uint32_t)v;
+        a->len = 1;
+    } else {
+        a->blocks[0] = (uint32_t)(v & 0xFFFFFFFFULL);
+        a->blocks[1] = (uint32_t)(v >> 32);
+        a->len = 2;
+    }
+}
+
+static void bi_copy(IllvmBigInt* dst, const IllvmBigInt* src) {
+    dst->len = src->len;
+    for (uint32_t i = 0; i < src->len; i++) {
+        dst->blocks[i] = src->blocks[i];
+    }
+}
+
+static int bi_cmp(const IllvmBigInt* a, const IllvmBigInt* b) {
+    if (a->len != b->len) return a->len < b->len ? -1 : 1;
+    for (uint32_t i = a->len; i > 0; i--) {
+        uint32_t idx = i - 1;
+        if (a->blocks[idx] != b->blocks[idx])
+            return a->blocks[idx] < b->blocks[idx] ? -1 : 1;
+    }
+    return 0;
+}
+
+static void bi_add(IllvmBigInt* dst, const IllvmBigInt* a, const IllvmBigInt* b) {
+    uint32_t max_len = a->len > b->len ? a->len : b->len;
+    uint64_t carry = 0;
+    for (uint32_t i = 0; i < max_len; i++) {
+        uint64_t sum = carry;
+        if (i < a->len) sum += a->blocks[i];
+        if (i < b->len) sum += b->blocks[i];
+        dst->blocks[i] = (uint32_t)sum;
+        carry = sum >> 32;
+    }
+    if (carry && max_len < ILLVM_BIGINT_MAX_BLOCKS) {
+        dst->blocks[max_len++] = (uint32_t)carry;
+    }
+    dst->len = max_len;
+}
+
+static void bi_sub_inplace(IllvmBigInt* a, const IllvmBigInt* b) {
+    uint64_t borrow = 0;
+    for (uint32_t i = 0; i < a->len; i++) {
+        uint64_t av = a->blocks[i];
+        uint64_t bv = (i < b->len ? (uint64_t)b->blocks[i] : 0ULL) + borrow;
+        if (av >= bv) {
+            a->blocks[i] = (uint32_t)(av - bv);
+            borrow = 0;
+        } else {
+            a->blocks[i] = (uint32_t)((1ULL << 32) + av - bv);
+            borrow = 1;
         }
     }
+    while (a->len > 0 && a->blocks[a->len - 1] == 0) {
+        a->len--;
+    }
+}
+
+static void bi_shift_left(IllvmBigInt* a, uint32_t shift) {
+    if (a->len == 0 || shift == 0) return;
+    uint32_t word_shift = shift >> 5;
+    uint32_t bit_shift = shift & 31U;
+    if (word_shift >= ILLVM_BIGINT_MAX_BLOCKS) {
+        a->len = 0;
+        return;
+    }
+    if (bit_shift == 0) {
+        uint32_t max_copy = ILLVM_BIGINT_MAX_BLOCKS - word_shift;
+        uint32_t copy_len = a->len < max_copy ? a->len : max_copy;
+        for (uint32_t i = copy_len; i > 0; i--) {
+            a->blocks[i - 1 + word_shift] = a->blocks[i - 1];
+        }
+        for (uint32_t i = 0; i < word_shift; i++) {
+            a->blocks[i] = 0;
+        }
+        a->len = copy_len + word_shift;
+    } else {
+        uint32_t rshift = 32U - bit_shift;
+        uint32_t hi = a->blocks[a->len - 1] >> rshift;
+        uint32_t new_len = a->len + word_shift + (hi ? 1U : 0U);
+        if (new_len > ILLVM_BIGINT_MAX_BLOCKS) {
+            new_len = ILLVM_BIGINT_MAX_BLOCKS;
+        }
+        if (hi && a->len + word_shift < ILLVM_BIGINT_MAX_BLOCKS) {
+            a->blocks[a->len + word_shift] = hi;
+        }
+        uint32_t start = a->len - 1;
+        if (start + word_shift >= ILLVM_BIGINT_MAX_BLOCKS) {
+            start = ILLVM_BIGINT_MAX_BLOCKS - 1 - word_shift;
+        }
+        for (uint32_t i = start; i > 0; i--) {
+            a->blocks[i + word_shift] = (a->blocks[i] << bit_shift) | (a->blocks[i - 1] >> rshift);
+        }
+        a->blocks[word_shift] = a->blocks[0] << bit_shift;
+        for (uint32_t i = 0; i < word_shift; i++) {
+            a->blocks[i] = 0;
+        }
+        a->len = new_len;
+    }
+    while (a->len > 0 && a->blocks[a->len - 1] == 0) {
+        a->len--;
+    }
+}
+
+static void bi_mul_u32(IllvmBigInt* a, uint32_t m) {
+    if (a->len == 0 || m == 1U) return;
+    if (m == 0U) { a->len = 0; return; }
+    uint64_t carry = 0;
+    for (uint32_t i = 0; i < a->len; i++) {
+        uint64_t prod = (uint64_t)a->blocks[i] * (uint64_t)m + carry;
+        a->blocks[i] = (uint32_t)prod;
+        carry = prod >> 32;
+    }
+    if (carry && a->len < ILLVM_BIGINT_MAX_BLOCKS) {
+        a->blocks[a->len++] = (uint32_t)carry;
+    }
+}
+
+static void bi_mul_pow10(IllvmBigInt* a, uint32_t exp) {
+    static const uint32_t pow10_small[10] = {
+        1U, 10U, 100U, 1000U, 10000U, 100000U, 1000000U, 10000000U, 100000000U, 1000000000U
+    };
+    while (exp >= 9U) {
+        bi_mul_u32(a, 1000000000U);
+        exp -= 9U;
+    }
+    if (exp > 0U) {
+        bi_mul_u32(a, pow10_small[exp]);
+    }
+}
+
+static uint32_t u64_log2(uint64_t v) {
+    uint32_t r = 0;
+    if (v >> 32) { v >>= 32; r += 32; }
+    if (v >> 16) { v >>= 16; r += 16; }
+    if (v >> 8)  { v >>= 8;  r += 8;  }
+    if (v >> 4)  { v >>= 4;  r += 4;  }
+    if (v >> 2)  { v >>= 2;  r += 2;  }
+    if (v >> 1)  { r += 1; }
+    return r;
+}
+
+/*
+ * 零 CRT 精确 Dragon4 最短往返浮点格式化器（对齐 .NET 11 General "G" 格式）：
+ * 保证任意 IEEE-754 binary64/binary32 值输出最短且往返逐位无损的十进制表示。
+ */
+static IllvmString* illvm_dragon4_format(uint64_t mant, int exp, int unequal_margins, int is_neg, int max_fixed_digits) {
+    int accept_bounds = ((mant & 1ULL) == 0ULL);
+
+    IllvmBigInt scaled_value, scale, margin_low, margin_high;
+    if (unequal_margins) {
+        if (exp > 0) {
+            bi_set_u64(&scaled_value, mant);
+            bi_shift_left(&scaled_value, (uint32_t)(exp + 2));
+            bi_set_u64(&scale, 4ULL);
+            bi_set_u64(&margin_low, 1ULL);
+            bi_shift_left(&margin_low, (uint32_t)exp);
+            bi_set_u64(&margin_high, 1ULL);
+            bi_shift_left(&margin_high, (uint32_t)(exp + 1));
+        } else {
+            bi_set_u64(&scaled_value, mant << 2);
+            bi_set_u64(&scale, 1ULL);
+            bi_shift_left(&scale, (uint32_t)(2 - exp));
+            bi_set_u64(&margin_low, 1ULL);
+            bi_set_u64(&margin_high, 2ULL);
+        }
+    } else {
+        if (exp > 0) {
+            bi_set_u64(&scaled_value, mant);
+            bi_shift_left(&scaled_value, (uint32_t)(exp + 1));
+            bi_set_u64(&scale, 2ULL);
+            bi_set_u64(&margin_low, 1ULL);
+            bi_shift_left(&margin_low, (uint32_t)exp);
+            bi_copy(&margin_high, &margin_low);
+        } else {
+            bi_set_u64(&scaled_value, mant << 1);
+            bi_set_u64(&scale, 1ULL);
+            bi_shift_left(&scale, (uint32_t)(1 - exp));
+            bi_set_u64(&margin_low, 1ULL);
+            bi_set_u64(&margin_high, 1ULL);
+        }
+    }
+
+    int hi_bit = (int)u64_log2(mant) + exp;
+    int64_t est = (int64_t)hi_bit * 78913LL;
+    int exp10 = (int)(est >= 0 ? (est >> 18) : -((-est + 262143LL) >> 18));
+
+    if (exp10 > 0) {
+        bi_mul_pow10(&scale, (uint32_t)exp10);
+    } else if (exp10 < 0) {
+        uint32_t p = (uint32_t)(-exp10);
+        bi_mul_pow10(&scaled_value, p);
+        bi_mul_pow10(&margin_low, p);
+        if (unequal_margins) bi_mul_pow10(&margin_high, p);
+        else bi_copy(&margin_high, &margin_low);
+    }
+
+    IllvmBigInt hi_bound, scale10;
+    for (;;) {
+        bi_add(&hi_bound, &scaled_value, &margin_high);
+        bi_copy(&scale10, &scale);
+        bi_mul_u32(&scale10, 10U);
+        int c_hi = bi_cmp(&hi_bound, &scale10);
+        if (accept_bounds ? (c_hi >= 0) : (c_hi > 0)) {
+            bi_copy(&scale, &scale10);
+            exp10++;
+            continue;
+        }
+        int c_lo = bi_cmp(&hi_bound, &scale);
+        if (accept_bounds ? (c_lo < 0) : (c_lo <= 0)) {
+            bi_mul_u32(&scaled_value, 10U);
+            bi_mul_u32(&margin_low, 10U);
+            if (unequal_margins) bi_mul_u32(&margin_high, 10U);
+            else bi_copy(&margin_high, &margin_low);
+            exp10--;
+            continue;
+        }
+        break;
+    }
+
+    int digits[24];
+    int sig_len = 0;
+    for (;;) {
+        int q = 0;
+        while (bi_cmp(&scaled_value, &scale) >= 0) {
+            bi_sub_inplace(&scaled_value, &scale);
+            q++;
+        }
+
+        int cmp_low = bi_cmp(&scaled_value, &margin_low);
+        int low = accept_bounds ? (cmp_low <= 0) : (cmp_low < 0);
+
+        bi_add(&hi_bound, &scaled_value, &margin_high);
+        int cmp_high = bi_cmp(&hi_bound, &scale);
+        int high = accept_bounds ? (cmp_high >= 0) : (cmp_high > 0);
+
+        if (!low && !high) {
+            digits[sig_len++] = q;
+            bi_mul_u32(&scaled_value, 10U);
+            bi_mul_u32(&margin_low, 10U);
+            if (unequal_margins) bi_mul_u32(&margin_high, 10U);
+            else bi_copy(&margin_high, &margin_low);
+        } else {
+            if (low && !high) {
+                digits[sig_len++] = q;
+            } else if (high && !low) {
+                digits[sig_len++] = q + 1;
+            } else {
+                bi_shift_left(&scaled_value, 1U);
+                int cmp_mid = bi_cmp(&scaled_value, &scale);
+                if (cmp_mid < 0) {
+                    digits[sig_len++] = q;
+                } else if (cmp_mid > 0) {
+                    digits[sig_len++] = q + 1;
+                } else {
+                    digits[sig_len++] = ((q & 1) == 0) ? q : (q + 1);
+                }
+            }
+            break;
+        }
+    }
+
+    while (sig_len > 1 && digits[sig_len - 1] == 0) {
+        sig_len--;
+    }
+
+    char buf[64];
+    int pos = 0;
+    if (is_neg) {
+        buf[pos++] = '-';
+    }
+
+    /* .NET 11 General ("G") 最短往返格式：-4 <= exp10 < max_fixed_digits 使用定点表示，否则科学计数法 */
+    if (exp10 >= -4 && exp10 < max_fixed_digits) {
+        if (exp10 >= 0) {
+            int int_digits = exp10 + 1;
+            for (int i = 0; i < int_digits; i++) {
+                buf[pos++] = (char)('0' + (i < sig_len ? digits[i] : 0));
+            }
+            if (sig_len > int_digits) {
+                buf[pos++] = '.';
+                for (int i = int_digits; i < sig_len; i++) {
+                    buf[pos++] = (char)('0' + digits[i]);
+                }
+            }
+        } else {
+            buf[pos++] = '0';
+            buf[pos++] = '.';
+            for (int i = 0; i < (-exp10 - 1); i++) {
+                buf[pos++] = '0';
+            }
+            for (int i = 0; i < sig_len; i++) {
+                buf[pos++] = (char)('0' + digits[i]);
+            }
+        }
+    } else {
+        buf[pos++] = (char)('0' + digits[0]);
+        if (sig_len > 1) {
+            buf[pos++] = '.';
+            for (int i = 1; i < sig_len; i++) {
+                buf[pos++] = (char)('0' + digits[i]);
+            }
+        }
+        buf[pos++] = 'E';
+        int ae = exp10;
+        if (ae < 0) {
+            buf[pos++] = '-';
+            ae = -ae;
+        } else {
+            buf[pos++] = '+';
+        }
+        if (ae >= 100) {
+            buf[pos++] = (char)('0' + (ae / 100));
+            buf[pos++] = (char)('0' + ((ae / 10) % 10));
+            buf[pos++] = (char)('0' + (ae % 10));
+        } else {
+            buf[pos++] = (char)('0' + (ae / 10));
+            buf[pos++] = (char)('0' + (ae % 10));
+        }
+    }
+
     return alloc_from_ascii(buf, pos);
+}
+
+IllvmString* illvm_f64_to_string(double value) {
+    uint64_t bits = 0;
+    memcpy(&bits, &value, sizeof(bits));
+    uint64_t exp_bits = (bits >> 52) & 0x7FFULL;
+    uint64_t mant_bits = bits & 0x000FFFFFFFFFFFFFULL;
+    int is_neg = (bits >> 63) != 0;
+
+    if (exp_bits == 0x7FFULL) {
+        if (mant_bits != 0) return alloc_from_ascii("NaN", 3);
+        return is_neg ? alloc_from_ascii("-Infinity", 9) : alloc_from_ascii("Infinity", 8);
+    }
+    if ((bits & 0x7FFFFFFFFFFFFFFFULL) == 0ULL) {
+        return is_neg ? alloc_from_ascii("-0", 2) : alloc_from_ascii("0", 1);
+    }
+
+    uint64_t mant;
+    int exp;
+    int unequal_margins;
+    if (exp_bits != 0) {
+        mant = (1ULL << 52) | mant_bits;
+        exp = (int)exp_bits - 1023 - 52;
+        unequal_margins = (mant_bits == 0 && exp_bits > 1);
+    } else {
+        mant = mant_bits;
+        exp = 1 - 1023 - 52;
+        unequal_margins = 0;
+    }
+    return illvm_dragon4_format(mant, exp, unequal_margins, is_neg, 17);
+}
+
+IllvmString* illvm_f32_to_string(float value) {
+    uint32_t bits = 0;
+    memcpy(&bits, &value, sizeof(bits));
+    uint32_t exp_bits = (bits >> 23) & 0xFFU;
+    uint32_t mant_bits = bits & 0x007FFFFFU;
+    int is_neg = (bits >> 31) != 0;
+
+    if (exp_bits == 0xFFU) {
+        if (mant_bits != 0) return alloc_from_ascii("NaN", 3);
+        return is_neg ? alloc_from_ascii("-Infinity", 9) : alloc_from_ascii("Infinity", 8);
+    }
+    if ((bits & 0x7FFFFFFFU) == 0U) {
+        return is_neg ? alloc_from_ascii("-0", 2) : alloc_from_ascii("0", 1);
+    }
+
+    uint64_t mant;
+    int exp;
+    int unequal_margins;
+    if (exp_bits != 0) {
+        mant = (1ULL << 23) | (uint64_t)mant_bits;
+        exp = (int)exp_bits - 127 - 23;
+        unequal_margins = (mant_bits == 0 && exp_bits > 1);
+    } else {
+        mant = (uint64_t)mant_bits;
+        exp = 1 - 127 - 23;
+        unequal_margins = 0;
+    }
+    return illvm_dragon4_format(mant, exp, unequal_margins, is_neg, 9);
 }
 
 int32_t illvm_parse_i32(IllvmString* s) {

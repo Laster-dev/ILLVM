@@ -2390,7 +2390,15 @@ public sealed class MethodCompiler
 
         var tmp = NextTemp();
         _funcs.AppendLine($"  {tmp} = load {(isVol ? "volatile " : "")}{lt}, ptr {sym}");
-        if (isArc) _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+        if (isArc)
+            _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {tmp})");
+        else if (HasStructArcFields(concreteFieldType))
+        {
+            var tmpField = NextTemp();
+            _funcs.AppendLine($"  {tmpField} = alloca {lt}");
+            _funcs.AppendLine($"  store {lt} {tmp}, ptr {tmpField}");
+            EmitRetainStructArcFields(concreteFieldType, tmpField);
+        }
 
         var st = WidenToStackType(lt);
         Push(stack, new StackSlot(st, isArc), CoerceValue(tmp, lt, st, LlvmTypeMapper.IsUnsigned(concreteFieldType)));
@@ -2422,6 +2430,14 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {oldVal} = load ptr, ptr {sym}");
             _funcs.AppendLine($"  store {volStr}ptr {newVal}, ptr {sym}");
             _funcs.AppendLine($"  call void @illvm_arc_release(ptr {oldVal})");
+        }
+        else if (HasStructArcFields(concreteFieldType))
+        {
+            var oldVal = NextTemp();
+            _funcs.AppendLine($"  {oldVal} = load {volStr}{lt}, ptr {sym}");
+            var coerced = CoerceValue(newVal, newSlot.LlvmType, lt, LlvmTypeMapper.IsUnsigned(concreteFieldType));
+            _funcs.AppendLine($"  store {volStr}{lt} {coerced}, ptr {sym}");
+            EmitReleaseStructValueArcFields(concreteFieldType, oldVal);
         }
         else
         {
@@ -3229,6 +3245,14 @@ public sealed class MethodCompiler
                 return false;
             }
             Push(stack, new StackSlot("ptr", true), "null");
+            return false;
+        }
+
+        if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.RuntimeHelpers" &&
+            resolved.Name == "IsReferenceOrContainsReferences" && methodArgs.Length == 1)
+        {
+            bool hasRef = _types.IsReferenceOrContainsReferences(methodArgs[0]);
+            Push(stack, new StackSlot("i32", false), hasRef ? "1" : "0");
             return false;
         }
 

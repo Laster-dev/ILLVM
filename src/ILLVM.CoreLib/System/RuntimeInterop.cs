@@ -247,6 +247,9 @@ namespace System.Runtime.CompilerServices
         [DllImport("illvm_runtime", EntryPoint = "illvm_f64_to_string")]
         internal static extern string DoubleToString(double value);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_f32_to_string")]
+        internal static extern string SingleToString(float value);
+
         [DllImport("illvm_runtime", EntryPoint = "illvm_parse_i32")]
         internal static extern int ParseInt32(string s);
 

@@ -817,7 +817,8 @@ public static class ReachabilityAnalyzer
         {
             var spec = concreteClasses[i];
             var def = spec.Definition;
-            if (def.IsInterface || def.Name.StartsWith("<", StringComparison.Ordinal))
+            bool isAnonymousType = def.Name.StartsWith("<>f__AnonymousType", StringComparison.Ordinal);
+            if (def.IsInterface || (def.Name.StartsWith("<", StringComparison.Ordinal) && !isAnonymousType))
                 continue;
 
             string typeKey = GenericContext.FormatTypeKey(MakeConcreteDeclaringType(def, spec.TypeArgs));

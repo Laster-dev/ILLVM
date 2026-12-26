@@ -992,10 +992,30 @@ namespace System
                     object v = args[idx];
                     if (v != null)
                     {
-                        if (colon > i && colon < close && v is IFormattable fmt)
-                            sb.Append(fmt.ToString(format.Substring(colon + 1, close - colon - 1), provider));
+                        if (colon > i && colon < close)
+                        {
+                            string spec = format.Substring(colon + 1, close - colon - 1);
+                            if (v is IFormattable fmt) sb.Append(fmt.ToString(spec, provider));
+                            else if (v is int iv) sb.Append(iv.ToString(spec, provider));
+                            else if (v is uint uiv) sb.Append(uiv.ToString(spec, provider));
+                            else if (v is long lv) sb.Append(lv.ToString(spec, provider));
+                            else if (v is ulong ulv) sb.Append(ulv.ToString(spec, provider));
+                            else if (v is short sv) sb.Append(sv.ToString(spec, provider));
+                            else if (v is ushort usv) sb.Append(usv.ToString(spec, provider));
+                            else if (v is byte bv) sb.Append(bv.ToString(spec, provider));
+                            else if (v is sbyte sbv) sb.Append(sbv.ToString(spec, provider));
+                            else if (v is double dv) sb.Append(dv.ToString(spec, provider));
+                            else if (v is float fv) sb.Append(fv.ToString(spec, provider));
+                            else if (v is decimal decv) sb.Append(decv.ToString(spec, provider));
+                            else if (v is DateTime dtv) sb.Append(dtv.ToString(spec, provider));
+                            else if (v is DateTimeOffset dtov) sb.Append(dtov.ToString(spec, provider));
+                            else if (v is Guid gv) sb.Append(gv.ToString(spec, provider));
+                            else sb.Append(v.ToString());
+                        }
                         else
+                        {
                             sb.Append(v.ToString());
+                        }
                     }
                     i = close + 1;
                 }

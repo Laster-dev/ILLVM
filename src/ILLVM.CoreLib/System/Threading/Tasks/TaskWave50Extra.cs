@@ -18,40 +18,38 @@ public enum ConfigureAwaitOptions
 public partial class Task
 {
     public Task(Action action)
-        => throw new PlatformNotSupportedException();
+        : this(action ?? throw new ArgumentNullException("action"), null, null, CancellationToken.None, TaskCreationOptions.None, isCreated: true) { }
 
     public Task(Action action, CancellationToken cancellationToken)
-        => throw new PlatformNotSupportedException();
+        : this(action ?? throw new ArgumentNullException("action"), null, null, cancellationToken, TaskCreationOptions.None, isCreated: true) { }
 
     public Task(Action action, CancellationToken cancellationToken, TaskCreationOptions creationOptions)
-        => throw new PlatformNotSupportedException();
+        : this(action ?? throw new ArgumentNullException("action"), null, null, cancellationToken, creationOptions, isCreated: true) { }
 
     public Task(Action action, TaskCreationOptions creationOptions)
-        => throw new PlatformNotSupportedException();
+        : this(action ?? throw new ArgumentNullException("action"), null, null, CancellationToken.None, creationOptions, isCreated: true) { }
 
     public Task(Action<object?> action, object? state)
-        => throw new PlatformNotSupportedException();
+        : this(null, action ?? throw new ArgumentNullException("action"), state, CancellationToken.None, TaskCreationOptions.None, isCreated: true) { }
 
     public Task(Action<object?> action, object? state, CancellationToken cancellationToken)
-        => throw new PlatformNotSupportedException();
+        : this(null, action ?? throw new ArgumentNullException("action"), state, cancellationToken, TaskCreationOptions.None, isCreated: true) { }
 
     public Task(Action<object?> action, object? state, CancellationToken cancellationToken, TaskCreationOptions creationOptions)
-        => throw new PlatformNotSupportedException();
+        : this(null, action ?? throw new ArgumentNullException("action"), state, cancellationToken, creationOptions, isCreated: true) { }
 
     public Task(Action<object?> action, object? state, TaskCreationOptions creationOptions)
-        => throw new PlatformNotSupportedException();
+        : this(null, action ?? throw new ArgumentNullException("action"), state, CancellationToken.None, creationOptions, isCreated: true) { }
 
     public static int? CurrentId
         => throw new PlatformNotSupportedException();
 
-    public TaskCreationOptions CreationOptions
-        => throw new PlatformNotSupportedException();
+    public TaskCreationOptions CreationOptions => _creationOptions;
 
     public int Id
         => throw new PlatformNotSupportedException();
 
-    public object? AsyncState
-        => throw new PlatformNotSupportedException();
+    public object? AsyncState => _asyncState;
 
     public ConfiguredTaskAwaitable ConfigureAwait(ConfigureAwaitOptions options)
         => throw new PlatformNotSupportedException();
@@ -254,47 +252,50 @@ public partial class Task
     public static int WaitAny(Task[] tasks, int millisecondsTimeout, CancellationToken cancellationToken)
         => throw new PlatformNotSupportedException();
 
-    public void Dispose()
-        => throw new PlatformNotSupportedException();
+    public void Dispose() => DisposeCore();
 
-    public void RunSynchronously()
-        => throw new PlatformNotSupportedException();
+    public void RunSynchronously() => RunSynchronouslyCore();
 
     public void RunSynchronously(TaskScheduler scheduler)
-        => throw new PlatformNotSupportedException();
+    {
+        if (scheduler == null) throw new ArgumentNullException("scheduler");
+        RunSynchronouslyCore();
+    }
 
-    public void Start()
-        => throw new PlatformNotSupportedException();
+    public void Start() => StartCore();
 
     public void Start(TaskScheduler scheduler)
-        => throw new PlatformNotSupportedException();
+    {
+        if (scheduler == null) throw new ArgumentNullException("scheduler");
+        StartCore();
+    }
 }
 
 public partial class Task<TResult>
 {
     public Task(Func<TResult> function)
-        => throw new PlatformNotSupportedException();
+        : this(function ?? throw new ArgumentNullException("function"), null, null, CancellationToken.None, TaskCreationOptions.None) { }
 
     public Task(Func<TResult> function, CancellationToken cancellationToken)
-        => throw new PlatformNotSupportedException();
+        : this(function ?? throw new ArgumentNullException("function"), null, null, cancellationToken, TaskCreationOptions.None) { }
 
     public Task(Func<TResult> function, CancellationToken cancellationToken, TaskCreationOptions creationOptions)
-        => throw new PlatformNotSupportedException();
+        : this(function ?? throw new ArgumentNullException("function"), null, null, cancellationToken, creationOptions) { }
 
     public Task(Func<TResult> function, TaskCreationOptions creationOptions)
-        => throw new PlatformNotSupportedException();
+        : this(function ?? throw new ArgumentNullException("function"), null, null, CancellationToken.None, creationOptions) { }
 
     public Task(Func<object?, TResult> function, object? state)
-        => throw new PlatformNotSupportedException();
+        : this(null, function ?? throw new ArgumentNullException("function"), state, CancellationToken.None, TaskCreationOptions.None) { }
 
     public Task(Func<object?, TResult> function, object? state, CancellationToken cancellationToken)
-        => throw new PlatformNotSupportedException();
+        : this(null, function ?? throw new ArgumentNullException("function"), state, cancellationToken, TaskCreationOptions.None) { }
 
     public Task(Func<object?, TResult> function, object? state, CancellationToken cancellationToken, TaskCreationOptions creationOptions)
-        => throw new PlatformNotSupportedException();
+        : this(null, function ?? throw new ArgumentNullException("function"), state, cancellationToken, creationOptions) { }
 
     public Task(Func<object?, TResult> function, object? state, TaskCreationOptions creationOptions)
-        => throw new PlatformNotSupportedException();
+        : this(null, function ?? throw new ArgumentNullException("function"), state, CancellationToken.None, creationOptions) { }
 
     public static new TaskFactory<TResult> Factory
         => throw new PlatformNotSupportedException();

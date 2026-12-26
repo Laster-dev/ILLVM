@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Reflection;
 using System.Text.Json.Nodes;
 
 namespace System.Text.Json.Serialization.Metadata
@@ -29,6 +30,104 @@ namespace System.Text.Json.Serialization.Metadata
         {
             if (type == null) throw new ArgumentNullException("type");
             if (options == null) throw new ArgumentNullException("options");
+            if (!SupportsObjectMetadata(type, options)) return null;
+
+            JsonTypeInfo info = JsonTypeInfo.CreateJsonTypeInfo(type, options);
+            PopulateObjectMetadata(info, type, options);
+            for (int i = 0; i < _modifiers.Count; i++)
+            {
+                Action<JsonTypeInfo> modifier = _modifiers[i];
+                if (modifier != null) modifier(info);
+            }
+            return info;
+        }
+
+        private static bool SupportsObjectMetadata(Type type, JsonSerializerOptions options)
+        {
+            if (type == typeof(object) || type == typeof(string) || type == typeof(Uri)
+                || type == typeof(JsonDocument) || type == typeof(JsonElement)
+                || type == typeof(JsonNode) || type == typeof(JsonObject)
+                || type == typeof(JsonArray) || type == typeof(JsonValue)) return false;
+            if (type.IsPrimitive || type.IsEnum || type.IsValueType || type.IsArray || type.IsAbstract || type.IsInterface) return false;
+            string ns = type.Namespace;
+            if (ns != null && (ns == "System.Collections" || ns.StartsWith("System.Collections.", StringComparison.Ordinal) || ns == "System.Linq"))
+                return false;
+            if (options.GetConverter(type) != null) return false;
+            return true;
+        }
+
+        private static void PopulateObjectMetadata(JsonTypeInfo info, Type type, JsonSerializerOptions options)
+        {
+            PropertyInfo[] allProps = type.GetProperties();
+            for (int i = 0; i < allProps.Length; i++)
+            {
+                PropertyInfo p = allProps[i];
+                if (p is RuntimePropertyInfo rp && rp.IsStatic) continue;
+                AddPropertyMetadata(info, p, options);
+            }
+
+            ConstructorInfo[] ctors = type.GetConstructors();
+            ConstructorInfo selected = null;
+            ParameterInfo[] selectedParams = null;
+            for (int i = 0; i < ctors.Length; i++)
+            {
+                ConstructorInfo c = ctors[i];
+                if (c.IsStatic) continue;
+                ParameterInfo[] ps = c.GetParameters();
+                bool bindable = true;
+                for (int pi = 0; pi < ps.Length; pi++)
+                {
+                    if (FindPropertyByName(info.Properties, ps[pi].Name) == null)
+                    {
+                        bindable = false;
+                        break;
+                    }
+                }
+                if (!bindable) continue;
+                if (selected == null || ps.Length > selectedParams.Length)
+                {
+                    selected = c;
+                    selectedParams = ps;
+                }
+            }
+            info.Constructor = selected;
+            info.ConstructorParameters = selectedParams ?? Array.Empty<ParameterInfo>();
+            for (int pi = 0; pi < info.ConstructorParameters.Length; pi++)
+            {
+                ParameterInfo param = info.ConstructorParameters[pi];
+                JsonPropertyInfo prop = FindPropertyByName(info.Properties, param.Name);
+                if (prop == null) continue;
+                var values = new JsonParameterInfoValues
+                {
+                    Name = param.Name,
+                    ParameterType = param.ParameterType,
+                    Position = param.Position
+                };
+                prop.AssociatedParameter = new JsonParameterInfo(values, type);
+            }
+        }
+
+        private static void AddPropertyMetadata(JsonTypeInfo info, PropertyInfo property, JsonSerializerOptions options)
+        {
+            string name = property.Name;
+            if (options.PropertyNamingPolicy != null)
+                name = options.PropertyNamingPolicy.ConvertName(name);
+            JsonPropertyInfo prop = info.CreateJsonPropertyInfo(property.PropertyType, name);
+            prop.MemberName = property.Name;
+            prop.Get = obj => property.GetValue(obj);
+            if (property.CanWrite)
+                prop.Set = (obj, val) => property.SetValue(obj, val);
+            info.Properties.Add(prop);
+        }
+
+        private static JsonPropertyInfo FindPropertyByName(IList<JsonPropertyInfo> props, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            for (int i = 0; i < props.Count; i++)
+            {
+                JsonPropertyInfo prop = props[i];
+                if (string.Equals(prop.MemberName, name, StringComparison.OrdinalIgnoreCase)) return prop;
+            }
             return null;
         }
     }
@@ -207,20 +306,24 @@ namespace System.Text.Json.Serialization.Metadata
 
     public sealed class JsonPropertyInfo
     {
+        [Runtime.CompilerServices.IllvmNonOwning]
+        private readonly JsonSerializerOptions _options;
+
         internal JsonPropertyInfo(Type propertyType, string name, Type declaringType, JsonSerializerOptions options)
         {
             PropertyType = propertyType;
             Name = name;
             DeclaringType = declaringType;
-            Options = options;
+            _options = options;
         }
 
         public Action<object, object> Set { get; set; }
         public Func<object, object, bool> ShouldSerialize { get; set; }
         public Func<object, object> Get { get; set; }
+        internal string MemberName { get; set; }
         public JsonNumberHandling? NumberHandling { get; set; }
         public JsonObjectCreationHandling? ObjectCreationHandling { get; set; }
-        public JsonSerializerOptions Options { get; }
+        public JsonSerializerOptions Options => _options;
         public JsonConverter CustomConverter { get; set; }
         public JsonParameterInfo AssociatedParameter { get; internal set; }
         public Type DeclaringType { get; }
@@ -276,11 +379,14 @@ namespace System.Text.Json.Serialization.Metadata
         private readonly List<JsonPropertyInfo> _properties = new List<JsonPropertyInfo>();
         private readonly List<JsonUnionCaseInfo> _unionCases = new List<JsonUnionCaseInfo>();
         private bool _isReadOnly;
+        // 元数据由 JsonSerializerOptions 拥有；此回指不增加引用，避免静态默认选项与缓存形成 ARC 环。
+        [Runtime.CompilerServices.IllvmNonOwning]
+        private readonly JsonSerializerOptions _options;
 
         internal JsonTypeInfo(Type type, JsonSerializerOptions options, JsonTypeInfoKind kind, JsonConverter converter)
         {
             Type = type;
-            Options = options;
+            _options = options;
             Kind = kind;
             Converter = converter;
         }
@@ -297,12 +403,14 @@ namespace System.Text.Json.Serialization.Metadata
         public JsonNumberHandling? NumberHandling { get; set; }
         public JsonObjectCreationHandling? PreferredPropertyObjectCreationHandling { get; set; }
         public JsonUnmappedMemberHandling? UnmappedMemberHandling { get; set; }
-        public JsonSerializerOptions Options { get; }
+        public JsonSerializerOptions Options => _options;
         public JsonConverter Converter { get; }
         public JsonTypeClassifier TypeClassifier { get; set; }
         public IJsonTypeInfoResolver OriginatingResolver { get; set; }
         public JsonPolymorphismOptions PolymorphismOptions { get; set; }
         public JsonTypeInfoKind Kind { get; }
+        internal ConstructorInfo Constructor { get; set; }
+        internal ParameterInfo[] ConstructorParameters { get; set; }
         public Type ElementType { get; internal set; }
         public Type KeyType { get; internal set; }
         public Type Type { get; }

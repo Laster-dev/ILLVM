@@ -18,26 +18,44 @@ namespace System.Runtime.InteropServices
             return ref Unsafe.AsRef<T>(CompilerIntrinsics.GetArrayDataPointer(array));
         }
 
-        public static Span<byte> AsBytes<T>(Span<T> span) where T : unmanaged
-            => new Span<byte>(span._owner, span._ptr, checked(span._length * sizeof(T)));
+        public static Span<byte> AsBytes<T>(Span<T> span) where T : struct
+        {
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+                throw new ArgumentException("Cannot convert span containing object references to bytes.");
+            return new Span<byte>(span._owner, span._ptr, checked(span._length * Unsafe.SizeOf<T>()));
+        }
 
-        public static ReadOnlySpan<byte> AsBytes<T>(ReadOnlySpan<T> span) where T : unmanaged
-            => new ReadOnlySpan<byte>(span._owner, span._ptr, checked(span._length * sizeof(T)));
+        public static ReadOnlySpan<byte> AsBytes<T>(ReadOnlySpan<T> span) where T : struct
+        {
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+                throw new ArgumentException("Cannot convert span containing object references to bytes.");
+            return new ReadOnlySpan<byte>(span._owner, span._ptr, checked(span._length * Unsafe.SizeOf<T>()));
+        }
 
         public static Span<TTo> Cast<TFrom, TTo>(Span<TFrom> span)
-            where TFrom : unmanaged
-            where TTo : unmanaged
+            where TFrom : struct
+            where TTo : struct
         {
-            long byteLen = (long)span._length * sizeof(TFrom);
-            return new Span<TTo>(span._owner, span._ptr, (int)(byteLen / sizeof(TTo)));
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<TFrom>() || RuntimeHelpers.IsReferenceOrContainsReferences<TTo>())
+                throw new ArgumentException("Cannot cast spans containing object references.");
+            long fromSize = (long)(uint)Unsafe.SizeOf<TFrom>();
+            long toSize = (long)(uint)Unsafe.SizeOf<TTo>();
+            long byteLen = (long)(uint)span._length * fromSize;
+            int toLen = checked((int)(byteLen / toSize));
+            return new Span<TTo>(span._owner, span._ptr, toLen);
         }
 
         public static ReadOnlySpan<TTo> Cast<TFrom, TTo>(ReadOnlySpan<TFrom> span)
-            where TFrom : unmanaged
-            where TTo : unmanaged
+            where TFrom : struct
+            where TTo : struct
         {
-            long byteLen = (long)span._length * sizeof(TFrom);
-            return new ReadOnlySpan<TTo>(span._owner, span._ptr, (int)(byteLen / sizeof(TTo)));
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<TFrom>() || RuntimeHelpers.IsReferenceOrContainsReferences<TTo>())
+                throw new ArgumentException("Cannot cast spans containing object references.");
+            long fromSize = (long)(uint)Unsafe.SizeOf<TFrom>();
+            long toSize = (long)(uint)Unsafe.SizeOf<TTo>();
+            long byteLen = (long)(uint)span._length * fromSize;
+            int toLen = checked((int)(byteLen / toSize));
+            return new ReadOnlySpan<TTo>(span._owner, span._ptr, toLen);
         }
 
         public static Span<T> CreateSpan<T>(ref T reference, int length) where T : unmanaged

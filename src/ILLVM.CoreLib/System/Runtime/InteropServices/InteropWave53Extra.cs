@@ -94,6 +94,14 @@ namespace System.Runtime.InteropServices
 
         public static bool TryGetArray<T>(ReadOnlyMemory<T> memory, out ArraySegment<T> segment)
         {
+            T[] array;
+            int start;
+            int length;
+            if (memory.TryGetArray(out array, out start, out length))
+            {
+                segment = new ArraySegment<T>(array, start, length);
+                return true;
+            }
             segment = default;
             return false;
         }

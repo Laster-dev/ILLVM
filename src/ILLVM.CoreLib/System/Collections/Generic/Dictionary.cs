@@ -3,10 +3,15 @@ using System.Runtime.CompilerServices;
 
 namespace System.Collections.Generic
 {
+    internal interface IJsonDictionarySerializable
+    {
+        void WriteJsonObject(Text.Json.Utf8JsonWriter writer, Text.Json.JsonSerializerOptions options);
+    }
+
     /// <summary>
     /// 标准 .NET 11 泛型哈希字典（对齐 System.Collections.Generic.Dictionary&lt;TKey, TValue&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class Dictionary<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>, ICollection
+    public class Dictionary<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>, ICollection, IJsonDictionarySerializable
     {
         private struct Entry
         {
@@ -56,6 +61,25 @@ namespace System.Collections.Generic
             if (collection == null) throw new ArgumentNullException(nameof(collection));
             using var e = collection.GetEnumerator();
             while (e.MoveNext()) Add(e.Current.Key, e.Current.Value);
+        }
+
+        void IJsonDictionarySerializable.WriteJsonObject(Text.Json.Utf8JsonWriter writer, Text.Json.JsonSerializerOptions options)
+        {
+            writer.WriteStartObject();
+            if (_entries != null)
+            {
+                for (int i = 0; i < _count; i++)
+                {
+                    ref Entry entry = ref _entries[i];
+                    if (entry.next >= -1)
+                    {
+                        string keyStr = entry.key is string ks ? ks : (entry.key != null ? entry.key.ToString() : string.Empty);
+                        writer.WritePropertyName(Text.Json.JsonSerializer.FormatDictionaryKey(keyStr, options));
+                        Text.Json.JsonSerializer.WritePropertyValue(writer, entry.value, options);
+                    }
+                }
+            }
+            writer.WriteEndObject();
         }
 
         private int Initialize(int capacity)

@@ -14,6 +14,7 @@ namespace System.Text.Json
         private readonly List<JsonConverter> _converters = new List<JsonConverter>();
         private readonly List<JsonTypeClassifierFactory> _typeClassifiers = new List<JsonTypeClassifierFactory>();
         private readonly List<IJsonTypeInfoResolver> _typeInfoResolverChain = new List<IJsonTypeInfoResolver>();
+        private readonly Dictionary<Type, JsonTypeInfo> _typeInfoCache = new Dictionary<Type, JsonTypeInfo>();
 
         private JavaScriptEncoder _encoder;
         private JsonCommentHandling _readCommentHandling;
@@ -132,6 +133,7 @@ namespace System.Text.Json
                 VerifyMutable();
                 _typeInfoResolver = value;
                 _typeInfoResolverChain.Clear();
+                _typeInfoCache.Clear();
                 if (value != null) _typeInfoResolverChain.Add(value);
             }
         }
@@ -158,6 +160,7 @@ namespace System.Text.Json
         private void VerifyMutable()
         {
             if (_isReadOnly) throw new InvalidOperationException("JsonSerializerOptions instance is read-only.");
+            _typeInfoCache.Clear();
         }
 
         public void MakeReadOnly() => _isReadOnly = true;
@@ -212,10 +215,17 @@ namespace System.Text.Json
         public bool TryGetTypeInfo(Type type, out JsonTypeInfo typeInfo)
         {
             if (type == null) throw new ArgumentNullException("type");
+            if (_typeInfoCache.TryGetValue(type, out typeInfo) && typeInfo != null) return true;
+            if (_typeInfoResolver == null && _typeInfoResolverChain.Count == 0)
+            {
+                var defaultResolver = new DefaultJsonTypeInfoResolver();
+                _typeInfoResolver = defaultResolver;
+                _typeInfoResolverChain.Add(defaultResolver);
+            }
             if (_typeInfoResolver != null)
             {
                 typeInfo = _typeInfoResolver.GetTypeInfo(type, this);
-                if (typeInfo != null) return true;
+                if (typeInfo != null) { _typeInfoCache[type] = typeInfo; return true; }
             }
             for (int i = 0; i < _typeInfoResolverChain.Count; i++)
             {
@@ -223,7 +233,7 @@ namespace System.Text.Json
                 if (r != null)
                 {
                     typeInfo = r.GetTypeInfo(type, this);
-                    if (typeInfo != null) return true;
+                    if (typeInfo != null) { _typeInfoCache[type] = typeInfo; return true; }
                 }
             }
             typeInfo = null;

@@ -460,21 +460,237 @@ namespace System
 
         public static bool TryParsePartial(string s, NumberStyles style, IFormatProvider provider, out decimal result, out int charsConsumed)
         {
-            if (!double.TryParsePartial(s, style, provider, out double d, out charsConsumed) || !double.IsFinite(d)) { result = Zero; charsConsumed = 0; return false; }
-            result = FromDouble(d);
-            return true;
+            if (s == null) { result = Zero; charsConsumed = 0; return false; }
+            return TryParsePartial(s.AsSpan(), style, provider, out result, out charsConsumed);
         }
-        public static bool TryParsePartial(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider provider, out decimal result, out int charsConsumed)
-        {
-            if (!double.TryParsePartial(s, style, provider, out double d, out charsConsumed) || !double.IsFinite(d)) { result = Zero; charsConsumed = 0; return false; }
-            result = FromDouble(d);
-            return true;
-        }
+
         public static bool TryParsePartial(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider provider, out decimal result, out int bytesConsumed)
         {
-            if (!double.TryParsePartial(utf8Text, style, provider, out double d, out bytesConsumed) || !double.IsFinite(d)) { result = Zero; bytesConsumed = 0; return false; }
-            result = FromDouble(d);
+            char[] buf = new char[utf8Text.Length];
+            for (int i = 0; i < utf8Text.Length; i++) buf[i] = (char)utf8Text[i];
+            return TryParsePartial(new ReadOnlySpan<char>(buf), style, provider, out result, out bytesConsumed);
+        }
+
+        public static bool TryParsePartial(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider provider, out decimal result, out int charsConsumed)
+        {
+            result = Zero;
+            charsConsumed = 0;
+            int len = s.Length;
+            int i = 0;
+            if ((style & NumberStyles.AllowLeadingWhite) != 0)
+                while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+            if (i >= len) return false;
+
+            bool neg = false;
+            if ((style & NumberStyles.AllowLeadingSign) != 0)
+            {
+                if (s[i] == '-') { neg = true; i++; }
+                else if (s[i] == '+') { i++; }
+            }
+
+            // 96 位无符号十进制尾数收集（最多 29 位有效数字 + 精确十进制指数 + 银行家舍入）
+            uint lo = 0, mid = 0, hi = 0;
+            int totalDigits = 0;
+            int sigDigits = 0;
+            long decExp = 0;
+            bool mantissaFull = false;
+            int firstDiscarded = -1;
+            bool stickyDiscarded = false;
+
+            while (i < len && s[i] >= '0' && s[i] <= '9')
+            {
+                uint d = (uint)(s[i] - '0');
+                totalDigits++;
+                if (sigDigits > 0 || d != 0)
+                {
+                    if (!mantissaFull && TryMulAdd10(ref lo, ref mid, ref hi, d))
+                    {
+                        sigDigits++;
+                    }
+                    else
+                    {
+                        if (!mantissaFull)
+                        {
+                            mantissaFull = true;
+                            firstDiscarded = (int)d;
+                        }
+                        else if (d != 0)
+                        {
+                            stickyDiscarded = true;
+                        }
+                        decExp++;
+                    }
+                }
+                i++;
+            }
+
+            if (i < len && s[i] == '.' && (style & NumberStyles.AllowDecimalPoint) != 0)
+            {
+                i++;
+                while (i < len && s[i] >= '0' && s[i] <= '9')
+                {
+                    uint d = (uint)(s[i] - '0');
+                    totalDigits++;
+                    if (sigDigits > 0 || d != 0)
+                    {
+                        if (!mantissaFull && TryMulAdd10(ref lo, ref mid, ref hi, d))
+                        {
+                            sigDigits++;
+                            decExp--;
+                        }
+                        else
+                        {
+                            if (!mantissaFull)
+                            {
+                                mantissaFull = true;
+                                firstDiscarded = (int)d;
+                            }
+                            else if (d != 0)
+                            {
+                                stickyDiscarded = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // 小数点后的前导零（如 0.001 / 0.00）必须推进负十进制指数以保留标度与量级
+                        decExp--;
+                    }
+                    i++;
+                }
+            }
+
+            if (totalDigits == 0) return false;
+
+            if (i < len && (s[i] == 'e' || s[i] == 'E') && (style & NumberStyles.AllowExponent) != 0)
+            {
+                int saved = i++;
+                bool expNeg = false;
+                if (i < len && s[i] == '-') { expNeg = true; i++; }
+                else if (i < len && s[i] == '+') { i++; }
+                long expVal = 0;
+                int expDigits = 0;
+                while (i < len && s[i] >= '0' && s[i] <= '9')
+                {
+                    if (expVal < 1000000L)
+                        expVal = expVal * 10L + (s[i] - '0');
+                    expDigits++;
+                    i++;
+                }
+                if (expDigits == 0) i = saved;
+                else decExp += expNeg ? -expVal : expVal;
+            }
+
+            if ((style & NumberStyles.AllowTrailingWhite) != 0)
+                while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+
+            // 数值为 0：保留有效小数标度（如 0.00 标度为 2，上限 28）与符号
+            if (lo == 0 && mid == 0 && hi == 0)
+            {
+                long zScale = -decExp;
+                if (zScale < 0) zScale = 0;
+                if (zScale > 28) zScale = 28;
+                result = new decimal(0, 0, 0, neg, (byte)zScale);
+                charsConsumed = i;
+                return true;
+            }
+
+            // 正指数：必须通过乘 10 吸收到 96 位尾数内，否则溢出返回 false
+            if (decExp > 0)
+            {
+                if (mantissaFull)
+                    return false;
+                while (decExp > 0)
+                {
+                    if (!TryMulAdd10(ref lo, ref mid, ref hi, 0u))
+                        return false;
+                    decExp--;
+                }
+            }
+
+            // 负指数：scale <= 28 直接对截断位做一次银行家舍入；scale > 28 合并截断粘滞位后统一缩放到 28
+            long scale = -decExp;
+            if (scale <= 28)
+            {
+                if (firstDiscarded > 5 || (firstDiscarded == 5 && (stickyDiscarded || (lo & 1u) != 0)))
+                {
+                    if (!TryAddUInt(ref lo, ref mid, ref hi, 1u))
+                    {
+                        if (scale == 0) return false;
+                        // (Max96 + 1) / 10 = 7922816251426433759354395033.6，进位为 ...34
+                        Div10(ref lo, ref mid, ref hi);
+                        TryAddUInt(ref lo, ref mid, ref hi, 1u);
+                        scale--;
+                    }
+                }
+            }
+            else
+            {
+                if (scale > 60)
+                {
+                    result = new decimal(0, 0, 0, neg, 0);
+                    charsConsumed = i;
+                    return true;
+                }
+                uint lastRem = 0;
+                bool sticky = (firstDiscarded > 0) || stickyDiscarded;
+                while (scale > 28 && (lo != 0 || mid != 0 || hi != 0))
+                {
+                    if (lastRem != 0) sticky = true;
+                    lastRem = Div10(ref lo, ref mid, ref hi);
+                    scale--;
+                }
+                if (scale > 28) scale = 28;
+                if (lastRem > 5 || (lastRem == 5 && (sticky || (lo & 1u) != 0)))
+                {
+                    if (!TryAddUInt(ref lo, ref mid, ref hi, 1u))
+                    {
+                        if (scale == 0) return false;
+                        Div10(ref lo, ref mid, ref hi);
+                        TryAddUInt(ref lo, ref mid, ref hi, 1u);
+                        scale--;
+                    }
+                }
+            }
+
+            result = new decimal(unchecked((int)lo), unchecked((int)mid), unchecked((int)hi), neg, (byte)scale);
+            charsConsumed = i;
             return true;
+        }
+
+        private static bool TryMulAdd10(ref uint lo, ref uint mid, ref uint hi, uint add)
+        {
+            ulong t0 = (ulong)lo * 10UL + add;
+            ulong t1 = (ulong)mid * 10UL + (t0 >> 32);
+            ulong t2 = (ulong)hi * 10UL + (t1 >> 32);
+            if ((t2 >> 32) != 0) return false;
+            lo = (uint)t0;
+            mid = (uint)t1;
+            hi = (uint)t2;
+            return true;
+        }
+
+        private static bool TryAddUInt(ref uint lo, ref uint mid, ref uint hi, uint add)
+        {
+            ulong t0 = (ulong)lo + add;
+            ulong t1 = (ulong)mid + (t0 >> 32);
+            ulong t2 = (ulong)hi + (t1 >> 32);
+            if ((t2 >> 32) != 0) return false;
+            lo = (uint)t0;
+            mid = (uint)t1;
+            hi = (uint)t2;
+            return true;
+        }
+
+        private static uint Div10(ref uint lo, ref uint mid, ref uint hi)
+        {
+            ulong rem = hi;
+            hi = (uint)(rem / 10UL);
+            rem = ((rem % 10UL) << 32) | mid;
+            mid = (uint)(rem / 10UL);
+            rem = ((rem % 10UL) << 32) | lo;
+            lo = (uint)(rem / 10UL);
+            return (uint)(rem % 10UL);
         }
 
         /// <summary>将十进制数格式化为标准字符串（支持任意 96 位尾数与 0~28 位小数标度）。</summary>

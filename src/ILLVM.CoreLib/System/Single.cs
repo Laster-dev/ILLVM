@@ -85,10 +85,10 @@ namespace System
 
         // ── Formatting ───────────────────────────────────────────────────────────
 
-        public override string ToString() => RuntimeHelpers.DoubleToString((double)this);
-        public string ToString(IFormatProvider provider) => RuntimeHelpers.DoubleToString((double)this);
-        public string ToString(string format) => RuntimeHelpers.DoubleToString((double)this);
-        public string ToString(string format, IFormatProvider provider) => RuntimeHelpers.DoubleToString((double)this);
+        public override string ToString() => RuntimeHelpers.SingleToString(this);
+        public string ToString(IFormatProvider provider) => RuntimeHelpers.SingleToString(this);
+        public string ToString(string format) => RuntimeHelpers.SingleToString(this);
+        public string ToString(string format, IFormatProvider provider) => RuntimeHelpers.SingleToString(this);
 
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null)
         {
@@ -150,21 +150,18 @@ namespace System
 
         public static bool TryParsePartial(string s, NumberStyles style, IFormatProvider provider, out float result, out int charsConsumed)
         {
-            if (!double.TryParsePartial(s, style, provider, out double d, out charsConsumed)) { result = 0; return false; }
-            result = (float)d;
-            return true;
+            if (s == null) { result = 0; charsConsumed = 0; return false; }
+            return double.TryParseSingleCore(s.AsSpan(), style, out result, out charsConsumed);
         }
         public static bool TryParsePartial(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider provider, out float result, out int charsConsumed)
         {
-            if (!double.TryParsePartial(s, style, provider, out double d, out charsConsumed)) { result = 0; return false; }
-            result = (float)d;
-            return true;
+            return double.TryParseSingleCore(s, style, out result, out charsConsumed);
         }
         public static bool TryParsePartial(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider provider, out float result, out int bytesConsumed)
         {
-            if (!double.TryParsePartial(utf8Text, style, provider, out double d, out bytesConsumed)) { result = 0; return false; }
-            result = (float)d;
-            return true;
+            char[] buf = new char[utf8Text.Length];
+            for (int i = 0; i < utf8Text.Length; i++) buf[i] = (char)utf8Text[i];
+            return double.TryParseSingleCore(new ReadOnlySpan<char>(buf), style, out result, out bytesConsumed);
         }
 
         // ── Math Delegation (Zero-CRT IEEE-754) ──────────────────────────────────

@@ -86,7 +86,7 @@ namespace System.Buffers
         /// <summary>
         /// Represents an empty <see cref="ReadOnlySequence{T}"/>.
         /// </summary>
-        public static readonly ReadOnlySequence<T> Empty = default;
+        public static readonly ReadOnlySequence<T> Empty = new ReadOnlySequence<T>(Array.Empty<T>());
 
         private readonly object? _startObject;
         private readonly object? _endObject;
@@ -110,7 +110,7 @@ namespace System.Buffers
 
             _startObject = array;
             _startInteger = 0;
-            _endObject = null;
+            _endObject = array;
             _endInteger = array.Length;
         }
 
@@ -127,7 +127,7 @@ namespace System.Buffers
 
             _startObject = array;
             _startInteger = start;
-            _endObject = null;
+            _endObject = array;
             _endInteger = start + length;
         }
 
@@ -139,7 +139,7 @@ namespace System.Buffers
             T[] arr = memory.ToArray();
             _startObject = arr;
             _startInteger = 0;
-            _endObject = null;
+            _endObject = arr;
             _endInteger = arr.Length;
         }
 
@@ -250,17 +250,23 @@ namespace System.Buffers
 
             if (!IsMultiSegment)
             {
-                int s = startObj is null ? _startInteger : startInt;
-                int e = endObj is null ? _endInteger : endInt;
-
-                if (s < _startInteger || e > _endInteger || e < s)
+                if (!ReferenceEquals(startObj, _startObject) || !ReferenceEquals(endObj, _endObject))
                     ThrowHelper.ThrowArgumentOutOfRange(nameof(start));
 
-                return new ReadOnlySequence<T>(_startObject, s, null, e);
+                if (startInt < _startInteger || endInt > _endInteger || endInt < startInt)
+                    ThrowHelper.ThrowArgumentOutOfRange(nameof(start));
+
+                return new ReadOnlySequence<T>(_startObject, startInt, _endObject, endInt);
             }
 
-            ReadOnlySequenceSegment<T> startSegment = (ReadOnlySequenceSegment<T>)(startObj ?? _startObject!);
-            ReadOnlySequenceSegment<T> endSegment = (ReadOnlySequenceSegment<T>)(endObj ?? _endObject!);
+            if (startObj is null && endObj is null && startInt == 0 && endInt == 0)
+                return Empty;
+
+            if (startObj is null || endObj is null)
+                throw new NullReferenceException();
+
+            ReadOnlySequenceSegment<T> startSegment = (ReadOnlySequenceSegment<T>)startObj;
+            ReadOnlySequenceSegment<T> endSegment = (ReadOnlySequenceSegment<T>)endObj;
 
             int sIdx = startInt & IndexMask;
             int eIdx = endInt & IndexMask;
@@ -277,7 +283,7 @@ namespace System.Buffers
             if (startSegment == endSegment)
                 return new ReadOnlySequence<T>(startSegment.Memory.Slice(sIdx, eIdx - sIdx));
 
-            return new ReadOnlySequence<T>(startSegment, sIdx | FlagMultiSegment, endSegment, eIdx);
+            return new ReadOnlySequence<T>(startSegment, sIdx, endSegment, eIdx);
         }
 
         /// <summary>
@@ -288,22 +294,42 @@ namespace System.Buffers
             if (length < 0)
                 ThrowHelper.ThrowArgumentOutOfRange(nameof(length));
 
+            if (start.GetObject() is null && start.GetInteger() == 0)
+                start = Start;
+
             SequencePosition end = GetPosition(length, start);
             return Slice(start, end);
         }
 
         /// <summary>
-        /// Returns a slice of the sequence starting at <paramref name="start"/> and ending at <paramref name="end"/>.
+        /// Returns a slice of the sequence starting at <paramref name="start"/> with the specified <paramref name="length"/>.
         /// </summary>
-        public ReadOnlySequence<T> Slice(long start, long end)
+        public ReadOnlySequence<T> Slice(long start, long length)
         {
-            if (start < 0 || end < start)
+            if (start < 0 || length < 0)
                 ThrowHelper.ThrowArgumentOutOfRange(nameof(start));
 
             SequencePosition startPos = GetPosition(start);
-            SequencePosition endPos = GetPosition(end);
+            SequencePosition endPos = GetPosition(length, startPos);
             return Slice(startPos, endPos);
         }
+
+        /// <summary>
+        /// Returns a slice of the sequence starting at <paramref name="start"/> and ending at <paramref name="end"/>.
+        /// </summary>
+        public ReadOnlySequence<T> Slice(long start, SequencePosition end)
+        {
+            if (start < 0)
+                ThrowHelper.ThrowArgumentOutOfRange(nameof(start));
+
+            SequencePosition startPos = GetPosition(start);
+            return Slice(startPos, end);
+        }
+
+        /// <summary>
+        /// Returns a slice of the sequence starting at <paramref name="start"/> and ending at <paramref name="end"/>.
+        /// </summary>
+        public ReadOnlySequence<T> Slice(int start, SequencePosition end) => Slice((long)start, end);
 
         /// <summary>
         /// Returns a slice of the sequence starting at <paramref name="start"/> to the end of the sequence.
@@ -318,9 +344,19 @@ namespace System.Buffers
         }
 
         /// <summary>
-        /// Returns a slice of the sequence starting at <paramref name="start"/> and ending at <paramref name="end"/>.
+        /// Returns a slice of the sequence starting at <paramref name="start"/> to the end of the sequence.
         /// </summary>
-        public ReadOnlySequence<T> Slice(int start, int end) => Slice((long)start, (long)end);
+        public ReadOnlySequence<T> Slice(SequencePosition start)
+        {
+            if (start.GetObject() is null && start.GetInteger() == 0)
+                return this;
+            return Slice(start, End);
+        }
+
+        /// <summary>
+        /// Returns a slice of the sequence starting at <paramref name="start"/> with the specified <paramref name="length"/>.
+        /// </summary>
+        public ReadOnlySequence<T> Slice(int start, int length) => Slice((long)start, (long)length);
 
         /// <summary>
         /// Returns a slice of the sequence starting at <paramref name="start"/> with the specified <paramref name="length"/>.
@@ -346,41 +382,59 @@ namespace System.Buffers
             if (offset < 0)
                 ThrowHelper.ThrowArgumentOutOfRange(nameof(offset));
 
+            object? originObj = origin.GetObject();
             if (!IsMultiSegment)
             {
-                int originIdx = origin.GetObject() is null ? _startInteger : origin.GetInteger();
-                long target = originIdx + offset;
-                if (target > _endInteger)
+                if (originObj is null)
+                {
+                    if (_startObject is null)
+                    {
+                        if (offset == 0 && origin.GetInteger() == 0)
+                            return default;
+                        ThrowHelper.ThrowArgumentOutOfRange(nameof(offset));
+                    }
+                    throw new NullReferenceException();
+                }
+                if (!ReferenceEquals(originObj, _startObject))
+                    ThrowHelper.ThrowArgumentOutOfRange(nameof(origin));
+
+                long target = (long)origin.GetInteger() + offset;
+                if (target < _startInteger || target > _endInteger)
                     ThrowHelper.ThrowArgumentOutOfRange(nameof(offset));
 
                 return new SequencePosition(_startObject, (int)target);
             }
 
-            ReadOnlySequenceSegment<T> segment = (ReadOnlySequenceSegment<T>)(origin.GetObject() ?? _startObject!);
-            int index = origin.GetInteger() & IndexMask;
+            ReadOnlySequenceSegment<T> segment = (ReadOnlySequenceSegment<T>)(originObj ?? _startObject!);
+            int index = originObj is null ? (_startInteger & IndexMask) : (origin.GetInteger() & IndexMask);
 
             long remaining = offset;
             while (true)
             {
+                if (segment == _endObject)
+                {
+                    int availableEnd = _endInteger - index;
+                    if (remaining <= availableEnd)
+                    {
+                        int resultIndex = index + (int)remaining;
+                        return new SequencePosition(segment, resultIndex);
+                    }
+                    ThrowHelper.ThrowArgumentOutOfRange(nameof(offset));
+                }
+
                 int available = segment!.Memory.Length - index;
                 if (remaining < available)
                 {
                     int resultIndex = index + (int)remaining;
-                    return new SequencePosition(segment, segment == _endObject ? resultIndex : (resultIndex | FlagMultiSegment));
+                    return new SequencePosition(segment, resultIndex | FlagMultiSegment);
                 }
 
                 remaining -= available;
-                if (segment == _endObject)
-                {
-                    if (remaining == 0 && index + available == _endInteger)
-                        return End;
-
-                    ThrowHelper.ThrowArgumentOutOfRange(nameof(offset));
-                }
-
                 ReadOnlySequenceSegment<T>? next = segment.Next;
                 if (next is null)
                 {
+                    if (remaining == 0)
+                        return new SequencePosition(segment, segment.Memory.Length | FlagMultiSegment);
                     ThrowHelper.ThrowArgumentOutOfRange(nameof(offset));
                     return End;
                 }
@@ -425,7 +479,7 @@ namespace System.Buffers
 
             if (segment == _endObject)
             {
-                if (index >= _endInteger)
+                if (index > _endInteger)
                 {
                     memory = ReadOnlyMemory<T>.Empty;
                     return false;
@@ -433,12 +487,12 @@ namespace System.Buffers
 
                 memory = segment.Memory.Slice(index, _endInteger - index);
                 if (advance)
-                    position = new SequencePosition(segment, _endInteger);
+                    position = default;
 
                 return true;
             }
 
-            if (index >= segment.Memory.Length)
+            if (index > segment.Memory.Length)
             {
                 memory = ReadOnlyMemory<T>.Empty;
                 return false;
@@ -449,7 +503,9 @@ namespace System.Buffers
             {
                 ReadOnlySequenceSegment<T>? next = segment.Next;
                 if (next is null)
-                    position = End;
+                    position = default;
+                else if (next == _endObject)
+                    position = new SequencePosition(next, 0);
                 else
                     position = new SequencePosition(next, FlagMultiSegment);
             }
@@ -464,7 +520,17 @@ namespace System.Buffers
         {
             if (!IsMultiSegment)
             {
-                int idx = position.GetObject() is null ? _endInteger : position.GetInteger();
+                object? posObj = position.GetObject();
+                if (posObj is null)
+                {
+                    if (position.GetInteger() == 0)
+                        return 0;
+                    ThrowHelper.ThrowArgumentOutOfRange(nameof(position));
+                }
+                if (!ReferenceEquals(posObj, _startObject))
+                    ThrowHelper.ThrowArgumentOutOfRange(nameof(position));
+
+                int idx = position.GetInteger();
                 if (idx < _startInteger || idx > _endInteger)
                     ThrowHelper.ThrowArgumentOutOfRange(nameof(position));
 
@@ -539,6 +605,31 @@ namespace System.Buffers
                 return memory.Slice(_startInteger, length);
 
             return ReadOnlyMemory<T>.Empty;
+        }
+
+        /// <inheritdoc />
+        public override string ToString()
+        {
+            if (typeof(T) == typeof(char))
+            {
+                if (IsSingleSegment)
+                {
+                    ReadOnlySpan<T> span = FirstSpan;
+                    char[] chars = new char[span.Length];
+                    for (int i = 0; i < span.Length; i++)
+                    {
+                        T item = span[i];
+                        chars[i] = Unsafe.As<T, char>(ref item);
+                    }
+                    return new string(chars);
+                }
+                T[] arr = this.ToArray();
+                char[] all = new char[arr.Length];
+                for (int i = 0; i < arr.Length; i++)
+                    all[i] = Unsafe.As<T, char>(ref arr[i]);
+                return new string(all);
+            }
+            return $"System.Buffers.ReadOnlySequence<{typeof(T).Name}>[{Length}]";
         }
 
         /// <summary>

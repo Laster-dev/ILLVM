@@ -27,7 +27,28 @@ namespace System.Text.Json
         private bool _justWrotePropertyName;
         private bool _hasRootValue;
         private bool _inStringSegment;
+        private int _segmentKind;
+        private char _pendingHighSurrogate;
+        private byte _pendingB0;
+        private byte _pendingB1;
+        private byte _pendingB2;
+        private int _pendingByteLen;
         private bool _disposed;
+        private const int SegmentNone = 0;
+        private const int SegmentUtf16 = 1;
+        private const int SegmentUtf8 = 2;
+        private const int SegmentBase64 = 3;
+        private const string Base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        private int _chunkPending;
+        private int _lastToken;
+        private const int LastTokenNone = 0;
+        private const int LastTokenStartObject = 1;
+        private const int LastTokenStartArray = 2;
+        private const int LastTokenEndObject = 3;
+        private const int LastTokenEndArray = 4;
+        private const int LastTokenPropertyName = 5;
+        private const int LastTokenComment = 6;
+        private const int LastTokenValue = 7;
 
         public Utf8JsonWriter(Stream utf8Json, JsonWriterOptions options = default)
         {
@@ -59,17 +80,22 @@ namespace System.Text.Json
         public void Flush()
         {
             if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
+            if (_output != null)
+            {
+                if (_chunkPending > 0)
+                {
+                    _output.Advance(_chunkPending);
+                    _chunkPending = 0;
+                }
+                _memory = Memory<byte>.Empty;
+            }
+            else if (_stream != null && _streamBuffer != null && _chunkPending > 0)
+            {
+                _stream.Write(_streamBuffer, 0, _chunkPending);
+                _chunkPending = 0;
+            }
             if (_bytesPending > 0)
             {
-                if (_output != null)
-                {
-                    _output.Advance(_bytesPending);
-                    _memory = Memory<byte>.Empty;
-                }
-                else if (_stream != null && _streamBuffer != null)
-                {
-                    _stream.Write(_streamBuffer, 0, _bytesPending);
-                }
                 _bytesCommitted += _bytesPending;
                 _bytesPending = 0;
             }
@@ -84,17 +110,22 @@ namespace System.Text.Json
                 await Task.FromCanceled(cancellationToken).ConfigureAwait(false);
                 return;
             }
+            if (_output != null)
+            {
+                if (_chunkPending > 0)
+                {
+                    _output.Advance(_chunkPending);
+                    _chunkPending = 0;
+                }
+                _memory = Memory<byte>.Empty;
+            }
+            else if (_stream != null && _streamBuffer != null && _chunkPending > 0)
+            {
+                await _stream.WriteAsync(_streamBuffer, 0, _chunkPending, cancellationToken).ConfigureAwait(false);
+                _chunkPending = 0;
+            }
             if (_bytesPending > 0)
             {
-                if (_output != null)
-                {
-                    _output.Advance(_bytesPending);
-                    _memory = Memory<byte>.Empty;
-                }
-                else if (_stream != null && _streamBuffer != null)
-                {
-                    await _stream.WriteAsync(_streamBuffer, 0, _bytesPending, cancellationToken).ConfigureAwait(false);
-                }
                 _bytesCommitted += _bytesPending;
                 _bytesPending = 0;
             }
@@ -117,12 +148,20 @@ namespace System.Text.Json
         {
             if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
             _bytesPending = 0;
+            _chunkPending = 0;
             _bytesCommitted = 0;
             _memory = _streamBuffer != null ? _streamBuffer.AsMemory() : Memory<byte>.Empty;
             _depth = 0;
             _justWrotePropertyName = false;
             _hasRootValue = false;
             _inStringSegment = false;
+            _segmentKind = SegmentNone;
+            _pendingHighSurrogate = '\0';
+            _pendingB0 = 0;
+            _pendingB1 = 0;
+            _pendingB2 = 0;
+            _pendingByteLen = 0;
+            _lastToken = LastTokenNone;
         }
 
         public void Reset(Stream utf8Json)
@@ -186,11 +225,19 @@ namespace System.Text.Json
             }
             _memory = Memory<byte>.Empty;
             _bytesPending = 0;
+            _chunkPending = 0;
             _bytesCommitted = 0;
             _depth = 0;
             _justWrotePropertyName = false;
             _hasRootValue = false;
             _inStringSegment = false;
+            _segmentKind = SegmentNone;
+            _pendingHighSurrogate = '\0';
+            _pendingB0 = 0;
+            _pendingB1 = 0;
+            _pendingB2 = 0;
+            _pendingByteLen = 0;
+            _lastToken = LastTokenNone;
             _stream = null;
             _output = null;
         }
@@ -198,22 +245,21 @@ namespace System.Text.Json
         private Span<byte> GetWritableSpan(int requiredBytes)
         {
             if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
-            if (_memory.Length - _bytesPending < requiredBytes)
+            if (_memory.Length - _chunkPending < requiredBytes)
             {
                 Grow(requiredBytes);
             }
-            return _memory.Span.Slice(_bytesPending, requiredBytes);
+            return _memory.Span.Slice(_chunkPending, requiredBytes);
         }
 
         private void Grow(int requiredBytes)
         {
             if (_output != null)
             {
-                if (_bytesPending > 0)
+                if (_chunkPending > 0)
                 {
-                    _output.Advance(_bytesPending);
-                    _bytesCommitted += _bytesPending;
-                    _bytesPending = 0;
+                    _output.Advance(_chunkPending);
+                    _chunkPending = 0;
                 }
                 int sizeHint = requiredBytes > DefaultGrowthSize ? requiredBytes : DefaultGrowthSize;
                 _memory = _output.GetMemory(sizeHint);
@@ -225,11 +271,10 @@ namespace System.Text.Json
             }
             else if (_stream != null)
             {
-                if (_bytesPending > 0 && _streamBuffer != null)
+                if (_chunkPending > 0 && _streamBuffer != null)
                 {
-                    _stream.Write(_streamBuffer, 0, _bytesPending);
-                    _bytesCommitted += _bytesPending;
-                    _bytesPending = 0;
+                    _stream.Write(_streamBuffer, 0, _chunkPending);
+                    _chunkPending = 0;
                 }
                 if (_streamBuffer == null || _streamBuffer.Length < requiredBytes)
                 {
@@ -255,12 +300,14 @@ namespace System.Text.Json
                 Span<byte> dst = GetWritableSpan(s.Length);
                 for (int i = 0; i < s.Length; i++) dst[i] = (byte)s[i];
                 _bytesPending += s.Length;
+                _chunkPending += s.Length;
                 return;
             }
             int byteCount = Encoding.UTF8.GetByteCount(s);
             Span<byte> utf8Dst = GetWritableSpan(byteCount);
             Encoding.UTF8.GetBytes(s.AsSpan(), utf8Dst);
             _bytesPending += byteCount;
+            _chunkPending += byteCount;
         }
 
         private void WriteByte(byte b)
@@ -268,6 +315,7 @@ namespace System.Text.Json
             Span<byte> dst = GetWritableSpan(1);
             dst[0] = b;
             _bytesPending++;
+            _chunkPending++;
         }
 
         private void WriteIndent()
@@ -275,18 +323,21 @@ namespace System.Text.Json
             if (!_options.Indented) return;
             string nl = string.IsNullOrEmpty(_options.NewLine) ? Environment.NewLine : _options.NewLine;
             char ch = _options.IndentCharacter == '\0' ? ' ' : _options.IndentCharacter;
-            int sz = _options.IndentSize > 0 ? _options.IndentSize : 2;
+            int sz = _options.IndentSize;
             int spaces = _depth * sz;
             int total = nl.Length + spaces;
             Span<byte> dst = GetWritableSpan(total);
             for (int i = 0; i < nl.Length; i++) dst[i] = (byte)nl[i];
             for (int i = 0; i < spaces; i++) dst[nl.Length + i] = (byte)ch;
             _bytesPending += total;
+            _chunkPending += total;
         }
 
         private void ValidateWritingValue()
         {
             if (_options.SkipValidation) return;
+            if (_inStringSegment)
+                throw new InvalidOperationException("Cannot write a JSON token while a segmented string is open.");
             if (_depth == 0)
             {
                 if (_hasRootValue)
@@ -301,6 +352,8 @@ namespace System.Text.Json
         private void ValidateWritingProperty()
         {
             if (_options.SkipValidation) return;
+            if (_inStringSegment)
+                throw new InvalidOperationException("Cannot write a JSON token while a segmented string is open.");
             if (_depth == 0 || !_inObjectStack[_depth - 1])
                 throw new InvalidOperationException("Cannot write a JSON property outside an object.");
             if (_justWrotePropertyName)
@@ -364,12 +417,15 @@ namespace System.Text.Json
             }
         }
 
-        private void BeforeValue()
+        private void BeforeValue(bool isContainer = false)
         {
             ValidateWritingValue();
             if (_justWrotePropertyName)
             {
+                bool afterComment = _lastToken == LastTokenComment;
                 _justWrotePropertyName = false;
+                if (_depth == 0) _hasRootValue = true;
+                if (isContainer && afterComment && _options.Indented) WriteIndent();
                 return;
             }
             if (_depth > 0)
@@ -380,6 +436,15 @@ namespace System.Text.Json
             }
             else
             {
+                if (_options.SkipValidation && _lastToken == LastTokenEndArray)
+                {
+                    WriteByte((byte)',');
+                    if (_options.Indented) WriteIndent();
+                }
+                else if (_options.Indented && _lastToken == LastTokenComment)
+                {
+                    WriteIndent();
+                }
                 _hasRootValue = true;
             }
         }
@@ -404,9 +469,10 @@ namespace System.Text.Json
 
         public void WriteStartObject()
         {
-            BeforeValue();
+            BeforeValue(isContainer: true);
             PushContainer(true);
             WriteByte((byte)'{');
+            _lastToken = LastTokenStartObject;
         }
 
         public void WriteStartObject(string propertyName) { WritePropertyName(propertyName); WriteStartObject(); }
@@ -416,21 +482,28 @@ namespace System.Text.Json
 
         public void WriteEndObject()
         {
-            if (!_options.SkipValidation && (_depth <= 0 || !_inObjectStack[_depth - 1] || _justWrotePropertyName))
+            if (!_options.SkipValidation && (_depth <= 0 || !_inObjectStack[_depth - 1] || _justWrotePropertyName || _inStringSegment))
                 throw new InvalidOperationException("No matching WriteStartObject.");
             if (_depth > 0)
             {
                 _depth--;
-                if (_hasItemsStack[_depth]) WriteIndent();
+                if (_hasItemsStack[_depth] || (_options.Indented && _lastToken == LastTokenComment)) WriteIndent();
+            }
+            else if (_options.SkipValidation && _options.Indented)
+            {
+                WriteIndent();
             }
             WriteByte((byte)'}');
+            _lastToken = LastTokenEndObject;
+            _justWrotePropertyName = false;
         }
 
         public void WriteStartArray()
         {
-            BeforeValue();
+            BeforeValue(isContainer: true);
             PushContainer(false);
             WriteByte((byte)'[');
+            _lastToken = LastTokenStartArray;
         }
 
         public void WriteStartArray(string propertyName) { WritePropertyName(propertyName); WriteStartArray(); }
@@ -440,14 +513,19 @@ namespace System.Text.Json
 
         public void WriteEndArray()
         {
-            if (!_options.SkipValidation && (_depth <= 0 || _inObjectStack[_depth - 1]))
+            if (!_options.SkipValidation && (_depth <= 0 || _inObjectStack[_depth - 1] || _inStringSegment))
                 throw new InvalidOperationException("No matching WriteStartArray.");
             if (_depth > 0)
             {
                 _depth--;
-                if (_hasItemsStack[_depth]) WriteIndent();
+                if (_hasItemsStack[_depth] || (_options.Indented && _lastToken == LastTokenComment)) WriteIndent();
+            }
+            else if (_options.SkipValidation && _options.Indented)
+            {
+                WriteIndent();
             }
             WriteByte((byte)']');
+            _lastToken = LastTokenEndArray;
         }
 
         private void WriteEncodedStringCore(string value)
@@ -467,8 +545,9 @@ namespace System.Text.Json
         public void WritePropertyName(string propertyName)
         {
             if (propertyName == null) throw new ArgumentNullException("propertyName");
-            if (!_options.SkipValidation) ValidateUtf16(propertyName.AsSpan());
             ValidateWritingProperty();
+            if (_options.SkipValidation && _depth == 0 && _hasRootValue && !_justWrotePropertyName)
+                WriteByte((byte)',');
             if (_depth > 0)
             {
                 if (_hasItemsStack[_depth - 1]) WriteByte((byte)',');
@@ -479,23 +558,24 @@ namespace System.Text.Json
             WriteByte((byte)':');
             if (_options.Indented) WriteByte((byte)' ');
             _justWrotePropertyName = true;
+            _lastToken = LastTokenPropertyName;
         }
 
         public void WritePropertyName(ReadOnlySpan<char> propertyName)
         {
-            if (!_options.SkipValidation) ValidateUtf16(propertyName);
             WritePropertyName(new string(propertyName));
         }
 
         public void WritePropertyName(ReadOnlySpan<byte> utf8PropertyName)
         {
-            if (!_options.SkipValidation) ValidateUtf8(utf8PropertyName);
             WritePropertyName(Encoding.UTF8.GetString(utf8PropertyName));
         }
 
         public void WritePropertyName(JsonEncodedText propertyName)
         {
             ValidateWritingProperty();
+            if (_options.SkipValidation && _depth == 0 && _hasRootValue && !_justWrotePropertyName)
+                WriteByte((byte)',');
             if (_depth > 0)
             {
                 if (_hasItemsStack[_depth - 1]) WriteByte((byte)',');
@@ -506,52 +586,57 @@ namespace System.Text.Json
             WriteByte((byte)':');
             if (_options.Indented) WriteByte((byte)' ');
             _justWrotePropertyName = true;
+            _lastToken = LastTokenPropertyName;
         }
 
         public void WriteStringValue(string value)
         {
             if (value == null) { WriteNullValue(); return; }
-            if (!_options.SkipValidation) ValidateUtf16(value.AsSpan());
             BeforeValue();
             WriteEncodedStringCore(value);
+            _lastToken = LastTokenValue;
         }
 
         public void WriteStringValue(ReadOnlySpan<char> value)
         {
-            if (!_options.SkipValidation) ValidateUtf16(value);
             BeforeValue();
             WriteEncodedStringCore(new string(value));
+            _lastToken = LastTokenValue;
         }
 
         public void WriteStringValue(ReadOnlySpan<byte> value)
         {
-            if (!_options.SkipValidation) ValidateUtf8(value);
             BeforeValue();
             WriteEncodedStringCore(Encoding.UTF8.GetString(value));
+            _lastToken = LastTokenValue;
         }
 
         public void WriteStringValue(JsonEncodedText value)
         {
             BeforeValue();
             WriteUnescapedStringCore(value.Value);
+            _lastToken = LastTokenValue;
         }
 
         public void WriteStringValue(Guid value)
         {
             BeforeValue();
             WriteUnescapedStringCore(value.ToString());
+            _lastToken = LastTokenValue;
         }
 
         public void WriteStringValue(DateTime value)
         {
             BeforeValue();
             WriteUnescapedStringCore(FormatIso8601(value));
+            _lastToken = LastTokenValue;
         }
 
         public void WriteStringValue(DateTimeOffset value)
         {
             BeforeValue();
             WriteUnescapedStringCore(FormatIso8601(value));
+            _lastToken = LastTokenValue;
         }
 
         private static string FormatIso8601Core(DateTime dt)
@@ -616,16 +701,17 @@ namespace System.Text.Json
         public void WriteString(JsonEncodedText propertyName, DateTime value) { WritePropertyName(propertyName); WriteStringValue(value); }
         public void WriteString(JsonEncodedText propertyName, DateTimeOffset value) { WritePropertyName(propertyName); WriteStringValue(value); }
 
-        public void WriteNumberValue(int value) { BeforeValue(); WriteAscii(value.ToString()); }
-        public void WriteNumberValue(uint value) { BeforeValue(); WriteAscii(value.ToString()); }
-        public void WriteNumberValue(long value) { BeforeValue(); WriteAscii(value.ToString()); }
-        public void WriteNumberValue(ulong value) { BeforeValue(); WriteAscii(value.ToString()); }
+        public void WriteNumberValue(int value) { BeforeValue(); WriteAscii(value.ToString()); _lastToken = LastTokenValue; }
+        public void WriteNumberValue(uint value) { BeforeValue(); WriteAscii(value.ToString()); _lastToken = LastTokenValue; }
+        public void WriteNumberValue(long value) { BeforeValue(); WriteAscii(value.ToString()); _lastToken = LastTokenValue; }
+        public void WriteNumberValue(ulong value) { BeforeValue(); WriteAscii(value.ToString()); _lastToken = LastTokenValue; }
         public void WriteNumberValue(float value)
         {
             if (float.IsNaN(value) || float.IsInfinity(value))
                 throw new ArgumentException("NaN and Infinity are not supported in JSON.", "value");
             BeforeValue();
             WriteAscii(value.ToString());
+            _lastToken = LastTokenValue;
         }
         public void WriteNumberValue(double value)
         {
@@ -633,8 +719,9 @@ namespace System.Text.Json
                 throw new ArgumentException("NaN and Infinity are not supported in JSON.", "value");
             BeforeValue();
             WriteAscii(value.ToString());
+            _lastToken = LastTokenValue;
         }
-        public void WriteNumberValue(decimal value) { BeforeValue(); WriteAscii(value.ToString()); }
+        public void WriteNumberValue(decimal value) { BeforeValue(); WriteAscii(value.ToString()); _lastToken = LastTokenValue; }
 
         public void WriteNumber(string propertyName, int value) { WritePropertyName(propertyName); WriteNumberValue(value); }
         public void WriteNumber(string propertyName, uint value) { WritePropertyName(propertyName); WriteNumberValue(value); }
@@ -668,13 +755,13 @@ namespace System.Text.Json
         public void WriteNumber(JsonEncodedText propertyName, double value) { WritePropertyName(propertyName); WriteNumberValue(value); }
         public void WriteNumber(JsonEncodedText propertyName, decimal value) { WritePropertyName(propertyName); WriteNumberValue(value); }
 
-        public void WriteBooleanValue(bool value) { BeforeValue(); WriteAscii(value ? "true" : "false"); }
+        public void WriteBooleanValue(bool value) { BeforeValue(); WriteAscii(value ? "true" : "false"); _lastToken = LastTokenValue; }
         public void WriteBoolean(string propertyName, bool value) { WritePropertyName(propertyName); WriteBooleanValue(value); }
         public void WriteBoolean(ReadOnlySpan<char> propertyName, bool value) { WritePropertyName(propertyName); WriteBooleanValue(value); }
         public void WriteBoolean(ReadOnlySpan<byte> utf8PropertyName, bool value) { WritePropertyName(utf8PropertyName); WriteBooleanValue(value); }
         public void WriteBoolean(JsonEncodedText propertyName, bool value) { WritePropertyName(propertyName); WriteBooleanValue(value); }
 
-        public void WriteNullValue() { BeforeValue(); WriteAscii("null"); }
+        public void WriteNullValue() { BeforeValue(); WriteAscii("null"); _lastToken = LastTokenValue; }
         public void WriteNull(string propertyName) { WritePropertyName(propertyName); WriteNullValue(); }
         public void WriteNull(ReadOnlySpan<char> propertyName) { WritePropertyName(propertyName); WriteNullValue(); }
         public void WriteNull(ReadOnlySpan<byte> utf8PropertyName) { WritePropertyName(utf8PropertyName); WriteNullValue(); }
@@ -686,6 +773,7 @@ namespace System.Text.Json
             byte[] arr = new byte[bytes.Length];
             for (int i = 0; i < bytes.Length; i++) arr[i] = bytes[i];
             WriteUnescapedStringCore(Convert.ToBase64String(arr));
+            _lastToken = LastTokenValue;
         }
 
         public void WriteBase64String(string propertyName, ReadOnlySpan<byte> bytes) { WritePropertyName(propertyName); WriteBase64StringValue(bytes); }
@@ -693,42 +781,128 @@ namespace System.Text.Json
         public void WriteBase64String(ReadOnlySpan<byte> utf8PropertyName, ReadOnlySpan<byte> bytes) { WritePropertyName(utf8PropertyName); WriteBase64StringValue(bytes); }
         public void WriteBase64String(JsonEncodedText propertyName, ReadOnlySpan<byte> bytes) { WritePropertyName(propertyName); WriteBase64StringValue(bytes); }
 
+        private void WriteRawBytes(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.IsEmpty) return;
+            Span<byte> dst = GetWritableSpan(bytes.Length);
+            bytes.CopyTo(dst);
+            _bytesPending += bytes.Length;
+            _chunkPending += bytes.Length;
+        }
+
+        private static void ValidateRawJsonUtf8(ReadOnlySpan<byte> utf8Json)
+        {
+            if (utf8Json.IsEmpty)
+                throw new ArgumentException("JSON raw value cannot be empty.", nameof(utf8Json));
+            ValidateUtf8(utf8Json);
+            var reader = new Utf8JsonReader(utf8Json, new JsonReaderOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = false
+            });
+            try
+            {
+                if (!reader.Read())
+                    throw new ArgumentException("JSON raw value cannot be empty.", nameof(utf8Json));
+                reader.Skip();
+                if (reader.Read())
+                    throw new JsonException("Unexpected trailing tokens in raw JSON value.");
+            }
+            catch (JsonException)
+            {
+                throw;
+            }
+        }
+
+        private static void ValidateRawJsonUtf8(ReadOnlySequence<byte> utf8Json)
+        {
+            if (utf8Json.IsEmpty)
+                throw new ArgumentException("JSON raw value cannot be empty.", nameof(utf8Json));
+            if (utf8Json.Length >= int.MaxValue)
+                throw new ArgumentException("JSON raw value is too large.", nameof(utf8Json));
+            foreach (ReadOnlyMemory<byte> seg in utf8Json)
+            {
+                ValidateUtf8(seg.Span);
+            }
+            var reader = new Utf8JsonReader(utf8Json, new JsonReaderOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = false
+            });
+            if (!reader.Read())
+                throw new ArgumentException("JSON raw value cannot be empty.", nameof(utf8Json));
+            reader.Skip();
+            if (reader.Read())
+                throw new JsonException("Unexpected trailing tokens in raw JSON value.");
+        }
+
         public void WriteRawValue(string json, bool skipInputValidation = false)
         {
-            if (json == null) throw new ArgumentNullException("json");
-            if (!skipInputValidation && string.IsNullOrWhiteSpace(json))
-                throw new ArgumentException("JSON raw value cannot be empty.", "json");
-            BeforeValue();
-            WriteAscii(json);
+            if (json == null) throw new ArgumentNullException(nameof(json));
+            WriteRawValue(json.AsSpan(), skipInputValidation);
         }
 
         public void WriteRawValue(ReadOnlySpan<char> json, bool skipInputValidation = false)
-            => WriteRawValue(new string(json), skipInputValidation);
+        {
+            if (json.IsEmpty)
+                throw new ArgumentException("JSON raw value cannot be empty.", nameof(json));
+            if (json.Length > (int.MaxValue / 3))
+                throw new ArgumentException("JSON raw value is too large.", nameof(json));
+            ValidateUtf16(json);
+            byte[] utf8 = Encoding.UTF8.GetBytes(new string(json));
+            WriteRawValue(new ReadOnlySpan<byte>(utf8), skipInputValidation);
+        }
 
         public void WriteRawValue(ReadOnlySpan<byte> utf8Json, bool skipInputValidation = false)
         {
-            if (!skipInputValidation) ValidateUtf8(utf8Json);
-            WriteRawValue(Encoding.UTF8.GetString(utf8Json), skipInputValidation);
+            if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
+            if (utf8Json.IsEmpty)
+                throw new ArgumentException("JSON raw value cannot be empty.", nameof(utf8Json));
+            if (!skipInputValidation)
+            {
+                ValidateRawJsonUtf8(utf8Json);
+            }
+            BeforeValue();
+            WriteRawBytes(utf8Json);
+            _lastToken = LastTokenValue;
+        }
+
+        public void WriteRawValue(ReadOnlySequence<byte> utf8Json, bool skipInputValidation = false)
+        {
+            if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
+            if (utf8Json.IsEmpty)
+                throw new ArgumentException("JSON raw value cannot be empty.", nameof(utf8Json));
+            if (utf8Json.Length >= int.MaxValue)
+                throw new ArgumentException("JSON raw value is too large.", nameof(utf8Json));
+            if (!skipInputValidation)
+            {
+                ValidateRawJsonUtf8(utf8Json);
+            }
+            BeforeValue();
+            foreach (ReadOnlyMemory<byte> seg in utf8Json)
+            {
+                WriteRawBytes(seg.Span);
+            }
+            _lastToken = LastTokenValue;
         }
 
         public void WriteCommentValue(string value)
         {
             if (value == null) throw new ArgumentNullException("value");
             ValidateUtf16(value.AsSpan());
+            if (!_options.SkipValidation && _inStringSegment)
+                throw new InvalidOperationException("Cannot write a JSON comment while a segmented string is open.");
             if (value.Contains("*/")) throw new ArgumentException("Comment cannot contain '*/'.", "value");
+            if (_options.Indented && _lastToken != LastTokenNone) WriteIndent();
             WriteAscii("/*");
             WriteAscii(value);
             WriteAscii("*/");
+            _lastToken = LastTokenComment;
         }
 
         public void WriteCommentValue(ReadOnlySpan<char> value)
         {
-            ValidateUtf16(value);
-            string s = new string(value);
-            if (s.Contains("*/")) throw new ArgumentException("Comment cannot contain '*/'.", "value");
-            WriteAscii("/*");
-            WriteAscii(s);
-            WriteAscii("*/");
+            WriteCommentValue(new string(value));
         }
 
         public void WriteCommentValue(ReadOnlySpan<byte> value)
@@ -739,46 +913,327 @@ namespace System.Text.Json
 
         public void WriteStringValueSegment(ReadOnlySpan<char> value, bool isFinalSegment)
         {
-            if (!_options.SkipValidation) ValidateUtf16(value);
-            if (!_inStringSegment)
+            if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
+            if (_inStringSegment)
+            {
+                if (_segmentKind != SegmentNone && _segmentKind != SegmentUtf16)
+                    throw new InvalidOperationException("Cannot mix different string segment encodings while a partial sequence is pending.");
+            }
+            else
             {
                 BeforeValue();
                 WriteByte((byte)'"');
                 _inStringSegment = true;
             }
-            if (value.Length > 0)
-                WriteAscii((_options.Encoder ?? Text.Encodings.Web.JavaScriptEncoder.Default).Encode(new string(value)));
+
+            var encoder = _options.Encoder ?? Text.Encodings.Web.JavaScriptEncoder.Default;
+            int startIdx = 0;
+
+            if (_pendingHighSurrogate != '\0')
+            {
+                if (value.Length > 0)
+                {
+                    if (char.IsLowSurrogate(value[0]))
+                    {
+                        char[] pair = new char[2];
+                        pair[0] = _pendingHighSurrogate;
+                        pair[1] = value[0];
+                        WriteAscii(encoder.Encode(new string(pair)));
+                        startIdx = 1;
+                    }
+                    else
+                    {
+                        // 孤立前驱高代理：编码为 \uFFFD
+                        WriteAscii(encoder.Encode("\uDC00"));
+                    }
+                    _pendingHighSurrogate = '\0';
+                }
+                else if (isFinalSegment)
+                {
+                    WriteAscii(encoder.Encode("\uDC00"));
+                    _pendingHighSurrogate = '\0';
+                }
+            }
+
+            ReadOnlySpan<char> rem = value.Slice(startIdx);
+            if (!isFinalSegment && rem.Length > 0 && char.IsHighSurrogate(rem[rem.Length - 1]))
+            {
+                _pendingHighSurrogate = rem[rem.Length - 1];
+                rem = rem.Slice(0, rem.Length - 1);
+            }
+
+            if (rem.Length > 0)
+            {
+                WriteAscii(encoder.Encode(new string(rem)));
+            }
+
             if (isFinalSegment)
             {
                 WriteByte((byte)'"');
                 _inStringSegment = false;
+                _segmentKind = SegmentNone;
+                _pendingHighSurrogate = '\0';
+                _lastToken = LastTokenValue;
             }
+            else
+            {
+                _segmentKind = _pendingHighSurrogate != '\0' ? SegmentUtf16 : SegmentNone;
+            }
+        }
+
+        private byte GetCombinedSegmentByte(int idx, int pendingLen, ReadOnlySpan<byte> tail)
+        {
+            if (idx < pendingLen)
+                return idx == 0 ? _pendingB0 : (idx == 1 ? _pendingB1 : _pendingB2);
+            return tail[idx - pendingLen];
         }
 
         public void WriteStringValueSegment(ReadOnlySpan<byte> utf8Value, bool isFinalSegment)
         {
-            if (!_options.SkipValidation) ValidateUtf8(utf8Value);
-            WriteStringValueSegment(Encoding.UTF8.GetString(utf8Value).AsSpan(), isFinalSegment);
-        }
-
-        public void WriteBase64StringSegment(ReadOnlySpan<byte> bytes, bool isFinalSegment)
-        {
-            if (!_inStringSegment)
+            if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
+            if (_inStringSegment)
+            {
+                if (_segmentKind != SegmentNone && _segmentKind != SegmentUtf8)
+                    throw new InvalidOperationException("Cannot mix different string segment encodings while a partial sequence is pending.");
+            }
+            else
             {
                 BeforeValue();
                 WriteByte((byte)'"');
                 _inStringSegment = true;
             }
-            if (bytes.Length > 0)
+
+            int pLen = _pendingByteLen;
+            int total = pLen + utf8Value.Length;
+            int newPendingLen = 0;
+            byte np0 = 0, np1 = 0, np2 = 0;
+            StringBuilder sb = total > 0 ? new StringBuilder(total) : null;
+
+            int i = 0;
+            while (i < total)
             {
-                byte[] arr = new byte[bytes.Length];
-                for (int i = 0; i < bytes.Length; i++) arr[i] = bytes[i];
-                WriteAscii(Convert.ToBase64String(arr));
+                byte b0 = GetCombinedSegmentByte(i, pLen, utf8Value);
+                if (b0 < 0x80)
+                {
+                    sb.Append((char)b0);
+                    i++;
+                }
+                else if (b0 >= 0xC2 && b0 <= 0xDF)
+                {
+                    if (i + 1 >= total)
+                    {
+                        if (!isFinalSegment) { np0 = b0; newPendingLen = 1; break; }
+                        sb.Append('\uDC00'); // 标记非法 UTF-8，确保编码器始终输出 \uFFFD
+                        i++;
+                    }
+                    else
+                    {
+                        byte b1 = GetCombinedSegmentByte(i + 1, pLen, utf8Value);
+                        if ((b1 & 0xC0) == 0x80)
+                        {
+                            sb.Append((char)(((b0 & 0x1F) << 6) | (b1 & 0x3F)));
+                            i += 2;
+                        }
+                        else
+                        {
+                            sb.Append('\uDC00');
+                            i++;
+                        }
+                    }
+                }
+                else if (b0 >= 0xE0 && b0 <= 0xEF)
+                {
+                    byte b1Min = b0 == 0xE0 ? (byte)0xA0 : (byte)0x80;
+                    byte b1Max = b0 == 0xED ? (byte)0x9F : (byte)0xBF;
+                    if (i + 1 >= total)
+                    {
+                        if (!isFinalSegment) { np0 = b0; newPendingLen = 1; break; }
+                        sb.Append('\uDC00');
+                        i++;
+                    }
+                    else
+                    {
+                        byte b1 = GetCombinedSegmentByte(i + 1, pLen, utf8Value);
+                        if (b1 < b1Min || b1 > b1Max)
+                        {
+                            sb.Append('\uDC00');
+                            i++;
+                        }
+                        else if (i + 2 >= total)
+                        {
+                            if (!isFinalSegment) { np0 = b0; np1 = b1; newPendingLen = 2; break; }
+                            sb.Append('\uDC00');
+                            i += 2;
+                        }
+                        else
+                        {
+                            byte b2 = GetCombinedSegmentByte(i + 2, pLen, utf8Value);
+                            if ((b2 & 0xC0) == 0x80)
+                            {
+                                sb.Append((char)(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)));
+                                i += 3;
+                            }
+                            else
+                            {
+                                sb.Append('\uDC00');
+                                i += 2;
+                            }
+                        }
+                    }
+                }
+                else if (b0 >= 0xF0 && b0 <= 0xF4)
+                {
+                    byte b1Min = b0 == 0xF0 ? (byte)0x90 : (byte)0x80;
+                    byte b1Max = b0 == 0xF4 ? (byte)0x8F : (byte)0xBF;
+                    if (i + 1 >= total)
+                    {
+                        if (!isFinalSegment) { np0 = b0; newPendingLen = 1; break; }
+                        sb.Append('\uDC00');
+                        i++;
+                    }
+                    else
+                    {
+                        byte b1 = GetCombinedSegmentByte(i + 1, pLen, utf8Value);
+                        if (b1 < b1Min || b1 > b1Max)
+                        {
+                            sb.Append('\uDC00');
+                            i++;
+                        }
+                        else if (i + 2 >= total)
+                        {
+                            if (!isFinalSegment) { np0 = b0; np1 = b1; newPendingLen = 2; break; }
+                            sb.Append('\uDC00');
+                            i += 2;
+                        }
+                        else
+                        {
+                            byte b2 = GetCombinedSegmentByte(i + 2, pLen, utf8Value);
+                            if ((b2 & 0xC0) != 0x80)
+                            {
+                                sb.Append('\uDC00');
+                                i += 2;
+                            }
+                            else if (i + 3 >= total)
+                            {
+                                if (!isFinalSegment) { np0 = b0; np1 = b1; np2 = b2; newPendingLen = 3; break; }
+                                sb.Append('\uDC00');
+                                i += 3;
+                            }
+                            else
+                            {
+                                byte b3 = GetCombinedSegmentByte(i + 3, pLen, utf8Value);
+                                if ((b3 & 0xC0) == 0x80)
+                                {
+                                    int cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+                                    int adj = cp - 0x10000;
+                                    sb.Append((char)(0xD800 + (adj >> 10)));
+                                    sb.Append((char)(0xDC00 + (adj & 0x3FF)));
+                                    i += 4;
+                                }
+                                else
+                                {
+                                    sb.Append('\uDC00');
+                                    i += 3;
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    sb.Append('\uDC00');
+                    i++;
+                }
             }
+
+            _pendingB0 = np0;
+            _pendingB1 = np1;
+            _pendingB2 = np2;
+            _pendingByteLen = newPendingLen;
+
+            if (sb != null && sb.Length > 0)
+            {
+                var encoder = _options.Encoder ?? Text.Encodings.Web.JavaScriptEncoder.Default;
+                WriteAscii(encoder.Encode(sb.ToString()));
+            }
+
             if (isFinalSegment)
             {
                 WriteByte((byte)'"');
                 _inStringSegment = false;
+                _segmentKind = SegmentNone;
+                _pendingByteLen = 0;
+                _lastToken = LastTokenValue;
+            }
+            else
+            {
+                _segmentKind = _pendingByteLen > 0 ? SegmentUtf8 : SegmentNone;
+            }
+        }
+
+        public void WriteBase64StringSegment(ReadOnlySpan<byte> bytes, bool isFinalSegment)
+        {
+            if (_disposed) throw new ObjectDisposedException("Utf8JsonWriter");
+            if (_inStringSegment)
+            {
+                if (_segmentKind != SegmentNone && _segmentKind != SegmentBase64)
+                    throw new InvalidOperationException("Cannot mix different string segment encodings while a partial sequence is pending.");
+            }
+            else
+            {
+                BeforeValue();
+                WriteByte((byte)'"');
+                _inStringSegment = true;
+            }
+
+            int pLen = _pendingByteLen;
+            int total = pLen + bytes.Length;
+            int fullBytes = (total / 3) * 3;
+            int i = 0;
+            while (i < fullBytes)
+            {
+                byte b0 = GetCombinedSegmentByte(i, pLen, bytes);
+                byte b1 = GetCombinedSegmentByte(i + 1, pLen, bytes);
+                byte b2 = GetCombinedSegmentByte(i + 2, pLen, bytes);
+                WriteByte((byte)Base64Alphabet[b0 >> 2]);
+                WriteByte((byte)Base64Alphabet[((b0 & 0x03) << 4) | (b1 >> 4)]);
+                WriteByte((byte)Base64Alphabet[((b1 & 0x0F) << 2) | (b2 >> 6)]);
+                WriteByte((byte)Base64Alphabet[b2 & 0x3F]);
+                i += 3;
+            }
+
+            int rem = total - fullBytes;
+            if (isFinalSegment)
+            {
+                if (rem == 1)
+                {
+                    byte b0 = GetCombinedSegmentByte(fullBytes, pLen, bytes);
+                    WriteByte((byte)Base64Alphabet[b0 >> 2]);
+                    WriteByte((byte)Base64Alphabet[(b0 & 0x03) << 4]);
+                    WriteByte((byte)'=');
+                    WriteByte((byte)'=');
+                }
+                else if (rem == 2)
+                {
+                    byte b0 = GetCombinedSegmentByte(fullBytes, pLen, bytes);
+                    byte b1 = GetCombinedSegmentByte(fullBytes + 1, pLen, bytes);
+                    WriteByte((byte)Base64Alphabet[b0 >> 2]);
+                    WriteByte((byte)Base64Alphabet[((b0 & 0x03) << 4) | (b1 >> 4)]);
+                    WriteByte((byte)Base64Alphabet[(b1 & 0x0F) << 2]);
+                    WriteByte((byte)'=');
+                }
+                WriteByte((byte)'"');
+                _inStringSegment = false;
+                _segmentKind = SegmentNone;
+                _pendingByteLen = 0;
+                _lastToken = LastTokenValue;
+            }
+            else
+            {
+                _pendingB0 = rem >= 1 ? GetCombinedSegmentByte(fullBytes, pLen, bytes) : (byte)0;
+                _pendingB1 = rem >= 2 ? GetCombinedSegmentByte(fullBytes + 1, pLen, bytes) : (byte)0;
+                _pendingByteLen = rem;
+                _segmentKind = rem > 0 ? SegmentBase64 : SegmentNone;
             }
         }
     }

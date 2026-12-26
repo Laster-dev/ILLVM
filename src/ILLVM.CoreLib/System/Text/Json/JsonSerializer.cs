@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipelines;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -58,42 +59,287 @@ namespace System.Text.Json
                 writer.WriteNullValue();
                 return;
             }
-            if (options != null)
+            if (options != null && options.GetConverter(typeof(TValue)) is JsonConverter<TValue> custom)
             {
-                if (options.TryGetTypeInfo<TValue>(out JsonTypeInfo<TValue> typeInfo))
-                {
-                    WriteWithTypeInfo(writer, value, typeInfo);
-                    return;
-                }
-                if (options.GetConverter(typeof(TValue)) is JsonConverter<TValue> custom)
-                {
-                    custom.Write(writer, value, options);
-                    return;
-                }
+                custom.Write(writer, value, options);
+                return;
             }
-            if (value is string s) { writer.WriteStringValue(s); return; }
-            if (value is bool b) { writer.WriteBooleanValue(b); return; }
-            if (value is int i32) { writer.WriteNumberValue(i32); return; }
-            if (value is long i64) { writer.WriteNumberValue(i64); return; }
-            if (value is uint u32) { writer.WriteNumberValue(u32); return; }
-            if (value is ulong u64) { writer.WriteNumberValue(u64); return; }
-            if (value is double f64) { writer.WriteNumberValue(f64); return; }
-            if (value is float f32) { writer.WriteNumberValue(f32); return; }
-            if (value is decimal dec) { writer.WriteNumberValue(dec); return; }
-            if (value is byte u8) { writer.WriteNumberValue(u8); return; }
-            if (value is sbyte i8) { writer.WriteNumberValue(i8); return; }
-            if (value is short i16) { writer.WriteNumberValue(i16); return; }
-            if (value is ushort u16) { writer.WriteNumberValue(u16); return; }
-            if (value is char ch) { writer.WriteStringValue(ch.ToString()); return; }
-            if (value is Guid g) { writer.WriteStringValue(g); return; }
-            if (value is DateTime dt) { writer.WriteStringValue(dt); return; }
-            if (value is DateTimeOffset dto) { writer.WriteStringValue(dto); return; }
-            if (value is byte[] bytes) { writer.WriteBase64StringValue(bytes); return; }
-            if (value is Uri uri) { writer.WriteStringValue(uri.OriginalString); return; }
-            if (value is JsonDocument doc) { doc.WriteTo(writer); return; }
-            if (value is JsonElement el) { el.WriteTo(writer); return; }
-            if (value is JsonNode node) { node.WriteTo(writer, options); return; }
+            if (TryWriteKnownValue(writer, value, options))
+                return;
+            JsonSerializerOptions effective = options ?? JsonSerializerOptions.Default;
+            if (effective.TryGetTypeInfo(typeof(TValue), out JsonTypeInfo typeInfo))
+            {
+                WriteWithTypeInfoObject(writer, value, typeInfo);
+                return;
+            }
             throw new NotSupportedException("Serialization of type " + typeof(TValue).FullName + " requires a JsonTypeInfo<T> or JsonConverter<T>.");
+        }
+
+        internal static string FormatDictionaryKey(string key, JsonSerializerOptions options)
+        {
+            if (options != null && options.DictionaryKeyPolicy != null)
+                return options.DictionaryKeyPolicy.ConvertName(key);
+            return key;
+        }
+
+        private static bool TryWriteKnownValue(Utf8JsonWriter writer, object value, JsonSerializerOptions options)
+        {
+            if (value is string s) { writer.WriteStringValue(s); return true; }
+            if (value is bool b) { writer.WriteBooleanValue(b); return true; }
+            if (value is int i32) { writer.WriteNumberValue(i32); return true; }
+            if (value is long i64) { writer.WriteNumberValue(i64); return true; }
+            if (value is uint u32) { writer.WriteNumberValue(u32); return true; }
+            if (value is ulong u64) { writer.WriteNumberValue(u64); return true; }
+            if (value is double f64) { writer.WriteNumberValue(f64); return true; }
+            if (value is float f32) { writer.WriteNumberValue(f32); return true; }
+            if (value is decimal dec) { writer.WriteNumberValue(dec); return true; }
+            if (value is byte u8) { writer.WriteNumberValue(u8); return true; }
+            if (value is sbyte i8) { writer.WriteNumberValue(i8); return true; }
+            if (value is short i16) { writer.WriteNumberValue(i16); return true; }
+            if (value is ushort u16) { writer.WriteNumberValue(u16); return true; }
+            if (value is char ch) { writer.WriteStringValue(ch.ToString()); return true; }
+            if (value is Guid g) { writer.WriteStringValue(g); return true; }
+            if (value is DateTime dt) { writer.WriteStringValue(dt); return true; }
+            if (value is DateTimeOffset dto) { writer.WriteStringValue(dto); return true; }
+            if (value is byte[] bytes) { writer.WriteBase64StringValue(bytes); return true; }
+            if (value is Uri uri) { writer.WriteStringValue(uri.OriginalString); return true; }
+            if (value is JsonDocument doc) { doc.WriteTo(writer); return true; }
+            if (value is JsonElement el) { el.WriteTo(writer); return true; }
+            if (value is JsonNode node) { node.WriteTo(writer, options); return true; }
+
+            // 字典集合（必须在 IEnumerable 之前检查）
+            if (value is IDictionary<string, string> dictStr)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, string> kv in dictStr)
+                {
+                    writer.WritePropertyName(FormatDictionaryKey(kv.Key, options));
+                    if (kv.Value == null) writer.WriteNullValue(); else writer.WriteStringValue(kv.Value);
+                }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IDictionary<string, int> dictInt)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, int> kv in dictInt) { writer.WritePropertyName(FormatDictionaryKey(kv.Key, options)); writer.WriteNumberValue(kv.Value); }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IDictionary<string, long> dictLong)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, long> kv in dictLong) { writer.WritePropertyName(FormatDictionaryKey(kv.Key, options)); writer.WriteNumberValue(kv.Value); }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IDictionary<string, double> dictDbl)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, double> kv in dictDbl) { writer.WritePropertyName(FormatDictionaryKey(kv.Key, options)); writer.WriteNumberValue(kv.Value); }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IDictionary<string, bool> dictBool)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, bool> kv in dictBool) { writer.WritePropertyName(FormatDictionaryKey(kv.Key, options)); writer.WriteBooleanValue(kv.Value); }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IDictionary<string, JsonNode> dictNode)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, JsonNode> kv in dictNode)
+                {
+                    writer.WritePropertyName(FormatDictionaryKey(kv.Key, options));
+                    if (kv.Value == null) writer.WriteNullValue(); else kv.Value.WriteTo(writer, options);
+                }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IDictionary<string, object> dictObj)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, object> kv in dictObj)
+                {
+                    writer.WritePropertyName(FormatDictionaryKey(kv.Key, options));
+                    WritePropertyValue(writer, kv.Value, options);
+                }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IReadOnlyDictionary<string, string> roDictStr)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, string> kv in roDictStr)
+                {
+                    writer.WritePropertyName(FormatDictionaryKey(kv.Key, options));
+                    if (kv.Value == null) writer.WriteNullValue(); else writer.WriteStringValue(kv.Value);
+                }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IReadOnlyDictionary<string, object> roDictObj)
+            {
+                writer.WriteStartObject();
+                foreach (KeyValuePair<string, object> kv in roDictObj)
+                {
+                    writer.WritePropertyName(FormatDictionaryKey(kv.Key, options));
+                    WritePropertyValue(writer, kv.Value, options);
+                }
+                writer.WriteEndObject();
+                return true;
+            }
+            if (value is IJsonDictionarySerializable anyDict)
+            {
+                anyDict.WriteJsonObject(writer, options);
+                return true;
+            }
+
+            // 强类型 IEnumerable<T> 零装箱数组序列化
+            if (value is IEnumerable<string> strSeq)
+            {
+                writer.WriteStartArray();
+                foreach (string item in strSeq) { if (item == null) writer.WriteNullValue(); else writer.WriteStringValue(item); }
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<double> dblSeq)
+            {
+                writer.WriteStartArray();
+                foreach (double item in dblSeq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<float> fltSeq)
+            {
+                writer.WriteStartArray();
+                foreach (float item in fltSeq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<decimal> decSeq)
+            {
+                writer.WriteStartArray();
+                foreach (decimal item in decSeq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<int> intSeq)
+            {
+                writer.WriteStartArray();
+                foreach (int item in intSeq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<long> longSeq)
+            {
+                writer.WriteStartArray();
+                foreach (long item in longSeq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<uint> uintSeq)
+            {
+                writer.WriteStartArray();
+                foreach (uint item in uintSeq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<ulong> ulongSeq)
+            {
+                writer.WriteStartArray();
+                foreach (ulong item in ulongSeq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<bool> boolSeq)
+            {
+                writer.WriteStartArray();
+                foreach (bool item in boolSeq) writer.WriteBooleanValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<short> i16Seq)
+            {
+                writer.WriteStartArray();
+                foreach (short item in i16Seq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<ushort> u16Seq)
+            {
+                writer.WriteStartArray();
+                foreach (ushort item in u16Seq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<sbyte> i8Seq)
+            {
+                writer.WriteStartArray();
+                foreach (sbyte item in i8Seq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<byte> u8Seq)
+            {
+                writer.WriteStartArray();
+                foreach (byte item in u8Seq) writer.WriteNumberValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<Guid> guidSeq)
+            {
+                writer.WriteStartArray();
+                foreach (Guid item in guidSeq) writer.WriteStringValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<DateTime> dtSeq)
+            {
+                writer.WriteStartArray();
+                foreach (DateTime item in dtSeq) writer.WriteStringValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<DateTimeOffset> dtoSeq)
+            {
+                writer.WriteStartArray();
+                foreach (DateTimeOffset item in dtoSeq) writer.WriteStringValue(item);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<JsonElement> elSeq)
+            {
+                writer.WriteStartArray();
+                foreach (JsonElement item in elSeq) item.WriteTo(writer);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<JsonNode> nodeSeq)
+            {
+                writer.WriteStartArray();
+                foreach (JsonNode item in nodeSeq) { if (item == null) writer.WriteNullValue(); else item.WriteTo(writer, options); }
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is IEnumerable<object> objSeq)
+            {
+                writer.WriteStartArray();
+                foreach (object item in objSeq) WritePropertyValue(writer, item, options);
+                writer.WriteEndArray();
+                return true;
+            }
+            if (value is Collections.IEnumerable nonGenSeq)
+            {
+                writer.WriteStartArray();
+                Collections.IEnumerator en = nonGenSeq.GetEnumerator();
+                while (en.MoveNext()) WritePropertyValue(writer, en.Current, options);
+                writer.WriteEndArray();
+                return true;
+            }
+            return false;
         }
 
         private static void WriteWithTypeInfo<TValue>(Utf8JsonWriter writer, TValue value, JsonTypeInfo<TValue> jsonTypeInfo)
@@ -113,26 +359,41 @@ namespace System.Text.Json
                 writer.WriteNullValue();
                 return;
             }
-            if (jsonTypeInfo.Kind == JsonTypeInfoKind.Object && jsonTypeInfo.Properties.Count > 0)
+            if (jsonTypeInfo.Kind == JsonTypeInfoKind.Object)
+            {
+                WriteWithTypeInfoObject(writer, value, jsonTypeInfo);
+                return;
+            }
+            WriteValueCore(writer, value, jsonTypeInfo.Options);
+        }
+
+        private static void WriteWithTypeInfoObject(Utf8JsonWriter writer, object value, JsonTypeInfo jsonTypeInfo)
+        {
+            if (value == null)
+            {
+                writer.WriteNullValue();
+                return;
+            }
+            if (jsonTypeInfo.Converter != null && jsonTypeInfo.Kind != JsonTypeInfoKind.Object)
+            {
+                WriteValueCore(writer, value, jsonTypeInfo.Options);
+                return;
+            }
+            if (jsonTypeInfo.Kind == JsonTypeInfoKind.Object)
             {
                 jsonTypeInfo.OnSerializing?.Invoke(value);
+                bool ignoreNull = jsonTypeInfo.Options != null &&
+                    (jsonTypeInfo.Options.DefaultIgnoreCondition == JsonIgnoreCondition.WhenWritingNull || jsonTypeInfo.Options.IgnoreNullValues);
                 writer.WriteStartObject();
                 for (int i = 0; i < jsonTypeInfo.Properties.Count; i++)
                 {
                     JsonPropertyInfo prop = jsonTypeInfo.Properties[i];
                     if (prop.Get == null) continue;
                     object propVal = prop.Get(value);
+                    if (propVal == null && ignoreNull) continue;
                     if (prop.ShouldSerialize != null && !prop.ShouldSerialize(value, propVal)) continue;
                     writer.WritePropertyName(prop.Name);
-                    if (propVal == null) writer.WriteNullValue();
-                    else if (propVal is string ps) writer.WriteStringValue(ps);
-                    else if (propVal is bool pb) writer.WriteBooleanValue(pb);
-                    else if (propVal is int pi) writer.WriteNumberValue(pi);
-                    else if (propVal is long pl) writer.WriteNumberValue(pl);
-                    else if (propVal is double pd) writer.WriteNumberValue(pd);
-                    else if (propVal is JsonNode pnode) pnode.WriteTo(writer, jsonTypeInfo.Options);
-                    else if (propVal is JsonElement pel) pel.WriteTo(writer);
-                    else writer.WriteStringValue(propVal.ToString());
+                    WritePropertyValue(writer, propVal, jsonTypeInfo.Options);
                 }
                 writer.WriteEndObject();
                 jsonTypeInfo.OnSerialized?.Invoke(value);
@@ -141,23 +402,131 @@ namespace System.Text.Json
             WriteValueCore(writer, value, jsonTypeInfo.Options);
         }
 
+        internal static void WritePropertyValue(Utf8JsonWriter writer, object propVal, JsonSerializerOptions options)
+        {
+            if (propVal == null) { writer.WriteNullValue(); return; }
+            if (TryWriteKnownValue(writer, propVal, options)) return;
+            JsonSerializerOptions effective = options ?? JsonSerializerOptions.Default;
+            JsonTypeInfo nested;
+            if (effective.TryGetTypeInfo(propVal.GetType(), out nested) && nested.Kind == JsonTypeInfoKind.Object)
+            {
+                WriteWithTypeInfoObject(writer, propVal, nested);
+                return;
+            }
+            throw new NotSupportedException("Serialization of type " + propVal.GetType().FullName + " is not supported.");
+        }
+
         private static TValue ReadValueCore<TValue>(ref Utf8JsonReader reader, JsonSerializerOptions options)
         {
             if (reader.TokenType == JsonTokenType.None && !reader.Read())
                 throw new JsonException("Unexpected end of JSON.");
 
-            if (options != null)
-            {
-                if (options.TryGetTypeInfo<TValue>(out JsonTypeInfo<TValue> typeInfo))
-                    return ReadWithTypeInfo(ref reader, typeInfo);
-                if (options.GetConverter(typeof(TValue)) is JsonConverter<TValue> custom)
-                    return custom.Read(ref reader, typeof(TValue), options);
-            }
+            if (options != null && options.GetConverter(typeof(TValue)) is JsonConverter<TValue> custom)
+                return custom.Read(ref reader, typeof(TValue), options);
+
+            Type t = typeof(TValue);
+            // JsonDocument / JsonElement 显式承载 JSON null 字面量（HandleNull = true），不能直接返回 default
+            if (t == typeof(JsonDocument)) return (TValue)(object)JsonDocument.ParseValue(ref reader);
+            if (t == typeof(JsonElement)) return (TValue)(object)JsonElement.ParseValue(ref reader);
 
             if (reader.TokenType == JsonTokenType.Null)
                 return default;
 
-            Type t = typeof(TValue);
+            if (t == typeof(JsonNode) || t == typeof(JsonObject) || t == typeof(JsonArray) || t == typeof(JsonValue))
+            {
+                if (t == typeof(JsonArray) && reader.TokenType != JsonTokenType.StartArray)
+                    throw new JsonException("The JSON value could not be converted to JsonArray.");
+                if (t == typeof(JsonObject) && reader.TokenType != JsonTokenType.StartObject)
+                    throw new JsonException("The JSON value could not be converted to JsonObject.");
+                if (t == typeof(JsonValue) && (reader.TokenType == JsonTokenType.StartArray || reader.TokenType == JsonTokenType.StartObject))
+                    throw new JsonException("The JSON value could not be converted to JsonValue.");
+                JsonNode node = JsonNode.Parse(ref reader);
+                return (TValue)(object)node;
+            }
+            if (t == typeof(object))
+            {
+                if (options != null && options.UnknownTypeHandling == Serialization.JsonUnknownTypeHandling.JsonNode)
+                    return (TValue)(object)JsonNode.Parse(ref reader);
+                return (TValue)(object)JsonElement.ParseValue(ref reader);
+            }
+            if (t == typeof(JsonNode[])) return (TValue)(object)ReadNodeArray<JsonNode>(ref reader);
+            if (t == typeof(JsonArray[])) return (TValue)(object)ReadNodeArray<JsonArray>(ref reader);
+            if (t == typeof(JsonObject[])) return (TValue)(object)ReadNodeArray<JsonObject>(ref reader);
+            if (t == typeof(JsonValue[])) return (TValue)(object)ReadNodeArray<JsonValue>(ref reader);
+            if (t == typeof(IReadOnlyDictionary<string, JsonNode>) || t == typeof(Dictionary<string, JsonNode>))
+                return (TValue)(object)ReadNodeDictionary<JsonNode>(ref reader);
+            if (t == typeof(IReadOnlyDictionary<string, JsonArray>) || t == typeof(Dictionary<string, JsonArray>))
+                return (TValue)(object)ReadNodeDictionary<JsonArray>(ref reader);
+            if (t == typeof(IReadOnlyDictionary<string, JsonObject>) || t == typeof(Dictionary<string, JsonObject>))
+                return (TValue)(object)ReadNodeDictionary<JsonObject>(ref reader);
+            if (t == typeof(IReadOnlyDictionary<string, JsonValue>) || t == typeof(Dictionary<string, JsonValue>))
+                return (TValue)(object)ReadNodeDictionary<JsonValue>(ref reader);
+
+            // 标准数组 / List / Dictionary<string, T> 反序列化
+            if (t == typeof(string[])) return (TValue)(object)ReadPrimitiveArray<string>(ref reader, options);
+            if (t == typeof(int[])) return (TValue)(object)ReadPrimitiveArray<int>(ref reader, options);
+            if (t == typeof(long[])) return (TValue)(object)ReadPrimitiveArray<long>(ref reader, options);
+            if (t == typeof(uint[])) return (TValue)(object)ReadPrimitiveArray<uint>(ref reader, options);
+            if (t == typeof(ulong[])) return (TValue)(object)ReadPrimitiveArray<ulong>(ref reader, options);
+            if (t == typeof(double[])) return (TValue)(object)ReadPrimitiveArray<double>(ref reader, options);
+            if (t == typeof(float[])) return (TValue)(object)ReadPrimitiveArray<float>(ref reader, options);
+            if (t == typeof(decimal[])) return (TValue)(object)ReadPrimitiveArray<decimal>(ref reader, options);
+            if (t == typeof(bool[])) return (TValue)(object)ReadPrimitiveArray<bool>(ref reader, options);
+            if (t == typeof(short[])) return (TValue)(object)ReadPrimitiveArray<short>(ref reader, options);
+            if (t == typeof(ushort[])) return (TValue)(object)ReadPrimitiveArray<ushort>(ref reader, options);
+            if (t == typeof(sbyte[])) return (TValue)(object)ReadPrimitiveArray<sbyte>(ref reader, options);
+            if (t == typeof(Guid[])) return (TValue)(object)ReadPrimitiveArray<Guid>(ref reader, options);
+            if (t == typeof(DateTime[])) return (TValue)(object)ReadPrimitiveArray<DateTime>(ref reader, options);
+            if (t == typeof(DateTimeOffset[])) return (TValue)(object)ReadPrimitiveArray<DateTimeOffset>(ref reader, options);
+            if (t == typeof(JsonElement[])) return (TValue)(object)ReadPrimitiveArray<JsonElement>(ref reader, options);
+            if (t == typeof(List<string>) || t == typeof(IList<string>) || t == typeof(IReadOnlyList<string>) || t == typeof(IEnumerable<string>))
+                return (TValue)(object)ReadPrimitiveList<string>(ref reader, options);
+            if (t == typeof(List<int>) || t == typeof(IList<int>) || t == typeof(IReadOnlyList<int>) || t == typeof(IEnumerable<int>))
+                return (TValue)(object)ReadPrimitiveList<int>(ref reader, options);
+            if (t == typeof(List<long>) || t == typeof(IList<long>) || t == typeof(IReadOnlyList<long>) || t == typeof(IEnumerable<long>))
+                return (TValue)(object)ReadPrimitiveList<long>(ref reader, options);
+            if (t == typeof(List<double>) || t == typeof(IList<double>) || t == typeof(IReadOnlyList<double>) || t == typeof(IEnumerable<double>))
+                return (TValue)(object)ReadPrimitiveList<double>(ref reader, options);
+            if (t == typeof(List<float>) || t == typeof(IList<float>) || t == typeof(IReadOnlyList<float>) || t == typeof(IEnumerable<float>))
+                return (TValue)(object)ReadPrimitiveList<float>(ref reader, options);
+            if (t == typeof(List<decimal>) || t == typeof(IList<decimal>) || t == typeof(IReadOnlyList<decimal>) || t == typeof(IEnumerable<decimal>))
+                return (TValue)(object)ReadPrimitiveList<decimal>(ref reader, options);
+            if (t == typeof(List<bool>) || t == typeof(IList<bool>) || t == typeof(IReadOnlyList<bool>) || t == typeof(IEnumerable<bool>))
+                return (TValue)(object)ReadPrimitiveList<bool>(ref reader, options);
+            if (t == typeof(Dictionary<string, string>) || t == typeof(IDictionary<string, string>) || t == typeof(IReadOnlyDictionary<string, string>))
+                return (TValue)(object)ReadTypedDictionary<string>(ref reader, options);
+            if (t == typeof(Dictionary<string, int>) || t == typeof(IDictionary<string, int>) || t == typeof(IReadOnlyDictionary<string, int>))
+                return (TValue)(object)ReadTypedDictionary<int>(ref reader, options);
+            if (t == typeof(Dictionary<string, long>) || t == typeof(IDictionary<string, long>) || t == typeof(IReadOnlyDictionary<string, long>))
+                return (TValue)(object)ReadTypedDictionary<long>(ref reader, options);
+            if (t == typeof(Dictionary<string, double>) || t == typeof(IDictionary<string, double>) || t == typeof(IReadOnlyDictionary<string, double>))
+                return (TValue)(object)ReadTypedDictionary<double>(ref reader, options);
+            if (t == typeof(Dictionary<string, float>) || t == typeof(IDictionary<string, float>) || t == typeof(IReadOnlyDictionary<string, float>))
+                return (TValue)(object)ReadTypedDictionary<float>(ref reader, options);
+            if (t == typeof(Dictionary<string, decimal>) || t == typeof(IDictionary<string, decimal>) || t == typeof(IReadOnlyDictionary<string, decimal>))
+                return (TValue)(object)ReadTypedDictionary<decimal>(ref reader, options);
+            if (t == typeof(Dictionary<string, bool>) || t == typeof(IDictionary<string, bool>) || t == typeof(IReadOnlyDictionary<string, bool>))
+                return (TValue)(object)ReadTypedDictionary<bool>(ref reader, options);
+            if (t == typeof(Dictionary<string, JsonElement>) || t == typeof(IDictionary<string, JsonElement>) || t == typeof(IReadOnlyDictionary<string, JsonElement>))
+                return (TValue)(object)ReadTypedDictionary<JsonElement>(ref reader, options);
+            if (t == typeof(Dictionary<string, object>) || t == typeof(IDictionary<string, object>) || t == typeof(IReadOnlyDictionary<string, object>))
+                return (TValue)(object)ReadTypedDictionary<object>(ref reader, options);
+            if (t == typeof(object[]))
+            {
+                if (reader.TokenType != JsonTokenType.StartArray)
+                    throw new JsonException("The JSON value could not be converted to object[].");
+                bool useNode = options != null && options.UnknownTypeHandling == Serialization.JsonUnknownTypeHandling.JsonNode;
+                using JsonDocument arrayDoc = JsonDocument.ParseValue(ref reader);
+                JsonElement arrayRoot = arrayDoc.RootElement;
+                int arrayLen = arrayRoot.GetArrayLength();
+                object[] objArray = new object[arrayLen];
+                int arrayIdx = 0;
+                foreach (JsonElement arrayItem in arrayRoot.EnumerateArray())
+                {
+                    objArray[arrayIdx++] = useNode ? (object)JsonNode.FromElement(arrayItem, null) : (object)arrayItem.Clone();
+                }
+                return (TValue)(object)objArray;
+            }
             if (t == typeof(string)) return (TValue)(object)reader.GetString();
             if (t == typeof(bool)) return (TValue)(object)reader.GetBoolean();
             if (t == typeof(int)) return (TValue)(object)reader.GetInt32();
@@ -175,15 +544,340 @@ namespace System.Text.Json
             if (t == typeof(DateTime)) return (TValue)(object)reader.GetDateTime();
             if (t == typeof(DateTimeOffset)) return (TValue)(object)reader.GetDateTimeOffset();
             if (t == typeof(byte[])) return (TValue)(object)reader.GetBytesFromBase64();
-            if (t == typeof(JsonDocument)) return (TValue)(object)JsonDocument.ParseValue(ref reader);
-            if (t == typeof(JsonElement)) return (TValue)(object)JsonElement.ParseValue(ref reader);
-            if (t == typeof(JsonNode) || t == typeof(JsonObject) || t == typeof(JsonArray) || t == typeof(JsonValue))
-            {
-                JsonElement el = JsonElement.ParseValue(ref reader);
-                return (TValue)(object)JsonNode.Parse(el.GetRawText());
-            }
+
+            JsonSerializerOptions effective = options ?? JsonSerializerOptions.Default;
+            if (effective.TryGetTypeInfo(t, out JsonTypeInfo typeInfo))
+                return (TValue)ReadObjectWithTypeInfo(ref reader, typeInfo);
 
             throw new NotSupportedException("Deserialization of type " + t.FullName + " requires a JsonTypeInfo<T> or JsonConverter<T>.");
+        }
+
+        private static TElem[] ReadPrimitiveArray<TElem>(ref Utf8JsonReader reader, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.StartArray)
+                throw new JsonException("The JSON value could not be converted to " + typeof(TElem).Name + "[].");
+            var list = new List<TElem>();
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndArray)
+                    return list.ToArray();
+                list.Add(ReadValueCore<TElem>(ref reader, options));
+            }
+            throw new JsonException("Unexpected end of JSON array.");
+        }
+
+        private static List<TElem> ReadPrimitiveList<TElem>(ref Utf8JsonReader reader, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.StartArray)
+                throw new JsonException("The JSON value could not be converted to List<" + typeof(TElem).Name + ">.");
+            var list = new List<TElem>();
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndArray)
+                    return list;
+                list.Add(ReadValueCore<TElem>(ref reader, options));
+            }
+            throw new JsonException("Unexpected end of JSON array.");
+        }
+
+        private static Dictionary<string, TVal> ReadTypedDictionary<TVal>(ref Utf8JsonReader reader, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.StartObject)
+                throw new JsonException("The JSON value could not be converted to Dictionary<string, " + typeof(TVal).Name + ">.");
+            var dict = new Dictionary<string, TVal>();
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                    return dict;
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    throw new JsonException("Expected property name in JSON object.");
+                string key = reader.GetString();
+                if (!reader.Read())
+                    throw new JsonException("Unexpected end of JSON object.");
+                dict[key] = ReadValueCore<TVal>(ref reader, options);
+            }
+            throw new JsonException("Unexpected end of JSON object.");
+        }
+
+        private static object ReadObjectWithTypeInfo(ref Utf8JsonReader reader, JsonTypeInfo jsonTypeInfo)
+        {
+            if (jsonTypeInfo.Kind == JsonTypeInfoKind.Object)
+            {
+                using JsonDocument objectDoc = JsonDocument.ParseValue(ref reader);
+                return ReadObjectFromElement(objectDoc.RootElement, jsonTypeInfo);
+            }
+            throw new NotSupportedException("Deserialization of type " + jsonTypeInfo.Type.FullName + " is not supported by this JsonTypeInfo.");
+        }
+
+        // 闭世界静态元数据驱动的对象反序列化：属性与构造参数全部来自 JsonTypeInfo（DefaultJsonTypeInfoResolver 生成），
+        // 序列化器本身不再直接调用 Type.GetProperties/GetConstructors。
+        private static object ReadObjectFromElement(JsonElement root, JsonTypeInfo jsonTypeInfo)
+        {
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new JsonException("The JSON value could not be converted to " + jsonTypeInfo.Type.Name + ".");
+
+            IList<JsonPropertyInfo> props = jsonTypeInfo.Properties;
+            ParameterInfo[] ctorParams = jsonTypeInfo.ConstructorParameters ?? Array.Empty<ParameterInfo>();
+            bool[] boundByCtor = new bool[props.Count];
+            object[] args = ctorParams.Length == 0 ? new object[0] : new object[ctorParams.Length];
+
+            for (int i = 0; i < ctorParams.Length; i++)
+            {
+                ParameterInfo param = ctorParams[i];
+                int propIndex = -1;
+                for (int j = 0; j < props.Count; j++)
+                {
+                    JsonPropertyInfo candidate = props[j];
+                    if (candidate.AssociatedParameter != null && candidate.AssociatedParameter.Position == param.Position)
+                    {
+                        propIndex = j;
+                        break;
+                    }
+                }
+                if (propIndex < 0)
+                {
+                    for (int j = 0; j < props.Count; j++)
+                    {
+                        if (string.Equals(props[j].MemberName, param.Name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            propIndex = j;
+                            break;
+                        }
+                    }
+                }
+                if (propIndex < 0)
+                    throw new NotSupportedException("No JSON property metadata for constructor parameter '" + param.Name + "'.");
+
+                boundByCtor[propIndex] = true;
+                JsonPropertyInfo prop = props[propIndex];
+                JsonElement val;
+                bool found = TryGetJsonProperty(root, prop.Name, jsonTypeInfo.Options, out val);
+                if (!found)
+                {
+                    if (!param.ParameterType.IsValueType || Nullable.GetUnderlyingType(param.ParameterType) != null)
+                    {
+                        args[i] = null;
+                        continue;
+                    }
+                    throw new JsonException("Missing required constructor parameter '" + param.Name + "'.");
+                }
+                args[i] = ConvertElementToObject(val, param.ParameterType, jsonTypeInfo.Options);
+            }
+
+            object instance;
+            if (jsonTypeInfo.Constructor != null)
+                instance = jsonTypeInfo.Constructor.Invoke(args);
+            else if (jsonTypeInfo.CreateObject != null)
+                instance = jsonTypeInfo.CreateObject();
+            else
+                throw new NotSupportedException("Deserialization of type " + jsonTypeInfo.Type.FullName + " requires a parameterless or matching constructor.");
+            jsonTypeInfo.OnDeserializing?.Invoke(instance);
+
+            for (int i = 0; i < props.Count; i++)
+            {
+                if (boundByCtor[i]) continue;
+                JsonPropertyInfo prop = props[i];
+                if (prop.Set == null) continue;
+                JsonElement val;
+                if (!TryGetJsonProperty(root, prop.Name, jsonTypeInfo.Options, out val)) continue;
+                prop.Set(instance, ConvertElementToObject(val, prop.PropertyType, jsonTypeInfo.Options));
+            }
+            jsonTypeInfo.OnDeserialized?.Invoke(instance);
+            return instance;
+        }
+
+        private static bool TryGetJsonProperty(JsonElement root, string name, JsonSerializerOptions options, out JsonElement value)
+        {
+            bool ignoreCase = options != null && options.PropertyNameCaseInsensitive;
+            StringComparison cmp = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (JsonProperty p in root.EnumerateObject())
+            {
+                if (string.Equals(p.Name, name, cmp))
+                {
+                    value = p.Value;
+                    return true;
+                }
+            }
+            value = default;
+            return false;
+        }
+
+        private static object ConvertElementToObject(JsonElement elem, Type targetType, JsonSerializerOptions options)
+        {
+            if (targetType == typeof(JsonDocument)) return JsonDocument.Parse(elem.GetRawText());
+            if (targetType == typeof(JsonElement)) return elem.Clone();
+
+            if (elem.ValueKind == JsonValueKind.Null)
+            {
+                if (!targetType.IsValueType || Nullable.GetUnderlyingType(targetType) != null)
+                    return null;
+                throw new JsonException("The JSON value null could not be converted to " + targetType.Name + ".");
+            }
+
+            Type underlying = Nullable.GetUnderlyingType(targetType);
+            if (underlying != null) targetType = underlying;
+
+            if (targetType == typeof(JsonElement)) return elem.Clone();
+            if (targetType == typeof(JsonNode) || targetType == typeof(JsonObject) || targetType == typeof(JsonArray) || targetType == typeof(JsonValue))
+            {
+                JsonNode node = JsonNode.FromElement(elem, null);
+                if (targetType == typeof(JsonNode)) return node;
+                if (targetType == typeof(JsonArray) && node is JsonArray arr) return arr;
+                if (targetType == typeof(JsonObject) && node is JsonObject obj) return obj;
+                if (targetType == typeof(JsonValue) && node is JsonValue val) return val;
+                throw new JsonException("The JSON value could not be converted to " + targetType.Name + ".");
+            }
+            if (targetType == typeof(object)) return elem.Clone();
+            if (targetType == typeof(string)) return elem.GetString();
+            if (targetType == typeof(bool)) return elem.GetBoolean();
+            if (targetType == typeof(int)) return elem.GetInt32();
+            if (targetType == typeof(long)) return elem.GetInt64();
+            if (targetType == typeof(uint)) return elem.GetUInt32();
+            if (targetType == typeof(ulong)) return elem.GetUInt64();
+            if (targetType == typeof(double)) return elem.GetDouble();
+            if (targetType == typeof(float)) return elem.GetSingle();
+            if (targetType == typeof(decimal)) return elem.GetDecimal();
+            if (targetType == typeof(byte)) return elem.GetByte();
+            if (targetType == typeof(sbyte)) return elem.GetSByte();
+            if (targetType == typeof(short)) return elem.GetInt16();
+            if (targetType == typeof(ushort)) return elem.GetUInt16();
+            if (targetType == typeof(Guid)) return elem.GetGuid();
+            if (targetType == typeof(DateTime)) return elem.GetDateTime();
+            if (targetType == typeof(DateTimeOffset)) return elem.GetDateTimeOffset();
+            if (targetType == typeof(byte[])) return elem.GetBytesFromBase64();
+            if (targetType == typeof(char) && elem.ValueKind == JsonValueKind.String)
+            {
+                string s = elem.GetString();
+                if (s != null && s.Length == 1) return s[0];
+            }
+            if (targetType == typeof(string[])) return ConvertElementToArray<string>(elem, options);
+            if (targetType == typeof(int[])) return ConvertElementToArray<int>(elem, options);
+            if (targetType == typeof(long[])) return ConvertElementToArray<long>(elem, options);
+            if (targetType == typeof(double[])) return ConvertElementToArray<double>(elem, options);
+            if (targetType == typeof(float[])) return ConvertElementToArray<float>(elem, options);
+            if (targetType == typeof(decimal[])) return ConvertElementToArray<decimal>(elem, options);
+            if (targetType == typeof(bool[])) return ConvertElementToArray<bool>(elem, options);
+            if (targetType == typeof(object[])) return ConvertElementToArray<object>(elem, options);
+            if (targetType == typeof(List<string>) || targetType == typeof(IList<string>) || targetType == typeof(IReadOnlyList<string>) || targetType == typeof(IEnumerable<string>))
+                return ConvertElementToList<string>(elem, options);
+            if (targetType == typeof(List<int>) || targetType == typeof(IList<int>) || targetType == typeof(IReadOnlyList<int>) || targetType == typeof(IEnumerable<int>))
+                return ConvertElementToList<int>(elem, options);
+            if (targetType == typeof(List<long>) || targetType == typeof(IList<long>) || targetType == typeof(IReadOnlyList<long>) || targetType == typeof(IEnumerable<long>))
+                return ConvertElementToList<long>(elem, options);
+            if (targetType == typeof(List<double>) || targetType == typeof(IList<double>) || targetType == typeof(IReadOnlyList<double>) || targetType == typeof(IEnumerable<double>))
+                return ConvertElementToList<double>(elem, options);
+            if (targetType == typeof(List<float>) || targetType == typeof(IList<float>) || targetType == typeof(IReadOnlyList<float>) || targetType == typeof(IEnumerable<float>))
+                return ConvertElementToList<float>(elem, options);
+            if (targetType == typeof(List<decimal>) || targetType == typeof(IList<decimal>) || targetType == typeof(IReadOnlyList<decimal>) || targetType == typeof(IEnumerable<decimal>))
+                return ConvertElementToList<decimal>(elem, options);
+            if (targetType == typeof(List<bool>) || targetType == typeof(IList<bool>) || targetType == typeof(IReadOnlyList<bool>) || targetType == typeof(IEnumerable<bool>))
+                return ConvertElementToList<bool>(elem, options);
+            if (targetType == typeof(Dictionary<string, string>) || targetType == typeof(IDictionary<string, string>) || targetType == typeof(IReadOnlyDictionary<string, string>))
+                return ConvertElementToDictionary<string>(elem, options);
+            if (targetType == typeof(Dictionary<string, int>) || targetType == typeof(IDictionary<string, int>) || targetType == typeof(IReadOnlyDictionary<string, int>))
+                return ConvertElementToDictionary<int>(elem, options);
+            if (targetType == typeof(Dictionary<string, long>) || targetType == typeof(IDictionary<string, long>) || targetType == typeof(IReadOnlyDictionary<string, long>))
+                return ConvertElementToDictionary<long>(elem, options);
+            if (targetType == typeof(Dictionary<string, double>) || targetType == typeof(IDictionary<string, double>) || targetType == typeof(IReadOnlyDictionary<string, double>))
+                return ConvertElementToDictionary<double>(elem, options);
+            if (targetType == typeof(Dictionary<string, float>) || targetType == typeof(IDictionary<string, float>) || targetType == typeof(IReadOnlyDictionary<string, float>))
+                return ConvertElementToDictionary<float>(elem, options);
+            if (targetType == typeof(Dictionary<string, decimal>) || targetType == typeof(IDictionary<string, decimal>) || targetType == typeof(IReadOnlyDictionary<string, decimal>))
+                return ConvertElementToDictionary<decimal>(elem, options);
+            if (targetType == typeof(Dictionary<string, bool>) || targetType == typeof(IDictionary<string, bool>) || targetType == typeof(IReadOnlyDictionary<string, bool>))
+                return ConvertElementToDictionary<bool>(elem, options);
+            if (targetType == typeof(Dictionary<string, JsonElement>) || targetType == typeof(IDictionary<string, JsonElement>) || targetType == typeof(IReadOnlyDictionary<string, JsonElement>))
+                return ConvertElementToDictionary<JsonElement>(elem, options);
+            if (targetType == typeof(Dictionary<string, object>) || targetType == typeof(IDictionary<string, object>) || targetType == typeof(IReadOnlyDictionary<string, object>))
+                return ConvertElementToDictionary<object>(elem, options);
+            if (targetType.IsClass && !targetType.IsAbstract && elem.ValueKind == JsonValueKind.Object)
+            {
+                JsonSerializerOptions effective = options ?? JsonSerializerOptions.Default;
+                if (effective.TryGetTypeInfo(targetType, out JsonTypeInfo nestedInfo) && nestedInfo.Kind == JsonTypeInfoKind.Object)
+                    return ReadObjectFromElement(elem, nestedInfo);
+            }
+
+            throw new NotSupportedException("Deserialization of type " + targetType.FullName + " requires a JsonTypeInfo<T> or JsonConverter<T>.");
+        }
+
+        private static TElem[] ConvertElementToArray<TElem>(JsonElement elem, JsonSerializerOptions options)
+        {
+            if (elem.ValueKind != JsonValueKind.Array)
+                throw new JsonException("The JSON value could not be converted to " + typeof(TElem).Name + "[].");
+            int len = elem.GetArrayLength();
+            var arr = new TElem[len];
+            int idx = 0;
+            foreach (JsonElement item in elem.EnumerateArray())
+                arr[idx++] = (TElem)ConvertElementToObject(item, typeof(TElem), options);
+            return arr;
+        }
+
+        private static List<TElem> ConvertElementToList<TElem>(JsonElement elem, JsonSerializerOptions options)
+        {
+            if (elem.ValueKind != JsonValueKind.Array)
+                throw new JsonException("The JSON value could not be converted to List<" + typeof(TElem).Name + ">.");
+            var list = new List<TElem>(elem.GetArrayLength());
+            foreach (JsonElement item in elem.EnumerateArray())
+                list.Add((TElem)ConvertElementToObject(item, typeof(TElem), options));
+            return list;
+        }
+
+        private static Dictionary<string, TVal> ConvertElementToDictionary<TVal>(JsonElement elem, JsonSerializerOptions options)
+        {
+            if (elem.ValueKind != JsonValueKind.Object)
+                throw new JsonException("The JSON value could not be converted to Dictionary<string, " + typeof(TVal).Name + ">.");
+            var dict = new Dictionary<string, TVal>();
+            foreach (JsonProperty prop in elem.EnumerateObject())
+                dict[prop.Name] = (TVal)ConvertElementToObject(prop.Value, typeof(TVal), options);
+            return dict;
+        }
+
+        private static TNode[] ReadNodeArray<TNode>(ref Utf8JsonReader reader) where TNode : JsonNode
+        {
+            if (reader.TokenType != JsonTokenType.StartArray)
+                throw new JsonException("The JSON value could not be converted to " + typeof(TNode).Name + "[].");
+            using JsonDocument arrayDoc = JsonDocument.ParseValue(ref reader);
+            JsonElement arrayRoot = arrayDoc.RootElement;
+            int arrayLen = arrayRoot.GetArrayLength();
+            TNode[] result = new TNode[arrayLen];
+            int idx = 0;
+            foreach (JsonElement item in arrayRoot.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Null)
+                {
+                    result[idx++] = null;
+                    continue;
+                }
+                JsonNode node = JsonNode.FromElement(item, null);
+                if (node is TNode typed)
+                    result[idx++] = typed;
+                else
+                    throw new JsonException("The JSON value could not be converted to " + typeof(TNode).Name + "[]");
+            }
+            return result;
+        }
+
+        private static Dictionary<string, TNode> ReadNodeDictionary<TNode>(ref Utf8JsonReader reader) where TNode : JsonNode
+        {
+            if (reader.TokenType != JsonTokenType.StartObject)
+                throw new JsonException("The JSON value could not be converted to a dictionary of " + typeof(TNode).Name + ".");
+            using JsonDocument objDoc = JsonDocument.ParseValue(ref reader);
+            JsonElement objRoot = objDoc.RootElement;
+            var result = new Dictionary<string, TNode>();
+            foreach (JsonProperty prop in objRoot.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.Null)
+                {
+                    result[prop.Name] = null;
+                    continue;
+                }
+                JsonNode node = JsonNode.FromElement(prop.Value, null);
+                if (node is TNode typed)
+                    result[prop.Name] = typed;
+                else
+                    throw new JsonException("The JSON value could not be converted to a dictionary of " + typeof(TNode).Name + ".");
+            }
+            return result;
         }
 
         private static TValue ReadWithTypeInfo<TValue>(ref Utf8JsonReader reader, JsonTypeInfo<TValue> jsonTypeInfo)
@@ -192,6 +886,8 @@ namespace System.Text.Json
                 throw new JsonException("Unexpected end of JSON.");
             if (jsonTypeInfo.Converter is JsonConverter<TValue> typedConverter)
                 return typedConverter.Read(ref reader, typeof(TValue), jsonTypeInfo.Options);
+            if (jsonTypeInfo.Kind == JsonTypeInfoKind.Object)
+                return (TValue)ReadObjectWithTypeInfo(ref reader, jsonTypeInfo);
             return ReadValueCore<TValue>(ref reader, null);
         }
 

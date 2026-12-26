@@ -114,6 +114,10 @@ internal static class Program
                     src,
                     @"Enum\.GetValues\(typeof\(([^)]+)\)\)",
                     "Enum.GetValues<$1>()");
+                src = System.Text.RegularExpressions.Regex.Replace(
+                    src,
+                    @"typeof\(([^)]+)\)\.GetEnumValues\(\)",
+                    "Enum.GetValues<$1>()");
             }
             if (stripBinaryFormatter)
             {
@@ -199,6 +203,7 @@ internal static class Program
         sb.AppendLine("    {");
 
         int totalTestsGenerated = 0;
+        var visitedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
 
         foreach (var tree in trees.Skip(1))
         {
@@ -207,6 +212,7 @@ internal static class Program
             foreach (var cls in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
             {
                 if (model.GetDeclaredSymbol(cls) is not INamedTypeSymbol typeSym) continue;
+                if (!visitedTypes.Add(typeSym)) continue;
                 if (typeSym.DeclaredAccessibility != Accessibility.Public) continue;
                 if (typeSym.IsAbstract && !typeSym.IsStatic) continue;
                 if (typeSym.TypeParameters.Length > 0) continue;
@@ -315,7 +321,8 @@ internal static class Program
                                 var castArgs = new List<string>();
                                 for (int p = 0; p < m.Parameters.Length; p++)
                                 {
-                                    string pt = m.Parameters[p].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                                    var paramSym = m.Parameters[p];
+                                    string pt = paramSym.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
                                     string conv = pt switch
                                     {
                                         "double" => $"Xunit.Assert.ToDouble(_row[{p}])",
@@ -328,6 +335,11 @@ internal static class Program
                                         "long?" => $"Xunit.Assert.ToNullableLong(_row[{p}])",
                                         _ => $"({pt})_row[{p}]"
                                     };
+                                    if (paramSym.HasExplicitDefaultValue)
+                                    {
+                                        string defLit = FormatDefaultValue(paramSym);
+                                        conv = $"(_row.Length > {p} ? {conv} : {defLit})";
+                                    }
                                     castArgs.Add(conv);
                                 }
                                 string argStr = string.Join(", ", castArgs);
@@ -437,6 +449,9 @@ internal static class Program
                 || text.Contains("SniffDocument", StringComparison.Ordinal)
                 || text.Contains("ParseJsonAsync", StringComparison.Ordinal)
                 || text.Contains("WrappedMemoryStream", StringComparison.Ordinal)
+                || text.Contains("ReadPartialSegmentSizeOne", StringComparison.Ordinal)
+                || text.Contains("ReadFullySegmentSizeOne", StringComparison.Ordinal)
+                || text.Contains("GetCompactString", StringComparison.Ordinal)
                 || text.Contains("TestData.", StringComparison.Ordinal);
         }
 
@@ -462,6 +477,26 @@ internal static class Program
             if (found != null) return found;
         }
         return null;
+    }
+
+    private static string FormatDefaultValue(IParameterSymbol param)
+    {
+        string pt = param.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        object? v = param.ExplicitDefaultValue;
+        if (v is null) return $"default({pt})";
+        if (param.Type.TypeKind == TypeKind.Enum) return $"({pt})({v})";
+        return v switch
+        {
+            string s => SymbolDisplay.FormatLiteral(s, quote: true),
+            char c => SymbolDisplay.FormatLiteral(c, quote: true),
+            bool b => b ? "true" : "false",
+            float f => float.IsNaN(f) ? "float.NaN" : float.IsPositiveInfinity(f) ? "float.PositiveInfinity" : float.IsNegativeInfinity(f) ? "float.NegativeInfinity" : $"{f:R}f",
+            double d => double.IsNaN(d) ? "double.NaN" : double.IsPositiveInfinity(d) ? "double.PositiveInfinity" : double.IsNegativeInfinity(d) ? "double.NegativeInfinity" : $"{d:R}d",
+            long l => $"{l}L",
+            ulong ul => $"{ul}UL",
+            uint ui => $"{ui}U",
+            _ => $"({pt})({v})"
+        };
     }
 
     private static string FormatTypedConstant(TypedConstant tc, ITypeSymbol? targetType)

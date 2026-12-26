@@ -528,3 +528,13 @@ void* illvm_gchandle_pin_addr(void* handle) {
     }
     return handle;
 }
+
+/* JsonNode 容器裸句柄辅助：容器只保存群组内部引用，不增加外部引用计数；读取时转为拥有 +1 引用。 */
+void* illvm_node_handle_to_ptr(void* obj) {
+    return obj;
+}
+
+void* illvm_node_handle_from_ptr(void* obj) {
+    if (obj) illvm_arc_retain(obj);
+    return obj;
+}

@@ -82,6 +82,7 @@ internal static class Program
         TestAsyncPhase1AndPhase2();
         TestEcosystemParityFoundations();
         TestConstrainedReflection();
+        TestNumericDateSequenceAndJsonRegressions();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -7014,6 +7015,322 @@ internal static class Program
             Assert("Gate3 SSPI NegotiateStream real loopback (native client + native server)", rOut.Contains("SSPI=PONG,SERVER=True,PING"), rOut);
             Assert("Gate3 SSPI zero ARC leak", !rErr.Contains("MEMORY LEAK"), rErr);
         }
+    }
+
+    private static void TestNumericDateSequenceAndJsonRegressions()
+    {
+        Console.WriteLine("\n[Test] Numeric Round-Trip (Dragon4 + >19-digit BigInt), Decimal, DateTime Offset, ReadOnlySequence, Deep BitStack Rollback & JsonSerializer");
+        const string code = """
+            using System;
+            using System.Buffers;
+            using System.Collections.Generic;
+            using System.Globalization;
+            using System.Linq;
+            using System.Text;
+            using System.Text.Json;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            internal sealed class JsonHolder
+            {
+                public string Name { get; set; }
+                public List<string> Tags { get; set; }
+                public JsonElement Extra { get; set; }
+            }
+
+            internal sealed class TestSegment<T> : ReadOnlySequenceSegment<T>
+            {
+                public TestSegment(ReadOnlyMemory<T> memory) { Memory = memory; }
+
+                public TestSegment<T> Append(ReadOnlyMemory<T> memory)
+                {
+                    var seg = new TestSegment<T>(memory) { RunningIndex = RunningIndex + Memory.Length };
+                    Next = seg;
+                    return seg;
+                }
+            }
+
+            public static class NumericDateSeqJsonProgram
+            {
+                private static bool CheckDoubleRoundTrip(double v)
+                {
+                    string s = v.ToString();
+                    if (!double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                        return false;
+                    return BitConverter.DoubleToInt64Bits(parsed) == BitConverter.DoubleToInt64Bits(v);
+                }
+
+                private static bool CheckSingleRoundTrip(float v)
+                {
+                    string s = v.ToString();
+                    if (!float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+                        return false;
+                    return BitConverter.SingleToInt32Bits(parsed) == BitConverter.SingleToInt32Bits(v);
+                }
+
+                private static void RunAll()
+                {
+                    // 1. Double shortest-round-trip formatting (.NET 11 Dragon4) & -0.0
+                    bool dblFmtOk =
+                        (0.0).ToString() == "0" &&
+                        (-0.0).ToString() == "-0" &&
+                        double.MaxValue.ToString() == "1.7976931348623157E+308" &&
+                        double.MinValue.ToString() == "-1.7976931348623157E+308" &&
+                        double.Epsilon.ToString() == "5E-324" &&
+                        BitConverter.Int64BitsToDouble(0x0010000000000000L).ToString() == "2.2250738585072014E-308" &&
+                        BitConverter.Int64BitsToDouble(0x000FFFFFFFFFFFFFL).ToString() == "2.225073858507201E-308" &&
+                        (1e16).ToString() == "10000000000000000" &&
+                        (1e17).ToString() == "1E+17" &&
+                        (0.0001).ToString() == "0.0001" &&
+                        (0.00001).ToString() == "1E-05";
+
+                    double[] dblSamples = new double[]
+                    {
+                        0.0, -0.0, 1.0, -1.0, 0.1, 0.3, 1.0 / 3.0, Math.PI, Math.E,
+                        double.MaxValue, double.MinValue, double.Epsilon,
+                        BitConverter.Int64BitsToDouble(0x0010000000000000L),
+                        BitConverter.Int64BitsToDouble(0x000FFFFFFFFFFFFFL),
+                        BitConverter.Int64BitsToDouble(0x3FF0000000000001L),
+                        BitConverter.Int64BitsToDouble(0x7FEFFFFFFFFFFFFEL)
+                    };
+                    bool dblRtOk = true;
+                    for (int i = 0; i < dblSamples.Length; i++)
+                    {
+                        if (!CheckDoubleRoundTrip(dblSamples[i])) dblRtOk = false;
+                    }
+
+                    // 2. Double >19-digit halfway-tie & subnormal & overflow boundary parsing
+                    long tieEvenDown = BitConverter.DoubleToInt64Bits(
+                        double.Parse("1.00000000000000011102230246251565404236316680908203125", CultureInfo.InvariantCulture));
+                    long tieAboveUp = BitConverter.DoubleToInt64Bits(
+                        double.Parse("1.00000000000000011102230246251565404236316680908203125000000001", CultureInfo.InvariantCulture));
+                    long tieOddUp = BitConverter.DoubleToInt64Bits(
+                        double.Parse("1.00000000000000033306690738754696212708950042724609375", CultureInfo.InvariantCulture));
+                    long subBelow = BitConverter.DoubleToInt64Bits(
+                        double.Parse("2.4703282292062327208828439643411e-324", CultureInfo.InvariantCulture));
+                    long subAbove = BitConverter.DoubleToInt64Bits(
+                        double.Parse("2.4703282292062327208828439643412e-324", CultureInfo.InvariantCulture));
+                    double maxBelow = double.Parse("1.797693134862315807937289714053e+308", CultureInfo.InvariantCulture);
+                    double maxAbove = double.Parse("1.7976931348623158079372897140531e+308", CultureInfo.InvariantCulture);
+                    double fracLeadZero = double.Parse("0.001", CultureInfo.InvariantCulture);
+                    // 768+ significant digits & extreme exponents
+                    double longZeroExp = double.Parse("0." + new string('0', 500) + "1e+500", CultureInfo.InvariantCulture);
+                    double longTrailExp = double.Parse("1" + new string('0', 1000) + "1e-1000", CultureInfo.InvariantCulture);
+                    long halfEpsExact = BitConverter.DoubleToInt64Bits(
+                        double.Parse("2.4703282292062327208828439643411068618252990130716238221279284125033775363510437593264991818081799618989828234772285886546332835517796989819938739800539093906315035659515570226392290858392449105184435931802849936536152500319370457678249219365623669863658480757001585769269903706311928279558551332927834338409351978015531246597263579574622766465272827220056374006485499977096599470454020828166226237857393450736339007967761930577506740176324673600968951340535537458516661134223766678604162159680461914467291840300530057530849048765391711386591646239524912623653881879636239373280423891018672348497668235089863388587925628302755995657524455507255189313690836254779186948667994968324049705821028513185451396213837722826145437693412532098591327667236328125e-324", CultureInfo.InvariantCulture));
+                    long halfEpsPlus = BitConverter.DoubleToInt64Bits(
+                        double.Parse("2.47032822920623272088284396434110686182529901307162382212792841250337753635104375932649918180817996189898282347722858865463328355177969898199387398005390939063150356595155702263922908583924491051844359318028499365361525003193704576782492193656236698636584807570015857692699037063119282795585513329278343384093519780155312465972635795746227664652728272200563740064854999770965994704540208281662262378573934507363390079677619305775067401763246736009689513405355374585166611342237666786041621596804619144672918403005300575308490487653917113865916462395249126236538818796362393732804238910186723484976682350898633885879256283027559956575244555072551893136908362547791869486679949683240497058210285131854513962138377228261454376934125320985913276672363281251e-324", CultureInfo.InvariantCulture));
+
+                    bool dblEdgeOk =
+                        tieEvenDown == 0x3FF0000000000000L &&
+                        tieAboveUp == 0x3FF0000000000001L &&
+                        tieOddUp == 0x3FF0000000000002L &&
+                        subBelow == 0L &&
+                        subAbove == 1L &&
+                        maxBelow == double.MaxValue &&
+                        double.IsPositiveInfinity(maxAbove) &&
+                        fracLeadZero == 0.001 &&
+                        longZeroExp == 0.1 &&
+                        longTrailExp == 10.0 &&
+                        halfEpsExact == 0L &&
+                        halfEpsPlus == 1L;
+                    Console.WriteLine($"DOUBLE={dblFmtOk},{dblRtOk},{dblEdgeOk}");
+
+                    // 3. Single shortest-round-trip formatting & direct parsing (no double-rounding)
+                    bool fltFmtOk =
+                        (0.0f).ToString() == "0" &&
+                        (-0.0f).ToString() == "-0" &&
+                        float.MaxValue.ToString() == "3.4028235E+38" &&
+                        float.MinValue.ToString() == "-3.4028235E+38" &&
+                        float.Epsilon.ToString() == "1E-45" &&
+                        (1e8f).ToString() == "100000000" &&
+                        (1e9f).ToString() == "1E+09";
+
+                    float[] fltSamples = new float[]
+                    {
+                        0.0f, -0.0f, 1.0f, -1.0f, 0.1f, 1.0f / 3.0f, MathF.PI,
+                        float.MaxValue, float.MinValue, float.Epsilon,
+                        BitConverter.Int32BitsToSingle(0x00800000),
+                        BitConverter.Int32BitsToSingle(0x007FFFFF)
+                    };
+                    bool fltRtOk = true;
+                    for (int i = 0; i < fltSamples.Length; i++)
+                    {
+                        if (!CheckSingleRoundTrip(fltSamples[i])) fltRtOk = false;
+                    }
+                    // 16777217 is exact midpoint between 16777216f (even) and 16777218f (even);
+                    // 16777217.00000000000000000001 must round UP to 16777218f (would fail under double->float double-rounding).
+                    float fltMidEven = float.Parse("16777217", CultureInfo.InvariantCulture);
+                    float fltMidAbove = float.Parse("16777217.00000000000000000001", CultureInfo.InvariantCulture);
+                    bool fltEdgeOk = fltMidEven == 16777216.0f && fltMidAbove == 16777218.0f;
+                    Console.WriteLine($"SINGLE={fltFmtOk},{fltRtOk},{fltEdgeOk}");
+
+                    // 4. Decimal leading zeros, zero scale preservation, banker's rounding, sticky digits, 96-bit overflow
+                    decimal decLead = decimal.Parse("0.001", CultureInfo.InvariantCulture);
+                    decimal decZeroScale = decimal.Parse("0.00", CultureInfo.InvariantCulture);
+                    decimal decBankerEven = decimal.Parse("0.00000000000000000000000000005", CultureInfo.InvariantCulture);
+                    decimal decBankerSticky = decimal.Parse("0.000000000000000000000000000050001", CultureInfo.InvariantCulture);
+                    decimal decBankerOdd = decimal.Parse("0.00000000000000000000000000015", CultureInfo.InvariantCulture);
+                    bool decMaxOk = decimal.TryParse(decimal.MaxValue.ToString(), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal decMax) && decMax == decimal.MaxValue;
+                    bool decOverflowRejected = !decimal.TryParse("79228162514264337593543950336", NumberStyles.Number, CultureInfo.InvariantCulture, out _);
+                    bool decOk =
+                        decLead == 0.001m &&
+                        decZeroScale.ToString() == "0.00" &&
+                        decBankerEven == 0m &&
+                        decBankerSticky == 0.0000000000000000000000000001m &&
+                        decBankerOdd == 0.0000000000000000000000000002m &&
+                        decMaxOk &&
+                        decOverflowRejected;
+                    Console.WriteLine($"DECIMAL={decOk}");
+
+                    // 5. DateTime ±14:00 UTC offset boundary validation
+                    bool dtPlus14 = DateTime.TryParse("2025-06-15T12:00:00+14:00", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+                    bool dtMinus14 = DateTime.TryParse("2025-06-15T12:00:00-14:00", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+                    bool dtPlus1401 = DateTime.TryParse("2025-06-15T12:00:00+14:01", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+                    bool dtMinus1401 = DateTime.TryParse("2025-06-15T12:00:00-14:01", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+                    bool dtPlus15 = DateTime.TryParse("2025-06-15T12:00:00+15:00", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+                    bool dtOk = dtPlus14 && dtMinus14 && !dtPlus1401 && !dtMinus1401 && !dtPlus15;
+                    Console.WriteLine($"DATETIME={dtOk}");
+
+                    // 6. ReadOnlySequence<T>: multi-segment ToString(), single/empty/default SequencePosition parity
+                    var s1 = new TestSegment<char>("Hello ".ToCharArray());
+                    var s2 = s1.Append("ILLVM ".ToCharArray());
+                    var s3 = s2.Append("World!".ToCharArray());
+                    var seq = new ReadOnlySequence<char>(s1, 0, s3, s3.Memory.Length);
+                    var emptyDefault = seq.Slice(default(SequencePosition), default(SequencePosition));
+                    var fullDefault = seq.Slice(default(SequencePosition));
+                    var prefixDefault = seq.Slice(default(SequencePosition), 5);
+                    var sliced = seq.Slice(3, 11); // "lo ILLVM Wo"
+                    SequencePosition pos6 = seq.GetPosition(6);
+                    var tail = seq.Slice(pos6);
+
+                    var singleSeq = new ReadOnlySequence<char>("Hello World".ToCharArray());
+                    bool singleEndObjOk = singleSeq.End.GetObject() != null && singleSeq.GetOffset(default(SequencePosition)) == 0;
+                    bool singleDefaultThrew = false;
+                    try { _ = singleSeq.Slice(singleSeq.Start, default(SequencePosition)); } catch (ArgumentOutOfRangeException) { singleDefaultThrew = true; }
+                    bool singleBothDefaultThrew = false;
+                    try { _ = singleSeq.Slice(default(SequencePosition), default(SequencePosition)); } catch (ArgumentOutOfRangeException) { singleBothDefaultThrew = true; }
+                    bool emptyDefaultThrew = false;
+                    try { _ = ReadOnlySequence<char>.Empty.Slice(default(SequencePosition), default(SequencePosition)); } catch (ArgumentOutOfRangeException) { emptyDefaultThrew = true; }
+                    bool defaultSeqOk = default(ReadOnlySequence<char>).Slice(default(SequencePosition), default(SequencePosition)).IsEmpty;
+
+                    bool rosOk =
+                        seq.ToString() == "Hello ILLVM World!" &&
+                        emptyDefault.Length == 0 &&
+                        fullDefault.ToString() == "Hello ILLVM World!" &&
+                        prefixDefault.ToString() == "Hello" &&
+                        sliced.ToString() == "lo ILLVM Wo" &&
+                        tail.ToString() == "ILLVM World!" &&
+                        singleEndObjOk &&
+                        singleDefaultThrew &&
+                        singleBothDefaultThrew &&
+                        emptyDefaultThrew &&
+                        defaultSeqOk;
+                    Console.WriteLine($"ROS={rosOk}");
+
+                    // 7. Deep BitStack (>64 levels) TrySkip rollback + full skip + JsonSerializer collections/dict/anon/null JsonDocument + Task cold cancellation
+                    var deepSb = new StringBuilder();
+                    for (int i = 0; i < 80; i++) deepSb.Append('[');
+                    deepSb.Append("1");
+                    byte[] truncBytes = Encoding.UTF8.GetBytes(deepSb.ToString());
+                    var opts = new JsonReaderOptions { MaxDepth = 128 };
+                    var truncReader = new Utf8JsonReader(truncBytes, isFinalBlock: false, state: new JsonReaderState(opts));
+                    bool readStart = truncReader.Read() && truncReader.TokenType == JsonTokenType.StartArray;
+                    long consumedBefore = truncReader.BytesConsumed;
+                    int depthBefore = truncReader.CurrentDepth;
+                    bool skippedTrunc = truncReader.TrySkip();
+                    bool rollbackOk =
+                        readStart &&
+                        !skippedTrunc &&
+                        truncReader.TokenType == JsonTokenType.StartArray &&
+                        truncReader.BytesConsumed == consumedBefore &&
+                        truncReader.CurrentDepth == depthBefore;
+
+                    for (int i = 0; i < 80; i++) deepSb.Append(']');
+                    byte[] fullBytes = Encoding.UTF8.GetBytes(deepSb.ToString());
+                    var fullReader = new Utf8JsonReader(fullBytes, isFinalBlock: true, state: new JsonReaderState(opts));
+                    bool fullSkipOk =
+                        fullReader.Read() &&
+                        fullReader.TrySkip() &&
+                        fullReader.TokenType == JsonTokenType.EndArray &&
+                        fullReader.CurrentDepth == 0;
+
+                    byte[] seqJson = JsonSerializer.SerializeToUtf8Bytes(Enumerable.Repeat(1234.56789, 3));
+                    double[] rtArr = JsonSerializer.Deserialize<double[]>(seqJson);
+                    string anonJson = JsonSerializer.Serialize(new { DateTimeProperty = "2025-01-01", Count = 7 });
+                    var dict = JsonSerializer.Deserialize<Dictionary<string, string>>("{\"Hello\":\"World\"}");
+                    string floatDictJson = JsonSerializer.Serialize(
+                        new Dictionary<string, float> { { "FirstKey", 1.5f } },
+                        new JsonSerializerOptions { DictionaryKeyPolicy = JsonNamingPolicy.CamelCase });
+                    string intKeyDictJson = JsonSerializer.Serialize(new Dictionary<int, string> { { 42, "ok" } });
+                    JsonHolder holder = JsonSerializer.Deserialize<JsonHolder>("{\"Name\":\"Bob\",\"Tags\":[\"x\",\"y\"],\"Extra\":null}");
+                    string holderDictJson = JsonSerializer.Serialize(new Dictionary<string, JsonHolder> { { "h", holder } });
+                    using JsonDocument nullDoc = JsonSerializer.Deserialize<JsonDocument>("null");
+                    bool serOk =
+                        rtArr.Length == 3 && rtArr[0] == 1234.56789 && rtArr[2] == 1234.56789 &&
+                        anonJson.Contains("\"DateTimeProperty\":\"2025-01-01\"") && anonJson.Contains("\"Count\":7") &&
+                        dict.Count == 1 && dict["Hello"] == "World" &&
+                        floatDictJson == "{\"firstKey\":1.5}" &&
+                        intKeyDictJson == "{\"42\":\"ok\"}" &&
+                        holder != null && holder.Name == "Bob" && holder.Tags != null && holder.Tags.Count == 2 && holder.Tags[1] == "y" &&
+                        holder.Extra.ValueKind == JsonValueKind.Null &&
+                        holderDictJson.Contains("\"h\":{") &&
+                        nullDoc != null && nullDoc.RootElement.ValueKind == JsonValueKind.Null;
+
+                    // 8. Cold Task pre-canceled & cancel-before-Start lifecycle
+                    bool taskLifecycleOk = true;
+                    using (var cts1 = new CancellationTokenSource())
+                    {
+                        cts1.Cancel();
+                        var preCanceled = new Task(() => { }, cts1.Token);
+                        bool startThrew = false;
+                        try { preCanceled.Start(); } catch (InvalidOperationException) { startThrew = true; }
+                        if (preCanceled.Status != TaskStatus.Canceled || !preCanceled.IsCanceled || !preCanceled.IsCompleted || !startThrew)
+                            taskLifecycleOk = false;
+                        preCanceled.Dispose();
+                        preCanceled.Dispose();
+                    }
+                    using (var cts2 = new CancellationTokenSource())
+                    {
+                        var lateCanceled = new Task<int>(() => 42, cts2.Token);
+                        if (lateCanceled.Status != TaskStatus.Created) taskLifecycleOk = false;
+                        bool unstartedDisposeThrew = false;
+                        try { lateCanceled.Dispose(); } catch (InvalidOperationException) { unstartedDisposeThrew = true; }
+                        cts2.Cancel();
+                        bool startThrew2 = false;
+                        try { lateCanceled.Start(); } catch (InvalidOperationException) { startThrew2 = true; }
+                        if (!unstartedDisposeThrew || lateCanceled.Status != TaskStatus.Canceled || !startThrew2)
+                            taskLifecycleOk = false;
+                        lateCanceled.Dispose();
+                    }
+                    Console.WriteLine($"JSON={rollbackOk},{fullSkipOk},{serOk},{taskLifecycleOk}");
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_NumericDateSeqJsonTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "NumericDateSeqJsonTest", code);
+        var exe = Path.Combine(dir, "NumericDateSeqJsonTest.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("NumericDateSeqJson compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("NumericDateSeqJson native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("NumericDateSeqJson zero ARC memory leaks", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}\nOUT:\n{rOut}");
+        Assert("NumericDateSeqJson Double Dragon4 shortest round-trip & >19-digit halfway-tie parsing", rOut.Contains("DOUBLE=True,True,True"), rOut);
+        Assert("NumericDateSeqJson Single Dragon4 shortest round-trip & direct no-double-rounding parsing", rOut.Contains("SINGLE=True,True,True"), rOut);
+        Assert("NumericDateSeqJson Decimal leading zeros, zero scale, banker's rounding & 96-bit overflow", rOut.Contains("DECIMAL=True"), rOut);
+        Assert("NumericDateSeqJson DateTime ±14:00 UTC offset boundary validation", rOut.Contains("DATETIME=True"), rOut);
+        Assert("NumericDateSeqJson ReadOnlySequence<T> multi-segment ToString & default(SequencePosition) slicing", rOut.Contains("ROS=True"), rOut);
+        Assert("NumericDateSeqJson Deep BitStack (>64) TrySkip rollback, JsonSerializer & cold Task cancellation", rOut.Contains("JSON=True,True,True,True"), rOut);
     }
 
     private static string BuildCSharpToIL(string dir, string name, string sourceCode, bool allowUnsafe = false)

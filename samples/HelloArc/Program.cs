@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime;
+using System.Runtime.InteropServices;
+using System.Xml.Linq;
 
 namespace HelloArc
 {
@@ -89,9 +91,34 @@ namespace HelloArc
                 Console.WriteLine("Echo: " + input);
             }
         }
+        private const uint MB_OKCANCEL = 0x00000001;
+        private const uint MB_ICONINFORMATION = 0x00000040;
+        private const int IDOK = 1;
 
-        public static int Main()
+        [DllImport("user32.dll", ExactSpelling = true)]
+        public static extern unsafe int MessageBoxW(
+            IntPtr hWnd,
+            char* lpText,
+            char* lpCaption,
+            uint uType);
+
+        public static unsafe int Main()
         {
+            string text = "这是通过 unsafe 指针传入的内容。";
+            string caption = text.Length.ToString();
+
+            int result;
+            fixed (char* pText = text)
+            fixed (char* pCaption = caption)
+            {
+                result = MessageBoxW(
+                    IntPtr.Zero,
+                    pText,
+                    pCaption,
+                    MB_OKCANCEL | MB_ICONINFORMATION);
+            }
+
+            Console.WriteLine(result == IDOK ? "用户点击了确定" : "用户取消了操作");
 
             int a = 0;
             Console.WriteLine($"123{a}123");

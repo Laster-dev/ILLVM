@@ -64,14 +64,28 @@ $suites = @(
         Name = "stj_writer"
         SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests"
         Flags = @("--strip-newtonsoft", "--strip-enum-getvalues")
-        Files = "Utf8JsonWriterTests.cs,JsonDateTimeTestData.cs,JsonGuidTestData.cs,JsonBase64TestData.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
+        Files = "Utf8JsonWriterTests.cs,Utf8JsonWriterTests.Values.StringSegment.cs,Utf8JsonWriterTests.WriteRaw.cs,JsonDateTimeTestData.cs,JsonGuidTestData.cs,JsonBase64TestData.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
         Extra = ""
     },
     @{
-        Name = "stj_reader_valuetextequals"
+        Name = "stj_document"
         SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests"
         Flags = @("--strip-newtonsoft", "--strip-enum-getvalues")
-        Files = "Utf8JsonReaderTests.ValueTextEquals.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
+        Files = "JsonDocumentTests.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
+        Extra = ""
+    },
+    @{
+        Name = "stj_reader_all"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests"
+        Flags = @("--strip-newtonsoft", "--strip-enum-getvalues")
+        Files = "Utf8JsonReaderTests.cs,Utf8JsonReaderTests.MultiSegment.cs,Utf8JsonReaderTests.TryGet.cs,Utf8JsonReaderTests.TryGet.Date.cs,Utf8JsonReaderTests.ValueTextEquals.cs,JsonDateTimeTestData.cs,JsonGuidTestData.cs,JsonBase64TestData.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
+        Extra = ""
+    },
+    @{
+        Name = "stj_prop_clone"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Text.Json\tests\System.Text.Json.Tests"
+        Flags = @("--strip-newtonsoft", "--strip-enum-getvalues")
+        Files = "JsonPropertyTests.cs,JsonElementCloneTests.cs,JsonTestHelper.cs,BufferFactory.cs,BufferSegment.cs,FixedSizedBufferWriter.cs,InvalidBufferWriter.cs,TestCaseType.cs"
         Extra = ""
     },
     @{

@@ -39,7 +39,7 @@ internal static class ReflectionMetadataEmitter
         return git;
     }
 
-    private static string EmitBoxValue(IrModuleContext mod, StringBuilder sb, TypeReference valType, string valReg, string llvmType, ref int tmpId)
+    private static string EmitBoxValue(IrModuleContext mod, StringBuilder sb, TypeReference valType, string valReg, string llvmType, ref int tmpId, bool retainStructFields)
     {
         if (!valType.IsValueType)
         {
@@ -66,7 +66,7 @@ internal static class ReflectionMetadataEmitter
             sb.AppendLine($"  br i1 {hasVal}, label %bb_rnbox_y_{id}, label %bb_rnbox_end_{id}");
             sb.AppendLine($"bb_rnbox_y_{id}:");
             sb.AppendLine($"  {innerVal} = extractvalue {llvmType} {valReg}, 1");
-            var innerBoxed = EmitBoxValue(mod, sb, innerType, innerVal, innerLlvm, ref tmpId);
+            var innerBoxed = EmitBoxValue(mod, sb, innerType, innerVal, innerLlvm, ref tmpId, retainStructFields);
             sb.AppendLine($"  store ptr {innerBoxed}, ptr {resSlot}");
             sb.AppendLine($"  br label %bb_rnbox_end_{id}");
             sb.AppendLine($"bb_rnbox_end_{id}:");
@@ -85,7 +85,7 @@ internal static class ReflectionMetadataEmitter
         sb.AppendLine($"  {boxPtr} = call ptr @illvm_arc_alloc(i64 {szI64}, ptr {box.VTableGlobalName})");
         sb.AppendLine($"  {payPtr} = getelementptr inbounds {box.BoxLlvmType}, ptr {boxPtr}, i32 0, i32 1");
         sb.AppendLine($"  store {box.PayloadLlvmType} {valReg}, ptr {payPtr}");
-        if (mod.StructHasArcFields(valType))
+        if (retainStructFields && mod.StructHasArcFields(valType))
         {
             int idx = 0;
             mod.EmitRetainStructFields(valType, payPtr, sb, ref idx);
@@ -246,7 +246,7 @@ internal static class ReflectionMetadataEmitter
             args.Add($"ptr {EmitReceiverArg(mod, sb, owner, "%obj", ref tmpId)}");
         args.Add("ptr swifterror %eh.err");
         sb.AppendLine($"  %raw = call {retLlvm} @{callee}({string.Join(", ", args)})");
-        var boxed = EmitBoxValue(mod, sb, propType, "%raw", retLlvm, ref tmpId);
+        var boxed = EmitBoxValue(mod, sb, propType, "%raw", retLlvm, ref tmpId, retainStructFields: false);
         sb.AppendLine($"  ret ptr {boxed}");
         sb.AppendLine("}");
         sb.AppendLine();
@@ -329,7 +329,7 @@ internal static class ReflectionMetadataEmitter
             var sfSym = LlvmTypeMapper.MangleStaticFieldName(ownerType, field);
             sb.AppendLine($"  %v = load {fieldLlvm}, ptr @{sfSym}");
             if (isArcRef) sb.AppendLine("  call void @illvm_arc_retain(ptr %v)");
-            var boxed = EmitBoxValue(mod, sb, fieldType, "%v", fieldLlvm, ref tmpId);
+            var boxed = EmitBoxValue(mod, sb, fieldType, "%v", fieldLlvm, ref tmpId, retainStructFields: true);
             sb.AppendLine($"  ret ptr {boxed}");
         }
         else if (fieldLayout != null && ownerLayout != null)
@@ -338,7 +338,7 @@ internal static class ReflectionMetadataEmitter
             sb.AppendLine($"  %fp = getelementptr inbounds {ownerLayout.LlvmTypeName}, ptr {basePtr}, i32 0, i32 {fieldLayout.LlvmFieldIndex}");
             sb.AppendLine($"  %v = load {fieldLlvm}, ptr %fp");
             if (isArcRef) sb.AppendLine("  call void @illvm_arc_retain(ptr %v)");
-            var boxed = EmitBoxValue(mod, sb, fieldType, "%v", fieldLlvm, ref tmpId);
+            var boxed = EmitBoxValue(mod, sb, fieldType, "%v", fieldLlvm, ref tmpId, retainStructFields: true);
             sb.AppendLine($"  ret ptr {boxed}");
         }
         else
@@ -400,7 +400,15 @@ internal static class ReflectionMetadataEmitter
             return;
         }
 
-        mod.TypeDefs.AppendLine("%IllvmConstructorInfoObject = type { %IllvmObjectHeader, ptr, i32, i32, ptr }");
+        // RuntimeConstructorInfo: _declaringType(ptr), _flags(i32), _paramCount(i32), _invoker(ptr), _parameters(ptr)
+        mod.TypeDefs.AppendLine("%IllvmConstructorInfoObject = type { %IllvmObjectHeader, ptr, i32, i32, ptr, ptr }");
+        // RuntimeParameterInfo: _parameterType(ptr), _name(ptr), _position(i32)
+        var rpiParamLayout = mod.Types.OrderedLayouts.FirstOrDefault(l => l.Type.FullName == "System.Reflection.RuntimeParameterInfo");
+        string paramVTable = rpiParamLayout != null ? rpiParamLayout.VTableGlobalName : "null";
+        mod.TypeDefs.AppendLine("%IllvmParameterInfoObject = type { %IllvmObjectHeader, ptr, ptr, i32 }");
+        // 不可变 .rdata ParameterInfo 数组：与 IllvmArray 内存布局一致（header + length + elem_size + retain + release + data）
+        mod.TypeDefs.AppendLine("%IllvmImmutableParamArray = type { %IllvmObjectHeader, i32, i32, ptr, ptr, [0 x ptr] }");
+        mod.Globals.AppendLine("@__illvm_vtable_immutable_param_array = internal constant { ptr, i32, i32 } { ptr null, i32 -12, i32 0 }");
         var byTid = new Dictionary<int, List<string>>();
         int idx = 0;
         foreach (var (owner, ctor) in refl.RetainedConstructors)
@@ -412,8 +420,28 @@ internal static class ReflectionMetadataEmitter
             string invokerSym = $"@__refl_ctor_{idx}";
             EmitConstructorThunk(mod, invokerSym.Substring(1), owner, ctor);
 
+            var paramSyms = new List<string>();
+            for (int pi = 0; pi < ctor.Parameters.Count; pi++)
+            {
+                var pd = ctor.Parameters[pi];
+                var pType = owner.Context.Substitute(pd.ParameterType);
+                var (pTypeGlobal, _) = mod.GetOrCreateTypeGlobal(pType);
+                var pNameSym = mod.InternString(pd.Name ?? string.Empty);
+                string pSym = $"@__illvm_rpi_{idx}_{pi}";
+                mod.Globals.AppendLine($"{pSym} = internal constant %IllvmParameterInfoObject {{ %IllvmObjectHeader {{ ptr {paramVTable}, i32 -1, i32 0 }}, ptr {pTypeGlobal}, ptr {pNameSym}, i32 {pi} }}");
+                paramSyms.Add(pSym);
+            }
+
+            string paramsSym = "null";
+            if (paramSyms.Count > 0)
+            {
+                paramsSym = $"@__illvm_ctor_params_{idx}";
+                string elems = string.Join(", ", paramSyms.Select(p => $"ptr {p}"));
+                mod.Globals.AppendLine($"{paramsSym} = internal constant {{ %IllvmObjectHeader, i32, i32, ptr, ptr, [{paramSyms.Count} x ptr] }} {{ %IllvmObjectHeader {{ ptr @__illvm_vtable_immutable_param_array, i32 -1, i32 0 }}, i32 {paramSyms.Count}, i32 8, ptr null, ptr null, [{paramSyms.Count} x ptr] [{elems}] }}");
+            }
+
             var objSym = $"@__illvm_rci_{idx++}";
-            mod.Globals.AppendLine($"{objSym} = internal constant %IllvmConstructorInfoObject {{ %IllvmObjectHeader {{ ptr {rciLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {declGlobal}, i32 {flags}, i32 {paramCount}, ptr {invokerSym} }}");
+            mod.Globals.AppendLine($"{objSym} = internal constant %IllvmConstructorInfoObject {{ %IllvmObjectHeader {{ ptr {rciLayout.VTableGlobalName}, i32 -1, i32 0 }}, ptr {declGlobal}, i32 {flags}, i32 {paramCount}, ptr {invokerSym}, ptr {paramsSym} }}");
 
             if (!byTid.TryGetValue(tid, out var list))
                 byTid[tid] = list = new();
@@ -535,7 +563,7 @@ internal static class ReflectionMetadataEmitter
         else
         {
             sb.AppendLine($"  %raw = call {retLlvm} @{callee}({string.Join(", ", callArgs)})");
-            var boxed = EmitBoxValue(mod, sb, retType, "%raw", retLlvm, ref tmpId);
+            var boxed = EmitBoxValue(mod, sb, retType, "%raw", retLlvm, ref tmpId, retainStructFields: false);
             sb.AppendLine($"  ret ptr {boxed}");
         }
         sb.AppendLine("}");

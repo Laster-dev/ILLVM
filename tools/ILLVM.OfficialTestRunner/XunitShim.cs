@@ -944,8 +944,59 @@ namespace System.Text.Json.Tests
     {
         public static string NormalizeToJsonNetFormat(this string value, bool skipSpecialRules = false)
         {
-            _ = skipSpecialRules;
-            return value;
+            if (value == null) return null;
+            if (skipSpecialRules) return value;
+            var sb = new StringBuilder(value.Length);
+            int i = 0;
+            while (i < value.Length)
+            {
+                char c = value[i];
+                if (c == '\\')
+                {
+                    sb.Append(value[i++]);
+                    if (i < value.Length - 1 && value[i] == 'u')
+                    {
+                        sb.Append(value[i++]);
+                        if (i + 4 <= value.Length)
+                        {
+                            string temp = value.Substring(i, 4).ToLowerInvariant();
+                            sb.Append(temp);
+                            i += 4;
+                        }
+                    }
+                    if (i < value.Length - 1 && value[i] == '/')
+                    {
+                        i++;
+                        sb.Append("u002f");
+                    }
+                }
+                else if (c == '>')
+                {
+                    i++;
+                    sb.Append("\\u003e");
+                }
+                else if (c == '<')
+                {
+                    i++;
+                    sb.Append("\\u003c");
+                }
+                else if (c == '.' && i + 1 < value.Length && value[i + 1] == '0')
+                {
+                    if (i + 2 < value.Length && (value[i + 2] == ',' || value[i + 2] == ']' || value[i + 2] == '}' || value[i + 2] == ' ' || value[i + 2] == '\r' || value[i + 2] == '\n'))
+                    {
+                        i += 2;
+                    }
+                    else
+                    {
+                        sb.Append(value[i++]);
+                    }
+                }
+                else
+                {
+                    sb.Append(value[i++]);
+                }
+            }
+            return sb.ToString();
         }
     }
 }

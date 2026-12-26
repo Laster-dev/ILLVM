@@ -59,6 +59,13 @@ typedef struct InlineQueue {
 } InlineQueue;
 
 static uint32_t g_inline_tls = 0xFFFFFFFFu;
+static uint32_t g_pool_tls = 0xFFFFFFFFu;
+
+int32_t illvm_async_is_pool_thread(void) {
+    uint32_t key = __atomic_load_n(&g_pool_tls, __ATOMIC_ACQUIRE);
+    if (key == 0xFFFFFFFFu) return 0;
+    return illvm_pal_tls_get(key) != (void*)0 ? 1 : 0;
+}
 
 static InlineQueue* get_inline_queue(void) {
     uint32_t key = __atomic_load_n(&g_inline_tls, __ATOMIC_ACQUIRE);
@@ -152,6 +159,7 @@ static int32_t         g_io_inited = 0;
 
 static void worker_loop(void* arg) {
     (void)arg;
+    illvm_pal_tls_set(g_pool_tls, (void*)1);
     while (1) {
         illvm_pal_sync_wait(g_work_sem, -1);
         illvm_pal_lock_enter(g_work_lock);
@@ -259,6 +267,7 @@ static void ensure_pool(void) {
         g_work_sem = illvm_pal_semaphore_create(0, 0x7FFFFFFF);
         g_timer_lock = illvm_pal_lock_create();
         g_timer_event = illvm_pal_event_create(0 /* auto-reset */, 0);
+        g_pool_tls = illvm_pal_tls_alloc();
 
         int32_t cpus = illvm_pal_processor_count();
         if (cpus < 2) cpus = 2;

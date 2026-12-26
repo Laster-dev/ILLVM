@@ -252,7 +252,8 @@ namespace System.Collections.ObjectModel
         System.Collections.Generic.ICollection<KeyValuePair<TKey, TValue>>,
         System.Collections.Generic.IReadOnlyCollection<KeyValuePair<TKey, TValue>>,
         System.Collections.Generic.IEnumerable<KeyValuePair<TKey, TValue>>,
-        System.Collections.IEnumerable
+        System.Collections.IEnumerable,
+        System.Collections.Generic.IJsonDictionarySerializable
         where TKey : notnull
     {
         private readonly System.Collections.Generic.IDictionary<TKey, TValue> _dictionary;
@@ -296,6 +297,23 @@ namespace System.Collections.ObjectModel
 
         public System.Collections.Generic.IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() => _dictionary.GetEnumerator();
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        void System.Collections.Generic.IJsonDictionarySerializable.WriteJsonObject(System.Text.Json.Utf8JsonWriter writer, System.Text.Json.JsonSerializerOptions? options)
+        {
+            if (_dictionary is System.Collections.Generic.IJsonDictionarySerializable inner)
+            {
+                inner.WriteJsonObject(writer, options);
+                return;
+            }
+            writer.WriteStartObject();
+            foreach (KeyValuePair<TKey, TValue> kv in _dictionary)
+            {
+                string keyStr = kv.Key is string ks ? ks : (kv.Key != null ? kv.Key.ToString() ?? string.Empty : string.Empty);
+                writer.WritePropertyName(System.Text.Json.JsonSerializer.FormatDictionaryKey(keyStr, options));
+                System.Text.Json.JsonSerializer.WritePropertyValue(writer, kv.Value, options);
+            }
+            writer.WriteEndObject();
+        }
 
         void System.Collections.Generic.IDictionary<TKey, TValue>.Add(TKey key, TValue value) =>
             throw new NotSupportedException("Collection is read-only.");

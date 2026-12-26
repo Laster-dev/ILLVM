@@ -371,12 +371,37 @@ namespace System
             string str = new string(s).Trim();
             if (str.Length < 8) return false;
             DateTimeKind kind = DateTimeKind.Unspecified;
-            if (str.EndsWith("Z")) { kind = DateTimeKind.Utc; str = str.Substring(0, str.Length - 1); }
+            bool hasOffset = false;
+            TimeSpan parsedOffset = TimeSpan.Zero;
+            if (str.EndsWith("Z") || str.EndsWith("z"))
+            {
+                kind = DateTimeKind.Utc;
+                str = str.Substring(0, str.Length - 1);
+            }
 
             int sep = str.IndexOf('T');
             if (sep < 0) sep = str.IndexOf(' ');
             string datePart = sep >= 0 ? str.Substring(0, sep) : str;
             string timePart = sep >= 0 ? str.Substring(sep + 1) : "";
+
+            if (timePart.Length >= 6 && kind == DateTimeKind.Unspecified)
+            {
+                int tzIdx = timePart.IndexOf('+');
+                if (tzIdx < 0) tzIdx = timePart.IndexOf('-');
+                if (tzIdx > 0)
+                {
+                    string tzStr = timePart.Substring(tzIdx);
+                    char sign = tzStr[0];
+                    string[] oz = tzStr.Substring(1).Split(':');
+                    if (oz.Length != 2 || !int.TryParse(oz[0], out int oh) || !int.TryParse(oz[1], out int om))
+                        return false;
+                    if (oh < 0 || oh > 14 || om < 0 || om > 59 || (oh == 14 && om > 0)) return false;
+                    parsedOffset = new TimeSpan(oh, om, 0);
+                    if (sign == '-') parsedOffset = -parsedOffset;
+                    hasOffset = true;
+                    timePart = timePart.Substring(0, tzIdx);
+                }
+            }
 
             char dateSep = datePart.Contains('-') ? '-' : '/';
             string[] dp = datePart.Split(dateSep);
@@ -385,6 +410,7 @@ namespace System
             if (y < 1 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > DaysInMonth(y, mo)) return false;
 
             int h = 0, mi = 0, sec = 0;
+            long fracTicks = 0;
             if (timePart.Length > 0)
             {
                 string[] tp = timePart.Split(':');
@@ -395,10 +421,39 @@ namespace System
                     int dot = tp[2].IndexOf('.');
                     string secStr = dot >= 0 ? tp[2].Substring(0, dot) : tp[2];
                     if (!int.TryParse(secStr, out sec)) return false;
+                    if (dot >= 0)
+                    {
+                        string fracStr = tp[2].Substring(dot + 1);
+                        int scale = 1000000;
+                        for (int i = 0; i < fracStr.Length; i++)
+                        {
+                            char fc = fracStr[i];
+                            if (fc < '0' || fc > '9') return false;
+                            if (scale > 0)
+                            {
+                                fracTicks += (long)(fc - '0') * scale;
+                                scale /= 10;
+                            }
+                        }
+                    }
                 }
             }
             if (h < 0 || h >= 24 || mi < 0 || mi >= 60 || sec < 0 || sec >= 60) return false;
-            result = new DateTime(y, mo, d, h, mi, sec, kind);
+            DateTime dt = new DateTime(new DateTime(y, mo, d, h, mi, sec, kind).Ticks + fracTicks, kind);
+            if (hasOffset)
+            {
+                long utcTicks = dt.Ticks - parsedOffset.Ticks;
+                if (utcTicks < MinValue.Ticks || utcTicks > MaxValue.Ticks) return false;
+                DateTime utc = new DateTime(utcTicks, DateTimeKind.Utc);
+                result = (styles & DateTimeStyles.AdjustToUniversal) != 0 ? utc : utc.ToLocalTime();
+                return true;
+            }
+            if (kind == DateTimeKind.Utc && (styles & (DateTimeStyles.RoundtripKind | DateTimeStyles.AdjustToUniversal)) == 0)
+            {
+                result = dt.ToLocalTime();
+                return true;
+            }
+            result = dt;
             return true;
         }
 

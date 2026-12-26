@@ -162,7 +162,7 @@ namespace System.Runtime.CompilerServices
 
         public static new bool Equals(object? o1, object? o2) => object.Equals(o1, o2);
 
-        public static bool IsReferenceOrContainsReferences<T>() => throw new PlatformNotSupportedException();
+        public static bool IsReferenceOrContainsReferences<T>() => false;
 
         public static bool TryEnsureSufficientExecutionStack() => false;
 

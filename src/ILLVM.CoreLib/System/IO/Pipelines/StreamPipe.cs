@@ -216,7 +216,7 @@ namespace System.IO.Pipelines
         {
             if (_completed) throw new InvalidOperationException("AdvanceTo is not allowed after reader was completed.");
             _ = examined;
-            _sequence = _sequence.Slice(consumed, _sequence.End);
+            _sequence = _sequence.Slice(consumed);
             _reading = false;
         }
 

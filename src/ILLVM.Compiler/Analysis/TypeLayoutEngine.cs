@@ -96,6 +96,48 @@ public sealed class TypeLayoutEngine
         return type.MetadataType is MetadataType.Class or MetadataType.Object or MetadataType.String or MetadataType.Array;
     }
 
+    /// <summary>判断类型本身为引用类型，或作为值类型递归包含任何 ARC 引用字段（对应 RuntimeHelpers.IsReferenceOrContainsReferences&lt;T&gt;）。</summary>
+    public bool IsReferenceOrContainsReferences(TypeReference type)
+    {
+        type = UnwrapModifiers(type);
+        if (IsArcManaged(type))
+            return true;
+        if (type.IsPointer || type.IsByReference || type is FunctionPointerType)
+            return false;
+        if (type.FullName is "System.IntPtr" or "System.UIntPtr" or "System.RuntimeTypeHandle" or "System.RuntimeFieldHandle" or "System.RuntimeMethodHandle")
+            return false;
+        if (type.IsPrimitive)
+            return false;
+
+        TypeDefinition? def;
+        TypeReference[]? typeArgs = null;
+        if (type is GenericInstanceType git)
+        {
+            def = git.ElementType.Resolve();
+            typeArgs = git.GenericArguments.ToArray();
+        }
+        else
+        {
+            try { def = type.Resolve(); } catch { def = null; }
+        }
+
+        if (def == null)
+            return false;
+        if (!def.IsValueType)
+            return true;
+        if (def.IsEnum)
+            return false;
+
+        var layout = GetOrCreateLayout(new SpecializedType(def, typeArgs ?? Array.Empty<TypeReference>()));
+        for (int i = 0; i < layout.InstanceFields.Count; i++)
+        {
+            var field = layout.InstanceFields[i];
+            if (field.IsArcManaged || IsReferenceOrContainsReferences(field.ConcreteFieldType))
+                return true;
+        }
+        return false;
+    }
+
     public static bool IsDelegateType(TypeDefinition typeDef)
     {
         var cur = typeDef.BaseType;

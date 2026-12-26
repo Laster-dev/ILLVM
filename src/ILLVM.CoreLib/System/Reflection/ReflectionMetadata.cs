@@ -59,6 +59,7 @@ namespace System.Reflection
         public virtual bool IsStatic => false;
         public virtual bool IsAbstract => false;
         public virtual bool IsVirtual => false;
+        public virtual ParameterInfo[] GetParameters() => Array.Empty<ParameterInfo>();
         public virtual object Invoke(object obj, object[] parameters) => throw new NotSupportedException();
     }
 
@@ -118,6 +119,19 @@ namespace System.Reflection
         public abstract void SetValue(object obj, object value);
     }
 
+    public abstract class ParameterInfo
+    {
+        public virtual Type ParameterType => typeof(object);
+        public virtual string Name => string.Empty;
+        public virtual int Position => -1;
+        public virtual bool HasDefaultValue => false;
+        public virtual object DefaultValue => null;
+        public virtual bool IsOptional => false;
+        public virtual bool IsIn => false;
+        public virtual bool IsOut => false;
+        public virtual bool IsRetval => false;
+    }
+
     public abstract class PropertyInfo : MemberInfo
     {
         public override MemberTypes MemberType => MemberTypes.Property;
@@ -162,6 +176,7 @@ namespace System.Reflection
         internal int _flags; // bit0:IsPublic, bit1:IsPrivate
         internal int _paramCount;
         internal delegate*<object[], object> _invoker;
+        internal ParameterInfo[] _parameters;
 #pragma warning restore CS0649
         public override Type DeclaringType => _declaringType;
         public override bool IsPublic => (_flags & 1) != 0;
@@ -171,6 +186,29 @@ namespace System.Reflection
         {
             if (_invoker == null) throw new NotSupportedException("Constructor metadata not retained for invocation.");
             return _invoker(parameters);
+        }
+        public override ParameterInfo[] GetParameters() => RuntimeParameterInfo.CopyFromImmutable(_parameters);
+    }
+
+    internal sealed unsafe class RuntimeParameterInfo : ParameterInfo
+    {
+#pragma warning disable CS0649
+        internal Type _parameterType;
+        internal string _name;
+        internal int _position;
+#pragma warning restore CS0649
+        public override Type ParameterType => _parameterType ?? typeof(object);
+        public override string Name => _name ?? string.Empty;
+        public override int Position => _position;
+
+        internal static ParameterInfo[] CopyFromImmutable(ParameterInfo[] src)
+        {
+            if (src == null || src.Length == 0) return Array.Empty<ParameterInfo>();
+            if (!(src[0] is RuntimeParameterInfo))
+                throw new InvalidOperationException("Invalid constructor parameter metadata.");
+            var copy = new ParameterInfo[src.Length];
+            for (int i = 0; i < src.Length; i++) copy[i] = src[i];
+            return copy;
         }
     }
 
