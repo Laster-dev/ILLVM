@@ -2959,29 +2959,54 @@ public sealed class MethodCompiler
             }
         }
 
-        if (enclosing.Count == 0)
+        // ECMA-335 III.4.1: 若异常发生在 when 过滤器表达式内部（含过滤器内未捕获的内层 try）
+        // 且没有位于该过滤器区间 [FilterStart, HandlerStart) 内部的剩余处理器，
+        // 则吞掉过滤器异常、还原原始异常并按 filter 返回 0（拒绝）继续向外派发。
+        int filterIdx = -1;
+        int bestFilterSpan = int.MaxValue;
+        for (int i = 0; i < handlers.Count; i++)
         {
-            // ECMA-335 III.4.1: 若异常发生在 when 过滤器表达式内部且未被过滤器内局部 try 捕获，
-            // 吞掉过滤器抛出的异常并按 filter 返回 0（拒绝）继续派发原始异常。
-            if (excludeHandler == null)
+            var fh = handlers[i];
+            if (IsInsideFilter(fh, offset) &&
+                (excludeHandler == null || (excludeHandler.TryStart.Offset >= fh.FilterStart.Offset && excludeHandler.TryEnd.Offset <= fh.HandlerStart.Offset)))
             {
-                for (int i = 0; i < handlers.Count; i++)
+                int span = fh.HandlerStart.Offset - fh.FilterStart.Offset;
+                if (span < bestFilterSpan)
                 {
-                    var fh = handlers[i];
-                    if (IsInsideFilter(fh, offset))
-                    {
-                        var filterEx = NextTemp();
-                        var origEx = NextTemp();
-                        _funcs.AppendLine($"  {filterEx} = load ptr, ptr %eh.err");
-                        _funcs.AppendLine($"  call void @illvm_arc_release(ptr {filterEx})");
-                        _funcs.AppendLine($"  {origEx} = load ptr, ptr %eh.saved.{i}");
-                        _funcs.AppendLine($"  store ptr null, ptr %eh.saved.{i}");
-                        _funcs.AppendLine($"  store ptr {origEx}, ptr %eh.err");
-                        EmitExceptionDispatch(method, fh.TryStart.Offset, new List<StackSlot>(), handlers, excludeHandler: fh);
-                        return;
-                    }
+                    bestFilterSpan = span;
+                    filterIdx = i;
                 }
             }
+        }
+        if (filterIdx >= 0)
+        {
+            var fh = handlers[filterIdx];
+            bool hasLocalHandlerInFilter = false;
+            for (int i = 0; i < enclosing.Count; i++)
+            {
+                var h = enclosing[i].Handler;
+                if (h.TryStart.Offset >= fh.FilterStart.Offset && h.TryEnd.Offset <= fh.HandlerStart.Offset)
+                {
+                    hasLocalHandlerInFilter = true;
+                    break;
+                }
+            }
+            if (!hasLocalHandlerInFilter)
+            {
+                var filterEx = NextTemp();
+                var origEx = NextTemp();
+                _funcs.AppendLine($"  {filterEx} = load ptr, ptr %eh.err");
+                _funcs.AppendLine($"  call void @illvm_arc_release(ptr {filterEx})");
+                _funcs.AppendLine($"  {origEx} = load ptr, ptr %eh.saved.{filterIdx}");
+                _funcs.AppendLine($"  store ptr null, ptr %eh.saved.{filterIdx}");
+                _funcs.AppendLine($"  store ptr {origEx}, ptr %eh.err");
+                EmitExceptionDispatch(method, fh.TryStart.Offset, new List<StackSlot>(), handlers, excludeHandler: fh);
+                return;
+            }
+        }
+
+        if (enclosing.Count == 0)
+        {
             _needsEhUnwind = true;
             _funcs.AppendLine("  br label %bb_eh_unwind");
             return;
