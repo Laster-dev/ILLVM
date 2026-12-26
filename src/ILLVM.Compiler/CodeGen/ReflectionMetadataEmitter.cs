@@ -425,7 +425,7 @@ internal static class ReflectionMetadataEmitter
         if (field.IsStatic)
         {
             var sfSym = LlvmTypeMapper.MangleStaticFieldName(ownerType, field);
-            sb.AppendLine($"  %v = load {fieldLlvm}, ptr @{sfSym}");
+            sb.AppendLine($"  %v = load {fieldLlvm}, ptr {sfSym}");
             if (isArcRef) sb.AppendLine("  call void @illvm_arc_retain(ptr %v)");
             var boxed = EmitBoxValue(mod, sb, fieldType, "%v", fieldLlvm, ref tmpId, retainStructFields: true);
             sb.AppendLine($"  ret ptr {boxed}");
@@ -456,18 +456,18 @@ internal static class ReflectionMetadataEmitter
             var newVal = EmitUnboxOrPass(mod, sb, fieldType, "%val", out _, ref tmpId);
             if (isArcRef)
             {
-                sb.AppendLine($"  %old = load ptr, ptr @{sfSym}");
+                sb.AppendLine($"  %old = load ptr, ptr {sfSym}");
                 sb.AppendLine($"  call void @illvm_arc_retain(ptr {newVal})");
-                sb.AppendLine($"  store ptr {newVal}, ptr @{sfSym}");
+                sb.AppendLine($"  store ptr {newVal}, ptr {sfSym}");
                 sb.AppendLine("  call void @illvm_arc_release(ptr %old)");
             }
             else if (hasStructArc)
             {
-                EmitStructArcFieldAssign(mod, sb, fieldType, fieldLlvm, $"@{sfSym}", newVal, ref tmpId);
+                EmitStructArcFieldAssign(mod, sb, fieldType, fieldLlvm, sfSym, newVal, ref tmpId);
             }
             else
             {
-                sb.AppendLine($"  store {fieldLlvm} {newVal}, ptr @{sfSym}");
+                sb.AppendLine($"  store {fieldLlvm} {newVal}, ptr {sfSym}");
             }
         }
         else if (fieldLayout != null && ownerLayout != null)
