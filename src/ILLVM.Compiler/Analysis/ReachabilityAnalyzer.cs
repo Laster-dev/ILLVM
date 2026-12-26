@@ -410,6 +410,11 @@ public static class ReachabilityAnalyzer
                 {
                     var activeConstrained = constrainedType;
                     constrainedType = null;
+                    if (ctx.Substitute(methodRef.DeclaringType) is ArrayType mdArr && mdArr.Rank >= 2)
+                    {
+                        RegisterType(mdArr.ElementType);
+                        continue;
+                    }
                     var resolved = methodRef.Resolve();
                     if (resolved != null)
                     {
