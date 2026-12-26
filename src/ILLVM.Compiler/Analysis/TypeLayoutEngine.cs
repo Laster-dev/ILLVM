@@ -92,7 +92,33 @@ public sealed class TypeLayoutEngine
         if (type.IsValueType || type.IsByReference || type.IsPointer)
             return false;
         if (type is GenericInstanceType git)
-            return !git.ElementType.IsValueType;
+        {
+            if (git.ElementType.IsValueType)
+                return false;
+            try
+            {
+                var resolved = git.ElementType.Resolve();
+                if (resolved != null)
+                    return !resolved.IsValueType;
+            }
+            catch
+            {
+                return true;
+            }
+            return true;
+        }
+        if (type.MetadataType is MetadataType.Class or MetadataType.Object)
+        {
+            try
+            {
+                var def = type.Resolve();
+                if (def != null && def.IsValueType)
+                    return false;
+            }
+            catch
+            {
+            }
+        }
         return type.MetadataType is MetadataType.Class or MetadataType.Object or MetadataType.String or MetadataType.Array;
     }
 
@@ -153,8 +179,39 @@ public sealed class TypeLayoutEngine
     public static bool IsUserStruct(TypeReference type)
     {
         type = UnwrapModifiers(type);
-        if (!type.IsValueType) return false;
-        return type.MetadataType is MetadataType.ValueType or MetadataType.GenericInstance;
+        if (type.IsByReference || type.IsPointer || type.IsArray || type is FunctionPointerType || type.IsPrimitive || type.IsGenericParameter)
+            return false;
+        if (type.MetadataType is MetadataType.Void or MetadataType.String or MetadataType.Object)
+            return false;
+        if (type.FullName is "System.IntPtr" or "System.UIntPtr" or "System.RuntimeTypeHandle" or "System.RuntimeFieldHandle" or "System.RuntimeMethodHandle")
+            return false;
+        if (type.IsValueType)
+            return type.MetadataType is MetadataType.ValueType or MetadataType.GenericInstance;
+        if (type is GenericInstanceType git)
+        {
+            try
+            {
+                var resolved = git.ElementType.Resolve();
+                return resolved != null && resolved.IsValueType && !resolved.IsEnum;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        if (type.MetadataType is MetadataType.Class or MetadataType.ValueType)
+        {
+            try
+            {
+                var resolved = type.Resolve();
+                return resolved != null && resolved.IsValueType && !resolved.IsEnum;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
     }
 
     public static string GetVirtualSignatureKey(MethodDefinition method, GenericContext ctx)

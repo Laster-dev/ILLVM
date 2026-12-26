@@ -50,6 +50,9 @@ public sealed class IrModuleContext
     private readonly List<(string FnName, TypeReference TargetType)> _pendingIsInstanceHelpers = new();
     private readonly Dictionary<string, string> _arrayElemCheckHelpers = new();
     private readonly List<(string CheckFn, string IsInstFn)> _pendingArrayElemCheckHelpers = new();
+    private readonly HashSet<int> _mdArrayRanks = new();
+    private readonly HashSet<(int Rank, string Kind)> _mdArrayVTables = new();
+    private bool _emittedMdArrayQueryHelpers;
     private readonly Dictionary<string, string> _enumToStringHelpers = new();
     private readonly Dictionary<string, (string TableSym, int Count)> _enumParseTables = new();
     private readonly Dictionary<string, string> _enumIsDefinedHelpers = new();
@@ -390,7 +393,7 @@ public sealed class IrModuleContext
                     if (Ownership == null || !Ownership.IsNonOwningField(layout.SpecType, field.Field))
                         HelperFuncs.AppendLine($"  call void @illvm_arc_retain(ptr {fv})");
                 }
-                else if (field.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(field.LlvmType))
+                else if (LlvmTypeMapper.IsAggregate(field.LlvmType))
                 {
                     int id = idx++;
                     var sp = $"%srcp.{id}";
@@ -453,7 +456,7 @@ public sealed class IrModuleContext
         {
             if (field.IsArcManaged)
                 return true;
-            if (field.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(field.LlvmType) &&
+            if (LlvmTypeMapper.IsAggregate(field.LlvmType) &&
                 StructHasArcFields(field.ConcreteFieldType))
                 return true;
         }
@@ -466,7 +469,7 @@ public sealed class IrModuleContext
         foreach (var f in layout.InstanceFields)
         {
             if (f.IsArcManaged) return true;
-            if (f.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(f.LlvmType) &&
+            if (LlvmTypeMapper.IsAggregate(f.LlvmType) &&
                 StructHasArcFields(f.ConcreteFieldType))
                 return true;
         }
@@ -489,11 +492,33 @@ public sealed class IrModuleContext
                 sb.AppendLine($"  %srv.{id} = load ptr, ptr %srr.{id}");
                 sb.AppendLine($"  call void @illvm_arc_retain(ptr %srv.{id})");
             }
-            else if (f.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(f.LlvmType))
+            else if (LlvmTypeMapper.IsAggregate(f.LlvmType))
             {
                 int id = idx++;
                 sb.AppendLine($"  %srr.{id} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 {f.LlvmFieldIndex}");
                 EmitRetainStructFields(f.ConcreteFieldType, $"%srr.{id}", sb, ref idx);
+            }
+        }
+        if (layout.IsValueType && layout.InlineArrayLength > 1 && layout.InstanceFields.Count == 1)
+        {
+            var elem = layout.InstanceFields[0];
+            if (elem.IsArcManaged || LlvmTypeMapper.IsAggregate(elem.LlvmType))
+            {
+                for (int k = 0; k < layout.InlineArrayLength - 1; k++)
+                {
+                    int id = idx++;
+                    var elemPtr = $"%srr.{id}";
+                    sb.AppendLine($"  {elemPtr} = getelementptr inbounds {layout.LlvmTypeName}, ptr {structPtrExpr}, i32 0, i32 1, i32 {k}");
+                    if (elem.IsArcManaged)
+                    {
+                        sb.AppendLine($"  %srv.{id} = load ptr, ptr {elemPtr}");
+                        sb.AppendLine($"  call void @illvm_arc_retain(ptr %srv.{id})");
+                    }
+                    else
+                    {
+                        EmitRetainStructFields(elem.ConcreteFieldType, elemPtr, sb, ref idx);
+                    }
+                }
             }
         }
     }
@@ -585,7 +610,7 @@ public sealed class IrModuleContext
                 pendingPtrs.Add($"%fv.{id}");
                 if (pendingPtrs.Count == 4) FlushPendingReleases();
             }
-            else if (field.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(field.LlvmType))
+            else if (LlvmTypeMapper.IsAggregate(field.LlvmType))
             {
                 FlushPendingReleases();
                 int id = idx++;
@@ -1316,7 +1341,7 @@ public sealed class IrModuleContext
                     Funcs.AppendLine($"  store ptr null, ptr {sym}");
                     sfIdx++;
                 }
-                else if (fieldType.IsValueType && LlvmTypeMapper.IsAggregate(Types.MapType(fieldType)))
+                else if (LlvmTypeMapper.IsAggregate(Types.MapType(fieldType)))
                 {
                     EmitReleaseStructFields(fieldType, sym, ref sfIdx, clearFields: true);
                 }
@@ -1345,7 +1370,7 @@ public sealed class IrModuleContext
                 if (clearFields)
                     sb.AppendLine($"  store ptr null, ptr %sfp.{id}");
             }
-            else if (f.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(f.LlvmType))
+            else if (LlvmTypeMapper.IsAggregate(f.LlvmType))
             {
                 int id = idx++;
                 var subPtr = $"%sfp.{id}";
@@ -1356,7 +1381,7 @@ public sealed class IrModuleContext
         if (layout.IsValueType && layout.InlineArrayLength > 1 && layout.InstanceFields.Count == 1)
         {
             var elem = layout.InstanceFields[0];
-            if (elem.IsArcManaged || (elem.ConcreteFieldType.IsValueType && LlvmTypeMapper.IsAggregate(elem.LlvmType)))
+            if (elem.IsArcManaged || LlvmTypeMapper.IsAggregate(elem.LlvmType))
             {
                 for (int k = 0; k < layout.InlineArrayLength - 1; k++)
                 {
@@ -1664,9 +1689,16 @@ public sealed class IrModuleContext
     /// 按需生成 O(1) 闭世界子类型检查函数 @illvm_isinst_&lt;Type&gt;(ptr %obj) -> i1，
     /// 同时服务于 catch (SpecificException) 异常匹配与 is / as (isinst) 类型检查，零反射开销。
     /// </summary>
+    internal static string FormatTypeKeyWithRank(TypeReference type)
+    {
+        if (type is ArrayType arr && arr.Rank >= 2)
+            return $"{FormatTypeKeyWithRank(arr.ElementType)}_md{arr.Rank}";
+        return GenericContext.FormatTypeKey(type);
+    }
+
     public string GetOrEmitIsInstanceHelper(TypeReference targetType)
     {
-        var key = GenericContext.FormatTypeKey(targetType);
+        var key = FormatTypeKeyWithRank(targetType);
         if (_isInstanceHelpers.TryGetValue(key, out var existing))
             return existing;
 
@@ -1676,9 +1708,191 @@ public sealed class IrModuleContext
         return fnName;
     }
 
+    public static int GetMdArrayDataOffset(int rank) => (40 + 4 * rank + 7) & ~7;
+
+    /// <summary>按需发射多维数组布局 %IllvmMdArray_&lt;rank&gt;、ARC 虚表与析构函数（无需修改 runtime/*）。</summary>
+    public (string LlvmType, string VTableGlobal, int DataOffset) GetOrEmitMdArrayInfo(int rank, bool isArcElem, bool isStructWithArc)
+    {
+        if (rank is < 2 or > 32)
+            throw new NotSupportedException($"Multi-dimensional array rank {rank} is not supported (supported range: 2..32).");
+
+        string mdType = $"%IllvmMdArray_{rank}";
+        int dataOffset = GetMdArrayDataOffset(rank);
+        if (_mdArrayRanks.Add(rank))
+        {
+            TypeDefs.AppendLine($"{mdType} = type {{ %IllvmObjectHeader, i32, i32, ptr, ptr, [{rank} x i32] }}");
+        }
+
+        string kind = isArcElem ? "arc" : (isStructWithArc ? "struct" : "val");
+        string vtGlobal = $"@illvm_vtable_mdarray_{kind}_{rank}";
+        if (_mdArrayVTables.Add((rank, kind)))
+        {
+            int typeId = isArcElem ? (-200 - rank) : (-100 - rank);
+            if (kind == "val")
+            {
+                Globals.AppendLine($"{vtGlobal} = internal constant %IllvmVTable {{ ptr null, i32 {typeId}, i32 {rank} }}");
+            }
+            else if (kind == "arc")
+            {
+                string dtorName = $"__illvm_mdarray_dtor_arc_{rank}";
+                Globals.AppendLine($"{vtGlobal} = internal constant %IllvmVTable {{ ptr @{dtorName}, i32 {typeId}, i32 {rank} }}");
+                _helperFuncs.AppendLine($"define internal void @{dtorName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
+                _helperFuncs.AppendLine("entry:");
+                _helperFuncs.AppendLine($"  %lenp = getelementptr inbounds {mdType}, ptr %obj, i32 0, i32 1");
+                _helperFuncs.AppendLine("  %len = load i32, ptr %lenp");
+                _helperFuncs.AppendLine($"  %base = getelementptr inbounds i8, ptr %obj, i64 {dataOffset}");
+                _helperFuncs.AppendLine("  %idx = alloca i32");
+                _helperFuncs.AppendLine("  store i32 0, ptr %idx");
+                _helperFuncs.AppendLine("  br label %loop");
+                _helperFuncs.AppendLine("loop:");
+                _helperFuncs.AppendLine("  %i = load i32, ptr %idx");
+                _helperFuncs.AppendLine("  %cond = icmp slt i32 %i, %len");
+                _helperFuncs.AppendLine("  br i1 %cond, label %body, label %done");
+                _helperFuncs.AppendLine("body:");
+                _helperFuncs.AppendLine("  %i64 = sext i32 %i to i64");
+                _helperFuncs.AppendLine("  %ep = getelementptr inbounds ptr, ptr %base, i64 %i64");
+                _helperFuncs.AppendLine("  %ev = load ptr, ptr %ep");
+                _helperFuncs.AppendLine("  call void @illvm_arc_release(ptr %ev)");
+                _helperFuncs.AppendLine("  %next = add i32 %i, 1");
+                _helperFuncs.AppendLine("  store i32 %next, ptr %idx");
+                _helperFuncs.AppendLine("  br label %loop");
+                _helperFuncs.AppendLine("done:");
+                _helperFuncs.AppendLine("  ret void");
+                _helperFuncs.AppendLine("}");
+                _helperFuncs.AppendLine();
+            }
+            else
+            {
+                string dtorName = $"__illvm_mdarray_dtor_struct_{rank}";
+                Globals.AppendLine($"{vtGlobal} = internal constant %IllvmVTable {{ ptr @{dtorName}, i32 {typeId}, i32 {rank} }}");
+                _helperFuncs.AppendLine($"define internal void @{dtorName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
+                _helperFuncs.AppendLine("entry:");
+                _helperFuncs.AppendLine($"  %relp = getelementptr inbounds {mdType}, ptr %obj, i32 0, i32 4");
+                _helperFuncs.AppendLine("  %rel = load ptr, ptr %relp");
+                _helperFuncs.AppendLine("  %hasrel = icmp ne ptr %rel, null");
+                _helperFuncs.AppendLine("  br i1 %hasrel, label %init, label %done");
+                _helperFuncs.AppendLine("init:");
+                _helperFuncs.AppendLine($"  %lenp = getelementptr inbounds {mdType}, ptr %obj, i32 0, i32 1");
+                _helperFuncs.AppendLine("  %len = load i32, ptr %lenp");
+                _helperFuncs.AppendLine($"  %eszp = getelementptr inbounds {mdType}, ptr %obj, i32 0, i32 2");
+                _helperFuncs.AppendLine("  %esz = load i32, ptr %eszp");
+                _helperFuncs.AppendLine("  %esz64 = sext i32 %esz to i64");
+                _helperFuncs.AppendLine($"  %base = getelementptr inbounds i8, ptr %obj, i64 {dataOffset}");
+                _helperFuncs.AppendLine("  %idx = alloca i32");
+                _helperFuncs.AppendLine("  store i32 0, ptr %idx");
+                _helperFuncs.AppendLine("  br label %loop");
+                _helperFuncs.AppendLine("loop:");
+                _helperFuncs.AppendLine("  %i = load i32, ptr %idx");
+                _helperFuncs.AppendLine("  %cond = icmp slt i32 %i, %len");
+                _helperFuncs.AppendLine("  br i1 %cond, label %body, label %done");
+                _helperFuncs.AppendLine("body:");
+                _helperFuncs.AppendLine("  %i64 = sext i32 %i to i64");
+                _helperFuncs.AppendLine("  %off = mul i64 %i64, %esz64");
+                _helperFuncs.AppendLine("  %ep = getelementptr inbounds i8, ptr %base, i64 %off");
+                _helperFuncs.AppendLine("  call void %rel(ptr %ep)");
+                _helperFuncs.AppendLine("  %next = add i32 %i, 1");
+                _helperFuncs.AppendLine("  store i32 %next, ptr %idx");
+                _helperFuncs.AppendLine("  br label %loop");
+                _helperFuncs.AppendLine("done:");
+                _helperFuncs.AppendLine("  ret void");
+                _helperFuncs.AppendLine("}");
+                _helperFuncs.AppendLine();
+            }
+        }
+
+        return (mdType, vtGlobal, dataOffset);
+    }
+
+    public void RequestMdArrayQueryHelpers()
+    {
+        if (_emittedMdArrayQueryHelpers) return;
+        _emittedMdArrayQueryHelpers = true;
+
+        _helperFuncs.AppendLine($"define internal i32 @__illvm_array_rank(ptr %arr) unnamed_addr {HelperFnAttrs} {{");
+        _helperFuncs.AppendLine("entry:");
+        _helperFuncs.AppendLine("  %isnull = icmp eq ptr %arr, null");
+        _helperFuncs.AppendLine("  br i1 %isnull, label %ret1, label %check");
+        _helperFuncs.AppendLine("check:");
+        _helperFuncs.AppendLine("  %vtp = getelementptr inbounds %IllvmObjectHeader, ptr %arr, i32 0, i32 0");
+        _helperFuncs.AppendLine("  %vt = load ptr, ptr %vtp");
+        _helperFuncs.AppendLine("  %tidp = getelementptr inbounds %IllvmVTable, ptr %vt, i32 0, i32 1");
+        _helperFuncs.AppendLine("  %tid = load i32, ptr %tidp");
+        _helperFuncs.AppendLine("  %arc_le = icmp sle i32 %tid, -202");
+        _helperFuncs.AppendLine("  %arc_ge = icmp sge i32 %tid, -232");
+        _helperFuncs.AppendLine("  %is_arc_md = and i1 %arc_le, %arc_ge");
+        _helperFuncs.AppendLine("  br i1 %is_arc_md, label %ret_arc, label %check_val");
+        _helperFuncs.AppendLine("ret_arc:");
+        _helperFuncs.AppendLine("  %ra = sub i32 -200, %tid");
+        _helperFuncs.AppendLine("  ret i32 %ra");
+        _helperFuncs.AppendLine("check_val:");
+        _helperFuncs.AppendLine("  %val_le = icmp sle i32 %tid, -102");
+        _helperFuncs.AppendLine("  %val_ge = icmp sge i32 %tid, -132");
+        _helperFuncs.AppendLine("  %is_val_md = and i1 %val_le, %val_ge");
+        _helperFuncs.AppendLine("  br i1 %is_val_md, label %ret_val, label %ret1");
+        _helperFuncs.AppendLine("ret_val:");
+        _helperFuncs.AppendLine("  %rv = sub i32 -100, %tid");
+        _helperFuncs.AppendLine("  ret i32 %rv");
+        _helperFuncs.AppendLine("ret1:");
+        _helperFuncs.AppendLine("  ret i32 1");
+        _helperFuncs.AppendLine("}");
+        _helperFuncs.AppendLine();
+
+        _helperFuncs.AppendLine($"define internal i32 @__illvm_array_get_length(ptr %arr, i32 %dim) unnamed_addr {HelperFnAttrs} {{");
+        _helperFuncs.AppendLine("entry:");
+        _helperFuncs.AppendLine("  %isnull = icmp eq ptr %arr, null");
+        _helperFuncs.AppendLine("  %neg = icmp slt i32 %dim, 0");
+        _helperFuncs.AppendLine("  %bad0 = or i1 %isnull, %neg");
+        _helperFuncs.AppendLine("  br i1 %bad0, label %oob, label %check");
+        _helperFuncs.AppendLine("check:");
+        _helperFuncs.AppendLine("  %vtp = getelementptr inbounds %IllvmObjectHeader, ptr %arr, i32 0, i32 0");
+        _helperFuncs.AppendLine("  %vt = load ptr, ptr %vtp");
+        _helperFuncs.AppendLine("  %tidp = getelementptr inbounds %IllvmVTable, ptr %vt, i32 0, i32 1");
+        _helperFuncs.AppendLine("  %tid = load i32, ptr %tidp");
+        _helperFuncs.AppendLine("  %is1d_v = icmp eq i32 %tid, -11");
+        _helperFuncs.AppendLine("  %is1d_a = icmp eq i32 %tid, -12");
+        _helperFuncs.AppendLine("  %is1d = or i1 %is1d_v, %is1d_a");
+        _helperFuncs.AppendLine("  br i1 %is1d, label %handle1d, label %check_arc_md");
+        _helperFuncs.AppendLine("handle1d:");
+        _helperFuncs.AppendLine("  %d0 = icmp eq i32 %dim, 0");
+        _helperFuncs.AppendLine("  br i1 %d0, label %ret1d, label %oob");
+        _helperFuncs.AppendLine("ret1d:");
+        _helperFuncs.AppendLine("  %lp1 = getelementptr inbounds i8, ptr %arr, i64 16");
+        _helperFuncs.AppendLine("  %l1 = load i32, ptr %lp1");
+        _helperFuncs.AppendLine("  ret i32 %l1");
+        _helperFuncs.AppendLine("check_arc_md:");
+        _helperFuncs.AppendLine("  %arc_le = icmp sle i32 %tid, -202");
+        _helperFuncs.AppendLine("  %arc_ge = icmp sge i32 %tid, -232");
+        _helperFuncs.AppendLine("  %is_arc_md = and i1 %arc_le, %arc_ge");
+        _helperFuncs.AppendLine("  br i1 %is_arc_md, label %md_arc, label %check_val_md");
+        _helperFuncs.AppendLine("md_arc:");
+        _helperFuncs.AppendLine("  %ra = sub i32 -200, %tid");
+        _helperFuncs.AppendLine("  %oka = icmp slt i32 %dim, %ra");
+        _helperFuncs.AppendLine("  br i1 %oka, label %load_dim, label %oob");
+        _helperFuncs.AppendLine("check_val_md:");
+        _helperFuncs.AppendLine("  %val_le = icmp sle i32 %tid, -102");
+        _helperFuncs.AppendLine("  %val_ge = icmp sge i32 %tid, -132");
+        _helperFuncs.AppendLine("  %is_val_md = and i1 %val_le, %val_ge");
+        _helperFuncs.AppendLine("  br i1 %is_val_md, label %md_val, label %oob");
+        _helperFuncs.AppendLine("md_val:");
+        _helperFuncs.AppendLine("  %rv = sub i32 -100, %tid");
+        _helperFuncs.AppendLine("  %okv = icmp slt i32 %dim, %rv");
+        _helperFuncs.AppendLine("  br i1 %okv, label %load_dim, label %oob");
+        _helperFuncs.AppendLine("load_dim:");
+        _helperFuncs.AppendLine("  %d64 = sext i32 %dim to i64");
+        _helperFuncs.AppendLine("  %doff = mul i64 %d64, 4");
+        _helperFuncs.AppendLine("  %boff = add i64 40, %doff");
+        _helperFuncs.AppendLine("  %dp = getelementptr inbounds i8, ptr %arr, i64 %boff");
+        _helperFuncs.AppendLine("  %dv = load i32, ptr %dp");
+        _helperFuncs.AppendLine("  ret i32 %dv");
+        _helperFuncs.AppendLine("oob:");
+        _helperFuncs.AppendLine("  ret i32 -1");
+        _helperFuncs.AppendLine("}");
+        _helperFuncs.AppendLine();
+    }
+
     public string GetOrEmitArrayElemCheckHelper(TypeReference elemType)
     {
-        var key = GenericContext.FormatTypeKey(elemType);
+        var key = FormatTypeKeyWithRank(elemType);
         if (_arrayElemCheckHelpers.TryGetValue(key, out var existing))
             return existing;
 
@@ -1716,16 +1930,13 @@ public sealed class IrModuleContext
         else if (effectiveTarget is ArrayType arrT)
         {
             bool isArcElem = TypeLayoutEngine.IsArcManaged(arrT.ElementType);
-            int expectedTid = isArcElem ? -12 : -11;
+            int expectedTid = arrT.Rank >= 2
+                ? (isArcElem ? (-200 - arrT.Rank) : (-100 - arrT.Rank))
+                : (isArcElem ? -12 : -11);
             if (!isArcElem && !arrT.ElementType.IsGenericParameter && arrT.ElementType.FullName != "System.Object")
             {
                 var elemLlvm = Types.MapType(arrT.ElementType);
-                bool hasArcFields = false;
-                if (TypeLayoutEngine.IsUserStruct(arrT.ElementType))
-                {
-                    var elemLayout = Types.GetOrCreateLayout(arrT.ElementType);
-                    hasArcFields = elemLayout.InstanceFields.Any(f => f.IsArcManaged);
-                }
+                bool hasArcFields = TypeLayoutEngine.IsUserStruct(arrT.ElementType) && StructHasArcFields(arrT.ElementType);
                 _helperFuncs.AppendLine("  br i1 %isnull, label %ret_false, label %check");
                 _helperFuncs.AppendLine("check:");
                 _helperFuncs.AppendLine("  %vt.addr = getelementptr inbounds %IllvmObjectHeader, ptr %obj, i32 0, i32 0");
@@ -1758,6 +1969,11 @@ public sealed class IrModuleContext
         {
             matchingTypeIds.Add(-11);
             matchingTypeIds.Add(-12);
+            foreach (int r in _mdArrayRanks)
+            {
+                matchingTypeIds.Add(-100 - r);
+                matchingTypeIds.Add(-200 - r);
+            }
         }
         else if (effectiveTarget.FullName is "System.Delegate" or "System.MulticastDelegate")
         {
@@ -1887,7 +2103,7 @@ public sealed class IrModuleContext
 
     public (string GlobalName, int TypeId) GetOrCreateTypeGlobal(TypeReference typeRef)
     {
-        var key = GenericContext.FormatTypeKey(typeRef);
+        var key = FormatTypeKeyWithRank(typeRef);
         if (_typeGlobals.TryGetValue(key, out var existing))
             return (existing.GlobalName, existing.TypeId);
 
@@ -1898,7 +2114,9 @@ public sealed class IrModuleContext
         if (typeRef.MetadataType == MetadataType.String)
             typeId = -10;
         else if (typeRef is ArrayType arr)
-            typeId = TypeLayoutEngine.IsArcManaged(arr.ElementType) ? -12 : -11;
+            typeId = arr.Rank >= 2
+                ? (TypeLayoutEngine.IsArcManaged(arr.ElementType) ? (-200 - arr.Rank) : (-100 - arr.Rank))
+                : (TypeLayoutEngine.IsArcManaged(arr.ElementType) ? -12 : -11);
         else if (_boxedTypes.TryGetValue(key, out var boxInfo))
             typeId = boxInfo.TypeId;
         else if (def != null && !def.IsValueType && !def.IsInterface && !def.IsAbstract && !TypeLayoutEngine.IsDelegateType(def))
