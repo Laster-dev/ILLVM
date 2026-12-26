@@ -26,6 +26,8 @@ static void thread_delegate_runner(void* arg) {
     void* ex = illvm_eh_take();
     if (ex) illvm_arc_release(ex);
     illvm_arc_release(dlg);
+    /* 线程退出前主动排空 TLS Slab 空闲缓存至全局链表，确保零 Slab 泄漏 */
+    illvm_arc_thread_drain();
 }
 
 /** 启动新线程执行 ARC Action 委托（自动 retain 委托，线程退出时自动 release） */
