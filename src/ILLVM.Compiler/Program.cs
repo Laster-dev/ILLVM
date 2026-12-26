@@ -108,6 +108,7 @@ internal static class Program
             return 1;
         }
 
+        bool explicitEmitIr = emitIrPath != null;
         inputDll = Path.GetFullPath(inputDll);
         outputExe ??= Path.ChangeExtension(inputDll, ".native.exe");
         emitIrPath ??= Path.ChangeExtension(outputExe, ".ll");
@@ -124,7 +125,7 @@ internal static class Program
                 ReadSymbols = File.Exists(Path.ChangeExtension(inputDll, ".pdb"))
             };
 
-            string ir;
+            LlvmIrModuleOutput irOutput;
             HashSet<string> nativeLibs;
             using (var assembly = AssemblyDefinition.ReadAssembly(inputDll, readerParams))
             {
@@ -140,20 +141,14 @@ internal static class Program
                     return 1;
                 }
 
-                // 3. Emit LLVM IR (with optional CodeView debug metadata and optimization level)
+                // 3. Emit LLVM IR (with optional CodeView debug metadata and multi-TU sharding for large modules)
                 var emitter = new LlvmIrEmitter(emitDebugInfo: debugInfo, optLevel: optLevel ?? (debugInfo ? "-O0" : "-O2"), debugArc: debugArc);
-                ir = emitter.Emit(reachability);
+                irOutput = emitter.EmitModule(reachability, includeFullIr: explicitEmitIr);
                 nativeLibs = reachability.NativeLibraries;
             } // Close assembly & portable PDB handle before lld writes native CodeView PDB
 
-            var irDir = Path.GetDirectoryName(Path.GetFullPath(emitIrPath));
-            if (!string.IsNullOrEmpty(irDir))
-                Directory.CreateDirectory(irDir);
-            File.WriteAllText(emitIrPath, ir);
-
-            // 4. Compile & link with Clang + content-addressed cache + optional ThinLTO
             var clang = ClangDriver.FindClang(clangPath);
-            ClangDriver.CompileAndLink(clang, emitIrPath, runtimeDir, outputExe, new ClangCompileOptions
+            var compileOptions = new ClangCompileOptions
             {
                 DebugArc = debugArc,
                 DebugInfo = debugInfo,
@@ -162,7 +157,31 @@ internal static class Program
                 CacheDir = cacheDir,
                 NoCache = noCache,
                 NativeLibraries = nativeLibs
-            });
+            };
+
+            if (irOutput.IsSharded)
+            {
+                if (explicitEmitIr)
+                {
+                    var irDir = Path.GetDirectoryName(Path.GetFullPath(emitIrPath));
+                    if (!string.IsNullOrEmpty(irDir))
+                        Directory.CreateDirectory(irDir);
+                    File.WriteAllText(emitIrPath, irOutput.GetOrBuildFullIr());
+                }
+
+                // 4. Parallel multi-TU compile & link with content-addressed cache + optional ThinLTO
+                ClangDriver.CompileAndLinkShards(clang, irOutput.Shards, runtimeDir, outputExe, compileOptions);
+            }
+            else
+            {
+                var irDir = Path.GetDirectoryName(Path.GetFullPath(emitIrPath));
+                if (!string.IsNullOrEmpty(irDir))
+                    Directory.CreateDirectory(irDir);
+                File.WriteAllText(emitIrPath, irOutput.GetOrBuildFullIr());
+
+                // 4. Single-TU compile & link with content-addressed cache + optional ThinLTO
+                ClangDriver.CompileAndLink(clang, emitIrPath, runtimeDir, outputExe, compileOptions);
+            }
 
             Console.WriteLine($"[ILLVM] Built native binary: {outputExe}");
             return 0;

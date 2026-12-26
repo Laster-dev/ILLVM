@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -108,6 +109,47 @@ public sealed class BuildCache
         AppendString(hasher, clangVersion);
         AppendString(hasher, compileFlagsKey);
         AppendFile(hasher, irFilePath);
+        return ShortHex(hasher.GetHashAndReset());
+    }
+
+    /// <summary>
+    /// 直接基于内存中的 LLVM IR 文本（UTF-8 无 BOM）计算与 <see cref="ComputeIrObjectKey"/> 一致的确定性缓存键，
+    /// 避免在缓存命中路径上重复写盘与回读。
+    /// </summary>
+    public static string ComputeIrObjectKeyFromText(string clangVersion, string compileFlagsKey, string irContent)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendString(hasher, SchemaVersion);
+        AppendString(hasher, "ir-obj");
+        AppendString(hasher, clangVersion);
+        AppendString(hasher, compileFlagsKey);
+
+        long utf8Len = Encoding.UTF8.GetByteCount(irContent);
+        Span<byte> lenPrefix = stackalloc byte[8];
+        BitConverter.TryWriteBytes(lenPrefix, utf8Len);
+        hasher.AppendData(lenPrefix);
+
+        var encoder = Encoding.UTF8.GetEncoder();
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            var chars = irContent.AsSpan();
+            while (!chars.IsEmpty)
+            {
+                encoder.Convert(chars, buffer, flush: false, out int charsUsed, out int bytesUsed, out _);
+                if (bytesUsed > 0)
+                    hasher.AppendData(buffer, 0, bytesUsed);
+                chars = chars[charsUsed..];
+            }
+            encoder.Convert(ReadOnlySpan<char>.Empty, buffer, flush: true, out _, out int tailBytes, out _);
+            if (tailBytes > 0)
+                hasher.AppendData(buffer, 0, tailBytes);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
         return ShortHex(hasher.GetHashAndReset());
     }
 
@@ -230,11 +272,18 @@ public sealed class BuildCache
         BitConverter.TryWriteBytes(lenPrefix, fs.Length);
         hasher.AppendData(lenPrefix);
 
-        var buffer = new byte[16384];
-        int read;
-        while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            hasher.AppendData(buffer, 0, read);
+            int read;
+            while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                hasher.AppendData(buffer, 0, read);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
