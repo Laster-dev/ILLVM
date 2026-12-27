@@ -137,7 +137,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 | :--- | ---: | :--- |
 | **1. 核心编译器、CWSO 零 GC 与零 CRT 运行时（Win64）** | **~99–100%** | TLS 双弹匣 Slab 缓存与线程退出回刷、CWSO Layer 3 并发加固、反射/IL 含 ARC 结构体全路径闭环、强化块内 ARC 窥孔优化、ECMA-335 III.4.1 嵌套 `when` 异常过滤器、2D–32D 多维数组、确定性多 TU 并行分片编译（1.7x–2.06x 冷编译提速）。 |
 | **2. .NET 11 核心 API 签名对齐（19 个核心程序集）** | **100.0%** | **18,334 / 18,334**（`Missing = 0`，999 条架构红线排除于 [docs/api_exclusions.json](docs/api_exclusions.json)）；另含 `Pipelines` **65/65**、`DiagnosticSource` **358/358**。 |
-| **3. BCL 语义真实度与 `dotnet/runtime` 官方测试验证** | **~85%** | 阶段一至三收口；`ILLVM.Tests` **363/363**、`ILLVM.Analyzers.Tests` **35/35**、[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 12 个官方套件 **9,653/9,653**（0 泄漏、0 PNSE）；尚存 759 处冷门重载 PNSE 存根与部分 BCL 官方套件待导入。 |
+| **3. BCL 语义真实度与 `dotnet/runtime` 官方测试验证** | **~86%** | 阶段一至三收口；`ILLVM.Tests` **363/363**、`ILLVM.Analyzers.Tests` **35/35**、[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 12 个官方套件 **9,653/9,653**（0 泄漏、0 PNSE）；冷门重载 PNSE 存根已从 762 压降至 **480 处**（主要为 PQC、OpenSSL、SYSLIB0051 序列化、Unix 专属与反射/PAL 依赖），部分 BCL 官方套件待导入。 |
 | **4. 阶段四：跨平台零 CRT PAL（Linux / macOS）** | **0%** | 当前 `runtime/src/pal/win32/` 共 27 个模块；Linux `x86_64`/`aarch64` `syscall`/`epoll` 与 macOS `arm64` `kqueue` 待启动。 |
 
 以下基于 `ILLVM.ApiDiff --strict` 对官方 **.NET 11 参考程序集（`Microsoft.NETCore.App.Ref\11.0.1\ref\net11.0`）** 的全量扫描结果持续维护更新，作为后续逐波补全与回归核查的唯一基线。
