@@ -129,6 +129,21 @@ namespace System.Security.Cryptography
 
         [DllImport("illvm_runtime")]
         internal static extern void illvm_csp_release_context(long hProv);
+
+        [DllImport("illvm_runtime")]
+        internal static extern int illvm_ncrypt_delete_key(long hKey);
+
+        [DllImport("illvm_runtime")]
+        internal static extern byte[] illvm_ncrypt_sign_hash(long hKey, byte[] hash, int flags);
+
+        [DllImport("illvm_runtime")]
+        internal static extern int illvm_ncrypt_verify_signature(long hKey, byte[] hash, byte[] signature, int flags);
+
+        [DllImport("illvm_runtime")]
+        internal static extern byte[] illvm_ncrypt_encrypt(long hKey, byte[] data, int flags);
+
+        [DllImport("illvm_runtime")]
+        internal static extern byte[] illvm_ncrypt_decrypt(long hKey, byte[] data, int flags);
     }
 
     public partial class CngKey

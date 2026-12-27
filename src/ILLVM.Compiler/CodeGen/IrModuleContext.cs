@@ -93,6 +93,17 @@ public sealed class IrModuleContext
             if (!expanded.Add(f)) return;
             switch (f)
             {
+                case "+avx512bw":
+                case "+avx512cd":
+                case "+avx512dq":
+                case "+avx512vl":
+                case "+avx512vbmi":
+                    AddWithDeps("+avx512f");
+                    break;
+                case "+avx512f":
+                    AddWithDeps("+avx2");
+                    AddWithDeps("+fma");
+                    break;
                 case "+avx2":
                     AddWithDeps("+avx");
                     break;

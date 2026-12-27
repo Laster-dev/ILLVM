@@ -19,6 +19,11 @@
 #define ILLVM_CPU_BMI2      (1ULL << 12)
 #define ILLVM_CPU_PCLMULQDQ (1ULL << 13)
 #define ILLVM_CPU_LZCNT     (1ULL << 14)
+#define ILLVM_CPU_AVX512F   (1ULL << 15)
+#define ILLVM_CPU_AVX512BW  (1ULL << 16)
+#define ILLVM_CPU_AVX512CD  (1ULL << 17)
+#define ILLVM_CPU_AVX512DQ  (1ULL << 18)
+#define ILLVM_CPU_AVX512VBMI (1ULL << 19)
 
 static volatile int32_t  g_cpu_init = 0;
 static uint64_t          g_cpu_mask = 0;
@@ -58,6 +63,7 @@ uint64_t illvm_pal_cpu_features(void) {
     uint32_t max_leaf = 0, b = 0, c = 0, d = 0;
     illvm_cpuid(0u, 0u, &max_leaf, &b, &c, &d);
 
+    uint64_t xcr0 = 0;
     if (max_leaf >= 1u) {
         uint32_t a1 = 0, b1 = 0, c1 = 0, d1 = 0;
         illvm_cpuid(1u, 0u, &a1, &b1, &c1, &d1);
@@ -74,7 +80,7 @@ uint64_t illvm_pal_cpu_features(void) {
         /* OSXSAVE (bit 27) + AVX (bit 28) + XCR0[1:2] (XMM + YMM) */
         int os_avx = ((c1 & (1u << 27)) != 0u) && ((c1 & (1u << 28)) != 0u);
         if (os_avx) {
-            uint64_t xcr0 = illvm_xgetbv0();
+            xcr0 = illvm_xgetbv0();
             if ((xcr0 & 0x6ULL) == 0x6ULL) {
                 mask |= ILLVM_CPU_AVX;
                 if (c1 & (1u << 12)) mask |= ILLVM_CPU_FMA;
@@ -88,6 +94,14 @@ uint64_t illvm_pal_cpu_features(void) {
         if ((mask & ILLVM_CPU_AVX) != 0ULL && (b7 & (1u << 5))) mask |= ILLVM_CPU_AVX2;
         if (b7 & (1u << 3)) mask |= ILLVM_CPU_BMI1;
         if (b7 & (1u << 8)) mask |= ILLVM_CPU_BMI2;
+        /* AVX-512 OS state: XCR0 bits 1,2,5,6,7 == 0xE6 */
+        if ((xcr0 & 0xE6ULL) == 0xE6ULL && (b7 & (1u << 16))) {
+            mask |= ILLVM_CPU_AVX512F;
+            if (b7 & (1u << 30)) mask |= ILLVM_CPU_AVX512BW;
+            if (b7 & (1u << 28)) mask |= ILLVM_CPU_AVX512CD;
+            if (b7 & (1u << 17)) mask |= ILLVM_CPU_AVX512DQ;
+            if (c7 & (1u << 1))  mask |= ILLVM_CPU_AVX512VBMI;
+        }
     }
 
     uint32_t max_ext = 0;

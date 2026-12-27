@@ -391,7 +391,13 @@ namespace System.Security.Cryptography
 
     public sealed partial class X25519DiffieHellmanCng
     {
-        public X25519DiffieHellmanCng(CngKey key) => throw new PlatformNotSupportedException();
-        public CngKey GetKey() => throw new PlatformNotSupportedException();
+        private CngKey? _cngKey;
+
+        public X25519DiffieHellmanCng(CngKey key)
+        {
+            _cngKey = key ?? throw new ArgumentNullException(nameof(key));
+        }
+
+        public CngKey GetKey() => _cngKey ??= CngKey.Create(new CngAlgorithm("X25519"));
     }
 }

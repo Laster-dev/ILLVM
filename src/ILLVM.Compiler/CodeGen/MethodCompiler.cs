@@ -6485,6 +6485,92 @@ public sealed class MethodCompiler
             }
         }
 
+        // 8.5 AVX-512F (<16 x float>, <8 x double>, <16 x i32>)
+        if (decl == "System.Runtime.Intrinsics.X86.Avx512F" &&
+            resolved.Parameters.Count >= 2 &&
+            resolved.Parameters[0].ParameterType is GenericInstanceType zmmGit &&
+            zmmGit.GenericArguments.Count == 1 &&
+            name is "Add" or "Subtract" or "Multiply" or "Divide" or "FusedMultiplyAdd")
+        {
+            var elemMeta = zmmGit.GenericArguments[0].MetadataType;
+            string? llvmVec = elemMeta switch
+            {
+                MetadataType.Single => "<16 x float>",
+                MetadataType.Double => "<8 x double>",
+                MetadataType.Int32 => "<16 x i32>",
+                _ => null
+            };
+            if (llvmVec != null)
+            {
+                _usedTargetFeatures.Add("+avx512f");
+                var layout512 = _types.GetOrCreateLayout(retTypeRef);
+                string t256 = layout512.InstanceFields[0].LlvmType;
+                string t128 = GetVector256Element128LlvmType(layout512.InstanceFields[0].ConcreteFieldType);
+
+                string Unpack512(string val512, string s512)
+                {
+                    var lo256 = NextTemp();
+                    var hi256 = NextTemp();
+                    _funcs.AppendLine($"  {lo256} = extractvalue {s512} {val512}, 0");
+                    _funcs.AppendLine($"  {hi256} = extractvalue {s512} {val512}, 1");
+                    string vLo = UnpackVector256ToLlvmVec(lo256, t256, t128, "<4 x i64>");
+                    string vHi = UnpackVector256ToLlvmVec(hi256, t256, t128, "<4 x i64>");
+                    var v8 = NextTemp();
+                    _funcs.AppendLine($"  {v8} = shufflevector <4 x i64> {vLo}, <4 x i64> {vHi}, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>");
+                    var cast = NextTemp();
+                    _funcs.AppendLine($"  {cast} = bitcast <8 x i64> {v8} to {llvmVec}");
+                    return cast;
+                }
+
+                string Pack512(string vecVal)
+                {
+                    var v8 = NextTemp();
+                    var vLo = NextTemp();
+                    var vHi = NextTemp();
+                    _funcs.AppendLine($"  {v8} = bitcast {llvmVec} {vecVal} to <8 x i64>");
+                    _funcs.AppendLine($"  {vLo} = shufflevector <8 x i64> {v8}, <8 x i64> undef, <4 x i32> <i32 0, i32 1, i32 2, i32 3>");
+                    _funcs.AppendLine($"  {vHi} = shufflevector <8 x i64> {v8}, <8 x i64> undef, <4 x i32> <i32 4, i32 5, i32 6, i32 7>");
+                    string pLo = PackLlvmVecToVector256(vLo, "<4 x i64>", t256, t128);
+                    string pHi = PackLlvmVecToVector256(vHi, "<4 x i64>", t256, t128);
+                    var r0 = NextTemp();
+                    var r1 = NextTemp();
+                    _funcs.AppendLine($"  {r0} = insertvalue {retLlvm} undef, {t256} {pLo}, 0");
+                    _funcs.AppendLine($"  {r1} = insertvalue {retLlvm} {r0}, {t256} {pHi}, 1");
+                    return r1;
+                }
+
+                if (name == "FusedMultiplyAdd" && paramCount == 3 && elemMeta == MetadataType.Single)
+                {
+                    const string fn = "llvm.fma.v16f32";
+                    _mod.DeclareRaw(fn, $"declare <16 x float> @{fn}(<16 x float>, <16 x float>, <16 x float>)");
+                    var (cV, cS) = Pop(stack);
+                    var (bV, bS) = Pop(stack);
+                    var (aV, aS) = Pop(stack);
+                    string av = Unpack512(aV, aS.LlvmType);
+                    string bv = Unpack512(bV, bS.LlvmType);
+                    string cv = Unpack512(cV, cS.LlvmType);
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {res} = call <16 x float> @{fn}(<16 x float> {av}, <16 x float> {bv}, <16 x float> {cv})");
+                    Push(stack, new StackSlot(retLlvm, false), Pack512(res));
+                    return true;
+                }
+                if (paramCount == 2)
+                {
+                    var (rV, rS) = Pop(stack);
+                    var (lV, lS) = Pop(stack);
+                    string lv = Unpack512(lV, lS.LlvmType);
+                    string rv = Unpack512(rV, rS.LlvmType);
+                    string op = elemMeta == MetadataType.Int32
+                        ? (name == "Add" ? "add" : "sub")
+                        : (name switch { "Add" => "fadd", "Subtract" => "fsub", "Multiply" => "fmul", _ => "fdiv" });
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {res} = {op} {llvmVec} {lv}, {rv}");
+                    Push(stack, new StackSlot(retLlvm, false), Pack512(res));
+                    return true;
+                }
+            }
+        }
+
         // 9. AES-NI
         if (decl == "System.Runtime.Intrinsics.X86.Aes")
         {

@@ -856,3 +856,8 @@ int64_t illvm_quic_stream_open(int64_t hConn, int32_t isUni) { (void)hConn; (voi
 int32_t illvm_quic_stream_send(int64_t hStream, void* data, int32_t off, int32_t cnt, int32_t fin) { (void)hStream; (void)data; (void)off; (void)cnt; (void)fin; return -1; }
 int32_t illvm_quic_stream_recv(int64_t hStream, void* buf, int32_t off, int32_t cnt) { (void)hStream; (void)buf; (void)off; (void)cnt; return 0; }
 void illvm_quic_stream_close(int64_t hStream) { (void)hStream; }
+int32_t illvm_ncrypt_delete_key(int64_t hKey) { (void)hKey; return 0; }
+void* illvm_ncrypt_sign_hash(int64_t hKey, void* hashArr, int32_t flags) { (void)hKey; (void)hashArr; (void)flags; return illvm_array_alloc(0, 1, 0); }
+int32_t illvm_ncrypt_verify_signature(int64_t hKey, void* hashArr, void* sigArr, int32_t flags) { (void)hKey; (void)hashArr; (void)sigArr; (void)flags; return 0; }
+void* illvm_ncrypt_encrypt(int64_t hKey, void* dataArr, int32_t flags) { (void)hKey; (void)dataArr; (void)flags; return illvm_array_alloc(0, 1, 0); }
+void* illvm_ncrypt_decrypt(int64_t hKey, void* dataArr, int32_t flags) { (void)hKey; (void)dataArr; (void)flags; return illvm_array_alloc(0, 1, 0); }

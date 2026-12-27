@@ -39,6 +39,16 @@ typedef SECURITY_STATUS (__stdcall *PFN_NCryptExportKey)(
     NCRYPT_KEY_HANDLE hKey, NCRYPT_KEY_HANDLE hExportKey, const WCHAR* pszBlobType, void* pParameterList, BYTE* pbOutput, DWORD cbOutput, DWORD* pcbResult, DWORD dwFlags);
 typedef SECURITY_STATUS (__stdcall *PFN_NCryptSecretAgreement)(
     NCRYPT_KEY_HANDLE hPrivKey, NCRYPT_KEY_HANDLE hPubKey, NCRYPT_SECRET_HANDLE* phAgreedSecret, DWORD dwFlags);
+typedef SECURITY_STATUS (__stdcall *PFN_NCryptDeleteKey)(
+    NCRYPT_KEY_HANDLE hKey, DWORD dwFlags);
+typedef SECURITY_STATUS (__stdcall *PFN_NCryptEncrypt)(
+    NCRYPT_KEY_HANDLE hKey, BYTE* pbInput, DWORD cbInput, void* pPaddingInfo, BYTE* pbOutput, DWORD cbOutput, DWORD* pcbResult, DWORD dwFlags);
+typedef SECURITY_STATUS (__stdcall *PFN_NCryptDecrypt)(
+    NCRYPT_KEY_HANDLE hKey, BYTE* pbInput, DWORD cbInput, void* pPaddingInfo, BYTE* pbOutput, DWORD cbOutput, DWORD* pcbResult, DWORD dwFlags);
+typedef SECURITY_STATUS (__stdcall *PFN_NCryptSignHash)(
+    NCRYPT_KEY_HANDLE hKey, void* pPaddingInfo, BYTE* pbHashValue, DWORD cbHashValue, BYTE* pbSignature, DWORD cbSignature, DWORD* pcbResult, DWORD dwFlags);
+typedef SECURITY_STATUS (__stdcall *PFN_NCryptVerifySignature)(
+    NCRYPT_KEY_HANDLE hKey, void* pPaddingInfo, BYTE* pbHashValue, DWORD cbHashValue, BYTE* pbSignature, DWORD cbSignature, DWORD dwFlags);
 
 /* advapi32.dll CryptoAPI 函数指针 */
 typedef BOOL (__stdcall *PFN_CryptAcquireContextW)(
@@ -54,6 +64,11 @@ static PFN_NCryptFreeObject          g_pNCryptFreeObject = 0;
 static PFN_NCryptGetProperty         g_pNCryptGetProperty = 0;
 static PFN_NCryptExportKey           g_pNCryptExportKey = 0;
 static PFN_NCryptSecretAgreement     g_pNCryptSecretAgreement = 0;
+static PFN_NCryptDeleteKey           g_pNCryptDeleteKey = 0;
+static PFN_NCryptEncrypt             g_pNCryptEncrypt = 0;
+static PFN_NCryptDecrypt             g_pNCryptDecrypt = 0;
+static PFN_NCryptSignHash            g_pNCryptSignHash = 0;
+static PFN_NCryptVerifySignature     g_pNCryptVerifySignature = 0;
 static volatile int32_t              g_ncrypt_init_done = 0;
 
 static PFN_CryptAcquireContextW      g_pCryptAcquireContextW = 0;
@@ -75,6 +90,11 @@ static int32_t ncrypt_ensure_init(void) {
     g_pNCryptGetProperty = (PFN_NCryptGetProperty)GetProcAddress(mod, "NCryptGetProperty");
     g_pNCryptExportKey = (PFN_NCryptExportKey)GetProcAddress(mod, "NCryptExportKey");
     g_pNCryptSecretAgreement = (PFN_NCryptSecretAgreement)GetProcAddress(mod, "NCryptSecretAgreement");
+    g_pNCryptDeleteKey = (PFN_NCryptDeleteKey)GetProcAddress(mod, "NCryptDeleteKey");
+    g_pNCryptEncrypt = (PFN_NCryptEncrypt)GetProcAddress(mod, "NCryptEncrypt");
+    g_pNCryptDecrypt = (PFN_NCryptDecrypt)GetProcAddress(mod, "NCryptDecrypt");
+    g_pNCryptSignHash = (PFN_NCryptSignHash)GetProcAddress(mod, "NCryptSignHash");
+    g_pNCryptVerifySignature = (PFN_NCryptVerifySignature)GetProcAddress(mod, "NCryptVerifySignature");
 
     __atomic_store_n(&g_ncrypt_init_done, 1, __ATOMIC_RELEASE);
     return g_pNCryptOpenStorageProvider != 0 ? 1 : 0;
@@ -211,4 +231,56 @@ int64_t illvm_csp_acquire_context(void* containerObj, void* providerObj, int32_t
 void illvm_csp_release_context(int64_t hProv) {
     if (hProv == 0 || !g_pCryptReleaseContext) return;
     g_pCryptReleaseContext((HCRYPTPROV)(uintptr_t)hProv, 0u);
+}
+
+int32_t illvm_ncrypt_delete_key(int64_t hKey) {
+    if (hKey == 0 || !ncrypt_ensure_init() || !g_pNCryptDeleteKey) return 0;
+    return g_pNCryptDeleteKey((NCRYPT_KEY_HANDLE)(uintptr_t)hKey, 0u) == 0 ? 1 : 0;
+}
+
+void* illvm_ncrypt_sign_hash(int64_t hKey, void* hashArr, int32_t flags) {
+    if (hKey == 0 || !hashArr || !ncrypt_ensure_init() || !g_pNCryptSignHash) return illvm_array_alloc(0, 1, 0);
+    IllvmArray* ha = (IllvmArray*)hashArr;
+    DWORD cbSig = 0;
+    SECURITY_STATUS st = g_pNCryptSignHash((NCRYPT_KEY_HANDLE)(uintptr_t)hKey, 0, (BYTE*)(ha + 1), (DWORD)ha->length, 0, 0u, &cbSig, (DWORD)flags);
+    if (st != 0 || cbSig == 0u) return illvm_array_alloc(0, 1, 0);
+    IllvmArray* out = illvm_array_alloc((int32_t)cbSig, 1, 0);
+    if (!out) return 0;
+    st = g_pNCryptSignHash((NCRYPT_KEY_HANDLE)(uintptr_t)hKey, 0, (BYTE*)(ha + 1), (DWORD)ha->length, (BYTE*)(out + 1), cbSig, &cbSig, (DWORD)flags);
+    return (st == 0) ? (void*)out : (void*)illvm_array_alloc(0, 1, 0);
+}
+
+int32_t illvm_ncrypt_verify_signature(int64_t hKey, void* hashArr, void* sigArr, int32_t flags) {
+    if (hKey == 0 || !hashArr || !sigArr || !ncrypt_ensure_init() || !g_pNCryptVerifySignature) return 0;
+    IllvmArray* ha = (IllvmArray*)hashArr;
+    IllvmArray* sa = (IllvmArray*)sigArr;
+    return g_pNCryptVerifySignature(
+        (NCRYPT_KEY_HANDLE)(uintptr_t)hKey, 0,
+        (BYTE*)(ha + 1), (DWORD)ha->length,
+        (BYTE*)(sa + 1), (DWORD)sa->length,
+        (DWORD)flags) == 0 ? 1 : 0;
+}
+
+void* illvm_ncrypt_encrypt(int64_t hKey, void* dataArr, int32_t flags) {
+    if (hKey == 0 || !dataArr || !ncrypt_ensure_init() || !g_pNCryptEncrypt) return illvm_array_alloc(0, 1, 0);
+    IllvmArray* da = (IllvmArray*)dataArr;
+    DWORD cbOut = 0;
+    SECURITY_STATUS st = g_pNCryptEncrypt((NCRYPT_KEY_HANDLE)(uintptr_t)hKey, (BYTE*)(da + 1), (DWORD)da->length, 0, 0, 0u, &cbOut, (DWORD)flags);
+    if (st != 0 || cbOut == 0u) return illvm_array_alloc(0, 1, 0);
+    IllvmArray* out = illvm_array_alloc((int32_t)cbOut, 1, 0);
+    if (!out) return 0;
+    st = g_pNCryptEncrypt((NCRYPT_KEY_HANDLE)(uintptr_t)hKey, (BYTE*)(da + 1), (DWORD)da->length, 0, (BYTE*)(out + 1), cbOut, &cbOut, (DWORD)flags);
+    return (st == 0) ? (void*)out : (void*)illvm_array_alloc(0, 1, 0);
+}
+
+void* illvm_ncrypt_decrypt(int64_t hKey, void* dataArr, int32_t flags) {
+    if (hKey == 0 || !dataArr || !ncrypt_ensure_init() || !g_pNCryptDecrypt) return illvm_array_alloc(0, 1, 0);
+    IllvmArray* da = (IllvmArray*)dataArr;
+    DWORD cbOut = 0;
+    SECURITY_STATUS st = g_pNCryptDecrypt((NCRYPT_KEY_HANDLE)(uintptr_t)hKey, (BYTE*)(da + 1), (DWORD)da->length, 0, 0, 0u, &cbOut, (DWORD)flags);
+    if (st != 0 || cbOut == 0u) return illvm_array_alloc(0, 1, 0);
+    IllvmArray* out = illvm_array_alloc((int32_t)cbOut, 1, 0);
+    if (!out) return 0;
+    st = g_pNCryptDecrypt((NCRYPT_KEY_HANDLE)(uintptr_t)hKey, (BYTE*)(da + 1), (DWORD)da->length, 0, (BYTE*)(out + 1), cbOut, &cbOut, (DWORD)flags);
+    return (st == 0) ? (void*)out : (void*)illvm_array_alloc(0, 1, 0);
 }

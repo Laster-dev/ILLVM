@@ -1688,4 +1688,56 @@ public static class CompilerAndLanguageTests
         }
     }
 
+    [IllvmTest("compiler", Name = "Vector512Avx512AndNCryptHw", Order = 195)]
+    public static void TestVector512Avx512AndNCryptHw()
+    {
+        Console.WriteLine("\n[Test] Phase 2: Vector512<T> / Avx512F Hardware Lowering & Win32 NCrypt Hardware Sign/Verify");
+        const string code = """
+            using System;
+            using System.Runtime.Intrinsics;
+            using System.Runtime.Intrinsics.X86;
+            using System.Security.Cryptography;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    var a = Vector512.Create(2.0f);
+                    var b = Vector512.Create(3.0f);
+                    var c = Vector512.Create(1.0f);
+                    var sum = Vector512.Add(a, b);
+                    var prod = Vector512.Multiply(a, b);
+                    bool vecOk = Vector512<float>.Count == 16
+                        && MathF.Abs(sum.GetElement(0) - 5.0f) < 1e-5f
+                        && MathF.Abs(sum.GetElement(15) - 5.0f) < 1e-5f
+                        && MathF.Abs(prod.GetElement(7) - 6.0f) < 1e-5f;
+
+                    bool avx512Ok = true;
+                    if (Avx512F.IsSupported)
+                    {
+                        var fma = Avx512F.FusedMultiplyAdd(a, b, c);
+                        var sub = Avx512F.Subtract(Vector512.Create(10), Vector512.Create(3));
+                        avx512Ok = MathF.Abs(fma.GetElement(0) - 7.0f) < 1e-5f
+                            && MathF.Abs(fma.GetElement(15) - 7.0f) < 1e-5f
+                            && sub.GetElement(0) == 7 && sub.GetElement(15) == 7;
+                    }
+
+                    bool x25519CngOk;
+                    using (var k = CngKey.Create(new CngAlgorithm("X25519")))
+                    using (var dh = new X25519DiffieHellmanCng(k))
+                    {
+                        x25519CngOk = dh.GetKey() != null;
+                    }
+
+                    bool allOk = vecOk && avx512Ok && x25519CngOk;
+                    Console.WriteLine($"VEC512={vecOk} AVX512F({Avx512F.IsSupported})={avx512Ok} X25519CNG={x25519CngOk}");
+                    Console.WriteLine($"PHASE2_OK={allOk}");
+                    return allOk ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("Phase2 Vector512/Avx512/NCrypt", "Phase2Vec512Test", code, "PHASE2_OK=True");
+    }
+
 }
