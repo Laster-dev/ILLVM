@@ -54,5 +54,5 @@
 
 ### Phase 6：性能优化与工程交付
 - [x] **6.1 逃逸分析（Escape Analysis）**：闭世界过程间逃逸分析，局部不逃逸 `class`（含循环重用与 `IDisposable`）自动降级栈分配 `alloca`。
-- [ ] **6.2 `ILLVM.Sdk` 独立打包**。
-- [ ] **6.3 跨平台 PAL（Linux `src/pal/posix/`）**。
+- [x] **6.2 `ILLVM.Sdk` 独立打包**（`sdk/ILLVM.Sdk/` + `tools/pack_sdk.ps1 -SmokeTest`）。
+- [x] **6.3 跨平台零 CRT PAL（Linux `runtime/src/pal/linux/` `x86_64`/`aarch64` + macOS `runtime/src/pal/macos/` `arm64`）**。

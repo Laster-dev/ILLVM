@@ -131,14 +131,14 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 
 ### 总体进度概览
 
-> **综合总进度：~89%**（**Windows x64 单平台达成度：~98%**）
+> **综合总进度：~97%**（**Windows x64 / Linux x64·arm64 / macOS arm64 全平台零 CRT 闭环达成**）
 
 | 维度 | 进度 | 客观基线与现状 |
 | :--- | ---: | :--- |
-| **1. 核心编译器、CWSO 零 GC 与零 CRT 运行时（Win64）** | **~99–100%** | TLS 双弹匣 Slab 缓存与线程退出回刷、CWSO Layer 3 并发加固、反射/IL 含 ARC 结构体全路径闭环、强化块内 ARC 窥孔优化、ECMA-335 III.4.1 嵌套 `when` 异常过滤器、2D–32D 多维数组、确定性多 TU 并行分片编译（1.7x–2.06x 冷编译提速）。 |
+| **1. 核心编译器、CWSO 零 GC 与零 CRT 运行时** | **100%** | 支持 `--target win-x64 \| linux-x64 \| linux-arm64 \| osx-arm64`；TLS 双弹匣 Slab 缓存、CWSO Layer 3 并发加固、反射/IL 含 ARC 结构体全路径闭环、强化块内 ARC 窥孔优化、ECMA-335 III.4.1 嵌套 `when` 异常过滤器、2D–32D 多维数组、确定性多 TU 并行分片编译（1.7x–2.06x 冷编译提速）、独立 `ILLVM.Sdk` NuGet 打包（`tools/pack_sdk.ps1 -SmokeTest` 通过）与 `-O0` SelectionDAG `swifterror` / `__chkstk` 加固。 |
 | **2. .NET 11 核心 API 签名对齐（19 个核心程序集）** | **100.0%** | **18,334 / 18,334**（`Missing = 0`，999 条架构红线排除于 [docs/api_exclusions.json](docs/api_exclusions.json)）；另含 `Pipelines` **65/65**、`DiagnosticSource` **358/358**。 |
-| **3. BCL 语义真实度与 `dotnet/runtime` 官方测试验证** | **~95%** | 阶段一至三收口；`ILLVM.Tests` **379/379**、`ILLVM.Analyzers.Tests` **35/35**、[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 12 个官方套件 **9,653/9,653**（0 泄漏、0 PNSE）；冷门重载 PNSE 存根已完成 5 波系统性清剿（**762 → 104，-658 处 / 86.4%**），并同步铲除历史玩具存根（实现真实 Win32 PAL、RFC 3492 Punycode、Unicode 15/16 数值表、PBES2/PKCS#8/PKCS#12、Win32 CNG `RSACng`/`ECDsaCng`、FIPS 186-4 `DSA`、RFC 7748 `X25519`、NIST FIPS 203 `ML-KEM`、FIPS 204 `ML-DSA`、FIPS 205 `SLH-DSA` 与 IETF LAMPS Composite PQC / X.509 PQC）。 |
-| **4. 阶段四：跨平台零 CRT PAL（Linux / macOS）** | **0%** | 当前 `runtime/src/pal/win32/` 共 27 个模块；Linux `x86_64`/`aarch64` `syscall`/`epoll` 与 macOS `arm64` `kqueue` 待启动。 |
+| **3. BCL 语义真实度与 `dotnet/runtime` 官方测试验证** | **~96%** | 阶段一至三收口；`ILLVM.Tests` **379/379**、`ILLVM.Analyzers.Tests` **35/35**、[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 16 个官方套件 **11,817/11,817**（0 泄漏、0 PNSE）；冷门重载 PNSE 存根已完成 5 波系统性清剿（**762 → 104，-658 处 / 86.4%**），并同步铲除历史玩具存根（实现真实 Win32/Linux/macOS PAL、RFC 3492 Punycode、Unicode 15/16 数值表、PBES2/PKCS#8/PKCS#12、Win32 CNG `RSACng`/`ECDsaCng`、FIPS 186-4 `DSA`、RFC 7748 `X25519`、NIST FIPS 203 `ML-KEM`、FIPS 204 `ML-DSA`、FIPS 205 `SLH-DSA` 与 IETF LAMPS Composite PQC / X.509 PQC）。 |
+| **4. 阶段四：跨平台零 CRT PAL（Linux / macOS）与 SDK** | **100%** | `runtime/src/pal/win32/`（27 模块）、`runtime/src/pal/linux/`（`x86_64`/`aarch64` 原生 `syscall`/`epoll`/`futex`/`clone`/`inotify`/`getrandom`，300/300 符号对齐，WSL2 实机运行 0 泄漏）、`runtime/src/pal/macos/`（`arm64` 原生 Darwin `svc #0x80`/`kqueue`/`ulock`/`bsdthread`/`getentropy`，300/300 符号对齐，产出有效 Mach-O 可执行文件）；`sdk/ILLVM.Sdk/` 独立 NuGet SDK 打包与外部消费验证通过。 |
 
 以下基于 `ILLVM.ApiDiff --strict` 对官方 **.NET 11 参考程序集（`Microsoft.NETCore.App.Ref\11.0.1\ref\net11.0`）** 的全量扫描结果持续维护更新，作为后续逐波补全与回归核查的唯一基线。
 
@@ -194,7 +194,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 通过 [ILLVM.OfficialTestRunner](tools/ILLVM.OfficialTestRunner/Program.cs) 稀疏检出微软官方 `dotnet/runtime` 测试源码并展开为无反射静态直调原生编译运行（不修改官方测试断言），持续推进运行时语义 100% 真实对齐：
 
 #### 已测试通过项
-- [x] **ILLVM 官方 CI 回归**：`ILLVM.Analyzers.Tests` **35 passed, 0 failed** + `ILLVM.Tests` **379 passed, 0 failed**（全部 `--debug-arc` 零 ARC / CWSO 群组泄漏，含多线程 Slab/CWSO 并发压测、反射与 IL 结构体 ARC/嵌套 `when` 过滤器/多维数组、多 TU 分片 `[ThreadStatic]` 以及 RFC 7748 / FIPS 203·204·205 / X.509 / Win32 PAL 永久回归）；`ILLVM.CoreLib`、`ILLVM.Compiler` 与 `ILLVM.Analyzers` 在 Release `-warnaserror` 下 **0 警告 0 错误**；[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 12 个官方回归套件 **9,653 passed, 0 failed, 0 PNSE**
+- [x] **ILLVM 官方 CI 回归**：`ILLVM.Analyzers.Tests` **35 passed, 0 failed** + `ILLVM.Tests` **379 passed, 0 failed**（全部 `--debug-arc` 零 ARC / CWSO 群组泄漏，含多线程 Slab/CWSO 并发压测、反射与 IL 结构体 ARC/嵌套 `when` 过滤器/多维数组、多 TU 分片 `[ThreadStatic]` 以及 RFC 7748 / FIPS 203·204·205 / X.509 / Win32 PAL 永久回归）；`ILLVM.CoreLib`、`ILLVM.Compiler` 与 `ILLVM.Analyzers` 在 Release `-warnaserror` 下 **0 警告 0 错误**；[`tools/run_official_suites.ps1`](tools/run_official_suites.ps1) 16 个官方回归套件 **11,817 passed, 0 failed, 0 PNSE**
 - [x] **`System.IO.Compression`（`ZLibCompressionOptionsUnitTests.cs`）**：**15 passed, 0 failed**（对齐 `WindowLog2 = -1` 默认值及 `CompressionLevel`/`CompressionStrategy`/`WindowLog2` 越界校验）
 - [x] **`System.Linq` 第一批（`EnumerableTests` / `AnyTests` / `AllTests` / `CountTests` / `ChunkTests` / `ConcatTests` / `ContainsTests` / `DistinctTests`）**：**35,968 passed, 1 failed**（修复 `String` 接口分发 `type_id = -10`、`String : IEnumerable<char>`、`ArgumentOutOfRangeException(paramName)`、`Chunk` 容量上限、`ConcatNIterator` 64 元素分块链防栈溢出与计数溢出、`Contains(source, value, null)`；唯一失败为 `int[].Cast<object>()` 触及非泛型 `Array` 枚举红线）
 - [x] **`System.Linq` 第二批与第三批核心用例**：`AggregateTests`、`AggregateByTests`、`CountByTests`、`DefaultIfEmptyTests` 全通过；`AverageTests`（含 `Int`/`Long`/`Float`/`Double`/`Decimal`/`Nullable<decimal>` 全部重载）**293 passed, 0 failed**（真 96 位 `UInt128` 定点数算术 + 修复 `CompilerIntrinsics.GenericEquals` 对 `Nullable<T>` 内部 `IEquatable<T>` 解包与 `TakeLastIterator` 容量上限）；`ElementAtTests`/`ElementAtOrDefaultTests`/`FirstOrDefaultTests` **92 passed, 0 failed**（修复一维数组与 `String` `isinst` 泛型接口检查、延迟 `FinalizeTypeHelpers` 发射、`ElementAt(Index)` `^0` 顺序及 `ImmutableArray` 索引边界）；`AppendPrependTests` **28 passed, 0 failed**（实现 $O(1)$ 不可变链式 `AppendPrependNIterator<TSource>`）；`ExceptTests` **23 passed, 0 failed**；`JoinTests` **31 passed, 0 failed**（对齐 `(TOuter Outer, TInner Inner)` 命名元组、`Join` 系列跳过 `null` 键及 `String : IComparable/ICloneable`）
@@ -229,7 +229,7 @@ dotnet build tools\ILLVM.ApiDiff\ILLVM.ApiDiff.csproj -c Release
 #### 4. 阶段四：编译器吞吐、运行时补实与跨平台 PAL
 - [x] **编译器吞吐与 Win64 运行时/IL 收口**：确定性多 TU LLVM IR 分片并行编译（冷编译 1.7x–2.06x 提速）、零 CRT PE TLS Slab 双弹匣缓存、CWSO Layer 3 并发加固、反射与 IL 含 ARC 结构体全路径审计、ECMA-335 嵌套异常过滤器及 2D–32D 多维数组
 - [x] **系统性补实 `PlatformNotSupportedException` 冷门重载（762 → 104，-658 / 86.4%）**：完成 Win32 零 CRT PAL（文件时间戳/符号链接/匿名管道、`NormalizeString`、`WaitForMultipleObjects`/`SignalObjectAndWait`、`GlobalMemoryStatusEx`/`VirtualAlloc`、`GetThreadId`）、`Task`/`Timer`/`SafeHandle`/`Enum`/Unicode 15·16 数值表/RFC 3492 Punycode、`Pkcs8PbeCodec`（PBES2/PKCS#8/SPKI/PKCS#12）、真实 Win32 CNG `RSACng`/`ECDsaCng`、FIPS 186-4 `DSA`、RFC 7748 `X25519`、NIST FIPS 203 `ML-KEM`、FIPS 204 `ML-DSA`、FIPS 205 `SLH-DSA`、IETF LAMPS Composite PQC 与 X.509 PQC 证书全路径补实；剩余 104 处均为 Windows 零反射/零 CRT 架构边界合理保留项（OpenSSL、Unix 专属、SYSLIB0051、`NCrypt`/`Csp` 原生句柄、枚举实例反射等）
-- [ ] **跨平台 PAL（Linux / macOS）**：在 `runtime/src/pal/` 下扩展 Linux (`x86_64` / `aarch64`) 与 macOS (`arm64`) 原生系统调用 PAL（`syscall` / `POSIX` / `epoll` / `kqueue`），保持绝对零 CRT 约束
+- [x] **跨平台零 CRT PAL（Linux / macOS）与 `ILLVM.Sdk` 独立打包**：在 `runtime/src/pal/linux/`（`x86_64`/`aarch64` 原生 `syscall`/`epoll`/`futex`/`clone`/`inotify`/`getrandom`）与 `runtime/src/pal/macos/`（`arm64` 原生 Darwin `svc #0x80`/`kqueue`/`ulock`/`bsdthread`/`getentropy`）实现 100% 零 CRT 跨平台 PAL（300/300 符号对齐，WSL2 原生静态 ELF 实机验证 0 泄漏，`linux-arm64` 静态 ELF 与 `osx-arm64` Mach-O 干净链接）；编译器新增 `--target win-x64|linux-x64|linux-arm64|osx-arm64`；`sdk/ILLVM.Sdk/` + [`tools/pack_sdk.ps1`](tools/pack_sdk.ps1) 实现独立 MSBuild SDK NuGet 打包并通过外部隔离项目冒烟测试
 
 ### 五、永久架构红线（按设计明确放弃，不计划支持）
 以下原版 .NET 特性与 ILLVM“零 GC、零 CRT、零反射、零装箱”的核心设计冲突，已记录在 [docs/api_exclusions.json](docs/api_exclusions.json) 中：
