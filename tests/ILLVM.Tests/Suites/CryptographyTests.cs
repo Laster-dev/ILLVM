@@ -923,4 +923,60 @@ public static class CryptographyTests
         }
     }
 
+    [IllvmTest("crypto", Name = "SystemFormatsAsn1RoundTrip", Order = 830)]
+    public static void TestSystemFormatsAsn1RoundTrip()
+    {
+        Console.WriteLine("\n[Test] Stage D: Public System.Formats.Asn1 (Asn1Tag / AsnWriter / AsnReader DER round-trip)");
+        const string code = """
+            using System;
+            using System.Formats.Asn1;
+            using System.Numerics;
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    var writer = new AsnWriter(AsnEncodingRules.DER);
+                    using (writer.PushSequence())
+                    {
+                        writer.WriteBoolean(true);
+                        writer.WriteInteger(42);
+                        writer.WriteInteger(BigInteger.Parse("123456789012345678901234567890"));
+                        writer.WriteObjectIdentifier("1.2.840.113549.1.1.11");
+                        writer.WriteOctetString(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF });
+                        writer.WriteBitString(new byte[] { 0xA0 }, unusedBitCount: 4);
+                        writer.WriteCharacterString(UniversalTagNumber.UTF8String, "ILLVM-ASN1");
+                        writer.WriteNull();
+                    }
+
+                    byte[] der = writer.Encode();
+                    var reader = new AsnReader(der, AsnEncodingRules.DER);
+                    var seq = reader.ReadSequence();
+                    reader.ThrowIfNotEmpty();
+
+                    bool b = seq.ReadBoolean();
+                    bool iOk = seq.TryReadInt32(out int i32) && i32 == 42;
+                    BigInteger bi = seq.ReadInteger();
+                    string oid = seq.ReadObjectIdentifier();
+                    byte[] oct = seq.ReadOctetString();
+                    byte[] bits = seq.ReadBitString(out int unused);
+                    string text = seq.ReadCharacterString(UniversalTagNumber.UTF8String);
+                    seq.ReadNull();
+                    seq.ThrowIfNotEmpty();
+
+                    bool ok = b && iOk
+                        && bi == BigInteger.Parse("123456789012345678901234567890")
+                        && oid == "1.2.840.113549.1.1.11"
+                        && oct.Length == 4 && oct[0] == 0xDE && oct[3] == 0xEF
+                        && bits.Length == 1 && bits[0] == 0xA0 && unused == 4
+                        && text == "ILLVM-ASN1";
+                    Console.WriteLine($"ASN1_OK={ok}");
+                    return ok ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("StageD System.Formats.Asn1", "StageDAsn1Test", code, "ASN1_OK=True");
+    }
+
 }

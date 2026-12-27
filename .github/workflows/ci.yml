@@ -71,3 +71,11 @@ jobs:
       - name: Run Full Native AOT End-to-End Test Suite (ILLVM.Tests --debug-arc)
         shell: pwsh
         run: dotnet run --project tests/ILLVM.Tests/ILLVM.Tests.csproj -c Release
+
+      - name: Run Official dotnet/runtime BCL Regression Suites (32 suites)
+        shell: pwsh
+        run: pwsh -File tools/run_official_suites.ps1
+
+      - name: Pack and Smoke-Test Standalone ILLVM.Sdk NuGet Package
+        shell: pwsh
+        run: pwsh -File tools/pack_sdk.ps1 -SmokeTest

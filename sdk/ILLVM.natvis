@@ -1,6 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
-  <!-- ILLVM Native Debug Visualizer for System.Threading.Tasks.Task -->
+  <!-- ILLVM Native Debug Visualizers (Win64 CodeView PDB) -->
+  <Type Name="IllvmString">
+    <DisplayString>{(wchar_t*)data,[length]su}</DisplayString>
+    <StringView>(wchar_t*)data,[length]su</StringView>
+    <Expand>
+      <Item Name="Length">length</Item>
+      <Item Name="StrongRefCount">header.strong_rc</Item>
+    </Expand>
+  </Type>
+
+  <Type Name="IllvmArray">
+    <DisplayString>Array[Length={length}, ElemSize={elem_size}]</DisplayString>
+    <Expand>
+      <Item Name="Length">length</Item>
+      <Item Name="ElementSize">elem_size</Item>
+      <Item Name="StrongRefCount">header.strong_rc</Item>
+    </Expand>
+  </Type>
+
   <Type Name="System_Threading_Tasks_Task">
     <DisplayString Condition="_state == 0">Task [Running]</DisplayString>
     <DisplayString Condition="_state == 1">Task [RanToCompletion]</DisplayString>
