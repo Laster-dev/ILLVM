@@ -176,3 +176,139 @@ IllvmString* illvm_stacktrace_capture(int32_t skipFrames, int32_t maxFrames, int
 
     return illvm_string_from_utf16(outBuf, outLen);
 }
+
+typedef struct {
+    uint32_t ExceptionCode;
+    uint32_t ExceptionFlags;
+    void*    ExceptionRecord;
+    void*    ExceptionAddress;
+    uint32_t NumberParameters;
+    uint64_t ExceptionInformation[15];
+} IllvmExceptionRecord;
+
+typedef struct {
+    IllvmExceptionRecord* ExceptionRecord;
+    void*                 ContextRecord;
+} IllvmExceptionPointers;
+
+__declspec(dllimport) void* __stdcall GetModuleHandleW(const uint16_t* lpModuleName);
+typedef int32_t (__stdcall *PFN_VectoredExceptionHandler)(IllvmExceptionPointers* exInfo);
+__declspec(dllimport) void* __stdcall AddVectoredExceptionHandler(uint32_t first, PFN_VectoredExceptionHandler handler);
+
+static void crash_write_ascii(const char* s) {
+    uint32_t n = 0;
+    while (s[n]) n++;
+    if (n > 0) illvm_pal_stream_write(ILLVM_STD_ERR, s, n);
+}
+
+static void crash_write_hex64(uint64_t v) {
+    static const char hex[] = "0123456789abcdef";
+    char buf[19];
+    buf[0] = '0'; buf[1] = 'x';
+    for (int i = 0; i < 16; i++) buf[2 + i] = hex[(v >> ((15 - i) * 4)) & 0xFu];
+    buf[18] = '\0';
+    crash_write_ascii(buf);
+}
+
+static volatile int32_t g_crash_reported = 0;
+
+static int32_t __stdcall illvm_unhandled_seh_filter(IllvmExceptionPointers* exInfo) {
+    if (!exInfo || !exInfo->ExceptionRecord) return 0;
+    uint32_t code = exInfo->ExceptionRecord->ExceptionCode;
+    if (code != 0xC0000005u && code != 0xC000001Du && code != 0xC00000FDu && code != 0xC0000094u)
+        return 0; /* ignore non-fatal / debugger / C++ exceptions */
+    if (g_crash_reported) return 0;
+    g_crash_reported = 1;
+    {
+        crash_write_ascii("\r\n[ILLVM CRASH] ExceptionCode=");
+        crash_write_hex64((uint64_t)code);
+        crash_write_ascii(" Addr=");
+        crash_write_hex64((uint64_t)(uintptr_t)exInfo->ExceptionRecord->ExceptionAddress);
+        uint64_t base = (uint64_t)(uintptr_t)GetModuleHandleW((const uint16_t*)0);
+        uint64_t caddr = (uint64_t)(uintptr_t)exInfo->ExceptionRecord->ExceptionAddress;
+        if (caddr >= base) {
+            crash_write_ascii(" RVA=");
+            crash_write_hex64(caddr - base);
+        }
+        if (exInfo->ExceptionRecord->NumberParameters >= 2) {
+            crash_write_ascii(" Target=");
+            crash_write_hex64(exInfo->ExceptionRecord->ExceptionInformation[1]);
+        }
+        crash_write_ascii("\r\n");
+    }
+    {
+        uint64_t modBase = (uint64_t)(uintptr_t)GetModuleHandleW((const uint16_t*)0);
+        if (exInfo && exInfo->ContextRecord) {
+            uint64_t rsp = *(const uint64_t*)((const uint8_t*)exInfo->ContextRecord + 0x98);
+            const uint64_t* sp = (const uint64_t*)(uintptr_t)rsp;
+            int printed = 0;
+            for (int i = 0; i < 64 && printed < 10; i++) {
+                uint64_t fa = sp[i];
+                if (fa > modBase && (fa - modBase) < 0x3500000ULL) {
+                    crash_write_ascii("  frame_rva=");
+                    crash_write_hex64(fa - modBase);
+                    crash_write_ascii("\r\n");
+                    printed++;
+                }
+            }
+        }
+    }
+    int32_t hasDbg = ensure_dbghelp();
+    HANDLE hProc = GetCurrentProcess();
+    if (hasDbg && exInfo && exInfo->ExceptionRecord) {
+        uint64_t crashAddr = (uint64_t)(uintptr_t)exInfo->ExceptionRecord->ExceptionAddress;
+        IllvmSymbolInfoW sym;
+        volatile uint8_t* zp = (volatile uint8_t*)&sym;
+        for (size_t k = 0; k < sizeof(sym); k++) zp[k] = 0u;
+        sym.SizeOfStruct = 88u;
+        sym.MaxNameLen = 255u;
+        uint64_t disp = 0;
+        if (g_pfn_sym_from_addr(hProc, crashAddr, &disp, &sym) && sym.Name[0] != 0) {
+            char ascii[256];
+            uint32_t len = 0;
+            while (len < 255 && sym.Name[len]) {
+                uint16_t ch = sym.Name[len];
+                ascii[len++] = (ch < 128) ? (char)ch : '?';
+            }
+            ascii[len] = '\0';
+            crash_write_ascii("  CRASH_FUNC: ");
+            crash_write_ascii(ascii);
+            crash_write_ascii(" + ");
+            crash_write_hex64(disp);
+            crash_write_ascii("\r\n");
+        }
+    }
+    void* frames[32];
+    uint16_t count = RtlCaptureStackBackTrace(0, 32, frames, (uint32_t*)0);
+    for (uint16_t i = 0; i < count; i++) {
+        uint64_t addr = (uint64_t)(uintptr_t)frames[i];
+        crash_write_ascii("  at ");
+        int32_t resolved = 0;
+        if (hasDbg) {
+            IllvmSymbolInfoW sym;
+            volatile uint8_t* zp = (volatile uint8_t*)&sym;
+            for (size_t k = 0; k < sizeof(sym); k++) zp[k] = 0u;
+            sym.SizeOfStruct = 88u;
+            sym.MaxNameLen = 255u;
+            uint64_t disp = 0;
+            if (g_pfn_sym_from_addr(hProc, addr, &disp, &sym) && sym.Name[0] != 0) {
+                char ascii[256];
+                uint32_t len = 0;
+                while (len < 255 && sym.Name[len]) {
+                    uint16_t ch = sym.Name[len];
+                    ascii[len++] = (ch < 128) ? (char)ch : '?';
+                }
+                ascii[len] = '\0';
+                crash_write_ascii(ascii);
+                resolved = 1;
+            }
+        }
+        if (!resolved) crash_write_hex64(addr);
+        crash_write_ascii("\r\n");
+    }
+    return 0; /* EXCEPTION_CONTINUE_SEARCH */
+}
+
+void illvm_pal_install_crash_handler(void) {
+    AddVectoredExceptionHandler(1u, illvm_unhandled_seh_filter);
+}

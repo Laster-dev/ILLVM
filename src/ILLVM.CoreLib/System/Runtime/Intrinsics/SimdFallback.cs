@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace System.Runtime.Intrinsics
 {
-    public readonly struct Vector128<T> where T : struct
+    public readonly partial struct Vector128<T> where T : struct
     {
         internal readonly ulong _e0;
         internal readonly ulong _e1;
@@ -10,6 +10,23 @@ namespace System.Runtime.Intrinsics
         public static int Count => 16 / SizeOfT();
         public static Vector128<T> Zero => default;
         public static Vector128<T> AllBitsSet => new Vector128<T>(ulong.MaxValue, ulong.MaxValue);
+        public static Vector128<T> One => CreateOne();
+
+        private static unsafe Vector128<T> CreateOne()
+        {
+            byte* p = stackalloc byte[16];
+            if (typeof(T) == typeof(byte)) { for (int i = 0; i < 16; i++) p[i] = 1; }
+            else if (typeof(T) == typeof(sbyte)) { for (int i = 0; i < 16; i++) ((sbyte*)p)[i] = 1; }
+            else if (typeof(T) == typeof(short)) { for (int i = 0; i < 8; i++) ((short*)p)[i] = 1; }
+            else if (typeof(T) == typeof(ushort)) { for (int i = 0; i < 8; i++) ((ushort*)p)[i] = 1; }
+            else if (typeof(T) == typeof(int)) { for (int i = 0; i < 4; i++) ((int*)p)[i] = 1; }
+            else if (typeof(T) == typeof(uint)) { for (int i = 0; i < 4; i++) ((uint*)p)[i] = 1; }
+            else if (typeof(T) == typeof(long)) { for (int i = 0; i < 2; i++) ((long*)p)[i] = 1; }
+            else if (typeof(T) == typeof(ulong)) { for (int i = 0; i < 2; i++) ((ulong*)p)[i] = 1; }
+            else if (typeof(T) == typeof(float)) { for (int i = 0; i < 4; i++) ((float*)p)[i] = 1.0f; }
+            else if (typeof(T) == typeof(double)) { for (int i = 0; i < 2; i++) ((double*)p)[i] = 1.0; }
+            return new Vector128<T>(*(ulong*)p, *(ulong*)(p + 8));
+        }
 
         internal Vector128(ulong e0, ulong e1) { _e0 = e0; _e1 = e1; }
 
@@ -48,9 +65,31 @@ namespace System.Runtime.Intrinsics
         public Vector128<long> AsInt64() => new Vector128<long>(_e0, _e1);
         public Vector128<ulong> AsUInt64() => new Vector128<ulong>(_e0, _e1);
         public Vector128<byte> AsByte() => new Vector128<byte>(_e0, _e1);
+        public Vector128<sbyte> AsSByte() => new Vector128<sbyte>(_e0, _e1);
+        public Vector128<short> AsInt16() => new Vector128<short>(_e0, _e1);
+        public Vector128<ushort> AsUInt16() => new Vector128<ushort>(_e0, _e1);
+        public T ToScalar() => GetElement(0);
+        public Vector64<T> GetLower() => new Vector64<T>(_e0);
+        public Vector64<T> GetUpper() => new Vector64<T>(_e1);
+        public Vector256<T> ToVector256Unsafe() => new Vector256<T>(this, default);
+        public Vector256<T> ToVector256() => new Vector256<T>(this, default);
+
+        public static bool operator ==(Vector128<T> left, Vector128<T> right) => left._e0 == right._e0 && left._e1 == right._e1;
+        public static bool operator !=(Vector128<T> left, Vector128<T> right) => !(left == right);
+        public static Vector128<T> operator &(Vector128<T> left, Vector128<T> right) => new Vector128<T>(left._e0 & right._e0, left._e1 & right._e1);
+        public static Vector128<T> operator |(Vector128<T> left, Vector128<T> right) => new Vector128<T>(left._e0 | right._e0, left._e1 | right._e1);
+        public static Vector128<T> operator ^(Vector128<T> left, Vector128<T> right) => new Vector128<T>(left._e0 ^ right._e0, left._e1 ^ right._e1);
+        public static Vector128<T> operator ~(Vector128<T> value) => new Vector128<T>(~value._e0, ~value._e1);
+        public static Vector128<T> operator +(Vector128<T> left, Vector128<T> right) => Vector128.BinaryOp(left, right, 0);
+        public static Vector128<T> operator -(Vector128<T> left, Vector128<T> right) => Vector128.BinaryOp(left, right, 1);
+        public static Vector128<T> operator *(Vector128<T> left, Vector128<T> right) => Vector128.BinaryOp(left, right, 2);
+        public static Vector128<T> operator /(Vector128<T> left, Vector128<T> right) => Vector128.BinaryOp(left, right, 3);
+        public static Vector128<T> operator -(Vector128<T> value) => Zero - value;
+        public override bool Equals(object obj) => obj is Vector128<T> other && this == other;
+        public override int GetHashCode() => HashCode.Combine(_e0, _e1);
     }
 
-    public readonly struct Vector256<T> where T : struct
+    public readonly partial struct Vector256<T> where T : struct
     {
         internal readonly Vector128<T> _lower;
         internal readonly Vector128<T> _upper;
@@ -58,19 +97,46 @@ namespace System.Runtime.Intrinsics
         public static int Count => Vector128<T>.Count * 2;
         public static Vector256<T> Zero => default;
         public static Vector256<T> AllBitsSet => new Vector256<T>(Vector128<T>.AllBitsSet, Vector128<T>.AllBitsSet);
+        public static Vector256<T> One => new Vector256<T>(Vector128<T>.One, Vector128<T>.One);
 
         internal Vector256(Vector128<T> lower, Vector128<T> upper) { _lower = lower; _upper = upper; }
 
         public Vector128<T> GetLower() => _lower;
         public Vector128<T> GetUpper() => _upper;
+        public T ToScalar() => _lower.GetElement(0);
         public T GetElement(int index)
         {
             int half = Vector128<T>.Count;
             return index < half ? _lower.GetElement(index) : _upper.GetElement(index - half);
         }
+
+        public Vector256<U> As<U>() where U : struct => new Vector256<U>(_lower.As<U>(), _upper.As<U>());
+        public Vector256<float> AsSingle() => new Vector256<float>(_lower.AsSingle(), _upper.AsSingle());
+        public Vector256<double> AsDouble() => new Vector256<double>(_lower.AsDouble(), _upper.AsDouble());
+        public Vector256<int> AsInt32() => new Vector256<int>(_lower.AsInt32(), _upper.AsInt32());
+        public Vector256<uint> AsUInt32() => new Vector256<uint>(_lower.AsUInt32(), _upper.AsUInt32());
+        public Vector256<long> AsInt64() => new Vector256<long>(_lower.AsInt64(), _upper.AsInt64());
+        public Vector256<ulong> AsUInt64() => new Vector256<ulong>(_lower.AsUInt64(), _upper.AsUInt64());
+        public Vector256<byte> AsByte() => new Vector256<byte>(_lower.AsByte(), _upper.AsByte());
+        public Vector256<short> AsInt16() => new Vector256<short>(_lower.AsInt16(), _upper.AsInt16());
+        public Vector256<ushort> AsUInt16() => new Vector256<ushort>(_lower.AsUInt16(), _upper.AsUInt16());
+
+        public static bool operator ==(Vector256<T> left, Vector256<T> right) => left._lower == right._lower && left._upper == right._upper;
+        public static bool operator !=(Vector256<T> left, Vector256<T> right) => !(left == right);
+        public static Vector256<T> operator &(Vector256<T> left, Vector256<T> right) => new Vector256<T>(left._lower & right._lower, left._upper & right._upper);
+        public static Vector256<T> operator |(Vector256<T> left, Vector256<T> right) => new Vector256<T>(left._lower | right._lower, left._upper | right._upper);
+        public static Vector256<T> operator ^(Vector256<T> left, Vector256<T> right) => new Vector256<T>(left._lower ^ right._lower, left._upper ^ right._upper);
+        public static Vector256<T> operator ~(Vector256<T> value) => new Vector256<T>(~value._lower, ~value._upper);
+        public static Vector256<T> operator +(Vector256<T> left, Vector256<T> right) => new Vector256<T>(left._lower + right._lower, left._upper + right._upper);
+        public static Vector256<T> operator -(Vector256<T> left, Vector256<T> right) => new Vector256<T>(left._lower - right._lower, left._upper - right._upper);
+        public static Vector256<T> operator *(Vector256<T> left, Vector256<T> right) => new Vector256<T>(left._lower * right._lower, left._upper * right._upper);
+        public static Vector256<T> operator /(Vector256<T> left, Vector256<T> right) => new Vector256<T>(left._lower / right._lower, left._upper / right._upper);
+        public static Vector256<T> operator -(Vector256<T> value) => Zero - value;
+        public override bool Equals(object obj) => obj is Vector256<T> other && this == other;
+        public override int GetHashCode() => HashCode.Combine(_lower, _upper);
     }
 
-    public static class Vector128
+    public static partial class Vector128
     {
         public static Vector128<byte> Create(byte value)
         {
@@ -173,7 +239,7 @@ namespace System.Runtime.Intrinsics
             => new Vector128<int>(left._e0 ^ right._e0, left._e1 ^ right._e1);
     }
 
-    public static class Vector256
+    public static partial class Vector256
     {
         public static Vector256<byte> Create(byte value) { var v = Vector128.Create(value); return new Vector256<byte>(v, v); }
         public static Vector256<int> Create(int value) { var v = Vector128.Create(value); return new Vector256<int>(v, v); }
@@ -570,7 +636,38 @@ namespace System.Runtime.Intrinsics.X86
 namespace System.Runtime.Intrinsics.Arm
 {
     public static class ArmBase { public static bool IsSupported => false; }
-    public static class AdvSimd { public static bool IsSupported => false; }
+    public static class AdvSimd
+    {
+        public static bool IsSupported => false;
+        public static class Arm64
+        {
+            public static bool IsSupported => false;
+            public static Vector128<byte> VectorTableLookup(Vector128<byte> table, Vector128<byte> indices) => throw new PlatformNotSupportedException();
+            public static Vector128<byte> UnzipEven(Vector128<byte> left, Vector128<byte> right) => throw new PlatformNotSupportedException();
+            public static Vector128<byte> UnzipOdd(Vector128<byte> left, Vector128<byte> right) => throw new PlatformNotSupportedException();
+            public static Vector128<byte> ZipLow(Vector128<byte> left, Vector128<byte> right) => throw new PlatformNotSupportedException();
+            public static Vector128<byte> ZipHigh(Vector128<byte> left, Vector128<byte> right) => throw new PlatformNotSupportedException();
+            public static Vector128<float> UnzipEven(Vector128<float> left, Vector128<float> right) => throw new PlatformNotSupportedException();
+            public static Vector128<float> UnzipOdd(Vector128<float> left, Vector128<float> right) => throw new PlatformNotSupportedException();
+            public static Vector128<float> ZipLow(Vector128<float> left, Vector128<float> right) => throw new PlatformNotSupportedException();
+            public static Vector128<float> ZipHigh(Vector128<float> left, Vector128<float> right) => throw new PlatformNotSupportedException();
+            public static Vector64<float> MaxAcross(Vector128<float> value) => throw new PlatformNotSupportedException();
+            public static Vector64<byte> MaxAcross(Vector128<byte> value) => throw new PlatformNotSupportedException();
+        }
+        public static Vector128<T> DuplicateToVector128<T>(T value) where T : struct => throw new PlatformNotSupportedException();
+        public static Vector128<uint> MultiplyWideningLowerAndAdd(Vector128<uint> addend, Vector64<ushort> left, Vector64<ushort> right) => throw new PlatformNotSupportedException();
+        public static Vector128<uint> MultiplyWideningUpperAndAdd(Vector128<uint> addend, Vector128<ushort> left, Vector128<ushort> right) => throw new PlatformNotSupportedException();
+        public static Vector128<ushort> MultiplyWideningLowerAndAdd(Vector128<ushort> addend, Vector64<byte> left, Vector64<byte> right) => throw new PlatformNotSupportedException();
+        public static Vector128<ushort> MultiplyWideningUpperAndAdd(Vector128<ushort> addend, Vector128<byte> left, Vector128<byte> right) => throw new PlatformNotSupportedException();
+        public static Vector128<ushort> ShiftRightLogical(Vector128<ushort> value, byte count) => throw new PlatformNotSupportedException();
+        public static Vector128<uint> ShiftRightLogical(Vector128<uint> value, byte count) => throw new PlatformNotSupportedException();
+        public static Vector64<byte> ExtractNarrowingLower(Vector128<ushort> value) => throw new PlatformNotSupportedException();
+        public static Vector64<ushort> ExtractNarrowingLower(Vector128<uint> value) => throw new PlatformNotSupportedException();
+        public static Vector64<byte> ShiftRightLogicalNarrowingLower(Vector128<ushort> value, byte count) => throw new PlatformNotSupportedException();
+        public static Vector128<byte> ShiftRightLogicalNarrowingUpper(Vector64<byte> lower, Vector128<ushort> value, byte count) => throw new PlatformNotSupportedException();
+        public static Vector64<ushort> ShiftRightLogicalNarrowingLower(Vector128<uint> value, byte count) => throw new PlatformNotSupportedException();
+        public static Vector128<ushort> ShiftRightLogicalNarrowingUpper(Vector64<ushort> lower, Vector128<uint> value, byte count) => throw new PlatformNotSupportedException();
+    }
 }
 
 namespace System.Reflection
@@ -600,7 +697,12 @@ namespace System.Reflection
     {
         private static readonly RuntimeAssembly s_executing = new RuntimeAssembly();
         public static Assembly GetExecutingAssembly() => s_executing;
+        public static Assembly GetEntryAssembly() => s_executing;
         public virtual string FullName => string.Empty;
+        public virtual AssemblyName GetName() => new AssemblyName(FullName);
+        public virtual bool IsDynamic => false;
+        public virtual Type[] GetTypes() => Type.EmptyTypes;
+        public virtual string[] GetManifestResourceNames() => Array.Empty<string>();
         public virtual Collections.Generic.IList<CustomAttributeData> GetCustomAttributesData() => Array.Empty<CustomAttributeData>();
         public virtual Collections.Generic.IEnumerable<CustomAttributeData> CustomAttributes => GetCustomAttributesData();
         public virtual IO.Stream GetManifestResourceStream(string name)

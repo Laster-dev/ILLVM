@@ -140,6 +140,17 @@ namespace System.Threading
             });
             return true;
         }
+        public static bool UnsafeQueueUserWorkItem(IThreadPoolWorkItem callBack, bool preferLocal)
+        {
+            if (callBack == null) throw new ArgumentNullException("callBack");
+            Tasks.AsyncRuntimeNative.PostWork(() =>
+            {
+                IThreadPoolWorkItem item = callBack;
+                callBack = null;
+                item.Execute();
+            });
+            return true;
+        }
     }
 }
 
@@ -322,12 +333,55 @@ namespace System.Security.Cryptography
 
 namespace System.Threading.Tasks
 {
+    public sealed class ParallelLoopState
+    {
+        private volatile bool _stopped;
+        public bool IsStopped => _stopped;
+        public bool ShouldExitCurrentIteration => _stopped;
+        public void Stop() => _stopped = true;
+        public void Break() => _stopped = true;
+    }
+
+    public readonly struct ParallelLoopResult
+    {
+        public bool IsCompleted { get; }
+        public long? LowestBreakIteration { get; }
+        internal ParallelLoopResult(bool isCompleted, long? lowestBreakIteration)
+        {
+            IsCompleted = isCompleted;
+            LowestBreakIteration = lowestBreakIteration;
+        }
+    }
+
     public static class Parallel
     {
-        public static void For(int fromInclusive, int toExclusive, Action<int> body)
+        public static ParallelLoopResult For(int fromInclusive, int toExclusive, Action<int> body)
         {
             if (body == null) throw new ArgumentNullException("body");
             for (int i = fromInclusive; i < toExclusive; i++) body(i);
+            return new ParallelLoopResult(true, null);
+        }
+
+        public static ParallelLoopResult For<TLocal>(int fromInclusive, int toExclusive, Func<TLocal> localInit, Func<int, ParallelLoopState, TLocal, TLocal> body, Action<TLocal> localFinally)
+        {
+            if (localInit == null) throw new ArgumentNullException(nameof(localInit));
+            if (body == null) throw new ArgumentNullException(nameof(body));
+            if (localFinally == null) throw new ArgumentNullException(nameof(localFinally));
+            var state = new ParallelLoopState();
+            TLocal local = localInit();
+            try
+            {
+                for (int i = fromInclusive; i < toExclusive; i++)
+                {
+                    if (state.ShouldExitCurrentIteration) break;
+                    local = body(i, state, local);
+                }
+            }
+            finally
+            {
+                localFinally(local);
+            }
+            return new ParallelLoopResult(!state.IsStopped, null);
         }
     }
 
@@ -425,12 +479,38 @@ namespace System
     /// <summary>
     /// ARC 确定性内存模型下的 GC 兼容占位类（KeepAlive / SuppressFinalize 为零开销空操作）。
     /// </summary>
+    public enum GCCollectionMode
+    {
+        Default = 0,
+        Forced = 1,
+        Optimized = 2,
+        Aggressive = 3
+    }
+
+    public sealed class AppDomain
+    {
+        public static AppDomain CurrentDomain { get; } = new AppDomain();
+        private AppDomain() { }
+        public string BaseDirectory => AppContext.BaseDirectory;
+        public string FriendlyName => IO.Path.GetFileName(Environment.ProcessPath ?? "app");
+#pragma warning disable CS0067
+        public event EventHandler ProcessExit;
+        public event EventHandler DomainUnload;
+        public event UnhandledExceptionEventHandler UnhandledException;
+#pragma warning restore CS0067
+        public Reflection.Assembly[] GetAssemblies() => new[] { Reflection.Assembly.GetExecutingAssembly() };
+    }
+
     public static class GC
     {
+        public static int MaxGeneration => 2;
         public static void KeepAlive(object obj) { }
         public static void SuppressFinalize(object obj) { }
         public static void Collect() { }
         public static void Collect(int generation) { }
+        public static void Collect(int generation, GCCollectionMode mode) { }
+        public static void Collect(int generation, GCCollectionMode mode, bool blocking) { }
+        public static void Collect(int generation, GCCollectionMode mode, bool blocking, bool compacting) { }
         public static void WaitForPendingFinalizers() { }
         public static long GetTotalMemory(bool forceFullCollection) => 0;
         public static long GetTotalAllocatedBytes(bool precise = false) => 0;

@@ -67,6 +67,22 @@ namespace System.IO.Pipes
         }
     }
 
+    public enum PipeTransmissionMode
+    {
+        Byte = 0,
+        Message = 1
+    }
+
+    [Flags]
+    public enum PipeOptions
+    {
+        None = 0,
+        WriteThrough = unchecked((int)0x80000000),
+        Asynchronous = 0x40000000,
+        CurrentUserOnly = 0x20000000,
+        FirstPipeInstance = 0x00080000
+    }
+
     /// <summary>命名管道服务端（纯 Win32 CreateNamedPipeW，零 CRT、ARC 自动关闭）。</summary>
     public sealed class NamedPipeServerStream : PipeStream
     {
@@ -76,6 +92,9 @@ namespace System.IO.Pipes
 
         public NamedPipeServerStream(string pipeName) : this(pipeName, PipeDirection.InOut, 1) { }
         public NamedPipeServerStream(string pipeName, PipeDirection direction, int maxNumberOfServerInstances = 1)
+            : this(pipeName, direction, maxNumberOfServerInstances, PipeTransmissionMode.Byte, PipeOptions.None) { }
+
+        public NamedPipeServerStream(string pipeName, PipeDirection direction, int maxNumberOfServerInstances, PipeTransmissionMode transmissionMode, PipeOptions options)
             : base(direction)
         {
             if (string.IsNullOrEmpty(pipeName)) throw new ArgumentException("Pipe name cannot be empty.", "pipeName");
@@ -89,6 +108,12 @@ namespace System.IO.Pipes
             if (_disposed) throw new ObjectDisposedException("NamedPipeServerStream");
             if (!NativeWait(_handle)) throw new IOException("ConnectNamedPipe failed.");
             _isConnected = true;
+        }
+
+        public Threading.Tasks.Task WaitForConnectionAsync(Threading.CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Threading.Tasks.Task.Run(() => WaitForConnection(), cancellationToken);
         }
 
         public void Disconnect()

@@ -955,6 +955,42 @@ namespace System
         public static string Join(char separator, ReadOnlySpan<string> value)
             => Join(char.ToString(separator), value);
 
+        public static string Join(string separator, params object[] values)
+        {
+            if (values == null) throw new ArgumentNullException("values");
+            if (values.Length == 0) return "";
+            if (separator == null) separator = "";
+            var sb = new StringBuilder();
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (i > 0) sb.Append(separator);
+                if (values[i] != null) sb.Append(values[i].ToString());
+            }
+            return sb.ToString();
+        }
+
+        public static string Join<T>(string separator, IEnumerable<T> values)
+        {
+            if (values == null) throw new ArgumentNullException("values");
+            if (separator == null) separator = "";
+            var sb = new StringBuilder();
+            bool first = true;
+            using var e = values.GetEnumerator();
+            while (e.MoveNext())
+            {
+                if (!first) sb.Append(separator);
+                first = false;
+                if (e.Current != null) sb.Append(e.Current.ToString());
+            }
+            return sb.ToString();
+        }
+
+        public static string Join<T>(char separator, IEnumerable<T> values)
+            => Join(char.ToString(separator), values);
+
+        public static string Join(char separator, params object[] values)
+            => Join(char.ToString(separator), values);
+
         public static string Create(IFormatProvider provider, ref DefaultInterpolatedStringHandler handler)
             => handler.ToStringAndClear();
 

@@ -498,5 +498,102 @@ namespace System.Numerics
                 if (CompilerIntrinsics.GenericEquals(left[i], right[i])) return true;
             return false;
         }
+
+        public static Vector<T> LessThan<T>(Vector<T> left, Vector<T> right) => CompareMask(left, right, -2);
+        public static Vector<T> LessThanOrEqual<T>(Vector<T> left, Vector<T> right) => CompareMask(left, right, -1);
+        public static Vector<T> GreaterThan<T>(Vector<T> left, Vector<T> right) => CompareMask(left, right, 2);
+        public static Vector<T> GreaterThanOrEqual<T>(Vector<T> left, Vector<T> right) => CompareMask(left, right, 1);
+
+        public static bool LessThanAll<T>(Vector<T> left, Vector<T> right)
+        {
+            int c = Vector<T>.Count;
+            for (int i = 0; i < c; i++)
+                if (CompilerIntrinsics.GenericCompare(left[i], right[i]) >= 0) return false;
+            return true;
+        }
+
+        public static bool LessThanOrEqualAll<T>(Vector<T> left, Vector<T> right)
+        {
+            int c = Vector<T>.Count;
+            for (int i = 0; i < c; i++)
+                if (CompilerIntrinsics.GenericCompare(left[i], right[i]) > 0) return false;
+            return true;
+        }
+
+        public static bool GreaterThanOrEqualAll<T>(Vector<T> left, Vector<T> right)
+        {
+            int c = Vector<T>.Count;
+            for (int i = 0; i < c; i++)
+                if (CompilerIntrinsics.GenericCompare(left[i], right[i]) < 0) return false;
+            return true;
+        }
+
+        private static Vector<T> CompareMask<T>(Vector<T> left, Vector<T> right, int mode)
+        {
+            int c = Vector<T>.Count;
+            byte* r = stackalloc byte[16];
+            int elemSize = 16 / c;
+            for (int i = 0; i < c; i++)
+            {
+                int cmp = CompilerIntrinsics.GenericCompare(left[i], right[i]);
+                bool hit = mode == -2 ? cmp < 0 : mode == -1 ? cmp <= 0 : mode == 2 ? cmp > 0 : cmp >= 0;
+                byte fill = hit ? (byte)0xFF : (byte)0;
+                for (int b = 0; b < elemSize; b++) r[i * elemSize + b] = fill;
+            }
+            return new Vector<T>(*(ulong*)r, *(ulong*)(r + 8));
+        }
+
+        public static Vector<float> ConvertToSingle(Vector<int> value)
+        {
+            float* r = stackalloc float[4];
+            for (int i = 0; i < 4; i++) r[i] = (float)value[i];
+            return new Vector<float>(*(ulong*)r, *(ulong*)((byte*)r + 8));
+        }
+
+        public static Vector<float> ConvertToSingle(Vector<uint> value)
+        {
+            float* r = stackalloc float[4];
+            for (int i = 0; i < 4; i++) r[i] = (float)value[i];
+            return new Vector<float>(*(ulong*)r, *(ulong*)((byte*)r + 8));
+        }
+
+        public static Vector<int> ConvertToInt32(Vector<float> value)
+        {
+            int* r = stackalloc int[4];
+            for (int i = 0; i < 4; i++) r[i] = (int)value[i];
+            return new Vector<int>(*(ulong*)r, *(ulong*)((byte*)r + 8));
+        }
+
+        public static Vector<ushort> Narrow(Vector<uint> low, Vector<uint> high)
+        {
+            ushort* r = stackalloc ushort[8];
+            for (int i = 0; i < 4; i++) r[i] = (ushort)low[i];
+            for (int i = 0; i < 4; i++) r[4 + i] = (ushort)high[i];
+            return new Vector<ushort>(*(ulong*)r, *(ulong*)((byte*)r + 8));
+        }
+
+        public static Vector<byte> Narrow(Vector<ushort> low, Vector<ushort> high)
+        {
+            byte* r = stackalloc byte[16];
+            for (int i = 0; i < 8; i++) r[i] = (byte)low[i];
+            for (int i = 0; i < 8; i++) r[8 + i] = (byte)high[i];
+            return new Vector<byte>(*(ulong*)r, *(ulong*)(r + 8));
+        }
+
+        public static Vector<short> Narrow(Vector<int> low, Vector<int> high)
+        {
+            short* r = stackalloc short[8];
+            for (int i = 0; i < 4; i++) r[i] = (short)low[i];
+            for (int i = 0; i < 4; i++) r[4 + i] = (short)high[i];
+            return new Vector<short>(*(ulong*)r, *(ulong*)((byte*)r + 8));
+        }
+
+        public static Vector<float> Narrow(Vector<double> low, Vector<double> high)
+        {
+            float* r = stackalloc float[4];
+            for (int i = 0; i < 2; i++) r[i] = (float)low[i];
+            for (int i = 0; i < 2; i++) r[2 + i] = (float)high[i];
+            return new Vector<float>(*(ulong*)r, *(ulong*)((byte*)r + 8));
+        }
     }
 }

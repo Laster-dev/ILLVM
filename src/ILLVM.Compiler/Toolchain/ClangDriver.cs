@@ -656,6 +656,28 @@ public static class ClangDriver
         return objPath;
     }
 
+    internal static bool IsForeignWindowsLibrary(string lib)
+    {
+        if (string.IsNullOrWhiteSpace(lib)) return false;
+        if (lib.StartsWith("/usr/", StringComparison.OrdinalIgnoreCase) ||
+            lib.StartsWith("/System/", StringComparison.OrdinalIgnoreCase) ||
+            lib.StartsWith("@rpath", StringComparison.OrdinalIgnoreCase) ||
+            lib.EndsWith(".dylib", StringComparison.OrdinalIgnoreCase) ||
+            lib.EndsWith(".so", StringComparison.OrdinalIgnoreCase) ||
+            lib.Contains(".so.", StringComparison.OrdinalIgnoreCase))
+            return true;
+        var baseName = Path.GetFileNameWithoutExtension(lib);
+        return baseName.Equals("libc", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("libm", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("libdl", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("libpthread", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("libSystem", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("libSystem.B", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("libobjc", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("liblog", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("libandroid", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void LinkExecutable(
         string clangPath,
         TargetPlatform target,
@@ -735,6 +757,7 @@ public static class ClangDriver
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "kernel32" };
             foreach (var lib in nativeLibraries)
             {
+                if (IsForeignWindowsLibrary(lib)) continue;
                 var libName = Path.GetFileNameWithoutExtension(lib);
                 if (string.IsNullOrWhiteSpace(libName)) continue;
 
@@ -747,6 +770,11 @@ public static class ClangDriver
                 }
                 if (libName.Equals("kernelbase", StringComparison.OrdinalIgnoreCase))
                     continue;
+                if (libName.Equals("d3dcompiler_47", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (seen.Add("d3dcompiler")) args.Add("-ld3dcompiler");
+                    continue;
+                }
 
                 if (seen.Add(libName))
                 {

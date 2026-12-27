@@ -822,6 +822,13 @@ namespace System.Threading
         public WaitHandle WaitHandle => _source != null ? _source.WaitHandle : new ManualResetEvent(_alwaysCanceled);
 
         public CancellationTokenRegistration Register(Action callback) => Register(callback, useSynchronizationContext: false);
+        public CancellationTokenRegistration Register(Action<object> callback, object state)
+            => Register(callback, state, useSynchronizationContext: false);
+        public CancellationTokenRegistration Register(Action<object> callback, object state, bool useSynchronizationContext)
+        {
+            if (callback == null) throw new ArgumentNullException("callback");
+            return Register(() => callback(state), useSynchronizationContext);
+        }
         public CancellationTokenRegistration Register(Action callback, bool useSynchronizationContext)
         {
             if (callback == null) throw new ArgumentNullException("callback");

@@ -3452,6 +3452,30 @@ public sealed class MethodCompiler
             return false;
         }
 
+        if (resolved.Name == "GetInvocationList" &&
+            resolved.Parameters.Count == 0 &&
+            (resolved.DeclaringType.FullName is "System.Delegate" or "System.MulticastDelegate"))
+        {
+            var (delVal, delSlot) = Pop(stack);
+            var arr = NextTemp();
+            _funcs.AppendLine($"  {arr} = call ptr @illvm_delegate_get_invocation_list(ptr {delVal})");
+            if (delSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {delVal})");
+            Push(stack, new StackSlot("ptr", true), arr);
+            return false;
+        }
+
+        if (resolved.Name == "get_Target" &&
+            resolved.Parameters.Count == 0 &&
+            (resolved.DeclaringType.FullName is "System.Delegate" or "System.MulticastDelegate"))
+        {
+            var (delVal, delSlot) = Pop(stack);
+            var tgt = NextTemp();
+            _funcs.AppendLine($"  {tgt} = call ptr @illvm_delegate_get_target(ptr {delVal})");
+            if (delSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {delVal})");
+            Push(stack, new StackSlot("ptr", true), tgt);
+            return false;
+        }
+
         // 零反射编译期展开 Enum.GetValues<TEnum>() / Enum.GetNames<TEnum>() / IsDefined<TEnum>() / TryParse<TEnum>()
         if (resolved.DeclaringType.FullName == "System.Enum" && methodArgs.Length == 1)
         {

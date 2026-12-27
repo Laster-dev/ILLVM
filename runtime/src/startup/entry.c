@@ -54,8 +54,14 @@ const ILLVM_IMAGE_TLS_DIRECTORY64 _tls_used = {
 #endif
 
 extern int32_t illvm_user_main(void);
+#ifdef _WIN32
+extern void illvm_pal_install_crash_handler(void);
+#endif
 
 void illvm_entry(void) {
+#ifdef _WIN32
+    illvm_pal_install_crash_handler();
+#endif
     int32_t rc = illvm_user_main();
     illvm_eh_check_unhandled();
     illvm_async_shutdown();

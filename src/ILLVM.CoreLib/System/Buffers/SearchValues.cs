@@ -647,5 +647,108 @@ namespace System
 
         public static bool EndsWith<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
             => span.Length > 0 && span[span.Length - 1].Equals(value);
+
+        public static void Sort<T>(this Span<T> span)
+            => Sort(span, Collections.Generic.Comparer<T>.Default);
+
+        public static void Sort<T>(this Span<T> span, Comparison<T> comparison)
+        {
+            if (comparison == null) throw new ArgumentNullException(nameof(comparison));
+            if (span.Length <= 1) return;
+            QuickSortSpan(span, 0, span.Length - 1, comparison);
+        }
+
+        public static void Sort<T, TComparer>(this Span<T> span, TComparer comparer) where TComparer : Collections.Generic.IComparer<T>
+        {
+            if (span.Length <= 1) return;
+            Collections.Generic.IComparer<T> cmp = comparer ?? (Collections.Generic.IComparer<T>)Collections.Generic.Comparer<T>.Default;
+            QuickSortSpan(span, 0, span.Length - 1, (a, b) => cmp.Compare(a, b));
+        }
+
+        public static void Sort<TKey, TValue>(this Span<TKey> keys, Span<TValue> items)
+        {
+            if (keys.Length != items.Length) throw new ArgumentException("Keys and items spans must have the same length.");
+            if (keys.Length <= 1) return;
+            var cmp = Collections.Generic.Comparer<TKey>.Default;
+            QuickSortPair(keys, items, 0, keys.Length - 1, cmp);
+        }
+
+        private static void QuickSortPair<TKey, TValue>(Span<TKey> keys, Span<TValue> items, int lo, int hi, Collections.Generic.IComparer<TKey> cmp)
+        {
+            while (lo < hi)
+            {
+                int i = lo, j = hi;
+                TKey pivot = keys[lo + ((hi - lo) >> 1)];
+                while (i <= j)
+                {
+                    while (cmp.Compare(keys[i], pivot) < 0) i++;
+                    while (cmp.Compare(keys[j], pivot) > 0) j--;
+                    if (i <= j)
+                    {
+                        TKey tk = keys[i]; keys[i] = keys[j]; keys[j] = tk;
+                        TValue tv = items[i]; items[i] = items[j]; items[j] = tv;
+                        i++;
+                        j--;
+                    }
+                }
+                if (j - lo < hi - i)
+                {
+                    if (lo < j) QuickSortPair(keys, items, lo, j, cmp);
+                    lo = i;
+                }
+                else
+                {
+                    if (i < hi) QuickSortPair(keys, items, i, hi, cmp);
+                    hi = j;
+                }
+            }
+        }
+
+        public static int CommonPrefixLength<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> other) where T : IEquatable<T>
+        {
+            int len = span.Length < other.Length ? span.Length : other.Length;
+            for (int i = 0; i < len; i++)
+                if (!span[i].Equals(other[i])) return i;
+            return len;
+        }
+
+        public static int IndexOfAnyExcept<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+                if (!span[i].Equals(value)) return i;
+            return -1;
+        }
+
+        private static void QuickSortSpan<T>(Span<T> span, int lo, int hi, Comparison<T> cmp)
+        {
+            while (lo < hi)
+            {
+                int i = lo, j = hi;
+                T pivot = span[lo + ((hi - lo) >> 1)];
+                while (i <= j)
+                {
+                    while (cmp(span[i], pivot) < 0) i++;
+                    while (cmp(span[j], pivot) > 0) j--;
+                    if (i <= j)
+                    {
+                        T tmp = span[i];
+                        span[i] = span[j];
+                        span[j] = tmp;
+                        i++;
+                        j--;
+                    }
+                }
+                if (j - lo < hi - i)
+                {
+                    if (lo < j) QuickSortSpan(span, lo, j, cmp);
+                    lo = i;
+                }
+                else
+                {
+                    if (i < hi) QuickSortSpan(span, i, hi, cmp);
+                    hi = j;
+                }
+            }
+        }
     }
 }

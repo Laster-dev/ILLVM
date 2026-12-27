@@ -224,6 +224,8 @@ public sealed class IrModuleContext
         }
         TypeDefs.AppendLine("%IllvmDelegate = type { %IllvmObjectHeader, ptr, ptr, ptr }");
         DeclareRaw("illvm_delegate_alloc", "declare ptr @illvm_delegate_alloc(ptr, ptr)");
+        DeclareRaw("illvm_delegate_get_invocation_list", "declare ptr @illvm_delegate_get_invocation_list(ptr)");
+        DeclareRaw("illvm_delegate_get_target", "declare ptr @illvm_delegate_get_target(ptr)");
     }
 
     /// <summary>按 Microsoft Windows x64 C ABI 规则对外部 P/Invoke 值类型结构体参数/返回值进行分类。</summary>
@@ -284,6 +286,20 @@ public sealed class IrModuleContext
                 var t = Types.MapType(p.ParameterType);
                 paramTypes.Add(t == "i1" ? "i1 zeroext" : t);
             }
+        }
+
+        if (isExternal && Toolchain.ClangDriver.IsForeignWindowsLibrary(method.PInvokeInfo?.Module?.Name ?? ""))
+        {
+            if (_declaredSymbols.Add(symbol))
+            {
+                string retStmt = retType == "void" ? "ret void" : $"ret {retType} zeroinitializer";
+                Funcs.AppendLine($"define {retType} @{symbol}({string.Join(", ", paramTypes)}) nounwind {{");
+                Funcs.AppendLine("entry:");
+                Funcs.AppendLine($"  {retStmt}");
+                Funcs.AppendLine("}");
+                Funcs.AppendLine();
+            }
+            return;
         }
 
         DeclareRaw(symbol, $"declare {retType} @{symbol}({string.Join(", ", paramTypes)})");
@@ -1347,7 +1363,8 @@ public sealed class IrModuleContext
         SpecializedMethod entryPoint,
         List<SpecializedMethod> staticConstructors,
         List<(FieldDefinition Field, TypeReference ConcreteDeclType, TypeReference ConcreteFieldType)> staticFields,
-        bool releaseStaticsOnExit = true)
+        bool releaseStaticsOnExit = true,
+        List<SpecializedMethod>? moduleInitializers = null)
     {
         var entryName = LlvmTypeMapper.MangleMethodName(entryPoint);
         var retType = Types.MapType(entryPoint.Definition.ReturnType);
@@ -1359,6 +1376,20 @@ public sealed class IrModuleContext
         int mainParamCount = entryPoint.Definition.Parameters.Count;
         if (mainParamCount > 1)
             throw new NotSupportedException("Main supports 0 parameters or 1 parameter (string[] args).");
+
+        // 执行所有程序集的 [ModuleInitializer] (<Module>::.cctor)，按依赖顺序先于 Main() 运行
+        if (moduleInitializers != null)
+        {
+            for (int mi = 0; mi < moduleInitializers.Count; mi++)
+            {
+                var miSym = ResolveMethodSymbol(moduleInitializers[mi]);
+                Funcs.AppendLine($"  call void @{miSym}(ptr swifterror %main.err)");
+                Funcs.AppendLine($"  %mi.ex.{mi} = load ptr, ptr %main.err");
+                Funcs.AppendLine($"  %mi.has.{mi} = icmp ne ptr %mi.ex.{mi}, null");
+                Funcs.AppendLine($"  br i1 %mi.has.{mi}, label %main_unhandled, label %main_mi_ok_{mi}");
+                Funcs.AppendLine($"main_mi_ok_{mi}:");
+            }
+        }
 
         // 按 ECMA-335 规范：静态构造函数 (.cctor) 按需懒初始化，仅在入口类自身有 .cctor 时在 Main 前触发
         var entryEnsure = GetCctorEnsureHelper(entryPoint.Definition.DeclaringType);
@@ -1826,8 +1857,15 @@ public sealed class IrModuleContext
     /// </summary>
     internal static string FormatTypeKeyWithRank(TypeReference type)
     {
-        if (type is ArrayType arr && arr.Rank >= 2)
-            return $"{FormatTypeKeyWithRank(arr.ElementType)}_md{arr.Rank}";
+        if (type is ArrayType arr)
+            return arr.Rank >= 2
+                ? $"{FormatTypeKeyWithRank(arr.ElementType)}_md{arr.Rank}"
+                : $"{FormatTypeKeyWithRank(arr.ElementType)}_arr1";
+        if (type is GenericInstanceType git)
+        {
+            var args = string.Join("_C_", git.GenericArguments.Select(FormatTypeKeyWithRank));
+            return $"{git.ElementType.FullName}_LT_{args}_GT_";
+        }
         return GenericContext.FormatTypeKey(type);
     }
 

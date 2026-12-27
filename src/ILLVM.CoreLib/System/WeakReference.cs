@@ -51,6 +51,47 @@ namespace System
             info.AddValue("TrackResurrection", false);
         }
     }
+
+    public class WeakReference : IDisposable, ISerializable
+    {
+        private IntPtr _target;
+
+        public WeakReference(object target)
+        {
+            _target = System.Runtime.CompilerServices.WeakRefHelpers.RetainWeak(target);
+        }
+
+        public WeakReference(object target, bool trackResurrection) : this(target) { }
+
+        public virtual bool IsAlive => Target != null;
+        public virtual bool TrackResurrection => false;
+
+        public virtual object Target
+        {
+            get => System.Runtime.CompilerServices.WeakRefHelpers.LoadWeak(_target);
+            set
+            {
+                IntPtr old = _target;
+                _target = System.Runtime.CompilerServices.WeakRefHelpers.RetainWeak(value);
+                System.Runtime.CompilerServices.WeakRefHelpers.ReleaseWeak(old);
+            }
+        }
+
+        ~WeakReference() => Dispose();
+
+        public void Dispose()
+        {
+            System.Runtime.CompilerServices.WeakRefHelpers.ReleaseWeak(_target);
+            _target = default(IntPtr);
+        }
+
+        public virtual void GetObjectData(SerializationInfo info, StreamingContext context)
+        {
+            if (info == null) throw new ArgumentNullException("info");
+            info.AddValue("TrackedObject", Target);
+            info.AddValue("TrackResurrection", false);
+        }
+    }
 }
 
 namespace System.Runtime.CompilerServices

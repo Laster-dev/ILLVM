@@ -13,7 +13,7 @@
     <_IllvmNativeExt>.exe</_IllvmNativeExt>
     <_IllvmNativeExt Condition="'$(IllvmTarget)' != '' and !$(IllvmTarget.StartsWith('win-'))"></_IllvmNativeExt>
     <IllvmNativeOutput Condition="'$(IllvmNativeOutput)' == ''">$(TargetDir)$(AssemblyName)$(_IllvmNativeExt)</IllvmNativeOutput>
-    <RunCommand Condition="'$(OutputType)' == 'Exe'">$(IllvmNativeOutput)</RunCommand>
+    <RunCommand Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">$(IllvmNativeOutput)</RunCommand>
   </PropertyGroup>
 
   <!-- Automatically reference bundled ILLVM.CoreLib (Zero-GC standard library) -->
@@ -35,7 +35,7 @@
   </ItemGroup>
 
   <!-- Statically compile managed IL (.dll) into a Zero-CRT native executable -->
-  <Target Name="IllvmCompileNative" AfterTargets="Build" Condition="'$(OutputType)' == 'Exe'">
+  <Target Name="IllvmCompileNative" AfterTargets="Build" Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">
     <PropertyGroup>
       <_IllvmCompilerInvocation Condition="'$(IllvmCompilerExe)' != '' and Exists('$(IllvmCompilerExe)')">&quot;$(IllvmCompilerExe)&quot;</_IllvmCompilerInvocation>
       <_IllvmCompilerInvocation Condition="'$(_IllvmCompilerInvocation)' == '' and Exists('$(IllvmCompilerDll)')">dotnet &quot;$(IllvmCompilerDll)&quot;</_IllvmCompilerInvocation>

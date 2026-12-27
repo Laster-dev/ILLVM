@@ -12,6 +12,16 @@ namespace System.IO.MemoryMappedFiles
         ReadWriteExecute = 5
     }
 
+    public sealed unsafe class SafeMemoryMappedViewHandle : IDisposable
+    {
+        private readonly IntPtr _ptr;
+        internal SafeMemoryMappedViewHandle(IntPtr ptr) { _ptr = ptr; }
+        public bool IsInvalid => _ptr == IntPtr.Zero;
+        public void AcquirePointer(ref byte* pointer) { pointer = (byte*)_ptr.ToPointer(); }
+        public void ReleasePointer() { }
+        public void Dispose() { }
+    }
+
     /// <summary>
     /// 内存映射文件视图访问器（底层 Win32 MapViewOfFile，零 CRT、ARC 自动 Unmap）。
     /// </summary>
@@ -35,6 +45,8 @@ namespace System.IO.MemoryMappedFiles
         }
 
         public long Capacity => _capacity;
+        public long PointerOffset => 0;
+        public SafeMemoryMappedViewHandle SafeMemoryMappedViewHandle => new SafeMemoryMappedViewHandle(_viewPtr);
         public bool CanRead => !_disposed;
         public bool CanWrite => !_disposed && _canWrite;
 
@@ -129,6 +141,28 @@ namespace System.IO.MemoryMappedFiles
             IntPtr h = NativeCreate(default(IntPtr), capacity, ro ? 1 : 0, mapName);
             if ((nint)h == (nint)0) throw new IOException("CreateFileMappingW failed.");
             return new MemoryMappedFile(h, capacity, ro);
+        }
+
+        public static MemoryMappedFile CreateFromFile(string path, FileMode mode = FileMode.Open, string mapName = null, long capacity = 0, MemoryMappedFileAccess access = MemoryMappedFileAccess.ReadWrite)
+        {
+            if (string.IsNullOrEmpty(path)) throw new ArgumentNullException(nameof(path));
+            using var fs = new FileStream(path, mode, access == MemoryMappedFileAccess.Read ? FileAccess.Read : FileAccess.ReadWrite, FileShare.ReadWrite);
+            long len = capacity > 0 ? capacity : fs.Length;
+            bool ro = access == MemoryMappedFileAccess.Read;
+            IntPtr h = NativeCreate(fs.Handle, len, ro ? 1 : 0, mapName);
+            if ((nint)h == (nint)0) throw new IOException("CreateFileMappingW failed for file: " + path);
+            return new MemoryMappedFile(h, len, ro);
+        }
+
+        public static MemoryMappedFile CreateFromFile(FileStream fileStream, string mapName, long capacity, MemoryMappedFileAccess access, HandleInheritability inheritability, bool leaveOpen)
+        {
+            if (fileStream == null) throw new ArgumentNullException(nameof(fileStream));
+            long len = capacity > 0 ? capacity : fileStream.Length;
+            bool ro = access == MemoryMappedFileAccess.Read;
+            IntPtr h = NativeCreate(fileStream.Handle, len, ro ? 1 : 0, mapName);
+            if (!leaveOpen) fileStream.Dispose();
+            if ((nint)h == (nint)0) throw new IOException("CreateFileMappingW failed for FileStream.");
+            return new MemoryMappedFile(h, len, ro);
         }
 
         public static MemoryMappedFile CreateOrOpen(string mapName, long capacity, MemoryMappedFileAccess access = MemoryMappedFileAccess.ReadWrite)

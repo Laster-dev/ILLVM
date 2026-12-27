@@ -143,13 +143,14 @@ internal static class Program
 
         try
         {
-            var resolver = new IllvmAssemblyResolver();
+            var resolver = new IllvmAssemblyResolver(debugInfo);
             resolver.AddSearchDirectory(Path.GetDirectoryName(inputDll)!);
 
             var readerParams = new ReaderParameters
             {
                 AssemblyResolver = resolver,
-                ReadSymbols = File.Exists(Path.ChangeExtension(inputDll, ".pdb"))
+                ReadSymbols = debugInfo && File.Exists(Path.ChangeExtension(inputDll, ".pdb")),
+                ThrowIfSymbolsAreNotMatching = false
             };
 
             LlvmIrModuleOutput irOutput;
@@ -274,28 +275,56 @@ internal static class Program
     /// </summary>
     private sealed class IllvmAssemblyResolver : DefaultAssemblyResolver
     {
-        private AssemblyDefinition? _coreLib;
+        private readonly bool _readSymbols;
+        private readonly Dictionary<string, AssemblyDefinition> _cache = new(StringComparer.OrdinalIgnoreCase);
+
+        public IllvmAssemblyResolver(bool readSymbols = false)
+        {
+            _readSymbols = readSymbols;
+        }
+
+        public override AssemblyDefinition Resolve(AssemblyNameReference name)
+            => Resolve(name, new ReaderParameters { AssemblyResolver = this, ReadSymbols = _readSymbols, ThrowIfSymbolsAreNotMatching = false });
 
         public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
         {
-            if (name.Name is "ILLVM.CoreLib" or "mscorlib" or "System.Runtime" or "System.Private.CoreLib" or "netstandard")
-            {
-                if (_coreLib != null)
-                    return _coreLib;
+            var key = name.Name is "ILLVM.CoreLib" or "mscorlib" or "System.Runtime" or "System.Private.CoreLib" or "netstandard"
+                ? "ILLVM.CoreLib"
+                : name.Name;
+            if (_cache.TryGetValue(key, out var cached))
+                return cached;
 
+            AssemblyDefinition asm;
+            if (key == "ILLVM.CoreLib")
+            {
                 var coreRef = new AssemblyNameReference("ILLVM.CoreLib", new Version(0, 0, 0, 0));
-                _coreLib = base.Resolve(coreRef, parameters);
-                return _coreLib;
+                asm = base.Resolve(coreRef, new ReaderParameters { AssemblyResolver = this, ReadSymbols = false });
             }
-            return base.Resolve(name, parameters);
+            else
+            {
+                if (_readSymbols && !parameters.ReadSymbols)
+                {
+                    parameters.ReadSymbols = true;
+                    parameters.ThrowIfSymbolsAreNotMatching = false;
+                }
+                try { asm = base.Resolve(name, parameters); }
+                catch
+                {
+                    parameters.ReadSymbols = false;
+                    asm = base.Resolve(name, parameters);
+                }
+            }
+            _cache[key] = asm;
+            return asm;
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
-                _coreLib?.Dispose();
-                _coreLib = null;
+                foreach (var asm in _cache.Values)
+                    asm.Dispose();
+                _cache.Clear();
             }
             base.Dispose(disposing);
         }

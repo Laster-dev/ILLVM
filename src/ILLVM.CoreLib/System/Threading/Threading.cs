@@ -192,6 +192,8 @@ namespace System.Threading
                 NativeSetPriority(_handle, (int)_priority);
         }
 
+        public void UnsafeStart() => Start();
+
         /// <summary>阻塞调用线程，直到此线程终止。</summary>
         public void Join()
         {
@@ -379,11 +381,11 @@ namespace System.Threading
         [DllImport("illvm_runtime", EntryPoint = "illvm_volatile_read_bool")]  private static extern bool NativeReadBool(ref bool loc);
         [DllImport("illvm_runtime", EntryPoint = "illvm_volatile_write_bool")] private static extern void NativeWriteBool(ref bool loc, bool val);
 
-        public static int Read(ref int location) => NativeRead32(ref location);
+        public static int Read(ref readonly int location) => NativeRead32(ref Runtime.CompilerServices.Unsafe.AsRef(in location));
         public static void Write(ref int location, int value) => NativeWrite32(ref location, value);
-        public static long Read(ref long location) => NativeRead64(ref location);
+        public static long Read(ref readonly long location) => NativeRead64(ref Runtime.CompilerServices.Unsafe.AsRef(in location));
         public static void Write(ref long location, long value) => NativeWrite64(ref location, value);
-        public static bool Read(ref bool location) => NativeReadBool(ref location);
+        public static bool Read(ref readonly bool location) => NativeReadBool(ref Runtime.CompilerServices.Unsafe.AsRef(in location));
         public static void Write(ref bool location, bool value) => NativeWriteBool(ref location, value);
         public static byte Read(ref byte location) { byte v = location; Interlocked.MemoryBarrier(); return v; }
         public static void Write(ref byte location, byte value) { Interlocked.MemoryBarrier(); location = value; }

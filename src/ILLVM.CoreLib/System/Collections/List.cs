@@ -16,6 +16,23 @@ namespace System.Collections.Generic
 
         internal Span<T> AsSpanInternal() => new Span<T>(_items, 0, _count);
 
+        internal void SetCountInternal(int count)
+        {
+            if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            _version++;
+            if (count > _items.Length)
+            {
+                int newCap = _items.Length == 0 ? 4 : _items.Length * 2;
+                if (newCap < count) newCap = count;
+                Array.Resize(ref _items, newCap);
+            }
+            else if (count < _count)
+            {
+                Array.Clear(_items, count, _count - count);
+            }
+            _count = count;
+        }
+
         public List()
         {
             _items = Array.Empty<T>();

@@ -178,7 +178,7 @@ public sealed class LlvmIrEmitter
         }
 
         // 6. 生成原生入口包装函数 @illvm_user_main 与按需类型辅助函数
-        mod.EmitNativeMain(reachability.EntryPoint, reachability.StaticConstructors, reachability.StaticFields, releaseStaticsOnExit: _debugArc);
+        mod.EmitNativeMain(reachability.EntryPoint, reachability.StaticConstructors, reachability.StaticFields, releaseStaticsOnExit: _debugArc, moduleInitializers: reachability.ModuleInitializers);
         mod.FinalizeTypeHelpers(reachability);
         mod.EmitMemberwiseCloneSupport();
 

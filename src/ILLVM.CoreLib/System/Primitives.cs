@@ -331,6 +331,9 @@ namespace System
         public virtual bool IsGenericType => false;
         public virtual bool IsGenericTypeDefinition => false;
         public virtual bool IsByRefLike => false;
+        public virtual bool IsPointer => false;
+        public virtual bool IsFunctionPointer => false;
+        public virtual bool ContainsGenericParameters => false;
         public virtual Type[] GetInterfaces() => EmptyTypes;
         public virtual Type GetElementType() => null;
         public virtual int GetArrayRank() => throw new ArgumentException("Must be an array type.");
@@ -356,6 +359,8 @@ namespace System
         }
         public virtual Reflection.ConstructorInfo GetConstructor(Reflection.BindingFlags bindingAttr, object binder, Type[] types, object modifiers)
             => GetConstructor(types);
+        public virtual Reflection.MethodInfo GetMethod(string name, Reflection.BindingFlags bindingAttr, object binder, Type[] types, object modifiers)
+            => GetMethod(name);
         public virtual object[] GetCustomAttributes(bool inherit) => Array.Empty<object>();
         public virtual object[] GetCustomAttributes(Type attributeType, bool inherit) => Array.Empty<object>();
         public virtual Collections.Generic.IList<Reflection.CustomAttributeData> GetCustomAttributesData() => Array.Empty<Reflection.CustomAttributeData>();

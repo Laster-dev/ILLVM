@@ -5,6 +5,7 @@
 #include "illvm/types.h"
 #include "illvm/string.h"
 #include "illvm/arc.h"
+#include "illvm/array.h"
 
 void* illvm_iface_lookup(const int32_t* tids, void* const* fns, int32_t count, int32_t tid) {
     int32_t lo = 0;
@@ -100,6 +101,28 @@ static IllvmDelegate* illvm_delegate_clone_chain(const IllvmDelegate* src, Illvm
     }
     if (out_tail) *out_tail = tail;
     return head;
+}
+
+void* illvm_delegate_get_invocation_list(void* del_ptr) {
+    const IllvmDelegate* del = (const IllvmDelegate*)del_ptr;
+    int32_t count = 0;
+    for (const IllvmDelegate* cur = del; cur != (const IllvmDelegate*)0; cur = cur->next)
+        count++;
+    IllvmArray* arr = illvm_array_alloc(count, (int32_t)sizeof(void*), 1);
+    if (!arr || count == 0) return (void*)arr;
+    void** slots = (void**)((uint8_t*)arr + sizeof(IllvmArray));
+    if (count == 1) {
+        illvm_arc_retain((void*)del);
+        slots[0] = (void*)del;
+        return (void*)arr;
+    }
+    int32_t idx = 0;
+    for (const IllvmDelegate* cur = del; cur != (const IllvmDelegate*)0; cur = cur->next) {
+        void* t = cur->target;
+        illvm_arc_retain(t);
+        slots[idx++] = illvm_delegate_alloc(t, cur->fn_ptr);
+    }
+    return (void*)arr;
 }
 
 void* illvm_delegate_get_target(void* d) {

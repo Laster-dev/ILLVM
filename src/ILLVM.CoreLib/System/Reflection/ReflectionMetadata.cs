@@ -94,6 +94,38 @@ namespace System.Reflection
             => target?.GetCustomAttributesData() ?? throw new ArgumentNullException(nameof(target));
     }
 
+    public sealed class TargetInvocationException : Exception
+    {
+        public TargetInvocationException(Exception inner) : base("Exception has been thrown by the target of an invocation.", inner) { }
+        public TargetInvocationException(string message, Exception inner) : base(message, inner) { }
+    }
+
+    public sealed class ReflectionTypeLoadException : SystemException
+    {
+        public ReflectionTypeLoadException(Type[] classes, Exception[] exceptions) : base("Unable to load one or more of the requested types.")
+        {
+            Types = classes ?? Array.Empty<Type>();
+            LoaderExceptions = exceptions ?? Array.Empty<Exception>();
+        }
+        public ReflectionTypeLoadException(Type[] classes, Exception[] exceptions, string message) : base(message)
+        {
+            Types = classes ?? Array.Empty<Type>();
+            LoaderExceptions = exceptions ?? Array.Empty<Exception>();
+        }
+        public Type[] Types { get; }
+        public Exception[] LoaderExceptions { get; }
+    }
+
+    public sealed class AssemblyName
+    {
+        public AssemblyName() { }
+        public AssemblyName(string assemblyName) { Name = assemblyName; }
+        public string Name { get; set; }
+        public Version Version { get; set; }
+        public string FullName => Name ?? string.Empty;
+        public override string ToString() => FullName;
+    }
+
     public abstract class MemberInfo
     {
         public virtual Type DeclaringType => null;
@@ -125,6 +157,8 @@ namespace System.Reflection
     {
         public override MemberTypes MemberType => MemberTypes.Method;
         public virtual Type ReturnType => typeof(void);
+        public virtual ParameterInfo ReturnParameter => null;
+        public virtual MethodInfo GetBaseDefinition() => this;
         public virtual MethodInfo MakeGenericMethod(params Type[] typeArguments) => throw new NotSupportedException("Dynamic generic method instantiation is not supported in zero-reflection AOT.");
     }
 
@@ -190,6 +224,8 @@ namespace System.Reflection
         public virtual bool IsIn => false;
         public virtual bool IsOut => false;
         public virtual bool IsRetval => false;
+        public virtual Type[] GetRequiredCustomModifiers() => Type.EmptyTypes;
+        public virtual Type[] GetOptionalCustomModifiers() => Type.EmptyTypes;
         public virtual Collections.Generic.IList<CustomAttributeData> GetCustomAttributesData() => Array.Empty<CustomAttributeData>();
         public virtual Collections.Generic.IEnumerable<CustomAttributeData> CustomAttributes => GetCustomAttributesData();
     }

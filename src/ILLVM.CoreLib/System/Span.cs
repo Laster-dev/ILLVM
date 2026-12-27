@@ -156,6 +156,13 @@ namespace System
             _length = length;
         }
 
+        public unsafe Span(ref T reference)
+        {
+            _owner = null;
+            _ptr = (byte*)Unsafe.AsPointer(ref reference);
+            _length = 1;
+        }
+
         public static Span<T> Empty => default;
         public int Length => _length;
         public bool IsEmpty => _length == 0;
@@ -320,6 +327,13 @@ namespace System
             _owner = null;
             _ptr = (byte*)pointer;
             _length = length;
+        }
+
+        public unsafe ReadOnlySpan(ref readonly T reference)
+        {
+            _owner = null;
+            _ptr = (byte*)Unsafe.AsPointer(in reference);
+            _length = 1;
         }
 
         public static ReadOnlySpan<T> Empty => default;

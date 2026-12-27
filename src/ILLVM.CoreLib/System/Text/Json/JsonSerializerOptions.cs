@@ -259,6 +259,8 @@ namespace System.Text.Json.Serialization
     {
         private readonly JsonSerializerOptions _options;
 
+        protected JsonSerializerContext() : this(null) { }
+
         protected JsonSerializerContext(JsonSerializerOptions options)
         {
             _options = options ?? new JsonSerializerOptions();
@@ -266,9 +268,9 @@ namespace System.Text.Json.Serialization
 
         public JsonSerializerOptions Options => _options;
 
-        protected abstract JsonSerializerOptions GeneratedSerializerOptions { get; }
+        protected virtual JsonSerializerOptions GeneratedSerializerOptions => _options;
 
-        public abstract JsonTypeInfo GetTypeInfo(Type type);
+        public virtual JsonTypeInfo GetTypeInfo(Type type) => null;
 
         JsonTypeInfo IJsonTypeInfoResolver.GetTypeInfo(Type type, JsonSerializerOptions options) => GetTypeInfo(type);
     }

@@ -670,6 +670,41 @@ namespace System
             return value.ToString();
         }
 
+        public static bool ToBoolean(object value, IFormatProvider provider)
+        {
+            if (value == null) return false;
+            if (value is bool b) return b;
+            if (value is IConvertible conv) return conv.ToBoolean(provider);
+            if (value is int i) return i != 0;
+            if (value is long l) return l != 0L;
+            if (value is double d) return d != 0.0;
+            if (value is string s) return bool.Parse(s);
+            throw new InvalidCastException("Unable to convert value to Boolean.");
+        }
+
+        public static int ToInt32(object value, IFormatProvider provider)
+            => checked((int)ToInt64(value, provider));
+
+        public static double ToDouble(object value, IFormatProvider provider)
+        {
+            if (value == null) return 0.0;
+            if (value is double d) return d;
+            if (value is float f) return f;
+            if (value is IConvertible conv) return conv.ToDouble(provider);
+            if (value is int i) return i;
+            if (value is long l) return l;
+            if (value is uint ui) return ui;
+            if (value is ulong ul) return ul;
+            if (value is short s) return s;
+            if (value is ushort us) return us;
+            if (value is byte b) return b;
+            if (value is sbyte sb) return sb;
+            if (value is decimal m) return (double)m;
+            if (value is bool bo) return bo ? 1.0 : 0.0;
+            if (value is string str) return double.Parse(str);
+            throw new InvalidCastException("Unable to convert value to Double.");
+        }
+
         public static long ToInt64(object value, IFormatProvider provider)
         {
             if (value == null) return 0L;

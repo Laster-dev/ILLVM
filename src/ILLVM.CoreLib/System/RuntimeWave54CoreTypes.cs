@@ -8,9 +8,15 @@ using System.Threading.Tasks;
 
 namespace System
 {
-    public abstract partial class Enum
+    public abstract partial class Enum : IComparable
     {
         public TypeCode GetTypeCode() => TypeCode.Int32;
+        public int CompareTo(object? target)
+        {
+            if (target == null) return 1;
+            if (target.GetType() != GetType()) throw new ArgumentException("Object must be the same type as the enum.");
+            return RuntimeHelpers.GetHashCode(this).CompareTo(RuntimeHelpers.GetHashCode(target));
+        }
 
         public override int GetHashCode() => RuntimeHelpers.GetHashCode(this);
 
@@ -427,7 +433,17 @@ namespace System.Runtime.CompilerServices
 
         public static bool IsReferenceOrContainsReferences<T>() => false;
 
-        public static bool TryEnsureSufficientExecutionStack() => false;
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "GetCurrentThreadStackLimits")]
+        private static extern unsafe void NativeGetCurrentThreadStackLimits(nuint* lowLimit, nuint* highLimit);
+
+        public static unsafe bool TryEnsureSufficientExecutionStack()
+        {
+            nuint low = 0, high = 0;
+            NativeGetCurrentThreadStackLimits(&low, &high);
+            nuint sp = (nuint)(&low);
+            if (low == 0 || sp <= low) return true;
+            return (sp - low) >= 65536;
+        }
 
         public static void EnsureSufficientExecutionStack()
         {

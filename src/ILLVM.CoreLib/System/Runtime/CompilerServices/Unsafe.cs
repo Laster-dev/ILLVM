@@ -15,7 +15,7 @@ namespace System.Runtime.CompilerServices
 
         public static ref T AsRef<T>(void* source) => throw null;
         public static ref T AsRef<T>(in T source) => throw null;
-        public static void* AsPointer<T>(ref T value) => null;
+        public static void* AsPointer<T>(ref readonly T value) => null;
         public static T As<T>(object o) where T : class => (T)o;
         public static ref TTo As<TFrom, TTo>(ref TFrom source) => throw null;
 

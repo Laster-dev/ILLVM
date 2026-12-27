@@ -9,6 +9,7 @@ public sealed class ReachabilityResult
     public required SpecializedMethod EntryPoint { get; init; }
     public List<SpecializedMethod> ManagedMethods { get; } = new();
     public List<SpecializedMethod> StaticConstructors { get; } = new();
+    public List<SpecializedMethod> ModuleInitializers { get; } = new();
     public List<SpecializedMethod> InterfaceCalls { get; } = new();
     public List<MethodDefinition> PInvokeMethods { get; } = new();
     public List<SpecializedType> ReachableTypes { get; } = new();
@@ -67,11 +68,41 @@ public static class ReachabilityAnalyzer
 
         var entry = new SpecializedMethod(entryDef, [], []);
         var result = new ReachabilityResult { EntryPoint = entry };
-        foreach (var res in mainAssembly.MainModule.Resources)
+        var visitedAssemblies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenResourceNames = new HashSet<string>(StringComparer.Ordinal);
+        var pendingModuleInits = new List<SpecializedMethod>();
+        void CollectAssemblyAssets(AssemblyDefinition asm)
         {
-            if (res is EmbeddedResource er)
-                result.EmbeddedResources.Add((er.Name, er.GetResourceData()));
+            if (!visitedAssemblies.Add(asm.Name.Name)) return;
+            foreach (var aref in asm.MainModule.AssemblyReferences)
+            {
+                if (aref.Name.Equals("ILLVM.CoreLib", StringComparison.OrdinalIgnoreCase) ||
+                    aref.Name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase) ||
+                    aref.Name.Equals("System.Runtime", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try
+                {
+                    var dep = asm.MainModule.AssemblyResolver.Resolve(aref);
+                    if (dep != null) CollectAssemblyAssets(dep);
+                }
+                catch { }
+            }
+            foreach (var res in asm.MainModule.Resources)
+            {
+                if (res is EmbeddedResource er && seenResourceNames.Add(er.Name))
+                    result.EmbeddedResources.Add((er.Name, er.GetResourceData()));
+            }
+            var modType = asm.MainModule.GetType("<Module>");
+            if (modType != null)
+            {
+                foreach (var m in modType.Methods)
+                {
+                    if (m.IsConstructor && m.IsStatic && m.HasBody)
+                        pendingModuleInits.Add(new SpecializedMethod(m, [], []));
+                }
+            }
         }
+        CollectAssemblyAssets(mainAssembly);
 
         var visitedMethods = new HashSet<string>();
         var visitedPInvokes = new HashSet<string>();
@@ -321,6 +352,11 @@ public static class ReachabilityAnalyzer
                     EnqueueInterfaceImpl(spec, result.InterfaceCalls[i]);
         }
 
+        foreach (var modInit in pendingModuleInits)
+        {
+            result.ModuleInitializers.Add(modInit);
+            EnqueueMethod(modInit);
+        }
         EnqueueMethod(entry);
 
         do

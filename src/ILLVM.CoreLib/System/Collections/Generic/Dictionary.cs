@@ -720,6 +720,13 @@ namespace System.Collections.Generic
             return false;
         }
 
+        internal unsafe ref TValue GetValueRefOrNullRefInternal(TKey key)
+        {
+            int i = FindValue(key);
+            if (i >= 0) return ref _entries[i].value;
+            return ref Unsafe.NullRef<TValue>();
+        }
+
         internal ref TValue GetValueRefOrAddDefaultInternal(TKey key, out bool exists)
         {
             if (key == null) throw new ArgumentNullException(nameof(key));

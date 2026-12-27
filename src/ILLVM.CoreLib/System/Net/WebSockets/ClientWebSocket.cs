@@ -432,6 +432,39 @@ namespace System.Net.WebSockets
             ReleaseHandle();
         }
 
+        public Threading.Tasks.Task ConnectAsync(Uri uri, Threading.CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Threading.Tasks.Task.Run(() => Connect(uri), cancellationToken);
+        }
+
+        public Threading.Tasks.Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, Threading.CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Threading.Tasks.Task.Run(() => Send(buffer, messageType, endOfMessage), cancellationToken);
+        }
+
+        public Threading.Tasks.ValueTask SendAsync(ReadOnlyMemory<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, Threading.CancellationToken cancellationToken)
+        {
+            byte[] arr = buffer.ToArray();
+            return new Threading.Tasks.ValueTask(SendAsync(new ArraySegment<byte>(arr), messageType, endOfMessage, cancellationToken));
+        }
+
+        public Threading.Tasks.Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, Threading.CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Threading.Tasks.Task.Run(() => Receive(buffer), cancellationToken);
+        }
+
+        public Threading.Tasks.Task CloseAsync(WebSocketCloseStatus closeStatus, string statusDescription, Threading.CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Threading.Tasks.Task.Run(() => Close(closeStatus, statusDescription), cancellationToken);
+        }
+
+        public Threading.Tasks.Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string statusDescription, Threading.CancellationToken cancellationToken)
+            => CloseAsync(closeStatus, statusDescription, cancellationToken);
+
         public void Dispose()
         {
             if (_disposed) return;

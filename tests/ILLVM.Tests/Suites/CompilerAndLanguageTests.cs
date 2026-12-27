@@ -1829,4 +1829,84 @@ public static class CompilerAndLanguageTests
         CompileAndRunArcTest("Real-World OSS Regressions", "RealWorldOssRegTest", code, "REALWORLD_REG_OK=True");
     }
 
+    [IllvmTest("compiler", Name = "AwAuiMilestoneCompilerAndRuntimeFixes", Order = 197)]
+    public static void TestAwAuiMilestoneCompilerAndRuntimeFixes()
+    {
+        Console.WriteLine("\n[Test] AwAUI Milestone Regressions: ModuleInitializer, Delegate.GetInvocationList, CRTP Dispose, isinst mangling, StackCheck, Vector128");
+        const string code = """
+            using System;
+            using System.Collections.Frozen;
+            using System.Collections.Generic;
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            using System.Runtime.Intrinsics;
+
+            public static class BootHook
+            {
+                public static int BootOrder;
+                [ModuleInitializer]
+                internal static void Init() { BootOrder = 42; }
+            }
+
+            public abstract class CrtpBase<TSelf> : IDisposable where TSelf : CrtpBase<TSelf>
+            {
+                public bool Disposed;
+                public void Dispose() { Disposed = true; }
+            }
+            public sealed class ConcreteBuilder : CrtpBase<ConcreteBuilder> { }
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    bool modInitOk = BootHook.BootOrder == 42;
+
+                    // Delegate.GetInvocationList (single + multicast)
+                    int sum = 0;
+                    Action single = () => sum += 1;
+                    Action multi = single + (() => sum += 10);
+                    Delegate[] sList = single.GetInvocationList();
+                    Delegate[] mList = multi.GetInvocationList();
+                    foreach (Action a in mList) a();
+                    bool delOk = sList.Length == 1 && mList.Length == 2 && sum == 11;
+
+                    // CRTP inherited Dispose()
+                    bool crtpOk;
+                    var b = new ConcreteBuilder();
+                    b.Dispose();
+                    crtpOk = b.Disposed;
+
+                    // isinst mangling collision: KeyValuePair<string, string>[] vs KeyValuePair<string, string[]>
+                    object o1 = new KeyValuePair<string, string>[1];
+                    object o2 = new KeyValuePair<string, string[]>("k", new[] { "v" });
+                    bool isInstOk = (o1 is KeyValuePair<string, string>[]) && !(o1 is KeyValuePair<string, string[]>)
+                        && (o2 is KeyValuePair<string, string[]>) && !(o2 is KeyValuePair<string, string>[]);
+
+                    // Real Win32 GetCurrentThreadStackLimits
+                    bool stackOk = RuntimeHelpers.TryEnsureSufficientExecutionStack();
+
+                    // Vector128 operators + FrozenDictionary AlternateLookup + CollectionsMarshal.SetCount
+                    var v = (Vector128.Create(2f) + Vector128<float>.One) * Vector128.Create(4f);
+                    bool vecOk = MathF.Abs(v.GetElement(0) - 12f) < 1e-5f;
+
+                    var fd = new Dictionary<string, int>(StringComparer.Ordinal) { ["hello"] = 7 }.ToFrozenDictionary(StringComparer.Ordinal);
+                    var alt = fd.GetAlternateLookup<ReadOnlySpan<char>>();
+                    bool altOk = alt.TryGetValue("hello".AsSpan(), out int val) && val == 7;
+
+                    var list = new List<int>();
+                    CollectionsMarshal.SetCount(list, 3);
+                    list[2] = 99;
+                    bool marshalOk = list.Count == 3 && list[2] == 99;
+
+                    bool allOk = modInitOk && delOk && crtpOk && isInstOk && stackOk && vecOk && altOk && marshalOk;
+                    Console.WriteLine($"MODINIT={modInitOk} DEL={delOk} CRTP={crtpOk} ISINST={isInstOk} STACK={stackOk} VEC={vecOk} ALT={altOk} MARSHAL={marshalOk}");
+                    Console.WriteLine($"AWAUI_REG_OK={allOk}");
+                    return allOk ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("AwAUI Milestone Regressions", "AwAuiRegTest", code, "AWAUI_REG_OK=True");
+    }
+
 }

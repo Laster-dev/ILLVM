@@ -365,9 +365,25 @@ public static class InterfaceDispatchResolver
         if (explicitDispose != null)
             return explicitDispose;
 
-        var implicitDispose = FindInstanceMethod(specType.Definition, "Dispose", 0);
-        if (implicitDispose != null && implicitDispose.HasBody)
-            return new SpecializedMethod(implicitDispose, specType.TypeArgs, []);
+        var curDef = specType.Definition;
+        var curArgs = specType.TypeArgs;
+        while (curDef != null && curDef.FullName != "System.Object")
+        {
+            foreach (var m in curDef.Methods)
+            {
+                if (!m.IsStatic && m.HasBody && !m.HasGenericParameters &&
+                    m.Name == "Dispose" && m.Parameters.Count == 0 &&
+                    (m.IsPublic || !IsPrivateExplicitInterfaceImpl(m)))
+                {
+                    return new SpecializedMethod(m, curArgs, []);
+                }
+            }
+            if (curDef.BaseType == null) break;
+            var curCtx = new GenericContext(curArgs, []);
+            var concreteBase = curCtx.Substitute(curDef.BaseType);
+            curArgs = GenericContext.ExtractTypeArgs(concreteBase);
+            curDef = concreteBase.Resolve();
+        }
 
         return null;
     }

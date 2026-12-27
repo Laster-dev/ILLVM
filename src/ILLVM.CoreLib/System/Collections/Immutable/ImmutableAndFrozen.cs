@@ -90,6 +90,58 @@ namespace System.Collections.Frozen
         public bool ContainsKey(TKey key) => _dict.ContainsKey(key);
         public bool TryGetValue(TKey key, out TValue value) => _dict.TryGetValue(key, out value);
 
+        public AlternateLookup<TAlternateKey> GetAlternateLookup<TAlternateKey>()
+            where TAlternateKey : allows ref struct
+        {
+            if (!TryGetAlternateLookup<TAlternateKey>(out var lookup))
+                throw new InvalidOperationException("The comparer does not support the requested alternate key type.");
+            return lookup;
+        }
+
+        public bool TryGetAlternateLookup<TAlternateKey>(out AlternateLookup<TAlternateKey> lookup)
+            where TAlternateKey : allows ref struct
+        {
+            if (_dict.TryGetAlternateLookup<TAlternateKey>(out _))
+            {
+                lookup = new AlternateLookup<TAlternateKey>(this);
+                return true;
+            }
+            lookup = default;
+            return false;
+        }
+
+        public readonly struct AlternateLookup<TAlternateKey>
+            where TAlternateKey : allows ref struct
+        {
+            private readonly FrozenDictionary<TKey, TValue> _dictionary;
+
+            internal AlternateLookup(FrozenDictionary<TKey, TValue> dictionary)
+            {
+                _dictionary = dictionary;
+            }
+
+            public FrozenDictionary<TKey, TValue> Dictionary => _dictionary;
+
+            public TValue this[TAlternateKey key]
+            {
+                get
+                {
+                    if (!TryGetValue(key, out TValue value))
+                        throw new KeyNotFoundException("The given key was not present in the dictionary.");
+                    return value;
+                }
+            }
+
+            public bool ContainsKey(TAlternateKey key)
+                => _dictionary._dict.GetAlternateLookup<TAlternateKey>().ContainsKey(key);
+
+            public bool TryGetValue(TAlternateKey key, out TValue value)
+                => _dictionary._dict.GetAlternateLookup<TAlternateKey>().TryGetValue(key, out value);
+
+            public bool TryGetValue(TAlternateKey key, out TKey actualKey, out TValue value)
+                => _dictionary._dict.GetAlternateLookup<TAlternateKey>().TryGetValue(key, out actualKey, out value);
+        }
+
         public unsafe ref readonly TValue GetValueRefOrNullRef(TKey key)
         {
             var c = Comparer;

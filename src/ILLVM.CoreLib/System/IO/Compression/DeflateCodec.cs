@@ -1846,10 +1846,4 @@ namespace System.IO.Compression
             }
         }
     }
-
-    public class InvalidDataException : SystemException
-    {
-        public InvalidDataException() : base("Found invalid data while decoding.") { }
-        public InvalidDataException(string message) : base(message) { }
-    }
 }

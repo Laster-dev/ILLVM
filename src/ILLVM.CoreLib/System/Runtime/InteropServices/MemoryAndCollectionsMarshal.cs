@@ -97,6 +97,18 @@ namespace System.Runtime.InteropServices
         public static Span<T> AsSpan<T>(List<T> list)
             => list == null ? Span<T>.Empty : list.AsSpanInternal();
 
+        public static void SetCount<T>(List<T> list, int count)
+        {
+            if (list == null) throw new ArgumentNullException(nameof(list));
+            list.SetCountInternal(count);
+        }
+
+        public static ref TValue GetValueRefOrNullRef<TKey, TValue>(Dictionary<TKey, TValue> dictionary, TKey key)
+        {
+            if (dictionary == null) throw new ArgumentNullException(nameof(dictionary));
+            return ref dictionary.GetValueRefOrNullRefInternal(key);
+        }
+
         public static ref TValue GetValueRefOrAddDefault<TKey, TValue>(Dictionary<TKey, TValue> dictionary, TKey key, out bool exists)
         {
             if (dictionary == null) throw new ArgumentNullException(nameof(dictionary));
