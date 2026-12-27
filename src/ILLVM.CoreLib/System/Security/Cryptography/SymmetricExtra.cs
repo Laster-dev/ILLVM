@@ -43,14 +43,25 @@ namespace System.Security.Cryptography
 
     public abstract partial class DES
     {
-        public new static DES? Create(string algName) => throw new PlatformNotSupportedException();
+        public new static DES? Create(string algName)
+        {
+            ArgumentNullException.ThrowIfNull(algName);
+            if (algName.Equals(nameof(DES), StringComparison.OrdinalIgnoreCase) ||
+                algName.Equals(nameof(DESCryptoServiceProvider), StringComparison.OrdinalIgnoreCase) ||
+                algName.Equals("System.Security.Cryptography.DES", StringComparison.OrdinalIgnoreCase) ||
+                algName.Equals("System.Security.Cryptography.DESCryptoServiceProvider", StringComparison.OrdinalIgnoreCase))
+            {
+                return new DESCryptoServiceProvider();
+            }
+            return null;
+        }
     }
 
     public sealed partial class DESCryptoServiceProvider
     {
-        public new static DES Create() => throw new PlatformNotSupportedException();
+        public new static DES Create() => new DESCryptoServiceProvider();
 
-        public new static DES? Create(string algName) => throw new PlatformNotSupportedException();
+        public new static DES? Create(string algName) => DES.Create(algName);
     }
 
     public sealed partial class TripleDESCryptoServiceProvider

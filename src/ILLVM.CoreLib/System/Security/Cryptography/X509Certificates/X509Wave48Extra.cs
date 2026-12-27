@@ -37,13 +37,13 @@ public partial class X509Certificate2
 
 public partial class X509Certificate
 {
-    public X509Certificate(SerializationInfo info, StreamingContext context) => throw new PlatformNotSupportedException();
+    public X509Certificate(SerializationInfo info, StreamingContext context) => throw new PlatformNotSupportedException("Binary serialization is not supported.");
 
-    public static X509Certificate CreateFromCertFile(string filename) => throw new PlatformNotSupportedException();
-    public static X509Certificate CreateFromSignedFile(string filename) => throw new PlatformNotSupportedException();
+    public static X509Certificate CreateFromCertFile(string filename) => new X509Certificate(filename);
+    public static X509Certificate CreateFromSignedFile(string filename) => new X509Certificate(filename);
 
-    public virtual string GetIssuerName() => throw new PlatformNotSupportedException();
-    public virtual string GetName() => throw new PlatformNotSupportedException();
+    public virtual string GetIssuerName() => Issuer;
+    public virtual string GetName() => Subject;
 }
 
 public partial class CertificateRequest
@@ -106,12 +106,48 @@ public partial class PublicKey
 
 public partial class X509AuthorityKeyIdentifierExtension
 {
-    public X509AuthorityKeyIdentifierExtension(ReadOnlySpan<byte> rawData, bool critical = false) => throw new PlatformNotSupportedException();
+    public X509AuthorityKeyIdentifierExtension(ReadOnlySpan<byte> rawData, bool critical = false)
+        : this(rawData.ToArray(), critical)
+    {
+    }
 
     public static X509AuthorityKeyIdentifierExtension Create(
         ReadOnlySpan<byte> keyIdentifier,
         X500DistinguishedName? issuerName,
-        ReadOnlySpan<byte> serialNumber) => throw new PlatformNotSupportedException();
+        ReadOnlySpan<byte> serialNumber)
+    {
+        if (keyIdentifier.IsEmpty && issuerName is null && serialNumber.IsEmpty)
+            return new X509AuthorityKeyIdentifierExtension(DerHelper.WrapTlv(0x30, ReadOnlySpan<byte>.Empty), critical: false);
+
+        int total = 0;
+        byte[]? keyIdTlv = null;
+        byte[]? genNames = null;
+        byte[]? serialTlv = null;
+
+        if (!keyIdentifier.IsEmpty)
+        {
+            keyIdTlv = DerHelper.WrapTlv(0x80, keyIdentifier);
+            total += keyIdTlv.Length;
+        }
+        if (issuerName is not null)
+        {
+            byte[] dirName = DerHelper.WrapTlv(0xA4, issuerName.RawData);
+            genNames = DerHelper.WrapTlv(0xA1, dirName);
+            total += genNames.Length;
+        }
+        if (!serialNumber.IsEmpty)
+        {
+            serialTlv = DerHelper.WrapTlv(0x82, serialNumber);
+            total += serialTlv.Length;
+        }
+
+        byte[] inner = new byte[total];
+        int offset = 0;
+        if (keyIdTlv is not null) { keyIdTlv.CopyTo(inner, offset); offset += keyIdTlv.Length; }
+        if (genNames is not null) { genNames.CopyTo(inner, offset); offset += genNames.Length; }
+        if (serialTlv is not null) { serialTlv.CopyTo(inner, offset); }
+        return new X509AuthorityKeyIdentifierExtension(DerHelper.WrapTlv(0x30, inner), critical: false);
+    }
 
     public static X509AuthorityKeyIdentifierExtension Create(
         byte[]? keyIdentifier,
@@ -122,17 +158,44 @@ public partial class X509AuthorityKeyIdentifierExtension
     public static X509AuthorityKeyIdentifierExtension CreateFromCertificate(
         X509Certificate2 certificate,
         bool includeKeyIdentifier,
-        bool includeIssuerAndSerial) => throw new PlatformNotSupportedException();
+        bool includeIssuerAndSerial)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        ReadOnlySpan<byte> keyId = includeKeyIdentifier
+            ? SHA1.HashData(certificate.RawData)
+            : ReadOnlySpan<byte>.Empty;
+        X500DistinguishedName? issuer = includeIssuerAndSerial ? certificate.IssuerName : null;
+        byte[]? serial = null;
+        if (includeIssuerAndSerial)
+        {
+            serial = certificate.GetSerialNumber();
+            Array.Reverse(serial);
+        }
+        return Create(keyId, issuer, serial);
+    }
 
     public static X509AuthorityKeyIdentifierExtension CreateFromIssuerNameAndSerialNumber(
         X500DistinguishedName issuerName,
-        byte[] serialNumber) => throw new PlatformNotSupportedException();
+        byte[] serialNumber)
+    {
+        ArgumentNullException.ThrowIfNull(issuerName);
+        ArgumentNullException.ThrowIfNull(serialNumber);
+        return CreateFromIssuerNameAndSerialNumber(issuerName, serialNumber.AsSpan());
+    }
 
     public static X509AuthorityKeyIdentifierExtension CreateFromSubjectKeyIdentifier(
-        X509SubjectKeyIdentifierExtension subjectKeyIdentifier) => throw new PlatformNotSupportedException();
+        X509SubjectKeyIdentifierExtension subjectKeyIdentifier)
+    {
+        ArgumentNullException.ThrowIfNull(subjectKeyIdentifier);
+        return CreateFromSubjectKeyIdentifier(subjectKeyIdentifier.SubjectKeyIdentifierBytes.Span);
+    }
 
     public static X509AuthorityKeyIdentifierExtension CreateFromSubjectKeyIdentifier(
-        byte[] subjectKeyIdentifier) => throw new PlatformNotSupportedException();
+        byte[] subjectKeyIdentifier)
+    {
+        ArgumentNullException.ThrowIfNull(subjectKeyIdentifier);
+        return CreateFromSubjectKeyIdentifier(subjectKeyIdentifier.AsSpan());
+    }
 }
 
 public static partial class X509CertificateLoader
@@ -198,7 +261,8 @@ public static partial class X509CertificateLoader
 
 public partial class CertificateRevocationListBuilder
 {
-    public bool RemoveEntry(ReadOnlySpan<byte> serialNumber) => throw new PlatformNotSupportedException();
+    public bool RemoveEntry(ReadOnlySpan<byte> serialNumber)
+        => RemoveEntry(serialNumber.ToArray());
 
     public byte[] Build(
         X500DistinguishedName issuerName,
@@ -207,7 +271,18 @@ public partial class CertificateRevocationListBuilder
         DateTimeOffset nextUpdate,
         HashAlgorithmName hashAlgorithm,
         X509AuthorityKeyIdentifierExtension? authorityKeyIdentifier = null,
-        DateTimeOffset? thisUpdate = null) => throw new PlatformNotSupportedException();
+        DateTimeOffset? thisUpdate = null)
+    {
+        byte[]? aki = authorityKeyIdentifier?.KeyIdentifier is { } ki ? ki.ToArray() : null;
+        return Build(
+            issuerName,
+            generator,
+            nextCrlNumber,
+            thisUpdate ?? DateTimeOffset.UtcNow,
+            nextUpdate,
+            hashAlgorithm,
+            aki);
+    }
 
     public byte[] Build(
         X509Certificate2 issuerCertificate,
@@ -215,12 +290,12 @@ public partial class CertificateRevocationListBuilder
         DateTimeOffset nextUpdate,
         HashAlgorithmName hashAlgorithm,
         RSASignaturePadding? signaturePadding = null,
-        DateTimeOffset? thisUpdate = null) => throw new PlatformNotSupportedException();
+        DateTimeOffset? thisUpdate = null) => throw new PlatformNotSupportedException("Certificate-keyed CRL signing without an explicit X509SignatureGenerator is not supported.");
 
     public static CertificateRevocationListBuilder Load(
         ReadOnlySpan<byte> currentCrl,
         out BigInteger nextCrlNumber,
-        out int bytesConsumed) => throw new PlatformNotSupportedException();
+        out int bytesConsumed) => throw new PlatformNotSupportedException("CRL loading with nextCrlNumber extraction is not supported.");
 
     public static CertificateRevocationListBuilder Load(
         byte[] currentCrl,
@@ -232,7 +307,7 @@ public partial class CertificateRevocationListBuilder
 
     public static CertificateRevocationListBuilder LoadPem(
         ReadOnlySpan<char> currentCrlPem,
-        out BigInteger nextCrlNumber) => throw new PlatformNotSupportedException();
+        out BigInteger nextCrlNumber) => throw new PlatformNotSupportedException("CRL PEM loading with nextCrlNumber extraction is not supported.");
 
     public static CertificateRevocationListBuilder LoadPem(
         string currentCrlPem,
@@ -245,10 +320,29 @@ public partial class CertificateRevocationListBuilder
     public void AddEntry(
         ReadOnlySpan<byte> serialNumber,
         DateTimeOffset? revocationTime = null,
-        X509RevocationReason? reason = null) => throw new PlatformNotSupportedException();
+        X509RevocationReason? reason = null)
+        => AddEntry(serialNumber.ToArray(), revocationTime, reason);
 }
 
 public partial class Pkcs12LoaderLimits
 {
-    public Pkcs12LoaderLimits(Pkcs12LoaderLimits copyFrom) => throw new PlatformNotSupportedException();
+    public Pkcs12LoaderLimits(Pkcs12LoaderLimits copyFrom)
+    {
+        ArgumentNullException.ThrowIfNull(copyFrom);
+        _ignorePrivateKeys = copyFrom._ignorePrivateKeys;
+        _ignoreEncryptedAuthSafes = copyFrom._ignoreEncryptedAuthSafes;
+        _macIterationLimit = copyFrom._macIterationLimit;
+        _individualKdfIterationLimit = copyFrom._individualKdfIterationLimit;
+        _totalKdfIterationLimit = copyFrom._totalKdfIterationLimit;
+        _maxCertificates = copyFrom._maxCertificates;
+        _maxKeys = copyFrom._maxKeys;
+        _allowDuplicateAttributes = copyFrom._allowDuplicateAttributes;
+        _allowDuplicateProperties = copyFrom._allowDuplicateProperties;
+        _preserveUnknownAttributes = copyFrom._preserveUnknownAttributes;
+        _preserveCertificateAlias = copyFrom._preserveCertificateAlias;
+        _preserveKeyName = copyFrom._preserveKeyName;
+        _preserveStorageProvider = copyFrom._preserveStorageProvider;
+        _preserveUnknownCertificateAttributes = copyFrom._preserveUnknownCertificateAttributes;
+        _isReadOnly = false;
+    }
 }

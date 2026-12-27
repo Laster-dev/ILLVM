@@ -1,7 +1,9 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -21,10 +23,22 @@ namespace System.Security.Cryptography
     public partial class ChaCha20Poly1305
     {
         public void Decrypt(byte[] nonce, byte[] ciphertext, byte[] tag, byte[] plaintext, byte[]? associatedData = null)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(nonce);
+            ArgumentNullException.ThrowIfNull(ciphertext);
+            ArgumentNullException.ThrowIfNull(tag);
+            ArgumentNullException.ThrowIfNull(plaintext);
+            Decrypt(nonce.AsSpan(), ciphertext.AsSpan(), tag.AsSpan(), plaintext.AsSpan(), associatedData.AsSpan());
+        }
 
         public void Encrypt(byte[] nonce, byte[] plaintext, byte[] ciphertext, byte[] tag, byte[]? associatedData = null)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(nonce);
+            ArgumentNullException.ThrowIfNull(plaintext);
+            ArgumentNullException.ThrowIfNull(ciphertext);
+            ArgumentNullException.ThrowIfNull(tag);
+            Encrypt(nonce.AsSpan(), plaintext.AsSpan(), ciphertext.AsSpan(), tag.AsSpan(), associatedData.AsSpan());
+        }
     }
 
     public partial class CngAlgorithmGroup
@@ -111,7 +125,17 @@ namespace System.Security.Cryptography
         }
 
         public static new RC2? Create(string AlgName)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(AlgName);
+            if (AlgName.Equals(nameof(RC2), StringComparison.OrdinalIgnoreCase) ||
+                AlgName.Equals(nameof(RC2CryptoServiceProvider), StringComparison.OrdinalIgnoreCase) ||
+                AlgName.Equals("System.Security.Cryptography.RC2", StringComparison.OrdinalIgnoreCase) ||
+                AlgName.Equals("System.Security.Cryptography.RC2CryptoServiceProvider", StringComparison.OrdinalIgnoreCase))
+            {
+                return new RC2CryptoServiceProvider();
+            }
+            return null;
+        }
     }
 
     public partial class RNGCryptoServiceProvider
@@ -125,13 +149,22 @@ namespace System.Security.Cryptography
         }
 
         public override void GetBytes(Span<byte> data)
-            => throw new PlatformNotSupportedException();
+        {
+            ThrowIfDisposed();
+            _inner.GetBytes(data);
+        }
 
         public override void GetBytes(byte[] data, int offset, int count)
-            => throw new PlatformNotSupportedException();
+        {
+            ThrowIfDisposed();
+            _inner.GetBytes(data, offset, count);
+        }
 
         public override void GetNonZeroBytes(Span<byte> data)
-            => throw new PlatformNotSupportedException();
+        {
+            ThrowIfDisposed();
+            _inner.GetNonZeroBytes(data);
+        }
     }
 
     public partial class RSAOAEPKeyExchangeFormatter
@@ -195,41 +228,105 @@ namespace System.Security.Cryptography
         public const int HashSizeInBits = 256;
         public const int HashSizeInBytes = 32;
 
-        public static ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
-            => throw new PlatformNotSupportedException();
+        public static async ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            if (destination.Length < HashSizeInBytes)
+                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
+
+            byte[] hash = await HashDataAsync(source, cancellationToken).ConfigureAwait(false);
+            hash.AsSpan().CopyTo(destination.Span);
+            return HashSizeInBytes;
+        }
 
         public static int HashData(Stream source, Span<byte> destination)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            if (destination.Length < HashSizeInBytes)
+                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
+
+            byte[] hash = HashData(source);
+            hash.AsSpan().CopyTo(destination);
+            return HashSizeInBytes;
+        }
     }
 
     public partial class Shake128
     {
         public Shake128 Clone()
-            => throw new PlatformNotSupportedException();
+            => throw new PlatformNotSupportedException("Shake128 streaming state cloning is not supported.");
 
         public byte[] Read(int outputLength)
-            => throw new PlatformNotSupportedException();
+            => throw new PlatformNotSupportedException("Shake128 incremental squeeze Read is not supported.");
 
         public void Read(Span<byte> output)
-            => throw new PlatformNotSupportedException();
+            => throw new PlatformNotSupportedException("Shake128 incremental squeeze Read is not supported.");
 
-        public static ValueTask HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
-            => throw new PlatformNotSupportedException();
+        public static async ValueTask HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            using Shake128 hasher = new Shake128();
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+            try
+            {
+                int read;
+                while ((read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    hasher.AppendData(buffer.AsSpan(0, read));
+                }
+                hasher.GetCurrentHash(destination.Span);
+            }
+            finally
+            {
+                Array.Clear(buffer, 0, buffer.Length);
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
 
-        public static ValueTask<byte[]> HashDataAsync(Stream source, int outputLength, CancellationToken cancellationToken = default)
-            => throw new PlatformNotSupportedException();
+        public static async ValueTask<byte[]> HashDataAsync(Stream source, int outputLength, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            byte[] output = new byte[outputLength];
+            await HashDataAsync(source, output.AsMemory(), cancellationToken).ConfigureAwait(false);
+            return output;
+        }
 
         public static byte[] HashData(Stream source, int outputLength)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            byte[] output = new byte[outputLength];
+            HashData(source, output.AsSpan());
+            return output;
+        }
 
         public static void HashData(Stream source, Span<byte> destination)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            using Shake128 hasher = new Shake128();
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+            try
+            {
+                int read;
+                while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    hasher.AppendData(buffer.AsSpan(0, read));
+                }
+                hasher.GetCurrentHash(destination);
+            }
+            finally
+            {
+                Array.Clear(buffer, 0, buffer.Length);
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
     }
 
     public partial class Shake256
     {
         public void Read(Span<byte> output)
-            => throw new PlatformNotSupportedException();
+            => throw new PlatformNotSupportedException("Shake256 incremental squeeze Read is not supported.");
     }
 
     public partial class ToBase64Transform
@@ -240,7 +337,8 @@ namespace System.Security.Cryptography
     public partial class TripleDESCng
     {
         public TripleDESCng()
-            => throw new PlatformNotSupportedException();
+        {
+        }
 
         public TripleDESCng(string keyName)
             : this(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.None)
@@ -254,14 +352,14 @@ namespace System.Security.Cryptography
 
         public TripleDESCng(string keyName, CngProvider provider, CngKeyOpenOptions openOptions)
         {
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("Named CNG key loading requires native NCrypt interop.");
         }
 
         public override ICryptoTransform CreateDecryptor()
-            => throw new PlatformNotSupportedException();
+            => base.CreateDecryptor();
 
         public override ICryptoTransform CreateEncryptor()
-            => throw new PlatformNotSupportedException();
+            => base.CreateEncryptor();
 
         public override byte[] Key
         {
@@ -287,17 +385,47 @@ namespace System.Security.Cryptography.X509Certificates
         }
 
         public X509AuthorityInformationAccessExtension(byte[] rawData, bool critical = false)
+            : this(new AsnEncodedData(AuthorityInformationAccessOid, rawData ?? throw new ArgumentNullException(nameof(rawData))), critical)
         {
-            throw new PlatformNotSupportedException();
         }
 
         public IEnumerable<string> EnumerateOcspUris()
-            => throw new PlatformNotSupportedException();
+            => EnumerateOCSPUris();
 
         public IEnumerable<string> EnumerateUris(Oid accessMethodOid)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(accessMethodOid);
+            return EnumerateUris(accessMethodOid.Value);
+        }
 
         public IEnumerable<string> EnumerateUris(string accessMethodOid)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(accessMethodOid);
+            List<string> results = new List<string>();
+            ReadOnlySpan<byte> raw = RawData;
+            if (!raw.IsEmpty)
+            {
+                int rootOff = 0;
+                if (DerHelper.TryReadTlv(raw, ref rootOff, out byte rootTag, out ReadOnlySpan<byte> seqBytes, out _) && rootTag == 0x30)
+                {
+                    int seqOff = 0;
+                    while (DerHelper.TryReadTlv(seqBytes, ref seqOff, out byte descTag, out ReadOnlySpan<byte> descBytes, out _))
+                    {
+                        if (descTag != 0x30) continue;
+                        int descOff = 0;
+                        if (DerHelper.TryReadTlv(descBytes, ref descOff, out byte oidTag, out ReadOnlySpan<byte> oidBytes, out _) && oidTag == 0x06)
+                        {
+                            string method = DerHelper.DecodeOid(oidBytes);
+                            if (string.Equals(method, accessMethodOid, StringComparison.Ordinal) &&
+                                DerHelper.TryReadTlv(descBytes, ref descOff, out byte locTag, out ReadOnlySpan<byte> locBytes, out _) && locTag == 0x86)
+                            {
+                                results.Add(Encoding.ASCII.GetString(locBytes));
+                            }
+                        }
+                    }
+                }
+            }
+            return results;
+        }
     }
 }

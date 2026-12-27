@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Buffers;
 using System.Formats.Asn1;
 using System.IO;
 using System.Threading;
@@ -61,13 +62,25 @@ namespace System.Security.Cryptography
 
     public partial class AesCcm
     {
-        public int KeySizeInBytes => throw new PlatformNotSupportedException();
+        public int KeySizeInBytes => _key.Length;
 
-        public void Decrypt(byte[] nonce, byte[] ciphertext, byte[] tag, byte[] plaintext, byte[]? associatedData = null) =>
-            throw new PlatformNotSupportedException();
+        public void Decrypt(byte[] nonce, byte[] ciphertext, byte[] tag, byte[] plaintext, byte[]? associatedData = null)
+        {
+            ArgumentNullException.ThrowIfNull(nonce);
+            ArgumentNullException.ThrowIfNull(ciphertext);
+            ArgumentNullException.ThrowIfNull(tag);
+            ArgumentNullException.ThrowIfNull(plaintext);
+            Decrypt(nonce.AsSpan(), ciphertext.AsSpan(), tag.AsSpan(), plaintext.AsSpan(), associatedData.AsSpan());
+        }
 
-        public void Encrypt(byte[] nonce, byte[] plaintext, byte[] ciphertext, byte[] tag, byte[]? associatedData = null) =>
-            throw new PlatformNotSupportedException();
+        public void Encrypt(byte[] nonce, byte[] plaintext, byte[] ciphertext, byte[] tag, byte[]? associatedData = null)
+        {
+            ArgumentNullException.ThrowIfNull(nonce);
+            ArgumentNullException.ThrowIfNull(plaintext);
+            ArgumentNullException.ThrowIfNull(ciphertext);
+            ArgumentNullException.ThrowIfNull(tag);
+            Encrypt(nonce.AsSpan(), plaintext.AsSpan(), ciphertext.AsSpan(), tag.AsSpan(), associatedData.AsSpan());
+        }
     }
 
     public partial class AesManaged
@@ -115,27 +128,80 @@ namespace System.Security.Cryptography
         public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten) =>
             throw new PlatformNotSupportedException();
 
-        public override byte[] DeriveKeyFromHmac(ECDiffieHellmanPublicKey otherPartyPublicKey, HashAlgorithmName hashAlgorithm, byte[]? hmacKey, byte[]? secretPrepend, byte[]? secretAppend) =>
-            throw new PlatformNotSupportedException();
+        public override byte[] DeriveKeyFromHmac(ECDiffieHellmanPublicKey otherPartyPublicKey, HashAlgorithmName hashAlgorithm, byte[]? hmacKey, byte[]? secretPrepend, byte[]? secretAppend)
+        {
+            ArgumentNullException.ThrowIfNull(otherPartyPublicKey);
+            if (string.IsNullOrEmpty(hashAlgorithm.Name))
+                throw new ArgumentException("Hash algorithm name cannot be null or empty.", nameof(hashAlgorithm));
+
+            byte[] raw = DeriveRawSecretAgreement(otherPartyPublicKey);
+            byte[] key = hmacKey ?? raw;
+            int total = (secretPrepend?.Length ?? 0) + raw.Length + (secretAppend?.Length ?? 0);
+            byte[] combined = new byte[total];
+            int offset = 0;
+            if (secretPrepend is not null)
+            {
+                Buffer.BlockCopy(secretPrepend, 0, combined, offset, secretPrepend.Length);
+                offset += secretPrepend.Length;
+            }
+            Buffer.BlockCopy(raw, 0, combined, offset, raw.Length);
+            offset += raw.Length;
+            if (secretAppend is not null)
+            {
+                Buffer.BlockCopy(secretAppend, 0, combined, offset, secretAppend.Length);
+            }
+            try
+            {
+                return CryptographicOperations.HmacData(hashAlgorithm, key, combined);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(raw);
+                CryptographicOperations.ZeroMemory(combined);
+            }
+        }
 
         public byte[] DeriveKeyMaterial(CngKey otherPartyPublicKey) =>
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("DeriveKeyMaterial from CngKey requires native NCrypt interop.");
 
-        public override byte[] DeriveKeyTls(ECDiffieHellmanPublicKey otherPartyPublicKey, byte[] prfLabel, byte[] prfSeed) =>
-            throw new PlatformNotSupportedException();
+        public override byte[] DeriveKeyTls(ECDiffieHellmanPublicKey otherPartyPublicKey, byte[] prfLabel, byte[] prfSeed)
+        {
+            ArgumentNullException.ThrowIfNull(otherPartyPublicKey);
+            ArgumentNullException.ThrowIfNull(prfLabel);
+            ArgumentNullException.ThrowIfNull(prfSeed);
+            byte[] raw = DeriveRawSecretAgreement(otherPartyPublicKey);
+            try
+            {
+                return DeriveKeyTls(raw, prfLabel, prfSeed);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(raw);
+            }
+        }
 
         public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters) =>
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDiffieHellmanCng.");
 
         public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters) =>
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDiffieHellmanCng.");
 
-        public override KeySizes[] LegalKeySizes => throw new PlatformNotSupportedException();
+        public override KeySizes[] LegalKeySizes => new[] { new KeySizes(256, 384, 128), new KeySizes(521, 521, 0) };
 
         public override int KeySize
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get => KeySizeValue;
+            set
+            {
+                if (value != 256 && value != 384 && value != 521)
+                    throw new CryptographicException("Specified key is not a valid size for this algorithm.");
+                if (KeySizeValue != value)
+                {
+                    KeySizeValue = value;
+                    _key = CngKey.Create(AlgorithmForKeySize(value, isEcdsa: false));
+                    _key.SetKeySizeInternal(value);
+                }
+            }
         }
 
         public string ToXmlString(ECKeyXmlFormat format) =>
@@ -158,33 +224,63 @@ namespace System.Security.Cryptography
     {
         public override int EffectiveKeySize
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get => base.EffectiveKeySize;
+            set => base.EffectiveKeySize = value;
         }
     }
 
     public partial class RSACng
     {
-        public override bool TryDecrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+        public override bool TryDecrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding, out int bytesWritten)
+        {
+            byte[] decrypted = Decrypt(data.ToArray(), padding);
+            if (decrypted.Length > destination.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+            decrypted.AsSpan().CopyTo(destination);
+            bytesWritten = decrypted.Length;
+            return true;
+        }
 
-        public override bool TryEncrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+        public override bool TryEncrypt(ReadOnlySpan<byte> data, Span<byte> destination, RSAEncryptionPadding padding, out int bytesWritten)
+        {
+            byte[] encrypted = Encrypt(data.ToArray(), padding);
+            if (encrypted.Length > destination.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+            encrypted.AsSpan().CopyTo(destination);
+            bytesWritten = encrypted.Length;
+            return true;
+        }
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("PKCS#8 export is not supported for RSACng.");
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("PKCS#8 export is not supported for RSACng.");
 
         public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("PKCS#8 export is not supported for RSACng.");
 
-        public override bool TrySignHash(ReadOnlySpan<byte> hash, Span<byte> destination, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+        public override bool TrySignHash(ReadOnlySpan<byte> hash, Span<byte> destination, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding, out int bytesWritten)
+        {
+            byte[] signature = SignHash(hash.ToArray(), hashAlgorithm, padding);
+            if (signature.Length > destination.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+            signature.AsSpan().CopyTo(destination);
+            bytesWritten = signature.Length;
+            return true;
+        }
 
         public override bool VerifyHash(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> signature, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding) =>
-            throw new PlatformNotSupportedException();
+            VerifyHash(hash.ToArray(), signature.ToArray(), hashAlgorithm, padding);
 
         public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters) =>
             throw new PlatformNotSupportedException();
@@ -204,27 +300,27 @@ namespace System.Security.Cryptography
 
     public partial class SHA1CryptoServiceProvider
     {
-        public override void Initialize() => throw new PlatformNotSupportedException();
+        public override void Initialize() { }
     }
 
     public partial class SHA1Managed
     {
-        public override void Initialize() => throw new PlatformNotSupportedException();
+        public override void Initialize() { }
     }
 
     public partial class SHA256Managed
     {
-        public override void Initialize() => throw new PlatformNotSupportedException();
+        public override void Initialize() { }
     }
 
     public partial class SHA384Managed
     {
-        public override void Initialize() => throw new PlatformNotSupportedException();
+        public override void Initialize() { }
     }
 
     public partial class SHA512Managed
     {
-        public override void Initialize() => throw new PlatformNotSupportedException();
+        public override void Initialize() { }
     }
 
     public partial class SHA3_384
@@ -232,56 +328,131 @@ namespace System.Security.Cryptography
         public const int HashSizeInBits = 384;
         public const int HashSizeInBytes = 48;
 
-        public static ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default) =>
-            new ValueTask<int>(Task.FromException<int>(new PlatformNotSupportedException()));
+        public static async ValueTask<int> HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            if (destination.Length < HashSizeInBytes)
+                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
 
-        public static int HashData(Stream source, Span<byte> destination) =>
-            throw new PlatformNotSupportedException();
+            byte[] hash = await HashDataAsync(source, cancellationToken).ConfigureAwait(false);
+            hash.AsSpan().CopyTo(destination.Span);
+            return HashSizeInBytes;
+        }
+
+        public static int HashData(Stream source, Span<byte> destination)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            if (destination.Length < HashSizeInBytes)
+                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
+
+            byte[] hash = HashData(source);
+            hash.AsSpan().CopyTo(destination);
+            return HashSizeInBytes;
+        }
     }
 
     public partial class Shake256
     {
-        public Shake256 Clone() => throw new PlatformNotSupportedException();
+        public Shake256 Clone() => throw new PlatformNotSupportedException("Shake256 streaming state cloning is not supported.");
 
-        public byte[] Read(int outputLength) => throw new PlatformNotSupportedException();
+        public byte[] Read(int outputLength) => throw new PlatformNotSupportedException("Shake256 incremental squeeze Read is not supported.");
 
-        public static ValueTask HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default) =>
-            new ValueTask(Task.FromException(new PlatformNotSupportedException()));
+        public static async ValueTask HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            using Shake256 hasher = new Shake256();
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+            try
+            {
+                int read;
+                while ((read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    hasher.AppendData(buffer.AsSpan(0, read));
+                }
+                hasher.GetCurrentHash(destination.Span);
+            }
+            finally
+            {
+                Array.Clear(buffer, 0, buffer.Length);
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
 
-        public static ValueTask<byte[]> HashDataAsync(Stream source, int outputLength, CancellationToken cancellationToken = default) =>
-            new ValueTask<byte[]>(Task.FromException<byte[]>(new PlatformNotSupportedException()));
+        public static async ValueTask<byte[]> HashDataAsync(Stream source, int outputLength, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            byte[] output = new byte[outputLength];
+            await HashDataAsync(source, output.AsMemory(), cancellationToken).ConfigureAwait(false);
+            return output;
+        }
 
-        public static byte[] HashData(Stream source, int outputLength) =>
-            throw new PlatformNotSupportedException();
+        public static byte[] HashData(Stream source, int outputLength)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            byte[] output = new byte[outputLength];
+            HashData(source, output.AsSpan());
+            return output;
+        }
 
-        public static void HashData(Stream source, Span<byte> destination) =>
-            throw new PlatformNotSupportedException();
+        public static void HashData(Stream source, Span<byte> destination)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            using Shake256 hasher = new Shake256();
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+            try
+            {
+                int read;
+                while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    hasher.AppendData(buffer.AsSpan(0, read));
+                }
+                hasher.GetCurrentHash(destination);
+            }
+            finally
+            {
+                Array.Clear(buffer, 0, buffer.Length);
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
     }
 
     public partial class TripleDES
     {
         public override byte[] Key
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get => base.Key;
+            set => base.Key = value;
         }
 
-        public static new TripleDES? Create(string str) =>
-            throw new PlatformNotSupportedException();
+        public static new TripleDES? Create(string str)
+        {
+            ArgumentNullException.ThrowIfNull(str);
+            if (str.Equals(nameof(TripleDES), StringComparison.OrdinalIgnoreCase) ||
+                str.Equals("3DES", StringComparison.OrdinalIgnoreCase) ||
+                str.Equals(nameof(TripleDESCryptoServiceProvider), StringComparison.OrdinalIgnoreCase) ||
+                str.Equals("System.Security.Cryptography.TripleDES", StringComparison.OrdinalIgnoreCase) ||
+                str.Equals("System.Security.Cryptography.TripleDESCryptoServiceProvider", StringComparison.OrdinalIgnoreCase))
+            {
+                return new TripleDESCryptoServiceProvider();
+            }
+            return null;
+        }
     }
 
     public partial class TripleDESCryptoServiceProvider
     {
         public override byte[] IV
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get => base.IV;
+            set => base.IV = value;
         }
 
         public override byte[] Key
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get => base.Key;
+            set => base.Key = value;
         }
     }
 
