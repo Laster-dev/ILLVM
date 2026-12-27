@@ -4263,6 +4263,7 @@ public sealed class MethodCompiler
             && !resolved.DeclaringType.IsValueType && resolved.DeclaringType.FullName != "System.Object";
 
         string calleeExpr;
+        bool isTrimmedUnconstructedCall = false;
         if (isInterfaceCall)
         {
             calleeExpr = "@" + IrModuleContext.MangleInterfaceDispatchName(specCallee);
@@ -4291,17 +4292,30 @@ public sealed class MethodCompiler
                 if (ensureCallCctor != null)
                     _funcs.AppendLine($"  call void @{ensureCallCctor}(ptr swifterror %eh.err)");
             }
-            string sym = isPInvoke
-                ? ReachabilityAnalyzer.GetPInvokeEntryPoint(resolved)
-                : _mod.ResolveMethodSymbol(specCallee);
-            calleeExpr = "@" + sym;
+            if (!isPInvoke && _mod.ReachableMethodKeys != null && !_mod.ReachableMethodKeys.Contains(specCallee.Key))
+            {
+                isTrimmedUnconstructedCall = true;
+                calleeExpr = "";
+            }
+            else
+            {
+                string sym = isPInvoke
+                    ? ReachabilityAnalyzer.GetPInvokeEntryPoint(resolved)
+                    : _mod.ResolveMethodSymbol(specCallee);
+                calleeExpr = "@" + sym;
+            }
         }
 
         if (!isPInvoke)
             formattedArgs.Add("ptr swifterror %eh.err");
 
         string? resVal = null;
-        if (isExternalPInvoke && LlvmTypeMapper.IsAggregate(retLlvm))
+        if (isTrimmedUnconstructedCall)
+        {
+            if (retLlvm != "void")
+                resVal = IrModuleContext.ZeroLiteral(retLlvm);
+        }
+        else if (isExternalPInvoke && LlvmTypeMapper.IsAggregate(retLlvm))
         {
             var retInfo = _mod.ClassifyWin64PInvokeType(concreteRet);
             var retSlot = NextTemp();

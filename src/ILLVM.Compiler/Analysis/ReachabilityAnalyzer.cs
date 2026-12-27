@@ -120,6 +120,8 @@ public static class ReachabilityAnalyzer
         var visitedIfaceCalls = new HashSet<string>();
         var visitedVirtualCalls = new HashSet<string>();
         var calledVirtuals = new List<(string BaseDeclFullName, string SigKey)>();
+        var visitedDeferredInstanceCalls = new HashSet<string>();
+        var pendingInstanceCalls = new List<(string BaseDeclFullName, SpecializedMethod Call)>();
         var visitedBoxedTypes = new HashSet<string>();
         var concreteClasses = new List<SpecializedType>();
         var boxedValueSpecs = new List<SpecializedType>();
@@ -313,6 +315,12 @@ public static class ReachabilityAnalyzer
 
             for (int vIdx = 0; vIdx < calledVirtuals.Count; vIdx++)
                 EnqueueVirtualOverride(spec, calledVirtuals[vIdx].BaseDeclFullName, calledVirtuals[vIdx].SigKey);
+
+            for (int dIdx = 0; dIdx < pendingInstanceCalls.Count; dIdx++)
+            {
+                if (DerivesFrom(def, pendingInstanceCalls[dIdx].BaseDeclFullName))
+                    EnqueueMethod(pendingInstanceCalls[dIdx].Call);
+            }
 
             if (DerivesFrom(def, "System.Exception"))
             {
@@ -827,7 +835,42 @@ public static class ReachabilityAnalyzer
                                 }
                             }
                             if (!resolved.IsAbstract)
-                                EnqueueMethod(specCall);
+                            {
+                                bool canDeferInstanceCall =
+                                    instr.OpCode.Code is Code.Call or Code.Callvirt &&
+                                    resolved.HasThis &&
+                                    !resolved.IsConstructor &&
+                                    !resolved.DeclaringType.IsValueType &&
+                                    !resolved.DeclaringType.IsInterface &&
+                                    resolved.DeclaringType.FullName is not ("System.Object" or "System.String" or "System.Array") &&
+                                    !TypeLayoutEngine.IsDelegateType(resolved.DeclaringType);
+
+                                if (canDeferInstanceCall)
+                                {
+                                    bool anyConstructed = false;
+                                    string declFull = resolved.DeclaringType.FullName;
+                                    for (int cIdx = 0; cIdx < concreteClasses.Count; cIdx++)
+                                    {
+                                        if (DerivesFrom(concreteClasses[cIdx].Definition, declFull))
+                                        {
+                                            anyConstructed = true;
+                                            break;
+                                        }
+                                    }
+                                    if (anyConstructed)
+                                    {
+                                        EnqueueMethod(specCall);
+                                    }
+                                    else if (visitedDeferredInstanceCalls.Add(specCall.Key))
+                                    {
+                                        pendingInstanceCalls.Add((declFull, specCall));
+                                    }
+                                }
+                                else
+                                {
+                                    EnqueueMethod(specCall);
+                                }
+                            }
                         }
                     }
                 }
