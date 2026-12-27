@@ -30,6 +30,36 @@ namespace System
         public static TEnum Parse<TEnum>(string value, bool ignoreCase) where TEnum : struct, Enum
             => Parse<TEnum>(value.AsSpan(), ignoreCase);
 
+        public static object Parse(Type enumType, string value)
+            => Parse(enumType, value, ignoreCase: false);
+
+        public static object Parse(Type enumType, string value, bool ignoreCase)
+        {
+            if (enumType == null) throw new ArgumentNullException(nameof(enumType));
+            if (value == null) throw new ArgumentNullException(nameof(value));
+            if (!enumType.IsEnum) throw new ArgumentException("Type provided must be an Enum.", nameof(enumType));
+            throw new NotSupportedException("Non-generic Enum.Parse(Type, string) requires dynamic reflection; use Enum.Parse<TEnum>.");
+        }
+
+        public static Type GetUnderlyingType(Type enumType)
+        {
+            if (enumType == null) throw new ArgumentNullException(nameof(enumType));
+            if (!enumType.IsEnum) throw new ArgumentException("Type provided must be an Enum.", nameof(enumType));
+            return typeof(int);
+        }
+
+        public static object ToObject(Type enumType, object value)
+        {
+            if (enumType == null) throw new ArgumentNullException(nameof(enumType));
+            if (value == null) throw new ArgumentNullException(nameof(value));
+            if (!enumType.IsEnum) throw new ArgumentException("Type provided must be an Enum.", nameof(enumType));
+            throw new NotSupportedException("Enum.ToObject(Type, object) requires dynamic boxing of arbitrary enum types.");
+        }
+
+        public static object ToObject(Type enumType, long value) => ToObject(enumType, (object)value);
+        public static object ToObject(Type enumType, ulong value) => ToObject(enumType, (object)value);
+        public static object ToObject(Type enumType, int value) => ToObject(enumType, (object)value);
+
         public static bool TryFormat<TEnum>(TEnum value, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default) where TEnum : struct, Enum
         {
             char fmt;

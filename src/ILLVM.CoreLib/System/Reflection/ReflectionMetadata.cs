@@ -39,13 +39,71 @@ namespace System.Reflection
         All = Constructor | Event | Field | Method | Property | TypeInfo | NestedType,
     }
 
+    public readonly struct CustomAttributeTypedArgument
+    {
+        public Type ArgumentType { get; }
+        public object Value { get; }
+
+        public CustomAttributeTypedArgument(Type argumentType, object value)
+        {
+            ArgumentType = argumentType ?? throw new ArgumentNullException(nameof(argumentType));
+            Value = value;
+        }
+
+        public CustomAttributeTypedArgument(object value)
+        {
+            Value = value ?? throw new ArgumentNullException(nameof(value));
+            ArgumentType = value.GetType();
+        }
+    }
+
+    public readonly struct CustomAttributeNamedArgument
+    {
+        public MemberInfo MemberInfo { get; }
+        public CustomAttributeTypedArgument TypedValue { get; }
+        public string MemberName => MemberInfo?.Name ?? string.Empty;
+        public bool IsField => MemberInfo is FieldInfo;
+
+        public CustomAttributeNamedArgument(MemberInfo memberInfo, CustomAttributeTypedArgument typedArgument)
+        {
+            MemberInfo = memberInfo ?? throw new ArgumentNullException(nameof(memberInfo));
+            TypedValue = typedArgument;
+        }
+
+        public CustomAttributeNamedArgument(MemberInfo memberInfo, object value)
+        {
+            MemberInfo = memberInfo ?? throw new ArgumentNullException(nameof(memberInfo));
+            TypedValue = new CustomAttributeTypedArgument(typeof(object), value);
+        }
+    }
+
+    public class CustomAttributeData
+    {
+        protected CustomAttributeData() { }
+
+        public virtual Type AttributeType => Constructor?.DeclaringType ?? typeof(Attribute);
+        public virtual ConstructorInfo Constructor => null;
+        public virtual Collections.Generic.IList<CustomAttributeTypedArgument> ConstructorArguments => Array.Empty<CustomAttributeTypedArgument>();
+        public virtual Collections.Generic.IList<CustomAttributeNamedArgument> NamedArguments => Array.Empty<CustomAttributeNamedArgument>();
+
+        public static Collections.Generic.IList<CustomAttributeData> GetCustomAttributes(MemberInfo target)
+            => target?.GetCustomAttributesData() ?? throw new ArgumentNullException(nameof(target));
+        public static Collections.Generic.IList<CustomAttributeData> GetCustomAttributes(ParameterInfo target)
+            => target?.GetCustomAttributesData() ?? throw new ArgumentNullException(nameof(target));
+        public static Collections.Generic.IList<CustomAttributeData> GetCustomAttributes(Assembly target)
+            => target?.GetCustomAttributesData() ?? throw new ArgumentNullException(nameof(target));
+    }
+
     public abstract class MemberInfo
     {
         public virtual Type DeclaringType => null;
         public virtual Type ReflectedType => DeclaringType;
         public virtual string Name => string.Empty;
         public virtual MemberTypes MemberType => 0;
+        public virtual int MetadataToken => 0;
         public virtual bool IsDefined(Type attributeType, bool inherit) => false;
+        public virtual Collections.Generic.IList<CustomAttributeData> GetCustomAttributesData() => Array.Empty<CustomAttributeData>();
+        public virtual Collections.Generic.IEnumerable<CustomAttributeData> CustomAttributes => GetCustomAttributesData();
     }
 
     public abstract class MethodBase : MemberInfo
@@ -67,6 +125,7 @@ namespace System.Reflection
     {
         public override MemberTypes MemberType => MemberTypes.Method;
         public virtual Type ReturnType => typeof(void);
+        public virtual MethodInfo MakeGenericMethod(params Type[] typeArguments) => throw new NotSupportedException("Dynamic generic method instantiation is not supported in zero-reflection AOT.");
     }
 
     public abstract class ConstructorInfo : MethodBase
@@ -115,6 +174,7 @@ namespace System.Reflection
         public virtual bool IsPrivate => false;
         public virtual bool IsStatic => false;
         public virtual bool IsInitOnly => false;
+        public virtual bool IsLiteral => false;
         public abstract object GetValue(object obj);
         public abstract void SetValue(object obj, object value);
     }
@@ -130,6 +190,8 @@ namespace System.Reflection
         public virtual bool IsIn => false;
         public virtual bool IsOut => false;
         public virtual bool IsRetval => false;
+        public virtual Collections.Generic.IList<CustomAttributeData> GetCustomAttributesData() => Array.Empty<CustomAttributeData>();
+        public virtual Collections.Generic.IEnumerable<CustomAttributeData> CustomAttributes => GetCustomAttributesData();
     }
 
     public abstract class PropertyInfo : MemberInfo
@@ -140,6 +202,7 @@ namespace System.Reflection
         public virtual bool CanWrite => false;
         public virtual MethodInfo GetMethod => null;
         public virtual MethodInfo SetMethod => null;
+        public virtual ParameterInfo[] GetIndexParameters() => Array.Empty<ParameterInfo>();
         public virtual object GetValue(object obj) => GetValue(obj, null);
         public virtual void SetValue(object obj, object value) => SetValue(obj, value, null);
         public abstract object GetValue(object obj, object[] index);

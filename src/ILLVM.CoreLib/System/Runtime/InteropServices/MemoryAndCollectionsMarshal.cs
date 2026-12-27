@@ -12,7 +12,7 @@ namespace System.Runtime.InteropServices
         public static ref T GetReference<T>(ReadOnlySpan<T> span) where T : unmanaged
             => ref Unsafe.AsRef<T>(span._ptr);
 
-        public static ref T GetArrayDataReference<T>(T[] array) where T : unmanaged
+        public static ref T GetArrayDataReference<T>(T[] array)
         {
             if (array == null) throw new ArgumentNullException("array");
             return ref Unsafe.AsRef<T>(CompilerIntrinsics.GetArrayDataPointer(array));

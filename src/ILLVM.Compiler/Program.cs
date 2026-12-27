@@ -218,6 +218,8 @@ internal static class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine($"error ILLVM999: {ex.Message}");
+            if (Environment.GetEnvironmentVariable("ILLVM_STACKTRACE") == "1")
+                Console.Error.WriteLine(ex.ToString());
             return 1;
         }
     }

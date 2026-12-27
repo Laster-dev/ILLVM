@@ -11,7 +11,7 @@ namespace System.Collections.Generic
     /// <summary>
     /// 标准 .NET 11 泛型哈希字典（对齐 System.Collections.Generic.Dictionary&lt;TKey, TValue&gt;，零 GC、全 ARC 托管）。
     /// </summary>
-    public class Dictionary<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>, ICollection, IJsonDictionarySerializable
+    public class Dictionary<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue>, IDictionary, ICollection, IJsonDictionarySerializable
     {
         private struct Entry
         {
@@ -575,6 +575,118 @@ namespace System.Collections.Generic
         IEnumerator IEnumerable.GetEnumerator()
             => ((IEnumerable<KeyValuePair<TKey, TValue>>)this).GetEnumerator();
 
+        bool IDictionary.IsFixedSize => false;
+        bool IDictionary.IsReadOnly => false;
+        ICollection IDictionary.Keys => Keys;
+        ICollection IDictionary.Values => Values;
+
+        object IDictionary.this[object key]
+        {
+            get
+            {
+                if (key == null) throw new ArgumentNullException(nameof(key));
+                if (key is TKey typedKey && TryGetValue(typedKey, out TValue value))
+                    return value;
+                return null;
+            }
+            set
+            {
+                if (key == null) throw new ArgumentNullException(nameof(key));
+                if (!(key is TKey typedKey))
+                    throw new ArgumentException("The value is not of the expected key type.", nameof(key));
+                if (value == null && default(TValue) != null)
+                    throw new ArgumentNullException(nameof(value));
+                if (value == null)
+                    this[typedKey] = default(TValue);
+                else if (value is TValue typedVal)
+                    this[typedKey] = typedVal;
+                else
+                    throw new ArgumentException("The value is not of the expected value type.", nameof(value));
+            }
+        }
+
+        void IDictionary.Add(object key, object value)
+        {
+            if (key == null) throw new ArgumentNullException(nameof(key));
+            if (!(key is TKey typedKey))
+                throw new ArgumentException("The value is not of the expected key type.", nameof(key));
+            if (value == null && default(TValue) != null)
+                throw new ArgumentNullException(nameof(value));
+            TValue typedVal = value == null ? default(TValue) : (value is TValue tv ? tv : throw new ArgumentException("The value is not of the expected value type.", nameof(value)));
+            Add(typedKey, typedVal);
+        }
+
+        bool IDictionary.Contains(object key)
+        {
+            if (key == null) throw new ArgumentNullException(nameof(key));
+            return key is TKey typedKey && ContainsKey(typedKey);
+        }
+
+        void IDictionary.Remove(object key)
+        {
+            if (key == null) throw new ArgumentNullException(nameof(key));
+            if (key is TKey typedKey)
+                Remove(typedKey);
+        }
+
+        IDictionaryEnumerator IDictionary.GetEnumerator() => new DictRefEnumerator(this);
+
+        private sealed class DictRefEnumerator : IDictionaryEnumerator
+        {
+            private readonly Dictionary<TKey, TValue> _dict;
+            private readonly int _version;
+            private int _index;
+            private DictionaryEntry _current;
+
+            public DictRefEnumerator(Dictionary<TKey, TValue> d)
+            {
+                _dict = d;
+                _version = d._version;
+                _index = 0;
+                _current = default;
+            }
+
+            public DictionaryEntry Entry
+            {
+                get
+                {
+                    if (_index == 0 || _index > _dict._count)
+                        throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+                    return _current;
+                }
+            }
+
+            public object Key => Entry.Key;
+            public object Value => Entry.Value;
+            public object Current => Entry;
+
+            public bool MoveNext()
+            {
+                if (_version != _dict._version)
+                    throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                while ((uint)_index < (uint)_dict._count)
+                {
+                    ref Entry entry = ref _dict._entries[_index++];
+                    if (entry.next >= -1)
+                    {
+                        _current = new DictionaryEntry(entry.key, entry.value);
+                        return true;
+                    }
+                }
+                _index = _dict._count + 1;
+                _current = default;
+                return false;
+            }
+
+            public void Reset()
+            {
+                if (_version != _dict._version)
+                    throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                _index = 0;
+                _current = default;
+            }
+        }
+
         void ICollection<KeyValuePair<TKey, TValue>>.Add(KeyValuePair<TKey, TValue> item) => Add(item.Key, item.Value);
 
         bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> item)
@@ -781,7 +893,7 @@ namespace System.Collections.Generic
             public void Dispose() { }
         }
 
-        public sealed class KeyCollection : ICollection<TKey>, IReadOnlyCollection<TKey>
+        public sealed class KeyCollection : ICollection<TKey>, IReadOnlyCollection<TKey>, ICollection
         {
             private readonly Dictionary<TKey, TValue> _dict;
             public KeyCollection(Dictionary<TKey, TValue> dictionary)
@@ -790,6 +902,30 @@ namespace System.Collections.Generic
                 _dict = dictionary;
             }
             public int Count => _dict.Count;
+            bool ICollection.IsSynchronized => false;
+            object ICollection.SyncRoot => ((ICollection)_dict).SyncRoot;
+            void ICollection.CopyTo(Array array, int index)
+            {
+                if (array == null) throw new ArgumentNullException(nameof(array));
+                if (array is TKey[] typed)
+                {
+                    CopyTo(typed, index);
+                    return;
+                }
+                if (array is object[] objects)
+                {
+                    if ((uint)index > (uint)objects.Length) throw new ArgumentOutOfRangeException(nameof(index));
+                    if (objects.Length - index < _dict.Count) throw new ArgumentException("Destination array is not long enough.");
+                    int count = _dict._count;
+                    Entry[] entries = _dict._entries;
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (entries[i].next >= -1) objects[index++] = entries[i].key;
+                    }
+                    return;
+                }
+                throw new ArgumentException("Target array type is not compatible with the type of items in the collection.", nameof(array));
+            }
             bool ICollection<TKey>.IsReadOnly => true;
             void ICollection<TKey>.Add(TKey item) => throw new NotSupportedException("Mutating a key collection derived from a dictionary is not allowed.");
             void ICollection<TKey>.Clear() => throw new NotSupportedException("Mutating a key collection derived from a dictionary is not allowed.");
@@ -926,7 +1062,7 @@ namespace System.Collections.Generic
             }
         }
 
-        public sealed class ValueCollection : ICollection<TValue>, IReadOnlyCollection<TValue>
+        public sealed class ValueCollection : ICollection<TValue>, IReadOnlyCollection<TValue>, ICollection
         {
             private readonly Dictionary<TKey, TValue> _dict;
             public ValueCollection(Dictionary<TKey, TValue> dictionary)
@@ -935,6 +1071,30 @@ namespace System.Collections.Generic
                 _dict = dictionary;
             }
             public int Count => _dict.Count;
+            bool ICollection.IsSynchronized => false;
+            object ICollection.SyncRoot => ((ICollection)_dict).SyncRoot;
+            void ICollection.CopyTo(Array array, int index)
+            {
+                if (array == null) throw new ArgumentNullException(nameof(array));
+                if (array is TValue[] typed)
+                {
+                    CopyTo(typed, index);
+                    return;
+                }
+                if (array is object[] objects)
+                {
+                    if ((uint)index > (uint)objects.Length) throw new ArgumentOutOfRangeException(nameof(index));
+                    if (objects.Length - index < _dict.Count) throw new ArgumentException("Destination array is not long enough.");
+                    int count = _dict._count;
+                    Entry[] entries = _dict._entries;
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (entries[i].next >= -1) objects[index++] = entries[i].value;
+                    }
+                    return;
+                }
+                throw new ArgumentException("Target array type is not compatible with the type of items in the collection.", nameof(array));
+            }
             bool ICollection<TValue>.IsReadOnly => true;
             void ICollection<TValue>.Add(TValue item) => throw new NotSupportedException("Mutating a value collection derived from a dictionary is not allowed.");
             void ICollection<TValue>.Clear() => throw new NotSupportedException("Mutating a value collection derived from a dictionary is not allowed.");

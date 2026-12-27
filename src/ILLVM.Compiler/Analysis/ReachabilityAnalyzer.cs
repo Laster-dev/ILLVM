@@ -222,10 +222,18 @@ public static class ReachabilityAnalyzer
                 (!allowSystemObject && typeRef.FullName == "System.Object"))
                 return;
 
+            if (typeRef is GenericParameter) return;
             var def = typeRef.Resolve();
             if (def == null || def.IsEnum) return;
 
             var typeArgs = GenericContext.ExtractTypeArgs(typeRef);
+            if (def.HasGenericParameters && typeArgs.Length != def.GenericParameters.Count)
+                return;
+            foreach (var ta in typeArgs)
+            {
+                if (TypeLayoutEngine.IsOpenGeneric(ta))
+                    return;
+            }
             var spec = new SpecializedType(def, typeArgs);
             if (!visitedTypes.Add(spec.Key)) return;
 

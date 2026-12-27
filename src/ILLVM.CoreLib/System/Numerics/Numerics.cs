@@ -365,10 +365,73 @@ namespace System.Numerics
             }
         }
 
+        public static implicit operator BigInteger(byte value) => new BigInteger((int)value);
+        public static implicit operator BigInteger(sbyte value) => new BigInteger((int)value);
+        public static implicit operator BigInteger(short value) => new BigInteger((int)value);
+        public static implicit operator BigInteger(ushort value) => new BigInteger((int)value);
         public static implicit operator BigInteger(int value) => new BigInteger(value);
         public static implicit operator BigInteger(uint value) => new BigInteger(value);
         public static implicit operator BigInteger(long value) => new BigInteger(value);
         public static implicit operator BigInteger(ulong value) => new BigInteger(value);
+
+        public static explicit operator byte(BigInteger value) => checked((byte)(int)value);
+        public static explicit operator sbyte(BigInteger value) => checked((sbyte)(int)value);
+        public static explicit operator short(BigInteger value) => checked((short)(int)value);
+        public static explicit operator ushort(BigInteger value) => checked((ushort)(int)value);
+
+        public static explicit operator int(BigInteger value)
+        {
+            if (value._sign == 0) return 0;
+            if (value._bits.Length > 1) throw new OverflowException("Value was either too large or too small for an Int32.");
+            uint mag = value._bits[0];
+            if (value._sign > 0)
+            {
+                if (mag > (uint)int.MaxValue) throw new OverflowException("Value was either too large or too small for an Int32.");
+                return (int)mag;
+            }
+            if (mag > 0x80000000u) throw new OverflowException("Value was either too large or too small for an Int32.");
+            return mag == 0x80000000u ? int.MinValue : -(int)mag;
+        }
+
+        public static explicit operator uint(BigInteger value)
+        {
+            if (value._sign == 0) return 0u;
+            if (value._sign < 0 || value._bits.Length > 1) throw new OverflowException("Value was either too large or too small for a UInt32.");
+            return value._bits[0];
+        }
+
+        public static explicit operator long(BigInteger value)
+        {
+            if (value._sign == 0) return 0L;
+            if (value._bits.Length > 2) throw new OverflowException("Value was either too large or too small for an Int64.");
+            ulong mag = value._bits.Length == 1 ? value._bits[0] : ((ulong)value._bits[1] << 32) | value._bits[0];
+            if (value._sign > 0)
+            {
+                if (mag > (ulong)long.MaxValue) throw new OverflowException("Value was either too large or too small for an Int64.");
+                return (long)mag;
+            }
+            if (mag > 0x8000000000000000UL) throw new OverflowException("Value was either too large or too small for an Int64.");
+            return mag == 0x8000000000000000UL ? long.MinValue : -(long)mag;
+        }
+
+        public static explicit operator ulong(BigInteger value)
+        {
+            if (value._sign == 0) return 0UL;
+            if (value._sign < 0 || value._bits.Length > 2) throw new OverflowException("Value was either too large or too small for a UInt64.");
+            return value._bits.Length == 1 ? value._bits[0] : ((ulong)value._bits[1] << 32) | value._bits[0];
+        }
+
+        public static explicit operator double(BigInteger value)
+        {
+            if (value._sign == 0) return 0.0;
+            uint[] bits = value._bits;
+            double acc = 0.0;
+            for (int i = bits.Length - 1; i >= 0; i--)
+                acc = acc * 4294967296.0 + bits[i];
+            return value._sign < 0 ? -acc : acc;
+        }
+
+        public static explicit operator float(BigInteger value) => (float)(double)value;
 
         public static BigInteger Abs(BigInteger value) => value._sign < 0 ? new BigInteger(1, value._bits) : value;
         public static BigInteger operator +(BigInteger value) => value;

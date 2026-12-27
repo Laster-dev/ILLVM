@@ -110,6 +110,15 @@ namespace System
     }
 }
 
+namespace System.Diagnostics.SymbolStore
+{
+    public interface ISymbolDocumentWriter
+    {
+        void SetCheckSum(Guid algorithmId, byte[] checkSum);
+        void SetSource(byte[] source);
+    }
+}
+
 namespace System.Diagnostics
 {
     public static partial class Debug
@@ -283,7 +292,9 @@ namespace System.Diagnostics
         }
 
         [Conditional("DEBUG")]
-        public static void Assert(bool condition, ref AssertInterpolatedStringHandler message)
+        public static void Assert(
+            bool condition,
+            [System.Runtime.CompilerServices.InterpolatedStringHandlerArgument("condition")] ref AssertInterpolatedStringHandler message)
         {
             if (!condition)
             {
@@ -298,8 +309,8 @@ namespace System.Diagnostics
         [Conditional("DEBUG")]
         public static void Assert(
             bool condition,
-            ref AssertInterpolatedStringHandler message,
-            ref AssertInterpolatedStringHandler detailMessage)
+            [System.Runtime.CompilerServices.InterpolatedStringHandlerArgument("condition")] ref AssertInterpolatedStringHandler message,
+            [System.Runtime.CompilerServices.InterpolatedStringHandlerArgument("condition")] ref AssertInterpolatedStringHandler detailMessage)
         {
             if (!condition)
             {

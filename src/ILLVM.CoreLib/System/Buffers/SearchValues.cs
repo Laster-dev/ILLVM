@@ -561,5 +561,91 @@ namespace System
             if (values == null) throw new ArgumentNullException("values");
             return SearchValues.IndexOfAnyString((ReadOnlySpan<char>)span, values);
         }
+
+        public static bool ContainsAnyExcept<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+                if (!span[i].Equals(value)) return true;
+            return false;
+        }
+
+        public static bool ContainsAnyExcept<T>(this ReadOnlySpan<T> span, T value0, T value1) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+                if (!span[i].Equals(value0) && !span[i].Equals(value1)) return true;
+            return false;
+        }
+
+        public static bool ContainsAnyExcept<T>(this ReadOnlySpan<T> span, T value0, T value1, T value2) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+                if (!span[i].Equals(value0) && !span[i].Equals(value1) && !span[i].Equals(value2)) return true;
+            return false;
+        }
+
+        public static bool ContainsAnyExcept<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> values) where T : IEquatable<T>
+        {
+            for (int i = 0; i < span.Length; i++)
+            {
+                bool found = false;
+                for (int j = 0; j < values.Length; j++)
+                    if (span[i].Equals(values[j])) { found = true; break; }
+                if (!found) return true;
+            }
+            return false;
+        }
+
+        public static ReadOnlySpan<T> TrimStart<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> trimElements) where T : IEquatable<T>
+        {
+            int start = 0;
+            while (start < span.Length)
+            {
+                bool match = false;
+                for (int j = 0; j < trimElements.Length; j++)
+                    if (span[start].Equals(trimElements[j])) { match = true; break; }
+                if (!match) break;
+                start++;
+            }
+            return span.Slice(start);
+        }
+
+        public static ReadOnlySpan<T> TrimEnd<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> trimElements) where T : IEquatable<T>
+        {
+            int end = span.Length;
+            while (end > 0)
+            {
+                bool match = false;
+                for (int j = 0; j < trimElements.Length; j++)
+                    if (span[end - 1].Equals(trimElements[j])) { match = true; break; }
+                if (!match) break;
+                end--;
+            }
+            return span.Slice(0, end);
+        }
+
+        public static ReadOnlySpan<T> Trim<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> trimElements) where T : IEquatable<T>
+            => span.TrimStart(trimElements).TrimEnd(trimElements);
+
+        public static int ToUpperInvariant(this ReadOnlySpan<char> source, Span<char> destination)
+        {
+            if (destination.Length < source.Length) return -1;
+            for (int i = 0; i < source.Length; i++)
+                destination[i] = char.ToUpperInvariant(source[i]);
+            return source.Length;
+        }
+
+        public static int ToLowerInvariant(this ReadOnlySpan<char> source, Span<char> destination)
+        {
+            if (destination.Length < source.Length) return -1;
+            for (int i = 0; i < source.Length; i++)
+                destination[i] = char.ToLowerInvariant(source[i]);
+            return source.Length;
+        }
+
+        public static bool StartsWith<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
+            => span.Length > 0 && span[0].Equals(value);
+
+        public static bool EndsWith<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
+            => span.Length > 0 && span[span.Length - 1].Equals(value);
     }
 }

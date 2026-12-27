@@ -361,6 +361,22 @@ namespace System
             if (obj == null) throw new MissingMethodException($"No parameterless constructor defined for type '{type.FullName}'.");
             return obj;
         }
+
+        public static object CreateInstance(Type type, bool nonPublic) => CreateInstance(type);
+
+        public static object CreateInstance(Type type, params object[] args)
+        {
+            if (type == null) throw new ArgumentNullException(nameof(type));
+            if (args == null || args.Length == 0) return CreateInstance(type);
+            Reflection.ConstructorInfo[] ctors = type.GetConstructors();
+            for (int i = 0; i < ctors.Length; i++)
+            {
+                Reflection.ParameterInfo[] ps = ctors[i].GetParameters();
+                if (ps.Length == args.Length)
+                    return ctors[i].Invoke(args);
+            }
+            throw new MissingMethodException($"Constructor on type '{type.FullName}' with {args.Length} argument(s) not found.");
+        }
     }
 
     public abstract partial class FormattableString : IFormattable
@@ -423,6 +439,14 @@ namespace System
         public static int CollectionCount(int generation) => 0;
         public static T[] AllocateUninitializedArray<T>(int length, bool pinned = false) => new T[length];
         public static T[] AllocateArray<T>(int length, bool pinned = false) => new T[length];
+        public static void AddMemoryPressure(long bytesAllocated)
+        {
+            if (bytesAllocated <= 0) throw new ArgumentOutOfRangeException(nameof(bytesAllocated));
+        }
+        public static void RemoveMemoryPressure(long bytesAllocated)
+        {
+            if (bytesAllocated <= 0) throw new ArgumentOutOfRangeException(nameof(bytesAllocated));
+        }
     }
 
     /// <summary>应用程序域上下文（对齐 .NET 11 AppContext）。</summary>

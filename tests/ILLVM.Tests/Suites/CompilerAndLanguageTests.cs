@@ -1740,4 +1740,93 @@ public static class CompilerAndLanguageTests
         CompileAndRunArcTest("Phase2 Vector512/Avx512/NCrypt", "Phase2Vec512Test", code, "PHASE2_OK=True");
     }
 
+    [IllvmTest("compiler", Name = "RealWorldOssCompilerAndBclFixes", Order = 196)]
+    public static void TestRealWorldOssCompilerAndBclFixes()
+    {
+        Console.WriteLine("\n[Test] Real-World OSS Regressions: constrained GetType, open generic typeof, IDictionary, BigInteger, MemoryMarshal");
+        const string code = """
+            using System;
+            using System.Collections;
+            using System.Collections.Generic;
+            using System.Numerics;
+            using System.Runtime.InteropServices;
+
+            public class BaseParser { }
+            public sealed class DerivedParser : BaseParser { }
+            public struct TinyVal { public int X; }
+
+            public static class GenericFinder
+            {
+                public static T? FindExact<T>(List<BaseParser> list) where T : class
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var item = list[i];
+                        if (item.GetType() == typeof(T))
+                            return item as T;
+                    }
+                    return null;
+                }
+
+                public static Type GetConstrainedType<T>(T value) => value!.GetType();
+            }
+
+            public static class Program
+            {
+                public static int Main()
+                {
+                    // 1. Markdig bug: constrained. T + Object.GetType() on ref & value types
+                    var parsers = new List<BaseParser> { new BaseParser(), new DerivedParser() };
+                    bool findOk = GenericFinder.FindExact<DerivedParser>(parsers) != null
+                        && GenericFinder.GetConstrainedType<BaseParser>(parsers[1]) == typeof(DerivedParser)
+                        && GenericFinder.GetConstrainedType<int>(42) == typeof(int)
+                        && GenericFinder.GetConstrainedType<TinyVal>(new TinyVal { X = 7 }) == typeof(TinyVal);
+
+                    // 2. Tomlyn bug: open generic typeof(List<>) / typeof(Dictionary<,>)
+                    Type openList = typeof(List<>);
+                    Type openDict = typeof(Dictionary<,>);
+                    bool openGenOk = openList != null && openDict != null && openList != openDict;
+
+                    // 3. RuntimeTypeHandle.Value, Type.IsSubclassOf, MemoryMarshal.GetArrayDataReference<string>
+                    bool typeOk = typeof(DerivedParser).IsSubclassOf(typeof(BaseParser))
+                        && !typeof(BaseParser).IsSubclassOf(typeof(DerivedParser))
+                        && typeof(DerivedParser).TypeHandle.Value != IntPtr.Zero
+                        && typeof(DerivedParser).TypeHandle.Value == Type.GetTypeHandle(parsers[1]).Value;
+                    string[] arr = new[] { "alpha", "beta" };
+                    ref string r0 = ref MemoryMarshal.GetArrayDataReference(arr);
+                    bool marshalOk = r0 == "alpha";
+
+                    // 4. Non-generic IDictionary / IDictionaryEnumerator on Dictionary<TKey, TValue>
+                    var dict = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 };
+                    IDictionary idict = dict;
+                    idict.Add("c", 3);
+                    int sum = 0;
+                    IDictionaryEnumerator en = idict.GetEnumerator();
+                    while (en.MoveNext()) sum += (int)en.Value!;
+                    bool idictOk = idict.Contains("c") && sum == 6 && idict.Keys.Count == 3 && idict.Values.Count == 3;
+
+                    // 5. BigInteger implicit byte/ushort & explicit int/long/double/float + Exception.Data + GC memory pressure
+                    byte bVal = 200;
+                    ushort uVal = 60000;
+                    BigInteger bi = (BigInteger)bVal + uVal + 1000000L;
+                    bool bigOk = (int)bi == 1060200 && (long)bi == 1060200L && Math.Abs((double)bi - 1060200.0) < 0.01 && MathF.Abs((float)bi - 1060200.0f) < 1.0f;
+
+                    var ex = new InvalidOperationException("boom");
+                    ex.Data["code"] = 404;
+                    bool exDataOk = (int)ex.Data["code"]! == 404;
+
+                    GC.AddMemoryPressure(1024);
+                    GC.RemoveMemoryPressure(1024);
+
+                    bool allOk = findOk && openGenOk && typeOk && marshalOk && idictOk && bigOk && exDataOk;
+                    Console.WriteLine($"FIND={findOk} OPENGEN={openGenOk} TYPE={typeOk} MARSHAL={marshalOk} IDICT={idictOk} BIG={bigOk} EXDATA={exDataOk}");
+                    Console.WriteLine($"REALWORLD_REG_OK={allOk}");
+                    return allOk ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("Real-World OSS Regressions", "RealWorldOssRegTest", code, "REALWORLD_REG_OK=True");
+    }
+
 }

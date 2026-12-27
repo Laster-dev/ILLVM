@@ -200,7 +200,30 @@ namespace System
         }
         public virtual Type BaseType => _baseType;
         public virtual Reflection.Assembly Assembly => Reflection.Assembly.GetExecutingAssembly();
-        public virtual RuntimeTypeHandle TypeHandle => default;
+        public virtual RuntimeTypeHandle TypeHandle
+        {
+            get
+            {
+                IntPtr p = (IntPtr)_typeId;
+                return Runtime.CompilerServices.Unsafe.As<IntPtr, RuntimeTypeHandle>(ref p);
+            }
+        }
+
+        public static RuntimeTypeHandle GetTypeHandle(object o)
+        {
+            if (o == null) throw new ArgumentNullException("o");
+            return o.GetType().TypeHandle;
+        }
+
+        public virtual bool IsSubclassOf(Type c)
+        {
+            if (c == null || ReferenceEquals(this, c)) return false;
+            for (Type cur = _baseType; cur != null; cur = cur._baseType)
+            {
+                if (ReferenceEquals(cur, c)) return true;
+            }
+            return false;
+        }
 
         public bool IsValueType => (_flags & 1) != 0;
         public bool IsInterface => (_flags & 2) != 0;
@@ -304,6 +327,40 @@ namespace System
         public static bool operator ==(Type left, Type right) => ReferenceEquals(left, right);
         public static bool operator !=(Type left, Type right) => !ReferenceEquals(left, right);
         public override bool Equals(object o) => ReferenceEquals(this, o);
+        public static readonly Type[] EmptyTypes = Array.Empty<Type>();
+        public virtual bool IsGenericType => false;
+        public virtual bool IsGenericTypeDefinition => false;
+        public virtual bool IsByRefLike => false;
+        public virtual Type[] GetInterfaces() => EmptyTypes;
+        public virtual Type GetElementType() => null;
+        public virtual int GetArrayRank() => throw new ArgumentException("Must be an array type.");
+        public virtual Type[] GetGenericArguments() => EmptyTypes;
+        public virtual Type GetGenericTypeDefinition() => throw new InvalidOperationException("This operation is only valid on generic types.");
+        public virtual Type MakeGenericType(params Type[] typeArguments) => throw new NotSupportedException("Dynamic generic type instantiation is not supported in zero-reflection AOT.");
+        public virtual Reflection.ConstructorInfo GetConstructor(Type[] types)
+        {
+            if (types == null) throw new ArgumentNullException(nameof(types));
+            Reflection.ConstructorInfo[] ctors = GetConstructors();
+            for (int i = 0; i < ctors.Length; i++)
+            {
+                Reflection.ParameterInfo[] ps = ctors[i].GetParameters();
+                if (ps.Length != types.Length) continue;
+                bool match = true;
+                for (int j = 0; j < ps.Length; j++)
+                {
+                    if (!ReferenceEquals(ps[j].ParameterType, types[j])) { match = false; break; }
+                }
+                if (match) return ctors[i];
+            }
+            return null;
+        }
+        public virtual Reflection.ConstructorInfo GetConstructor(Reflection.BindingFlags bindingAttr, object binder, Type[] types, object modifiers)
+            => GetConstructor(types);
+        public virtual object[] GetCustomAttributes(bool inherit) => Array.Empty<object>();
+        public virtual object[] GetCustomAttributes(Type attributeType, bool inherit) => Array.Empty<object>();
+        public virtual Collections.Generic.IList<Reflection.CustomAttributeData> GetCustomAttributesData() => Array.Empty<Reflection.CustomAttributeData>();
+        public virtual Collections.Generic.IEnumerable<Reflection.CustomAttributeData> CustomAttributes => GetCustomAttributesData();
+
         public bool Equals(Type o) => ReferenceEquals(this, o);
         public override int GetHashCode() => _typeId;
         public override string ToString() => FullName;

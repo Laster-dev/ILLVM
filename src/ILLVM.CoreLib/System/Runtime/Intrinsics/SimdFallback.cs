@@ -575,11 +575,34 @@ namespace System.Runtime.Intrinsics.Arm
 
 namespace System.Reflection
 {
+    [AttributeUsage(AttributeTargets.Assembly, Inherited = false)]
+    public sealed class AssemblyFileVersionAttribute : Attribute
+    {
+        public AssemblyFileVersionAttribute(string version) { Version = version ?? throw new ArgumentNullException("version"); }
+        public string Version { get; }
+    }
+
+    public static class CustomAttributeExtensions
+    {
+        public static T GetCustomAttribute<T>(this Assembly element) where T : Attribute => null;
+        public static T GetCustomAttribute<T>(this Type element) where T : Attribute => null;
+        public static T GetCustomAttribute<T>(this Type element, bool inherit) where T : Attribute => null;
+        public static T GetCustomAttribute<T>(this MemberInfo element) where T : Attribute => null;
+        public static T GetCustomAttribute<T>(this MemberInfo element, bool inherit) where T : Attribute => null;
+        public static Collections.Generic.IEnumerable<T> GetCustomAttributes<T>(this Assembly element) where T : Attribute => Array.Empty<T>();
+        public static Collections.Generic.IEnumerable<T> GetCustomAttributes<T>(this Type element) where T : Attribute => Array.Empty<T>();
+        public static Collections.Generic.IEnumerable<T> GetCustomAttributes<T>(this Type element, bool inherit) where T : Attribute => Array.Empty<T>();
+        public static Collections.Generic.IEnumerable<T> GetCustomAttributes<T>(this MemberInfo element) where T : Attribute => Array.Empty<T>();
+        public static Collections.Generic.IEnumerable<T> GetCustomAttributes<T>(this MemberInfo element, bool inherit) where T : Attribute => Array.Empty<T>();
+    }
+
     public abstract class Assembly
     {
         private static readonly RuntimeAssembly s_executing = new RuntimeAssembly();
         public static Assembly GetExecutingAssembly() => s_executing;
         public virtual string FullName => string.Empty;
+        public virtual Collections.Generic.IList<CustomAttributeData> GetCustomAttributesData() => Array.Empty<CustomAttributeData>();
+        public virtual Collections.Generic.IEnumerable<CustomAttributeData> CustomAttributes => GetCustomAttributesData();
         public virtual IO.Stream GetManifestResourceStream(string name)
         {
             byte[] data = Runtime.CompilerServices.CompilerIntrinsics.GetEmbeddedResourceBytes(name);

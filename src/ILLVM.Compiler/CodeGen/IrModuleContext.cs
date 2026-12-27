@@ -2298,7 +2298,7 @@ public sealed class IrModuleContext
                 : (TypeLayoutEngine.IsArcManaged(arr.ElementType) ? -12 : -11);
         else if (_boxedTypes.TryGetValue(key, out var boxInfo))
             typeId = boxInfo.TypeId;
-        else if (def != null && !def.IsValueType && !def.IsInterface && !def.IsAbstract && !TypeLayoutEngine.IsDelegateType(def))
+        else if (def != null && !def.IsValueType && !def.IsInterface && !def.IsAbstract && !TypeLayoutEngine.IsDelegateType(def) && !TypeLayoutEngine.IsOpenGeneric(typeRef))
             typeId = Types.GetOrCreateLayout(typeRef).TypeId;
         else
             typeId = _nextSyntheticTypeId--;
@@ -2308,11 +2308,12 @@ public sealed class IrModuleContext
         _typeGlobals[key] = (globalName, typeId, typeRef);
 
         string baseGlobal = "null";
-        if (def != null && def.BaseType != null && typeRef.FullName != "System.Object")
+        if (def != null && def.BaseType != null && typeRef.FullName != "System.Object" && !TypeLayoutEngine.IsOpenGeneric(typeRef))
         {
             var typeCtx = new GenericContext(GenericContext.ExtractTypeArgs(typeRef), []);
             var baseRef = typeCtx.Substitute(def.BaseType);
-            baseGlobal = GetOrCreateTypeGlobal(baseRef).GlobalName;
+            if (!TypeLayoutEngine.IsOpenGeneric(baseRef))
+                baseGlobal = GetOrCreateTypeGlobal(baseRef).GlobalName;
         }
 
         string namesUtf8Lit = "null";

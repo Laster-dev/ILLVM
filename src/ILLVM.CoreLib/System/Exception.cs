@@ -12,6 +12,7 @@ namespace System
         private string _stackTrace;
         private string _remoteStackTrace;
         private int _hresult = unchecked((int)0x80131500);
+        private Collections.IDictionary _data;
 
         public Exception()
         {
@@ -40,6 +41,7 @@ namespace System
         public int HResult { get => _hresult; set => _hresult = value; }
         public virtual string HelpLink { get; set; }
         public virtual string Source { get; set; }
+        public virtual Collections.IDictionary Data => _data ??= new Collections.Generic.Dictionary<object, object>();
         public virtual string StackTrace => _remoteStackTrace != null
             ? (_stackTrace != null ? _remoteStackTrace + _stackTrace : _remoteStackTrace)
             : _stackTrace;

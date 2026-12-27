@@ -478,6 +478,42 @@ public sealed class TypeLayoutEngine
         }
     }
 
+    public static bool ContainsGenericParameter(TypeReference? typeRef)
+    {
+        if (typeRef == null) return false;
+        if (typeRef is GenericParameter) return true;
+        if (typeRef is GenericInstanceType git)
+        {
+            foreach (var arg in git.GenericArguments)
+                if (ContainsGenericParameter(arg)) return true;
+            return false;
+        }
+        if (typeRef is TypeSpecification spec)
+            return ContainsGenericParameter(spec.ElementType);
+        if (typeRef is FunctionPointerType fnPtr)
+        {
+            if (ContainsGenericParameter(fnPtr.ReturnType)) return true;
+            foreach (var p in fnPtr.Parameters)
+                if (ContainsGenericParameter(p.ParameterType)) return true;
+        }
+        return false;
+    }
+
+    public static bool IsOpenGeneric(TypeReference? typeRef)
+    {
+        if (typeRef == null) return false;
+        if (ContainsGenericParameter(typeRef)) return true;
+        if (typeRef is GenericInstanceType git)
+        {
+            var def = git.ElementType?.Resolve();
+            return def != null && def.HasGenericParameters && git.GenericArguments.Count != def.GenericParameters.Count;
+        }
+        if (typeRef is TypeSpecification spec)
+            return IsOpenGeneric(spec.ElementType);
+        var resolved = typeRef.Resolve();
+        return resolved != null && resolved.HasGenericParameters;
+    }
+
     public FieldLayoutInfo ResolveField(FieldReference fieldRef, GenericContext ctx)
     {
         var fieldDef = fieldRef.Resolve()

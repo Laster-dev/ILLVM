@@ -51,6 +51,27 @@ namespace System.Collections
         public override readonly string ToString() => "System.Collections.DictionaryEntry";
     }
 
+    public interface IDictionaryEnumerator : IEnumerator
+    {
+        object Key { get; }
+        object? Value { get; }
+        DictionaryEntry Entry { get; }
+    }
+
+    public interface IDictionary : ICollection
+    {
+        object? this[object key] { get; set; }
+        ICollection Keys { get; }
+        ICollection Values { get; }
+        bool Contains(object key);
+        void Add(object key, object? value);
+        void Clear();
+        bool IsReadOnly { get; }
+        bool IsFixedSize { get; }
+        new IDictionaryEnumerator GetEnumerator();
+        void Remove(object key);
+    }
+
     public sealed class Comparer : IComparer, ISerializable
     {
         private readonly CompareInfo? _compareInfo;

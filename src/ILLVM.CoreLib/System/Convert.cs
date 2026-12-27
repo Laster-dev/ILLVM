@@ -662,5 +662,50 @@ namespace System
         public static string ToString(DateTime value, IFormatProvider provider) => value.Ticks.ToString();
         public static string ToString(string value) => value;
         public static string ToString(string value, IFormatProvider provider) => value;
+        public static string ToString(object value) => value == null ? string.Empty : value.ToString();
+        public static string ToString(object value, IFormatProvider provider)
+        {
+            if (value == null) return string.Empty;
+            if (value is IFormattable formattable) return formattable.ToString(null, provider);
+            return value.ToString();
+        }
+
+        public static long ToInt64(object value, IFormatProvider provider)
+        {
+            if (value == null) return 0L;
+            if (value is IConvertible conv) return conv.ToInt64(provider);
+            if (value is long l) return l;
+            if (value is int i) return i;
+            if (value is short s) return s;
+            if (value is sbyte sb) return sb;
+            if (value is byte b) return b;
+            if (value is ushort us) return us;
+            if (value is uint ui) return ui;
+            if (value is ulong ul) return checked((long)ul);
+            if (value is bool bo) return bo ? 1L : 0L;
+            if (value is double d) return checked((long)Math.Round(d));
+            if (value is float f) return checked((long)Math.Round(f));
+            if (value is string str) return long.Parse(str);
+            throw new InvalidCastException("Unable to convert value to Int64.");
+        }
+
+        public static ulong ToUInt64(object value, IFormatProvider provider)
+        {
+            if (value == null) return 0UL;
+            if (value is IConvertible conv) return conv.ToUInt64(provider);
+            if (value is ulong ul) return ul;
+            if (value is uint ui) return ui;
+            if (value is ushort us) return us;
+            if (value is byte b) return b;
+            if (value is long l) return checked((ulong)l);
+            if (value is int i) return checked((ulong)i);
+            if (value is short s) return checked((ulong)s);
+            if (value is sbyte sb) return checked((ulong)sb);
+            if (value is bool bo) return bo ? 1UL : 0UL;
+            if (value is double d) return checked((ulong)Math.Round(d));
+            if (value is float f) return checked((ulong)Math.Round(f));
+            if (value is string str) return ulong.Parse(str);
+            throw new InvalidCastException("Unable to convert value to UInt64.");
+        }
     }
 }

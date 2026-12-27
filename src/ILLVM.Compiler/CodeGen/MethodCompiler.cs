@@ -3793,6 +3793,15 @@ public sealed class MethodCompiler
         }
 
         // 第一层静态 Type 标识 + 编译期常量折叠（typeof(T) == typeof(U) / IsValueType / Name / FullName 等 0 字节蒸发）
+        if (resolved.DeclaringType.FullName == "System.RuntimeTypeHandle" && resolved.Name == "get_Value" && resolved.Parameters.Count == 0)
+        {
+            var (addrVal, _) = Pop(stack);
+            var loaded = NextTemp();
+            _funcs.AppendLine($"  {loaded} = load ptr, ptr {addrVal}");
+            Push(stack, new StackSlot("ptr", false), loaded);
+            return false;
+        }
+
         if (resolved.DeclaringType.FullName == "System.Type")
         {
             if (resolved.Name == "GetTypeFromHandle" && resolved.Parameters.Count == 1)
@@ -3871,6 +3880,20 @@ public sealed class MethodCompiler
         if (resolved.DeclaringType.FullName == "System.Object" && resolved.Name == "GetType" && resolved.Parameters.Count == 0)
         {
             var (objVal, objSlot) = Pop(stack);
+            if (constrainedType != null && IsValueTypeReference(constrainedType))
+            {
+                var (typeSym, _) = _mod.GetOrCreateTypeGlobal(constrainedType);
+                Push(stack, new StackSlot("ptr", false, constrainedType), typeSym);
+                return false;
+            }
+            bool shouldRelease = objSlot.IsArc;
+            if (derefConstrainedRefThis)
+            {
+                var loadedObj = NextTemp();
+                _funcs.AppendLine($"  {loadedObj} = load ptr, ptr {objVal}");
+                objVal = loadedObj;
+                shouldRelease = false;
+            }
             var helper = _mod.EnsureGetTypeByIdHelper();
             var vtAddr = NextTemp();
             var vt = NextTemp();
@@ -3882,7 +3905,7 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {tidAddr} = getelementptr inbounds %IllvmVTable, ptr {vt}, i32 0, i32 1");
             _funcs.AppendLine($"  {tid} = load i32, ptr {tidAddr}");
             _funcs.AppendLine($"  {res} = call ptr @{helper}(i32 {tid})");
-            if (objSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
+            if (shouldRelease) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {objVal})");
             Push(stack, new StackSlot("ptr", false), res);
             return false;
         }
