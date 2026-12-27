@@ -5,27 +5,15 @@
 #include "illvm/pal.h"
 #include "illvm/exception.h"
 
-typedef struct IllvmDelegateLayout {
-    IllvmObjectHeader header;
-    void*             target;
-    void*             fn_ptr;
-} IllvmDelegateLayout;
-
-typedef void (*ActionStaticFn)(void);
-typedef void (*ActionInstanceFn)(void* target);
+extern void* illvm_rt_invoke_action(void* dlg_ptr);
 
 static void thread_delegate_runner(void* arg) {
-    IllvmDelegateLayout* dlg = (IllvmDelegateLayout*)arg;
-    if (dlg && dlg->fn_ptr) {
-        if (dlg->target)
-            ((ActionInstanceFn)dlg->fn_ptr)(dlg->target);
-        else
-            ((ActionStaticFn)dlg->fn_ptr)();
-    }
+    void* sw_ex = illvm_rt_invoke_action(arg);
+    if (sw_ex) illvm_arc_release(sw_ex);
     /* 清理该工作线程可能残留的未捕获异常，并释放线程持有的委托引用 */
     void* ex = illvm_eh_take();
     if (ex) illvm_arc_release(ex);
-    illvm_arc_release(dlg);
+    illvm_arc_release(arg);
     /* 线程退出前主动排空 TLS Slab 空闲缓存至全局链表，确保零 Slab 泄漏 */
     illvm_arc_thread_drain();
 }

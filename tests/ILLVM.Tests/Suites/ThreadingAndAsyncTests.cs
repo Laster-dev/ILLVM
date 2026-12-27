@@ -702,4 +702,178 @@ public static class ThreadingAndAsyncTests
         CompileAndRunArcTest("WindowsRuntimeHardening", "WinHardeningTest", code, "HARDENING_OK=True");
     }
 
+    [IllvmTest("threading", Name = "WindowsParityDeepFixes", Order = 270)]
+    public static void TestWindowsParityDeepFixes()
+    {
+        string code = """
+            using System;
+            using System.Collections.Concurrent;
+            using System.IO;
+            using System.Net;
+            using System.Net.Http;
+            using System.Net.Sockets;
+            using System.Text;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            public sealed class MockAsyncHandler : HttpMessageHandler
+            {
+                public int AsyncCalls;
+                protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+                {
+                    Interlocked.Increment(ref AsyncCalls);
+                    var resp = new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("ASYNC_HANDLER:" + request.RequestUri.AbsolutePath)
+                    };
+                    return Task.FromResult(resp);
+                }
+            }
+
+            public class Program
+            {
+                private static readonly AsyncLocal<string> s_trace = new AsyncLocal<string>();
+
+                static bool TestConvertAndDecimalPrecision()
+                {
+                    bool c1 = Math.Abs(Convert.ToDouble("3.14159") - 3.14159) < 1e-9;
+                    bool c2 = Math.Abs(Convert.ToSingle("2.5") - 2.5f) < 1e-6f;
+                    bool c3 = Convert.ToDecimal("12345678901234567890.1234") == 12345678901234567890.1234m;
+                    bool c4 = Convert.ToDecimal(1.5d) == 1.5m && Convert.ToDecimal(2.25f) == 2.25m;
+                    bool c5 = Convert.ToInt32(2.5m) == 2 && Convert.ToInt32(3.5m) == 4;
+                    bool c6 = Convert.ToInt64(9007199254740993m) == 9007199254740993L;
+
+                    decimal bigPos = 12345678901234567890.6789m;
+                    decimal bigNeg = -12345678901234567890.125m;
+                    bool d1 = decimal.Floor(bigPos) == 12345678901234567890m;
+                    bool d2 = decimal.Ceiling(bigPos) == 12345678901234567891m;
+                    bool d3 = decimal.Floor(bigNeg) == -12345678901234567891m;
+                    bool d4 = decimal.Ceiling(bigNeg) == -12345678901234567890m;
+                    bool d5 = decimal.Round(12345678901234567890.5m, MidpointRounding.ToEven) == 12345678901234567890m;
+                    bool d6 = decimal.Round(12345678901234567890.5m, MidpointRounding.AwayFromZero) == 12345678901234567891m;
+                    bool d7 = decimal.Round(bigPos, 2) == 12345678901234567890.68m;
+                    return c1 && c2 && c3 && c4 && c5 && c6 && d1 && d2 && d3 && d4 && d5 && d6 && d7;
+                }
+
+                static async Task<bool> TestAsyncLocalFlow()
+                {
+                    s_trace.Value = "TRACE-ROOT";
+                    await Task.Delay(15);
+                    string afterAwait = s_trace.Value;
+
+                    string inTaskRun = await Task.Run(async () =>
+                    {
+                        string inherited = s_trace.Value;
+                        s_trace.Value = "TRACE-CHILD";
+                        await Task.Delay(10);
+                        return inherited + "|" + s_trace.Value;
+                    });
+                    string afterChild = s_trace.Value;
+
+                    var tpTcs = new TaskCompletionSource<string>();
+                    ThreadPool.QueueUserWorkItem(_ => tpTcs.TrySetResult(s_trace.Value));
+                    string inTp = await tpTcs.Task;
+
+                    var unsafeTcs = new TaskCompletionSource<string>();
+                    ThreadPool.UnsafeQueueUserWorkItem(_ => unsafeTcs.TrySetResult(s_trace.Value ?? "NULL"), null);
+                    string inUnsafeTp = await unsafeTcs.Task;
+
+                    string inThread = null;
+                    var th = new Thread(() => { inThread = s_trace.Value; });
+                    th.Start();
+                    th.Join();
+
+                    s_trace.Value = null;
+                    return afterAwait == "TRACE-ROOT"
+                        && inTaskRun == "TRACE-ROOT|TRACE-CHILD"
+                        && afterChild == "TRACE-ROOT"
+                        && inTp == "TRACE-ROOT"
+                        && inUnsafeTp == "NULL"
+                        && inThread == "TRACE-ROOT";
+                }
+
+                static async Task<bool> TestIocpAcceptConnectAndStreamReader()
+                {
+                    using var listener = new TcpListener(IPAddress.Loopback, 0);
+                    listener.Start();
+                    var ep = (IPEndPoint)listener.LocalEndpoint;
+                    if (ep.Port <= 0) return false;
+
+                    Task<TcpClient> acceptTask = listener.AcceptTcpClientAsync();
+                    using var client = new TcpClient();
+                    await client.ConnectAsync(ep);
+                    using TcpClient server = await acceptTask;
+
+                    using NetworkStream clientStream = client.GetStream();
+                    using NetworkStream serverStream = server.GetStream();
+
+                    byte[] msg = Encoding.UTF8.GetBytes("LINE-ONE\r\nLINE-TWO\nEND");
+                    await clientStream.WriteAsync(new ReadOnlyMemory<byte>(msg));
+                    client.Client.Shutdown(SocketShutdown.Send);
+
+                    using var reader = new StreamReader(serverStream, Encoding.UTF8, false, 64, leaveOpen: true);
+                    string l1 = await reader.ReadLineAsync();
+                    string l2 = await reader.ReadLineAsync();
+                    string rest = await reader.ReadToEndAsync();
+                    listener.Stop();
+                    return l1 == "LINE-ONE" && l2 == "LINE-TWO" && rest == "END";
+                }
+
+                static async Task<bool> TestHttpClientCustomAsyncHandler()
+                {
+                    var handler = new MockAsyncHandler();
+                    using var http = new HttpClient(handler);
+                    string s = await http.GetStringAsync("http://localhost/ping");
+                    byte[] b = await http.GetByteArrayAsync("http://localhost/bytes");
+                    return handler.AsyncCalls == 2
+                        && s == "ASYNC_HANDLER:/ping"
+                        && Encoding.UTF8.GetString(b) == "ASYNC_HANDLER:/bytes";
+                }
+
+                static bool TestBlockingCollectionAnyAndLock()
+                {
+                    using var b1 = new BlockingCollection<int>(1);
+                    using var b2 = new BlockingCollection<int>(1);
+                    var arr = new BlockingCollection<int>[] { b1, b2 };
+
+                    Task.Run(() =>
+                    {
+                        Thread.Sleep(25);
+                        b2.Add(777);
+                    });
+
+                    int idx = BlockingCollection<int>.TryTakeFromAny(arr, out int val, 2000);
+                    bool bcOk = idx == 1 && val == 777;
+
+                    var lk = new Lock();
+                    bool lockTimeoutOk = false;
+                    lk.Enter();
+                    var t = Task.Run(() =>
+                    {
+                        bool acquired = lk.TryEnter(20);
+                        lockTimeoutOk = !acquired;
+                    });
+                    t.Wait();
+                    lk.Exit();
+                    return bcOk && lockTimeoutOk;
+                }
+
+                public static int Main()
+                {
+                    bool dec = TestConvertAndDecimalPrecision();
+                    bool al = TestAsyncLocalFlow().GetAwaiter().GetResult();
+                    bool io = TestIocpAcceptConnectAndStreamReader().GetAwaiter().GetResult();
+                    bool http = TestHttpClientCustomAsyncHandler().GetAwaiter().GetResult();
+                    bool bc = TestBlockingCollectionAnyAndLock();
+                    bool all = dec && al && io && http && bc;
+                    Console.WriteLine($"DEC={dec} ASYNCLOCAL={al} IOCP_TCP_SR={io} HTTP_ASYNC={http} BC_LOCK={bc}");
+                    Console.WriteLine($"DEEP_FIXES_OK={all}");
+                    return all ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("WindowsParityDeepFixes", "WinDeepFixesTest", code, "DEEP_FIXES_OK=True");
+    }
+
 }

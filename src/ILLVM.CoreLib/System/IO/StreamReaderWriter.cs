@@ -12,6 +12,9 @@ namespace System.IO
         private Stream _stream;
         private readonly Encoding _encoding;
         private readonly bool _leaveOpen;
+        private readonly byte[] _byteBuf;
+        private int _bytePos;
+        private int _byteLen;
         private int _peeked = -2;
 
         public StreamReader(Stream stream) : this(stream, Encoding.UTF8, true, 1024, false) { }
@@ -24,6 +27,7 @@ namespace System.IO
             _stream = stream ?? throw new ArgumentNullException("stream");
             _encoding = encoding ?? Encoding.UTF8;
             _leaveOpen = leaveOpen;
+            _byteBuf = new byte[bufferSize > 0 ? bufferSize : 1024];
         }
 
         public StreamReader(string path) : this(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read), Encoding.UTF8, true, 1024, false) { }
@@ -38,12 +42,43 @@ namespace System.IO
         public virtual Encoding CurrentEncoding => _encoding;
         public bool EndOfStream => Peek() == -1;
 
-        public void DiscardBufferedData() => _peeked = -2;
+        public void DiscardBufferedData()
+        {
+            _peeked = -2;
+            _bytePos = 0;
+            _byteLen = 0;
+        }
+
+        private int ReadByteBuffered()
+        {
+            if (_bytePos < _byteLen)
+                return _byteBuf[_bytePos++];
+            if (_stream == null) return -1;
+            _byteLen = _stream.Read(_byteBuf, 0, _byteBuf.Length);
+            _bytePos = 0;
+            return _byteLen <= 0 ? -1 : _byteBuf[_bytePos++];
+        }
+
+        private async ValueTask<int> ReadByteBufferedAsync(CancellationToken cancellationToken)
+        {
+            if (_peeked != -2)
+            {
+                int ch = _peeked;
+                _peeked = -2;
+                return ch;
+            }
+            if (_bytePos < _byteLen)
+                return _byteBuf[_bytePos++];
+            if (_stream == null) return -1;
+            _byteLen = await _stream.ReadAsync(_byteBuf, 0, _byteBuf.Length, cancellationToken).ConfigureAwait(false);
+            _bytePos = 0;
+            return _byteLen <= 0 ? -1 : _byteBuf[_bytePos++];
+        }
 
         public override int Peek()
         {
             if (_peeked != -2) return _peeked;
-            _peeked = _stream != null ? _stream.ReadByte() : -1;
+            _peeked = ReadByteBuffered();
             return _peeked;
         }
 
@@ -55,7 +90,7 @@ namespace System.IO
                 _peeked = -2;
                 return ch;
             }
-            return _stream != null ? _stream.ReadByte() : -1;
+            return ReadByteBuffered();
         }
 
         public override int Read(char[] buffer, int index, int count)
@@ -87,29 +122,99 @@ namespace System.IO
 
         public override string ReadLine() => base.ReadLine();
         public override string ReadToEnd() => base.ReadToEnd();
-        public override Task<string> ReadLineAsync() => Task.Run(() => ReadLine());
-        public override ValueTask<string> ReadLineAsync(CancellationToken cancellationToken)
+        public override Task<string> ReadLineAsync() => ReadLineAsync(CancellationToken.None).AsTask();
+        public override async ValueTask<string> ReadLineAsync(CancellationToken cancellationToken)
         {
-            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<string>(cancellationToken);
-            return new ValueTask<string>(ReadLine());
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+
+            int first = await ReadByteBufferedAsync(cancellationToken).ConfigureAwait(false);
+            if (first < 0) return null;
+
+            using var ms = new MemoryStream(64);
+            int b = first;
+            while (b >= 0)
+            {
+                if (b == '\n') break;
+                if (b == '\r')
+                {
+                    int next = await ReadByteBufferedAsync(cancellationToken).ConfigureAwait(false);
+                    if (next >= 0 && next != '\n')
+                        _peeked = next;
+                    break;
+                }
+                ms.WriteByte((byte)b);
+                b = await ReadByteBufferedAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return _encoding.GetString(ms.ToArray());
         }
-        public override Task<string> ReadToEndAsync() => Task.Run(() => ReadToEnd());
-        public override Task<string> ReadToEndAsync(CancellationToken cancellationToken)
+
+        public override Task<string> ReadToEndAsync() => ReadToEndAsync(CancellationToken.None);
+        public override async Task<string> ReadToEndAsync(CancellationToken cancellationToken)
         {
-            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<string>(cancellationToken);
-            return Task.FromResult(ReadToEnd());
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+
+            using var ms = new MemoryStream(256);
+            if (_peeked != -2)
+            {
+                int p = _peeked;
+                _peeked = -2;
+                if (p >= 0) ms.WriteByte((byte)p);
+            }
+            if (_bytePos < _byteLen)
+            {
+                ms.Write(_byteBuf, _bytePos, _byteLen - _bytePos);
+                _bytePos = _byteLen;
+            }
+            if (_stream != null)
+            {
+                while (true)
+                {
+                    int n = await _stream.ReadAsync(_byteBuf, 0, _byteBuf.Length, cancellationToken).ConfigureAwait(false);
+                    if (n <= 0) break;
+                    ms.Write(_byteBuf, 0, n);
+                }
+            }
+            return _encoding.GetString(ms.ToArray());
         }
-        public override Task<int> ReadAsync(char[] buffer, int index, int count) => Task.FromResult(Read(buffer, index, count));
-        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+
+        public override Task<int> ReadAsync(char[] buffer, int index, int count)
+            => ReadAsync(new Memory<char>(buffer, index, count), CancellationToken.None).AsTask();
+
+        public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
         {
-            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
-            return new ValueTask<int>(Read(buffer.Span));
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+            if (buffer.Length == 0) return 0;
+
+            int n = 0;
+            while (n < buffer.Length)
+            {
+                int ch = await ReadByteBufferedAsync(cancellationToken).ConfigureAwait(false);
+                if (ch < 0) break;
+                buffer.Span[n++] = (char)ch;
+                if (_peeked == -2 && _bytePos >= _byteLen)
+                    break;
+            }
+            return n;
         }
-        public override Task<int> ReadBlockAsync(char[] buffer, int index, int count) => Task.FromResult(ReadBlock(buffer, index, count));
-        public override ValueTask<int> ReadBlockAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+
+        public override Task<int> ReadBlockAsync(char[] buffer, int index, int count)
+            => ReadBlockAsync(new Memory<char>(buffer, index, count), CancellationToken.None).AsTask();
+
+        public override async ValueTask<int> ReadBlockAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
         {
-            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
-            return new ValueTask<int>(ReadBlock(buffer.Span));
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+            int total = 0;
+            while (total < buffer.Length)
+            {
+                int n = await ReadAsync(buffer.Slice(total), cancellationToken).ConfigureAwait(false);
+                if (n <= 0) break;
+                total += n;
+            }
+            return total;
         }
         public override void Close() => Dispose();
 

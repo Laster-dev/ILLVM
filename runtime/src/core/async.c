@@ -11,37 +11,20 @@
 #include "illvm/arc.h"
 #include "illvm/exception.h"
 
-typedef struct IllvmDelegateLayout {
-    IllvmObjectHeader header;
-    void*             target;
-    void*             fn_ptr;
-} IllvmDelegateLayout;
-
-typedef void (*ActionStaticFn)(void);
-typedef void (*ActionInstanceFn)(void* target);
-typedef void (*ActionI32I32StaticFn)(int32_t a, int32_t b);
-typedef void (*ActionI32I32InstanceFn)(void* target, int32_t a, int32_t b);
+extern void* illvm_rt_invoke_action(void* dlg_ptr);
+extern void* illvm_rt_invoke_action_i32_i32(void* dlg_ptr, int32_t a, int32_t b);
+extern void* illvm_rt_invoke_action_i64_i32(void* dlg_ptr, int64_t a, int32_t b);
 
 static void invoke_action(void* dlg_ptr) {
-    IllvmDelegateLayout* dlg = (IllvmDelegateLayout*)dlg_ptr;
-    if (dlg && dlg->fn_ptr) {
-        if (dlg->target)
-            ((ActionInstanceFn)dlg->fn_ptr)(dlg->target);
-        else
-            ((ActionStaticFn)dlg->fn_ptr)();
-    }
+    void* sw_ex = illvm_rt_invoke_action(dlg_ptr);
+    if (sw_ex) illvm_arc_release(sw_ex);
     void* ex = illvm_eh_take();
     if (ex) illvm_arc_release(ex);
 }
 
 static void invoke_action_i32_i32(void* dlg_ptr, int32_t a, int32_t b) {
-    IllvmDelegateLayout* dlg = (IllvmDelegateLayout*)dlg_ptr;
-    if (dlg && dlg->fn_ptr) {
-        if (dlg->target)
-            ((ActionI32I32InstanceFn)dlg->fn_ptr)(dlg->target, a, b);
-        else
-            ((ActionI32I32StaticFn)dlg->fn_ptr)(a, b);
-    }
+    void* sw_ex = illvm_rt_invoke_action_i32_i32(dlg_ptr, a, b);
+    if (sw_ex) illvm_arc_release(sw_ex);
     void* ex = illvm_eh_take();
     if (ex) illvm_arc_release(ex);
 }
@@ -365,6 +348,19 @@ static void on_io_complete_trampoline(void* ctx, int32_t nbytes, int32_t err) {
     illvm_arc_release(ctx);
 }
 
+static void invoke_action_i64_i32(void* dlg_ptr, int64_t a, int32_t b) {
+    void* sw_ex = illvm_rt_invoke_action_i64_i32(dlg_ptr, a, b);
+    if (sw_ex) illvm_arc_release(sw_ex);
+    void* ex = illvm_eh_take();
+    if (ex) illvm_arc_release(ex);
+}
+
+static void on_accept_complete_trampoline(void* ctx, int64_t accepted_sock, int32_t err) {
+    if (!ctx) return;
+    invoke_action_i64_i32(ctx, accepted_sock, err);
+    illvm_arc_release(ctx);
+}
+
 int32_t illvm_async_sock_recv(int64_t sock, IllvmArray* buffer, int32_t offset, int32_t count, void* on_complete) {
     if (!buffer || !on_complete || offset < 0 || count < 0 || offset + count > buffer->length) return 0;
     IllvmAsyncLoop* loop = ensure_io_loop();
@@ -383,6 +379,26 @@ int32_t illvm_async_sock_send(int64_t sock, IllvmArray* buffer, int32_t offset, 
     const uint8_t* ptr = (const uint8_t*)(buffer + 1) + offset;
     illvm_arc_retain(on_complete);
     int32_t ok = illvm_pal_async_sock_send(loop, sock, buffer, ptr, count, on_io_complete_trampoline, on_complete);
+    if (!ok) illvm_arc_release(on_complete);
+    return ok;
+}
+
+int32_t illvm_async_sock_accept(int64_t listen_sock, void* on_complete) {
+    if (listen_sock < 0 || !on_complete) return 0;
+    IllvmAsyncLoop* loop = ensure_io_loop();
+    if (!loop) return 0;
+    illvm_arc_retain(on_complete);
+    int32_t ok = illvm_pal_async_sock_accept(loop, listen_sock, on_accept_complete_trampoline, on_complete);
+    if (!ok) illvm_arc_release(on_complete);
+    return ok;
+}
+
+int32_t illvm_async_sock_connect_v4(int64_t sock, uint32_t ip_net, int32_t port, void* on_complete) {
+    if (sock < 0 || !on_complete) return 0;
+    IllvmAsyncLoop* loop = ensure_io_loop();
+    if (!loop) return 0;
+    illvm_arc_retain(on_complete);
+    int32_t ok = illvm_pal_async_sock_connect_v4(loop, sock, ip_net, port, on_io_complete_trampoline, on_complete);
     if (!ok) illvm_arc_release(on_complete);
     return ok;
 }

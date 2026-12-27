@@ -22,6 +22,9 @@ typedef struct IllvmAsyncLoop IllvmAsyncLoop;
 /** IO 完成回调签名：nbytes >= 0 表示传输字节数，err == 0 表示成功 */
 typedef void (*IllvmAsyncIoCallback)(void* ctx, int32_t nbytes, int32_t err);
 
+/** 异步 Accept 完成回调签名：accepted_sock >= 0 表示新连接句柄，err == 0 表示成功 */
+typedef void (*IllvmAsyncAcceptCallback)(void* ctx, int64_t accepted_sock, int32_t err);
+
 IllvmAsyncLoop* illvm_pal_async_loop_create(void);
 void            illvm_pal_async_loop_destroy(IllvmAsyncLoop* loop);
 void            illvm_pal_async_loop_wake(IllvmAsyncLoop* loop);
@@ -52,6 +55,22 @@ int32_t illvm_pal_async_sock_send(
     void* arc_owner,
     const uint8_t* buf_ptr,
     int32_t len,
+    IllvmAsyncIoCallback cb,
+    void* ctx);
+
+/** 提交异步套接字 Accept（Windows 走 IOCP AcceptEx） */
+int32_t illvm_pal_async_sock_accept(
+    IllvmAsyncLoop* loop,
+    int64_t listen_sock,
+    IllvmAsyncAcceptCallback cb,
+    void* ctx);
+
+/** 提交异步 IPv4 套接字 Connect（Windows 走 IOCP ConnectEx） */
+int32_t illvm_pal_async_sock_connect_v4(
+    IllvmAsyncLoop* loop,
+    int64_t sock,
+    uint32_t ip_net,
+    int32_t port,
     IllvmAsyncIoCallback cb,
     void* ctx);
 

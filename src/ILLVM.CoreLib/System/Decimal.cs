@@ -349,12 +349,78 @@ namespace System
         public static decimal Negate(decimal d) => NegateInternal(d);
         public static decimal Abs(decimal value) => AbsInternal(value);
         public static decimal Truncate(decimal d) => TruncateInternal(d);
-        public static decimal Floor(decimal d) => FromDouble(Math.Floor(ToDoubleInternal(d)));
-        public static decimal Ceiling(decimal d) => FromDouble(Math.Ceiling(ToDoubleInternal(d)));
-        public static decimal Round(decimal d) => FromDouble(Math.Round(ToDoubleInternal(d)));
-        public static decimal Round(decimal d, int decimals) => FromDouble(Math.Round(ToDoubleInternal(d), decimals));
-        public static decimal Round(decimal d, MidpointRounding mode) => FromDouble(Math.Round(ToDoubleInternal(d), mode));
-        public static decimal Round(decimal d, int decimals, MidpointRounding mode) => FromDouble(Math.Round(ToDoubleInternal(d), decimals, mode));
+
+        public static decimal Floor(decimal d)
+        {
+            if (d.Scale == 0 || d.IsZero) return d;
+            decimal t = TruncateInternal(d);
+            if (d.IsNegativeFlag && CompareInternal(d, t) != 0)
+                return Subtract(t, One);
+            return t;
+        }
+
+        public static decimal Ceiling(decimal d)
+        {
+            if (d.Scale == 0 || d.IsZero) return d;
+            decimal t = TruncateInternal(d);
+            if (!d.IsNegativeFlag && CompareInternal(d, t) != 0)
+                return Add(t, One);
+            return t;
+        }
+
+        public static decimal Round(decimal d) => Round(d, 0, MidpointRounding.ToEven);
+        public static decimal Round(decimal d, int decimals) => Round(d, decimals, MidpointRounding.ToEven);
+        public static decimal Round(decimal d, MidpointRounding mode) => Round(d, 0, mode);
+
+        public static decimal Round(decimal d, int decimals, MidpointRounding mode)
+        {
+            if (decimals < 0 || decimals > 28)
+                throw new ArgumentOutOfRangeException("decimals");
+            if ((uint)mode > (uint)MidpointRounding.ToPositiveInfinity)
+                throw new ArgumentException("Invalid MidpointRounding value.", "mode");
+
+            int scale = d.Scale;
+            if (scale <= decimals)
+                return d;
+
+            int drop = scale - decimals;
+            UInt128 mant = GetMantissa128(d);
+            UInt128 divisor = UInt128.One;
+            for (int i = 0; i < drop; i++)
+                divisor *= UInt128Ten;
+
+            UInt128 q = mant / divisor;
+            UInt128 rem = mant - q * divisor;
+            if (rem != UInt128.Zero)
+            {
+                UInt128 half = divisor >> 1;
+                bool roundUp;
+                switch (mode)
+                {
+                    case MidpointRounding.ToEven:
+                        roundUp = rem > half || (rem == half && (((ulong)q & 1UL) != 0));
+                        break;
+                    case MidpointRounding.AwayFromZero:
+                        roundUp = rem >= half;
+                        break;
+                    case MidpointRounding.ToZero:
+                        roundUp = false;
+                        break;
+                    case MidpointRounding.ToNegativeInfinity:
+                        roundUp = d.IsNegativeFlag;
+                        break;
+                    case MidpointRounding.ToPositiveInfinity:
+                        roundUp = !d.IsNegativeFlag;
+                        break;
+                    default:
+                        roundUp = false;
+                        break;
+                }
+                if (roundUp)
+                    q += UInt128.One;
+            }
+            return Pack96(q, d.IsNegativeFlag, decimals);
+        }
 
         public static decimal Clamp(decimal value, decimal min, decimal max) => CompareInternal(value, min) < 0 ? min : (CompareInternal(value, max) > 0 ? max : value);
         public static decimal CopySign(decimal value, decimal sign) => new decimal(value._lo, value._mid, value._hi, sign.IsNegativeFlag, value.Scale);
@@ -368,8 +434,8 @@ namespace System
         public static bool IsNegative(decimal value) => value.IsNegativeFlag;
         public static bool IsPositive(decimal value) => !value.IsNegativeFlag;
         public static bool IsInteger(decimal value) => CompareInternal(value, TruncateInternal(value)) == 0;
-        public static bool IsEvenInteger(decimal value) => IsInteger(value) && (ToInt64(value) & 1L) == 0L;
-        public static bool IsOddInteger(decimal value) => IsInteger(value) && (ToInt64(value) & 1L) != 0L;
+        public static bool IsEvenInteger(decimal value) => IsInteger(value) && (TruncateInternal(value)._lo & 1) == 0;
+        public static bool IsOddInteger(decimal value) => IsInteger(value) && (TruncateInternal(value)._lo & 1) != 0;
 
         public TypeCode GetTypeCode() => TypeCode.Decimal;
         public static int Compare(decimal d1, decimal d2) => CompareInternal(d1, d2);

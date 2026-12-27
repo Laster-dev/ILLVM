@@ -991,16 +991,104 @@ namespace System.Net.Security
             return n;
         }
 
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
-            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
-            return Task.FromResult(Read(buffer, offset, count));
+            ThrowIfDisposed();
+            ValidateBufferArgs(buffer, offset, count);
+            if (!_isAuthenticated)
+                throw new InvalidOperationException("SslStream must be authenticated before reading.");
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+            if (count == 0) return 0;
+
+            if (_plainCount > 0)
+                return DrainPlainBuffer(buffer, offset, count);
+
+            if (_eofReached) return 0;
+
+            long ctx = Volatile.Read(ref _tlsCtx);
+            if (ctx == 0L)
+                throw new ObjectDisposedException("SslStream");
+
+            while (true)
+            {
+                if (_encCount > 0)
+                {
+                    int res = NativeDecrypt(
+                        ctx,
+                        _encBuf,
+                        0,
+                        _encCount,
+                        _plainBuf,
+                        out int plainLen,
+                        out int consumed);
+
+                    if (res == 0)
+                    {
+                        if (consumed > 0 && consumed < _encCount)
+                        {
+                            int rem = _encCount - consumed;
+                            ShiftLeft(_encBuf, consumed, rem);
+                            _encCount = rem;
+                        }
+                        else if (consumed >= _encCount)
+                        {
+                            _encCount = 0;
+                        }
+
+                        if (plainLen > 0)
+                        {
+                            _plainOffset = 0;
+                            _plainCount = plainLen;
+                            return DrainPlainBuffer(buffer, offset, count);
+                        }
+                        continue;
+                    }
+
+                    if (res == 2)
+                    {
+                        _encCount = 0;
+                        _eofReached = true;
+                        return 0;
+                    }
+
+                    if (res < 0)
+                        throw new IOException("TLS decryption failed with status: " + res.ToString());
+                }
+
+                EnsureEncCapacity();
+                int read = await _innerStream.ReadAsync(_encBuf, _encCount, _encBuf.Length - _encCount, cancellationToken).ConfigureAwait(false);
+                if (read <= 0)
+                {
+                    _eofReached = true;
+                    return 0;
+                }
+                _encCount += read;
+            }
         }
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
-            return new ValueTask<int>(Read(buffer.Span));
+            if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)buffer, out ArraySegment<byte> seg))
+                return new ValueTask<int>(ReadAsync(seg.Array, seg.Offset, seg.Count, cancellationToken));
+            return ReadMemoryAsyncCore(buffer, cancellationToken);
+        }
+
+        private async ValueTask<int> ReadMemoryAsyncCore(Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            if (buffer.Length == 0) return 0;
+            byte[] rented = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                int n = await ReadAsync(rented, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
+                if (n > 0) new ReadOnlySpan<byte>(rented, 0, n).CopyTo(buffer.Span);
+                return n;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+            }
         }
 
         public void Write(byte[] buffer)
@@ -1023,18 +1111,59 @@ namespace System.Net.Security
             Write(tmp, 0, tmp.Length);
         }
 
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
-            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
-            Write(buffer, offset, count);
-            return Task.CompletedTask;
+            ThrowIfDisposed();
+            ValidateBufferArgs(buffer, offset, count);
+            if (!_isAuthenticated)
+                throw new InvalidOperationException("SslStream must be authenticated before writing.");
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+            if (count == 0) return;
+
+            long ctx = Volatile.Read(ref _tlsCtx);
+            if (ctx == 0L)
+                throw new ObjectDisposedException("SslStream");
+
+            int written = 0;
+            while (written < count)
+            {
+                int chunk = count - written;
+                if (chunk > MaxPlaintextChunk) chunk = MaxPlaintextChunk;
+
+                int res = NativeEncrypt(ctx, buffer, offset + written, chunk, _writeOutBuf, out int recordLen);
+                if (res != 0)
+                    throw new IOException("TLS encryption failed with status: " + res.ToString());
+
+                if (recordLen > 0)
+                {
+                    await _innerStream.WriteAsync(_writeOutBuf, 0, recordLen, cancellationToken).ConfigureAwait(false);
+                }
+                written += chunk;
+            }
         }
 
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
-            Write(buffer.Span);
-            return ValueTask.CompletedTask;
+            if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray(buffer, out ArraySegment<byte> seg))
+                return new ValueTask(WriteAsync(seg.Array, seg.Offset, seg.Count, cancellationToken));
+            return WriteMemoryAsyncCore(buffer, cancellationToken);
+        }
+
+        private async ValueTask WriteMemoryAsyncCore(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+        {
+            if (buffer.Length == 0) return;
+            byte[] rented = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                buffer.Span.CopyTo(rented);
+                await WriteAsync(rented, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+            }
         }
 
         public override void Flush()

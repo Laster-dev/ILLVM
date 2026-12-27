@@ -11,8 +11,37 @@ namespace System.Collections.Concurrent
         private readonly IProducerConsumerCollection<T> _collection;
         private readonly int _boundedCapacity;
         private readonly object _lock = new object();
+        private List<ManualResetEventSlim> _anyWaiters;
         private bool _isAddingCompleted;
         private bool _isDisposed;
+
+        private void SignalAnyWaitersLocked()
+        {
+            if (_anyWaiters == null || _anyWaiters.Count == 0) return;
+            for (int i = 0; i < _anyWaiters.Count; i++)
+                _anyWaiters[i].Set();
+        }
+
+        private void RegisterAnyWaiter(ManualResetEventSlim ev)
+        {
+            Monitor.Enter(_lock);
+            try
+            {
+                if (_anyWaiters == null) _anyWaiters = new List<ManualResetEventSlim>();
+                _anyWaiters.Add(ev);
+            }
+            finally { Monitor.Exit(_lock); }
+        }
+
+        private void UnregisterAnyWaiter(ManualResetEventSlim ev)
+        {
+            Monitor.Enter(_lock);
+            try
+            {
+                if (_anyWaiters != null) _anyWaiters.Remove(ev);
+            }
+            finally { Monitor.Exit(_lock); }
+        }
 
         public BlockingCollection()
             : this(new ConcurrentQueue<T>(), -1, validateBounds: false)
@@ -96,6 +125,7 @@ namespace System.Collections.Concurrent
                 if (_isAddingCompleted) return;
                 _isAddingCompleted = true;
                 Monitor.PulseAll(_lock);
+                SignalAnyWaitersLocked();
             }
             finally { Monitor.Exit(_lock); }
         }
@@ -135,6 +165,7 @@ namespace System.Collections.Concurrent
                         if (_collection.TryAdd(item))
                         {
                             Monitor.PulseAll(_lock);
+                            SignalAnyWaitersLocked();
                             return true;
                         }
                     }
@@ -198,6 +229,7 @@ namespace System.Collections.Concurrent
                     if (_collection.TryTake(out item))
                     {
                         Monitor.PulseAll(_lock);
+                        SignalAnyWaitersLocked();
                         return true;
                     }
 
@@ -287,39 +319,51 @@ namespace System.Collections.Concurrent
             cancellationToken.ThrowIfCancellationRequested();
 
             long deadline = millisecondsTimeout > 0 ? Environment.TickCount64 + millisecondsTimeout : 0;
-            int spinCount = 0;
 
-            while (true)
+            using var signal = new ManualResetEventSlim(false);
+            for (int i = 0; i < collections.Length; i++)
+                collections[i].RegisterAnyWaiter(signal);
+
+            try
             {
-                bool allAddingCompleted = true;
-                for (int i = 0; i < collections.Length; i++)
+                while (true)
                 {
-                    BlockingCollection<T> c = collections[i];
-                    c.CheckDisposed();
-                    if (!c.IsAddingCompleted)
+                    signal.Reset();
+                    bool allAddingCompleted = true;
+                    for (int i = 0; i < collections.Length; i++)
                     {
-                        allAddingCompleted = false;
-                        if (c.TryAdd(item, 0, cancellationToken))
-                            return i;
+                        BlockingCollection<T> c = collections[i];
+                        c.CheckDisposed();
+                        if (!c.IsAddingCompleted)
+                        {
+                            allAddingCompleted = false;
+                            if (c.TryAdd(item, 0, cancellationToken))
+                                return i;
+                        }
                     }
-                }
 
-                if (allAddingCompleted || millisecondsTimeout == 0)
-                    return -1;
+                    if (allAddingCompleted || millisecondsTimeout == 0)
+                        return -1;
 
-                if (millisecondsTimeout > 0 && Environment.TickCount64 >= deadline)
-                    return -1;
+                    int waitMs;
+                    if (millisecondsTimeout > 0)
+                    {
+                        long remaining = deadline - Environment.TickCount64;
+                        if (remaining <= 0) return -1;
+                        waitMs = remaining > int.MaxValue ? int.MaxValue : (int)remaining;
+                    }
+                    else
+                    {
+                        waitMs = -1;
+                    }
 
-                cancellationToken.ThrowIfCancellationRequested();
-                if (spinCount < 8)
-                {
-                    spinCount++;
-                    Thread.Yield();
+                    signal.Wait(waitMs, cancellationToken);
                 }
-                else
-                {
-                    Thread.Sleep(1);
-                }
+            }
+            finally
+            {
+                for (int i = 0; i < collections.Length; i++)
+                    collections[i].UnregisterAnyWaiter(signal);
             }
         }
 
@@ -350,43 +394,56 @@ namespace System.Collections.Concurrent
             cancellationToken.ThrowIfCancellationRequested();
 
             long deadline = millisecondsTimeout > 0 ? Environment.TickCount64 + millisecondsTimeout : 0;
-            int spinCount = 0;
 
-            while (true)
+            using var signal = new ManualResetEventSlim(false);
+            for (int i = 0; i < collections.Length; i++)
+                collections[i].RegisterAnyWaiter(signal);
+
+            try
             {
-                bool allCompleted = true;
+                while (true)
+                {
+                    signal.Reset();
+                    bool allCompleted = true;
+                    for (int i = 0; i < collections.Length; i++)
+                    {
+                        BlockingCollection<T> c = collections[i];
+                        c.CheckDisposed();
+                        if (c.TryTake(out item, 0, cancellationToken))
+                            return i;
+                        if (!c.IsCompleted)
+                            allCompleted = false;
+                    }
+
+                    if (allCompleted || millisecondsTimeout == 0)
+                    {
+                        item = default(T);
+                        return -1;
+                    }
+
+                    int waitMs;
+                    if (millisecondsTimeout > 0)
+                    {
+                        long remaining = deadline - Environment.TickCount64;
+                        if (remaining <= 0)
+                        {
+                            item = default(T);
+                            return -1;
+                        }
+                        waitMs = remaining > int.MaxValue ? int.MaxValue : (int)remaining;
+                    }
+                    else
+                    {
+                        waitMs = -1;
+                    }
+
+                    signal.Wait(waitMs, cancellationToken);
+                }
+            }
+            finally
+            {
                 for (int i = 0; i < collections.Length; i++)
-                {
-                    BlockingCollection<T> c = collections[i];
-                    c.CheckDisposed();
-                    if (c.TryTake(out item, 0, cancellationToken))
-                        return i;
-                    if (!c.IsCompleted)
-                        allCompleted = false;
-                }
-
-                if (allCompleted || millisecondsTimeout == 0)
-                {
-                    item = default(T);
-                    return -1;
-                }
-
-                if (millisecondsTimeout > 0 && Environment.TickCount64 >= deadline)
-                {
-                    item = default(T);
-                    return -1;
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-                if (spinCount < 8)
-                {
-                    spinCount++;
-                    Thread.Yield();
-                }
-                else
-                {
-                    Thread.Sleep(1);
-                }
+                    collections[i].UnregisterAnyWaiter(signal);
             }
         }
 

@@ -95,7 +95,10 @@ namespace System.Threading
             }
             set
             {
-                ExecutionContext.SetLocalValue(this, new AsyncLocalBox<T>(value), _valueChangedHandler != null);
+                IAsyncLocalBox box = EqualityComparer<T>.Default.Equals(value, default(T))
+                    ? null
+                    : new AsyncLocalBox<T>(value);
+                ExecutionContext.SetLocalValue(this, box, _valueChangedHandler != null);
             }
         }
 
@@ -111,8 +114,10 @@ namespace System.Threading
 
     public sealed class ExecutionContext : IDisposable, ISerializable
     {
-        private static readonly ThreadLocal<ExecutionContext> s_current = new ThreadLocal<ExecutionContext>();
-        private static readonly ThreadLocal<bool> s_flowSuppressed = new ThreadLocal<bool>();
+        [ThreadStatic]
+        private static ExecutionContext s_current;
+        [ThreadStatic]
+        private static bool s_flowSuppressed;
 
         private readonly IAsyncLocal[] _keys;
         private readonly IAsyncLocalBox[] _values;
@@ -127,9 +132,73 @@ namespace System.Threading
 
         private static readonly ExecutionContext s_default = new ExecutionContext(Array.Empty<IAsyncLocal>(), Array.Empty<IAsyncLocalBox>(), true);
 
+        internal bool IsDefault => _isDefault;
+
+        internal static bool HasNonDefaultCurrent
+        {
+            get
+            {
+                ExecutionContext cur = s_current;
+                return cur != null && !cur._isDefault;
+            }
+        }
+
+        internal static ExecutionContext CaptureForFlow()
+        {
+            if (s_flowSuppressed)
+                return null;
+            return s_current ?? s_default;
+        }
+
+        internal static void RunAction(ExecutionContext executionContext, Action action)
+        {
+            if (executionContext == null)
+            {
+                action();
+                return;
+            }
+
+            ExecutionContext previous = s_current ?? s_default;
+            if (ReferenceEquals(previous, executionContext))
+            {
+                action();
+                return;
+            }
+
+            s_current = executionContext._isDefault ? null : executionContext;
+            NotifyContextChange(previous, executionContext);
+            try
+            {
+                action();
+            }
+            finally
+            {
+                ExecutionContext current = s_current ?? s_default;
+                if (!ReferenceEquals(current, previous))
+                {
+                    s_current = previous._isDefault ? null : previous;
+                    NotifyContextChange(current, previous);
+                }
+            }
+        }
+
+        internal static Action WrapIfNeeded(ExecutionContext executionContext, Action action)
+        {
+            if (executionContext == null || (executionContext._isDefault && !HasNonDefaultCurrent))
+                return action;
+            return () =>
+            {
+                ExecutionContext captured = executionContext;
+                Action act = action;
+                executionContext = null;
+                action = null;
+                RunAction(captured, act);
+            };
+        }
+
         internal static IAsyncLocalBox GetLocalValue(IAsyncLocal local)
         {
-            ExecutionContext current = s_current.Value;
+            ExecutionContext current = s_current;
             if (current == null || current._isDefault) return null;
             return current.FindValue(local);
         }
@@ -146,11 +215,11 @@ namespace System.Threading
 
         internal static void SetLocalValue(IAsyncLocal local, IAsyncLocalBox newValue, bool needChangeNotifications)
         {
-            ExecutionContext current = s_current.Value ?? s_default;
+            ExecutionContext current = s_current ?? s_default;
             IAsyncLocalBox previousValue = current.FindValue(local);
 
             ExecutionContext updated = current.WithValue(local, newValue);
-            s_current.Value = updated;
+            s_current = updated._isDefault ? null : updated;
 
             if (needChangeNotifications)
                 local.OnValueChanged(previousValue, newValue, contextChanged: false);
@@ -166,6 +235,23 @@ namespace System.Threading
                     idx = i;
                     break;
                 }
+            }
+
+            if (newValue == null)
+            {
+                if (idx < 0) return this;
+                if (_keys.Length == 1) return s_default;
+                int newLen = _keys.Length - 1;
+                IAsyncLocal[] newKeys = new IAsyncLocal[newLen];
+                IAsyncLocalBox[] newValues = new IAsyncLocalBox[newLen];
+                for (int i = 0, j = 0; i < _keys.Length; i++)
+                {
+                    if (i == idx) continue;
+                    newKeys[j] = _keys[i];
+                    newValues[j] = _values[i];
+                    j++;
+                }
+                return new ExecutionContext(newKeys, newValues, false);
             }
 
             if (idx >= 0)
@@ -195,36 +281,36 @@ namespace System.Threading
 
         public static ExecutionContext Capture()
         {
-            if (s_flowSuppressed.Value)
+            if (s_flowSuppressed)
                 return null;
-            return s_current.Value ?? s_default;
+            return s_current ?? s_default;
         }
 
         public ExecutionContext CreateCopy() => this;
 
-        public static bool IsFlowSuppressed() => s_flowSuppressed.Value;
+        public static bool IsFlowSuppressed() => s_flowSuppressed;
 
         public static AsyncFlowControl SuppressFlow()
         {
-            if (s_flowSuppressed.Value)
+            if (s_flowSuppressed)
                 throw new InvalidOperationException("ExecutionContext flow is already suppressed.");
-            s_flowSuppressed.Value = true;
+            s_flowSuppressed = true;
             return new AsyncFlowControl(Thread.CurrentThreadId);
         }
 
         public static void RestoreFlow()
         {
-            if (!s_flowSuppressed.Value)
+            if (!s_flowSuppressed)
                 throw new InvalidOperationException("ExecutionContext flow is not suppressed.");
-            s_flowSuppressed.Value = false;
+            s_flowSuppressed = false;
         }
 
         public static void Restore(ExecutionContext executionContext)
         {
             if (executionContext == null)
                 throw new ArgumentNullException("executionContext");
-            ExecutionContext previous = s_current.Value ?? s_default;
-            s_current.Value = executionContext;
+            ExecutionContext previous = s_current ?? s_default;
+            s_current = executionContext;
             NotifyContextChange(previous, executionContext);
         }
 
@@ -235,10 +321,10 @@ namespace System.Threading
             if (callback == null)
                 throw new ArgumentNullException("callback");
 
-            ExecutionContext previous = s_current.Value ?? s_default;
+            ExecutionContext previous = s_current ?? s_default;
             if (!ReferenceEquals(previous, executionContext))
             {
-                s_current.Value = executionContext;
+                s_current = executionContext;
                 NotifyContextChange(previous, executionContext);
             }
 
@@ -248,10 +334,10 @@ namespace System.Threading
             }
             finally
             {
-                ExecutionContext current = s_current.Value ?? s_default;
+                ExecutionContext current = s_current ?? s_default;
                 if (!ReferenceEquals(current, previous))
                 {
-                    s_current.Value = previous;
+                    s_current = previous;
                     NotifyContextChange(current, previous);
                 }
             }

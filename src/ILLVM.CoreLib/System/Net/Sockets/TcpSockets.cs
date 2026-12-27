@@ -55,18 +55,18 @@ namespace System.Net.Sockets
         public LingerOption LingerState { get; set; } = new LingerOption(false, 0);
 
         public void Connect(string hostname, int port) => _client.Connect(hostname, port);
-        public Task ConnectAsync(string hostname, int port) => Task.Run(() => _client.Connect(hostname, port));
-        public Task ConnectAsync(IPAddress address, int port) => Task.Run(() => _client.Connect(address, port));
-        public Task ConnectAsync(IPEndPoint remoteEP) => Task.Run(() => _client.Connect(remoteEP));
-        public Task ConnectAsync(IPAddress[] addresses, int port) => Task.Run(() => Connect(addresses, port));
+        public Task ConnectAsync(string hostname, int port) => _client.ConnectAsync(hostname, port);
+        public Task ConnectAsync(IPAddress address, int port) => _client.ConnectAsync(address, port);
+        public Task ConnectAsync(IPEndPoint remoteEP) => _client.ConnectAsync(remoteEP);
+        public Task ConnectAsync(IPAddress[] addresses, int port) => _client.ConnectAsync(addresses, port);
         public ValueTask ConnectAsync(string hostname, int port, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(ConnectAsync(hostname, port));
+            => _client.ConnectAsync(hostname, port, cancellationToken);
         public ValueTask ConnectAsync(IPAddress address, int port, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(ConnectAsync(address, port));
+            => _client.ConnectAsync(address, port, cancellationToken);
         public ValueTask ConnectAsync(IPEndPoint remoteEP, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(ConnectAsync(remoteEP));
+            => _client.ConnectAsync(remoteEP, cancellationToken);
         public ValueTask ConnectAsync(IPAddress[] addresses, int port, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(ConnectAsync(addresses, port));
+            => _client.ConnectAsync(addresses, port, cancellationToken);
         public void Connect(IPAddress address, int port) => _client.Connect(address, port);
         public void Connect(IPEndPoint remoteEP) => _client.Connect(remoteEP);
         public void Connect(IPAddress[] ipAddresses, int port)
@@ -111,7 +111,7 @@ namespace System.Net.Sockets
         public static TcpListener Create(int port) => new TcpListener(IPAddress.Any, port);
 
         public Socket Server => _server;
-        public EndPoint LocalEndpoint => _localEP;
+        public EndPoint LocalEndpoint => _server != null && _server.LocalEndPoint != null ? _server.LocalEndPoint : _localEP;
         public bool ExclusiveAddressUse { get; set; }
 
         public void AllowNatTraversal(bool allowed) { }
@@ -128,13 +128,14 @@ namespace System.Net.Sockets
         }
 
         public Socket AcceptSocket() => _server.Accept();
-        public Task<Socket> AcceptSocketAsync() => Task.Run(() => _server.Accept());
+        public Task<Socket> AcceptSocketAsync() => _server.AcceptAsync();
         public ValueTask<Socket> AcceptSocketAsync(CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<Socket>(cancellationToken) : new ValueTask<Socket>(AcceptSocketAsync());
+            => _server.AcceptAsync(cancellationToken);
         public TcpClient AcceptTcpClient() => new TcpClient(_server.Accept());
-        public Task<TcpClient> AcceptTcpClientAsync() => Task.Run(() => new TcpClient(_server.Accept()));
-        public ValueTask<TcpClient> AcceptTcpClientAsync(CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<TcpClient>(cancellationToken) : new ValueTask<TcpClient>(AcceptTcpClientAsync());
+        public async Task<TcpClient> AcceptTcpClientAsync()
+            => new TcpClient(await _server.AcceptAsync().ConfigureAwait(false));
+        public async ValueTask<TcpClient> AcceptTcpClientAsync(CancellationToken cancellationToken)
+            => new TcpClient(await _server.AcceptAsync(cancellationToken).ConfigureAwait(false));
 
         public void Stop()
         {

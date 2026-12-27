@@ -43,6 +43,7 @@ namespace System.Threading
         private string _name;
         private bool _isBackground;
         private ThreadPriority _priority = ThreadPriority.Normal;
+        private ExecutionContext _capturedContext;
         private ApartmentState _apartmentState = ApartmentState.STA;
         public ApartmentState GetApartmentState() => _apartmentState;
         public void SetApartmentState(ApartmentState state) => _apartmentState = state;
@@ -170,11 +171,17 @@ namespace System.Threading
         private void RunStart()
         {
             Volatile.Write(ref _managedThreadId, CurrentThreadId);
-            _start();
+            ExecutionContext ec = _capturedContext;
+            _capturedContext = null;
+            if (ec != null && !ec.IsDefault)
+                ExecutionContext.RunAction(ec, () => _start());
+            else
+                _start();
         }
 
         public void Start()
         {
+            _capturedContext = ExecutionContext.CaptureForFlow();
             _handle = NativeStartThread(RunStart);
             int osTid = (nint)_handle != (nint)0 ? NativeGetThreadId(_handle) : 0;
             if (osTid != 0)
@@ -516,10 +523,16 @@ namespace System.Threading
         {
             if (TryEnter()) return true;
             if (millisecondsTimeout == 0) return false;
-            long deadline = Environment.TickCount64 + millisecondsTimeout;
-            while (millisecondsTimeout < 0 || Environment.TickCount64 < deadline)
+            if (millisecondsTimeout < 0)
             {
-                Thread.Yield();
+                Enter();
+                return true;
+            }
+            long deadline = Environment.TickCount64 + millisecondsTimeout;
+            SpinWait sw = default;
+            while (Environment.TickCount64 < deadline)
+            {
+                sw.SpinOnce(10);
                 if (TryEnter()) return true;
             }
             return false;

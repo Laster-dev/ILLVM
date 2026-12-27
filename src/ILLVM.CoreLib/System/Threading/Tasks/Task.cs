@@ -69,6 +69,12 @@ namespace System.Threading.Tasks
         [DllImport("illvm_runtime", EntryPoint = "illvm_async_post_work")]
         internal static extern void PostWork(Action action);
 
+        internal static void PostWorkWithFlow(Action action)
+        {
+            ExecutionContext ec = ExecutionContext.CaptureForFlow();
+            PostWork(ExecutionContext.WrapIfNeeded(ec, action));
+        }
+
         [DllImport("illvm_runtime", EntryPoint = "illvm_async_schedule_timer")]
         internal static extern void ScheduleTimer(int delayMs, Action action);
 
@@ -83,6 +89,12 @@ namespace System.Threading.Tasks
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_async_sock_send")]
         internal static extern int SockSendAsync(long sock, byte[] buffer, int offset, int count, Action<int, int> onComplete);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_async_sock_accept")]
+        internal static extern int SockAcceptAsync(long listenSock, Action<long, int> onComplete);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_async_sock_connect_v4")]
+        internal static extern int SockConnectV4Async(long sock, uint ipNet, int port, Action<int, int> onComplete);
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_async_file_open")]
         internal static extern long FileOpenAsync(string path, int mode, int access, int share);
@@ -113,6 +125,7 @@ namespace System.Threading.Tasks
         private sealed class ContinuationNode
         {
             public Action Action;
+            public ExecutionContext Context;
             public ContinuationNode Next;
         }
 
@@ -295,6 +308,7 @@ namespace System.Threading.Tasks
         {
             if (continuation == null) return;
             SyncCreatedCancellation();
+            ExecutionContext ec = ExecutionContext.CaptureForFlow();
             bool completedNow = false;
             _sync.Enter();
             if (IsCompletedState(_state))
@@ -303,14 +317,14 @@ namespace System.Threading.Tasks
             }
             else
             {
-                var node = new ContinuationNode { Action = continuation, Next = _continuations };
+                var node = new ContinuationNode { Action = continuation, Context = ec, Next = _continuations };
                 _continuations = node;
             }
             _sync.Exit();
 
             if (completedNow)
             {
-                AsyncRuntimeNative.RunOrEnqueueInline(continuation);
+                AsyncRuntimeNative.RunOrEnqueueInline(ExecutionContext.WrapIfNeeded(ec, continuation));
             }
         }
 
@@ -328,19 +342,22 @@ namespace System.Threading.Tasks
             while (rev != null)
             {
                 Action act = rev.Action;
+                ExecutionContext ec = rev.Context;
                 rev.Action = null;
+                rev.Context = null;
                 ContinuationNode next = rev.Next;
                 rev.Next = null;
                 rev = next;
                 if (act != null)
                 {
+                    Action dispatch = ExecutionContext.WrapIfNeeded(ec, act);
                     // 默认 TaskScheduler 只允许在线程池线程上内联执行 continuation；
                     // 非线程池线程（如 LongRunning 专职线程）完成 Task 时必须派发到线程池，
                     // 避免 continuation 占用完成线程的栈帧并阻塞其展开。
                     if (AsyncRuntimeNative.IsPoolThread() != 0)
-                        AsyncRuntimeNative.RunOrEnqueueInline(act);
+                        AsyncRuntimeNative.RunOrEnqueueInline(dispatch);
                     else
-                        AsyncRuntimeNative.PostWork(act);
+                        AsyncRuntimeNative.PostWork(dispatch);
                 }
             }
         }
@@ -401,7 +418,7 @@ namespace System.Threading.Tasks
             }
             else
             {
-                AsyncRuntimeNative.PostWork(ExecuteScheduledWork);
+                AsyncRuntimeNative.PostWorkWithFlow(ExecuteScheduledWork);
             }
         }
 
@@ -618,7 +635,7 @@ namespace System.Threading.Tasks
             if (action == null) throw new ArgumentNullException("action");
             if (cancellationToken.IsCancellationRequested) return FromCanceled(cancellationToken);
             var t = new Task();
-            AsyncRuntimeNative.PostWork(() =>
+            AsyncRuntimeNative.PostWorkWithFlow(() =>
             {
                 Action act = action;
                 action = null;
@@ -650,7 +667,7 @@ namespace System.Threading.Tasks
             if (function == null) throw new ArgumentNullException("function");
             if (cancellationToken.IsCancellationRequested) return FromCanceled<TResult>(cancellationToken);
             var t = new Task<TResult>();
-            AsyncRuntimeNative.PostWork(() =>
+            AsyncRuntimeNative.PostWorkWithFlow(() =>
             {
                 Func<TResult> fn = function;
                 function = null;
@@ -679,7 +696,7 @@ namespace System.Threading.Tasks
         {
             if (function == null) throw new ArgumentNullException("function");
             var t = new Task();
-            AsyncRuntimeNative.PostWork(() =>
+            AsyncRuntimeNative.PostWorkWithFlow(() =>
             {
                 Func<Task> fn = function;
                 function = null;
@@ -715,7 +732,7 @@ namespace System.Threading.Tasks
         {
             if (function == null) throw new ArgumentNullException("function");
             var t = new Task<TResult>();
-            AsyncRuntimeNative.PostWork(() =>
+            AsyncRuntimeNative.PostWorkWithFlow(() =>
             {
                 Func<Task<TResult>> fn = function;
                 function = null;

@@ -695,3 +695,7 @@ int32_t illvm_pal_async_file_write(
 void illvm_pal_async_file_close(void* file_handle) {
     illvm_pal_fs_close(file_handle);
 }
+
+int32_t illvm_pal_async_sock_accept(IllvmAsyncLoop* loop, int64_t listen_sock, IllvmAsyncAcceptCallback cb, void* ctx) { (void)loop; (void)listen_sock; (void)cb; (void)ctx; return 0; }
+int32_t illvm_pal_async_sock_connect_v4(IllvmAsyncLoop* loop, int64_t sock, uint32_t ip_net, int32_t port, IllvmAsyncIoCallback cb, void* ctx) { (void)loop; (void)sock; (void)ip_net; (void)port; (void)cb; (void)ctx; return 0; }
+

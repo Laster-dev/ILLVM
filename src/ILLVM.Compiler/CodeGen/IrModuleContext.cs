@@ -1431,6 +1431,60 @@ public sealed class IrModuleContext
         Funcs.AppendLine($"  ret i32 {rcVal}");
         Funcs.AppendLine("}");
         Funcs.AppendLine();
+
+        EmitRuntimeDelegateBridge("illvm_rt_invoke_action", []);
+        EmitRuntimeDelegateBridge("illvm_rt_invoke_action_i32_i32", ["i32", "i32"]);
+        EmitRuntimeDelegateBridge("illvm_rt_invoke_action_i64_i32", ["i64", "i32"]);
+    }
+
+    /// <summary>
+    /// 为 C 运行时（async.c / threading.c）发射标准 ABI 的托管委托调用桥接：
+    /// 正确初始化并传递 LLVM swifterror 槽位，防止 C 侧 callee-saved 寄存器残留（如 x86_64 r12 / aarch64 x21）
+    /// 被托管函数误判为异常对象而直接提前 unwind；返回未捕获的托管异常指针（无异常时为 null）。
+    /// </summary>
+    private void EmitRuntimeDelegateBridge(string name, string[] argTypes)
+    {
+        var paramDefs = new List<string> { "ptr %dlg" };
+        var staticArgs = new List<string>();
+        var instArgs = new List<string> { "ptr %tgt" };
+        for (int i = 0; i < argTypes.Length; i++)
+        {
+            paramDefs.Add($"{argTypes[i]} %a{i}");
+            staticArgs.Add($"{argTypes[i]} %a{i}");
+            instArgs.Add($"{argTypes[i]} %a{i}");
+        }
+        staticArgs.Add("ptr swifterror %rt.err");
+        instArgs.Add("ptr swifterror %rt.err");
+
+        Funcs.AppendLine($"define ptr @{name}({string.Join(", ", paramDefs)}) {{");
+        Funcs.AppendLine("entry:");
+        Funcs.AppendLine("  %is_null = icmp eq ptr %dlg, null");
+        Funcs.AppendLine("  br i1 %is_null, label %ret_null, label %load_fn");
+        Funcs.AppendLine("load_fn:");
+        Funcs.AppendLine("  %fp = getelementptr inbounds %IllvmDelegate, ptr %dlg, i32 0, i32 2");
+        Funcs.AppendLine("  %fn = load ptr, ptr %fp");
+        Funcs.AppendLine("  %fn_null = icmp eq ptr %fn, null");
+        Funcs.AppendLine("  br i1 %fn_null, label %ret_null, label %dispatch");
+        Funcs.AppendLine("dispatch:");
+        Funcs.AppendLine("  %rt.err = alloca swifterror ptr");
+        Funcs.AppendLine("  store ptr null, ptr %rt.err");
+        Funcs.AppendLine("  %tp = getelementptr inbounds %IllvmDelegate, ptr %dlg, i32 0, i32 1");
+        Funcs.AppendLine("  %tgt = load ptr, ptr %tp");
+        Funcs.AppendLine("  %is_st = icmp eq ptr %tgt, null");
+        Funcs.AppendLine("  br i1 %is_st, label %call_st, label %call_inst");
+        Funcs.AppendLine("call_st:");
+        Funcs.AppendLine($"  call void %fn({string.Join(", ", staticArgs)})");
+        Funcs.AppendLine("  br label %done");
+        Funcs.AppendLine("call_inst:");
+        Funcs.AppendLine($"  call void %fn({string.Join(", ", instArgs)})");
+        Funcs.AppendLine("  br label %done");
+        Funcs.AppendLine("done:");
+        Funcs.AppendLine("  %ex = load ptr, ptr %rt.err");
+        Funcs.AppendLine("  ret ptr %ex");
+        Funcs.AppendLine("ret_null:");
+        Funcs.AppendLine("  ret ptr null");
+        Funcs.AppendLine("}");
+        Funcs.AppendLine();
     }
 
     private void EmitReleaseStructFields(TypeReference structType, string structPtrExpr, ref int idx, bool clearFields, StringBuilder? target = null)

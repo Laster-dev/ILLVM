@@ -411,7 +411,7 @@ namespace System
         public static sbyte ToSByte(ulong value) => (sbyte)value;
         public static sbyte ToSByte(float value) => (sbyte)Math.Round(value);
         public static sbyte ToSByte(double value) => (sbyte)Math.Round(value);
-        public static sbyte ToSByte(decimal value) => (sbyte)Decimal.ToDoubleInternal(value);
+        public static sbyte ToSByte(decimal value) => checked((sbyte)Decimal.ToInt64(Decimal.Round(value)));
         public static sbyte ToSByte(DateTime value) => throw new InvalidOperationException("Invalid cast.");
         public static sbyte ToSByte(string value) => value == null ? (sbyte)0 : (sbyte)int.Parse(value);
         public static sbyte ToSByte(string value, IFormatProvider provider) => ToSByte(value);
@@ -429,7 +429,7 @@ namespace System
         public static byte ToByte(ulong value) => (byte)value;
         public static byte ToByte(float value) => (byte)Math.Round(value);
         public static byte ToByte(double value) => (byte)Math.Round(value);
-        public static byte ToByte(decimal value) => (byte)Decimal.ToDoubleInternal(value);
+        public static byte ToByte(decimal value) => checked((byte)Decimal.ToUInt64(Decimal.Round(value)));
         public static byte ToByte(DateTime value) => throw new InvalidOperationException("Invalid cast.");
         public static byte ToByte(string value) => value == null ? (byte)0 : (byte)int.Parse(value);
         public static byte ToByte(string value, IFormatProvider provider) => ToByte(value);
@@ -447,7 +447,7 @@ namespace System
         public static short ToInt16(ulong value) => (short)value;
         public static short ToInt16(float value) => (short)Math.Round(value);
         public static short ToInt16(double value) => (short)Math.Round(value);
-        public static short ToInt16(decimal value) => (short)Decimal.ToDoubleInternal(value);
+        public static short ToInt16(decimal value) => checked((short)Decimal.ToInt64(Decimal.Round(value)));
         public static short ToInt16(DateTime value) => throw new InvalidOperationException("Invalid cast.");
         public static short ToInt16(string value) => value == null ? (short)0 : (short)int.Parse(value);
         public static short ToInt16(string value, IFormatProvider provider) => ToInt16(value);
@@ -465,7 +465,7 @@ namespace System
         public static ushort ToUInt16(ulong value) => (ushort)value;
         public static ushort ToUInt16(float value) => (ushort)Math.Round(value);
         public static ushort ToUInt16(double value) => (ushort)Math.Round(value);
-        public static ushort ToUInt16(decimal value) => (ushort)Decimal.ToDoubleInternal(value);
+        public static ushort ToUInt16(decimal value) => checked((ushort)Decimal.ToUInt64(Decimal.Round(value)));
         public static ushort ToUInt16(DateTime value) => throw new InvalidOperationException("Invalid cast.");
         public static ushort ToUInt16(string value) => value == null ? (ushort)0 : (ushort)int.Parse(value);
         public static ushort ToUInt16(string value, IFormatProvider provider) => ToUInt16(value);
@@ -483,7 +483,7 @@ namespace System
         public static int ToInt32(ulong value) => (int)value;
         public static int ToInt32(float value) => (int)Math.Round(value);
         public static int ToInt32(double value) => (int)Math.Round(value);
-        public static int ToInt32(decimal value) => (int)Decimal.ToDoubleInternal(value);
+        public static int ToInt32(decimal value) => checked((int)Decimal.ToInt64(Decimal.Round(value)));
         public static int ToInt32(DateTime value) => throw new InvalidOperationException("Invalid cast.");
         public static int ToInt32(string value) => value == null ? 0 : int.Parse(value);
         public static int ToInt32(string value, IFormatProvider provider) => ToInt32(value);
@@ -501,7 +501,7 @@ namespace System
         public static uint ToUInt32(ulong value) => (uint)value;
         public static uint ToUInt32(float value) => (uint)Math.Round(value);
         public static uint ToUInt32(double value) => (uint)Math.Round(value);
-        public static uint ToUInt32(decimal value) => (uint)Decimal.ToDoubleInternal(value);
+        public static uint ToUInt32(decimal value) => checked((uint)Decimal.ToUInt64(Decimal.Round(value)));
         public static uint ToUInt32(DateTime value) => throw new InvalidOperationException("Invalid cast.");
         public static uint ToUInt32(string value) => value == null ? 0U : (uint)long.Parse(value);
         public static uint ToUInt32(string value, IFormatProvider provider) => ToUInt32(value);
@@ -519,7 +519,7 @@ namespace System
         public static long ToInt64(ulong value) => (long)value;
         public static long ToInt64(float value) => (long)Math.Round(value);
         public static long ToInt64(double value) => (long)Math.Round(value);
-        public static long ToInt64(decimal value) => (long)Decimal.ToDoubleInternal(value);
+        public static long ToInt64(decimal value) => Decimal.ToInt64(Decimal.Round(value));
         public static long ToInt64(DateTime value) => throw new InvalidOperationException("Invalid cast.");
         public static long ToInt64(string value) => value == null ? 0L : long.Parse(value);
         public static long ToInt64(string value, IFormatProvider provider) => ToInt64(value);
@@ -537,7 +537,7 @@ namespace System
         public static ulong ToUInt64(ulong value) => value;
         public static ulong ToUInt64(float value) => (ulong)Math.Round(value);
         public static ulong ToUInt64(double value) => (ulong)Math.Round(value);
-        public static ulong ToUInt64(decimal value) => (ulong)Decimal.ToDoubleInternal(value);
+        public static ulong ToUInt64(decimal value) => Decimal.ToUInt64(Decimal.Round(value));
         public static ulong ToUInt64(DateTime value) => throw new InvalidOperationException("Invalid cast.");
         public static ulong ToUInt64(string value) => value == null ? 0UL : unchecked((ulong)ParseRadixSigned(value, 10));
         public static ulong ToUInt64(string value, IFormatProvider provider) => ToUInt64(value);
@@ -557,7 +557,7 @@ namespace System
         public static float ToSingle(decimal value) => (float)Decimal.ToDoubleInternal(value);
         public static float ToSingle(char value) => throw new InvalidOperationException("Invalid cast.");
         public static float ToSingle(DateTime value) => throw new InvalidOperationException("Invalid cast.");
-        public static float ToSingle(string value) => (float)ToDouble(value);
+        public static float ToSingle(string value) => value == null ? 0f : float.Parse(value);
         public static float ToSingle(string value, IFormatProvider provider) => ToSingle(value);
 
         public static double ToDouble(bool value) => value ? 1.0 : 0.0;
@@ -574,7 +574,7 @@ namespace System
         public static double ToDouble(decimal value) => Decimal.ToDoubleInternal(value);
         public static double ToDouble(char value) => throw new InvalidOperationException("Invalid cast.");
         public static double ToDouble(DateTime value) => throw new InvalidOperationException("Invalid cast.");
-        public static double ToDouble(string value) => value == null ? 0.0 : (double)long.Parse(value);
+        public static double ToDouble(string value) => value == null ? 0.0 : double.Parse(value);
         public static double ToDouble(string value, IFormatProvider provider) => ToDouble(value);
 
         public static decimal ToDecimal(bool value) => value ? Decimal.One : Decimal.Zero;
@@ -586,12 +586,12 @@ namespace System
         public static decimal ToDecimal(uint value) => new decimal(value);
         public static decimal ToDecimal(long value) => new decimal(value);
         public static decimal ToDecimal(ulong value) => new decimal(value);
-        public static decimal ToDecimal(float value) => new decimal((long)value);
-        public static decimal ToDecimal(double value) => new decimal((long)value);
+        public static decimal ToDecimal(float value) => new decimal(value);
+        public static decimal ToDecimal(double value) => new decimal(value);
         public static decimal ToDecimal(decimal value) => value;
         public static decimal ToDecimal(char value) => throw new InvalidOperationException("Invalid cast.");
         public static decimal ToDecimal(DateTime value) => throw new InvalidOperationException("Invalid cast.");
-        public static decimal ToDecimal(string value) => value == null ? Decimal.Zero : new decimal(long.Parse(value));
+        public static decimal ToDecimal(string value) => value == null ? Decimal.Zero : decimal.Parse(value);
         public static decimal ToDecimal(string value, IFormatProvider provider) => ToDecimal(value);
 
         public static char ToChar(sbyte value) => (char)value;

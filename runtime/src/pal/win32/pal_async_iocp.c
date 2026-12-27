@@ -29,6 +29,28 @@ typedef int32_t   BOOL;
 #define ERROR_INVALID_PARAM    87u
 #define WAIT_TIMEOUT_ERR       258u
 #define ILLVM_IOCP_WAKE_KEY    ((uintptr_t)0x1111ABCDULL)
+#define AF_INET_W32            2
+#define SOCK_STREAM_W32        1
+#define IPPROTO_TCP_W32        6
+#define WSA_FLAG_OVERLAPPED    0x01u
+#define SOL_SOCKET_W32         0xFFFF
+#define SO_UPDATE_ACCEPT_CTX   0x700B
+#define SO_UPDATE_CONNECT_CTX  0x7010
+#define SIO_GET_EXT_FN_PTR     0xC8000006u
+
+typedef struct Win32Guid {
+    uint32_t Data1;
+    uint16_t Data2;
+    uint16_t Data3;
+    uint8_t  Data4[8];
+} Win32Guid;
+
+typedef struct Win32SockAddrIn {
+    int16_t  sin_family;
+    uint16_t sin_port;
+    uint32_t sin_addr;
+    uint8_t  sin_zero[8];
+} Win32SockAddrIn;
 
 typedef struct Win32Overlapped {
     uintptr_t Internal;
@@ -44,10 +66,15 @@ typedef struct Win32WsaBuf {
 } Win32WsaBuf;
 
 typedef struct IllvmIocpOp {
-    Win32Overlapped      ov;
-    void*                arc_owner;   /* Zero-Pin: 持有 C# byte[] 引用直到 IO 完成 */
-    IllvmAsyncIoCallback cb;
-    void*                ctx;
+    Win32Overlapped          ov;
+    void*                    arc_owner;   /* Zero-Pin: 持有 C# byte[] 引用直到 IO 完成 */
+    IllvmAsyncIoCallback     cb;
+    IllvmAsyncAcceptCallback accept_cb;
+    void*                    ctx;
+    int32_t                  op_kind;     /* 0=rw, 1=accept, 2=connect */
+    int64_t                  aux_sock;
+    int64_t                  listen_sock;
+    uint8_t                  accept_buf[64];
 } IllvmIocpOp;
 
 struct IllvmAsyncLoop {
@@ -70,10 +97,22 @@ __declspec(dllimport) void*   __stdcall GetProcAddress(HMODULE hModule, const ch
 typedef int (__stdcall *PFN_WSARecv)(SOCKET s, Win32WsaBuf* lpBuffers, DWORD dwBufferCount, DWORD* lpNumberOfBytesRecvd, DWORD* lpFlags, Win32Overlapped* lpOverlapped, void* lpCompletionRoutine);
 typedef int (__stdcall *PFN_WSASend)(SOCKET s, Win32WsaBuf* lpBuffers, DWORD dwBufferCount, DWORD* lpNumberOfBytesSent, DWORD dwFlags, Win32Overlapped* lpOverlapped, void* lpCompletionRoutine);
 typedef int (__stdcall *PFN_WSAGetLastError)(void);
+typedef int (__stdcall *PFN_WSAIoctl)(SOCKET s, DWORD dwIoControlCode, void* lpvInBuffer, DWORD cbInBuffer, void* lpvOutBuffer, DWORD cbOutBuffer, DWORD* lpcbBytesReturned, Win32Overlapped* lpOverlapped, void* lpCompletionRoutine);
+typedef SOCKET (__stdcall *PFN_WSASocketW)(int af, int type, int protocol, void* lpProtocolInfo, uint32_t g, DWORD dwFlags);
+typedef int (__stdcall *PFN_bind)(SOCKET s, const void* name, int namelen);
+typedef int (__stdcall *PFN_setsockopt)(SOCKET s, int level, int optname, const char* optval, int optlen);
+typedef int (__stdcall *PFN_closesocket)(SOCKET s);
+typedef BOOL (__stdcall *PFN_AcceptEx)(SOCKET sListenSocket, SOCKET sAcceptSocket, void* lpOutputBuffer, DWORD dwReceiveDataLength, DWORD dwLocalAddressLength, DWORD dwRemoteAddressLength, DWORD* lpdwBytesReceived, Win32Overlapped* lpOverlapped);
+typedef BOOL (__stdcall *PFN_ConnectEx)(SOCKET s, const void* name, int namelen, void* lpSendBuffer, DWORD dwSendDataLength, DWORD* lpdwBytesSent, Win32Overlapped* lpOverlapped);
 
 static PFN_WSARecv         g_wsa_recv = (PFN_WSARecv)0;
 static PFN_WSASend         g_wsa_send = (PFN_WSASend)0;
 static PFN_WSAGetLastError g_wsa_last_err = (PFN_WSAGetLastError)0;
+static PFN_WSAIoctl        g_wsa_ioctl = (PFN_WSAIoctl)0;
+static PFN_WSASocketW      g_wsa_socket = (PFN_WSASocketW)0;
+static PFN_bind            g_wsa_bind = (PFN_bind)0;
+static PFN_setsockopt      g_wsa_setsockopt = (PFN_setsockopt)0;
+static PFN_closesocket     g_wsa_closesocket = (PFN_closesocket)0;
 static int32_t             g_ws2_loaded = 0;
 
 static void ensure_ws2_async(void) {
@@ -83,6 +122,11 @@ static void ensure_ws2_async(void) {
         g_wsa_recv = (PFN_WSARecv)GetProcAddress(mod, "WSARecv");
         g_wsa_send = (PFN_WSASend)GetProcAddress(mod, "WSASend");
         g_wsa_last_err = (PFN_WSAGetLastError)GetProcAddress(mod, "WSAGetLastError");
+        g_wsa_ioctl = (PFN_WSAIoctl)GetProcAddress(mod, "WSAIoctl");
+        g_wsa_socket = (PFN_WSASocketW)GetProcAddress(mod, "WSASocketW");
+        g_wsa_bind = (PFN_bind)GetProcAddress(mod, "bind");
+        g_wsa_setsockopt = (PFN_setsockopt)GetProcAddress(mod, "setsockopt");
+        g_wsa_closesocket = (PFN_closesocket)GetProcAddress(mod, "closesocket");
     }
     __atomic_store_n(&g_ws2_loaded, 1, __ATOMIC_RELEASE);
 }
@@ -132,10 +176,32 @@ int32_t illvm_pal_async_loop_poll(IllvmAsyncLoop* loop, int32_t timeout_ms) {
     IllvmIocpOp* op = (IllvmIocpOp*)ov;
     void* arc_owner = op->arc_owner;
     IllvmAsyncIoCallback cb = op->cb;
+    IllvmAsyncAcceptCallback accept_cb = op->accept_cb;
     void* ctx = op->ctx;
+    int32_t op_kind = op->op_kind;
+    int64_t aux_sock = op->aux_sock;
+    int64_t listen_sock = op->listen_sock;
     illvm_pal_free(op);
 
-    if (cb) cb(ctx, (int32_t)bytes, err);
+    if (op_kind == 1) {
+        if (err == 0) {
+            if (g_wsa_setsockopt) {
+                SOCKET ls = (SOCKET)(uintptr_t)listen_sock;
+                g_wsa_setsockopt((SOCKET)(uintptr_t)aux_sock, SOL_SOCKET_W32, SO_UPDATE_ACCEPT_CTX, (const char*)&ls, (int)sizeof(ls));
+            }
+            if (accept_cb) accept_cb(ctx, aux_sock, 0);
+        } else {
+            if (aux_sock >= 0 && g_wsa_closesocket) g_wsa_closesocket((SOCKET)(uintptr_t)aux_sock);
+            if (accept_cb) accept_cb(ctx, -1, err);
+        }
+    } else if (op_kind == 2) {
+        if (err == 0 && g_wsa_setsockopt) {
+            g_wsa_setsockopt((SOCKET)(uintptr_t)aux_sock, SOL_SOCKET_W32, SO_UPDATE_CONNECT_CTX, (const char*)0, 0);
+        }
+        if (cb) cb(ctx, 0, err);
+    } else {
+        if (cb) cb(ctx, (int32_t)bytes, err);
+    }
     if (arc_owner) illvm_arc_release(arc_owner);
     return 1;
 }
@@ -224,6 +290,106 @@ int32_t illvm_pal_async_sock_send(
     if (arc_owner) illvm_arc_release(arc_owner);
     illvm_pal_free(op);
     if (cb) cb(ctx, 0, werr);
+    return 1;
+}
+
+int32_t illvm_pal_async_sock_accept(
+    IllvmAsyncLoop* loop,
+    int64_t listen_sock,
+    IllvmAsyncAcceptCallback cb,
+    void* ctx)
+{
+    if (!loop || listen_sock < 0 || !cb) return 0;
+    ensure_ws2_async();
+    if (!g_wsa_ioctl || !g_wsa_socket || !g_wsa_closesocket) return 0;
+    illvm_pal_async_bind_socket(loop, listen_sock);
+
+    Win32Guid guid_acceptex = { 0xb5367df1u, 0xcbacu, 0x11cfu, { 0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92 } };
+    PFN_AcceptEx pfn_acceptex = (PFN_AcceptEx)0;
+    DWORD bytes_ret = 0;
+    if (g_wsa_ioctl((SOCKET)(uintptr_t)listen_sock, SIO_GET_EXT_FN_PTR,
+                    &guid_acceptex, (DWORD)sizeof(guid_acceptex),
+                    &pfn_acceptex, (DWORD)sizeof(pfn_acceptex),
+                    &bytes_ret, (Win32Overlapped*)0, (void*)0) != 0 || !pfn_acceptex) {
+        return 0;
+    }
+
+    SOCKET accept_sock = g_wsa_socket(AF_INET_W32, SOCK_STREAM_W32, IPPROTO_TCP_W32, (void*)0, 0, WSA_FLAG_OVERLAPPED);
+    if (accept_sock == (SOCKET)(intptr_t)-1) return 0;
+
+    IllvmIocpOp* op = (IllvmIocpOp*)illvm_pal_alloc_zero(sizeof(IllvmIocpOp));
+    if (!op) {
+        g_wsa_closesocket(accept_sock);
+        return 0;
+    }
+    op->accept_cb = cb;
+    op->ctx = ctx;
+    op->op_kind = 1;
+    op->aux_sock = (int64_t)(uintptr_t)accept_sock;
+    op->listen_sock = listen_sock;
+
+    DWORD recvd = 0;
+    BOOL ok = pfn_acceptex((SOCKET)(uintptr_t)listen_sock, accept_sock, op->accept_buf, 0, 32, 32, &recvd, &op->ov);
+    if (ok) return 1;
+    int werr = g_wsa_last_err ? g_wsa_last_err() : (int)GetLastError();
+    if (werr == WSA_IO_PENDING) return 1;
+
+    g_wsa_closesocket(accept_sock);
+    illvm_pal_free(op);
+    cb(ctx, -1, werr);
+    return 1;
+}
+
+int32_t illvm_pal_async_sock_connect_v4(
+    IllvmAsyncLoop* loop,
+    int64_t sock,
+    uint32_t ip_net,
+    int32_t port,
+    IllvmAsyncIoCallback cb,
+    void* ctx)
+{
+    if (!loop || sock < 0 || !cb) return 0;
+    ensure_ws2_async();
+    if (!g_wsa_ioctl || !g_wsa_bind) return 0;
+    illvm_pal_async_bind_socket(loop, sock);
+
+    /* ConnectEx requires the socket to be bound to a local address first */
+    Win32SockAddrIn local_sa;
+    memset(&local_sa, 0, sizeof(local_sa));
+    local_sa.sin_family = AF_INET_W32;
+    g_wsa_bind((SOCKET)(uintptr_t)sock, &local_sa, (int)sizeof(local_sa));
+
+    Win32Guid guid_connectex = { 0x25a207b9u, 0xddf3u, 0x4660u, { 0x8e, 0xe9, 0x76, 0xe5, 0x8c, 0x74, 0x06, 0x3e } };
+    PFN_ConnectEx pfn_connectex = (PFN_ConnectEx)0;
+    DWORD bytes_ret = 0;
+    if (g_wsa_ioctl((SOCKET)(uintptr_t)sock, SIO_GET_EXT_FN_PTR,
+                    &guid_connectex, (DWORD)sizeof(guid_connectex),
+                    &pfn_connectex, (DWORD)sizeof(pfn_connectex),
+                    &bytes_ret, (Win32Overlapped*)0, (void*)0) != 0 || !pfn_connectex) {
+        return 0;
+    }
+
+    IllvmIocpOp* op = (IllvmIocpOp*)illvm_pal_alloc_zero(sizeof(IllvmIocpOp));
+    if (!op) return 0;
+    op->cb = cb;
+    op->ctx = ctx;
+    op->op_kind = 2;
+    op->aux_sock = sock;
+
+    Win32SockAddrIn remote_sa;
+    memset(&remote_sa, 0, sizeof(remote_sa));
+    remote_sa.sin_family = AF_INET_W32;
+    remote_sa.sin_port = (uint16_t)(((uint16_t)(port & 0xFF) << 8) | (uint16_t)((port >> 8) & 0xFF));
+    remote_sa.sin_addr = ip_net;
+
+    DWORD sent = 0;
+    BOOL ok = pfn_connectex((SOCKET)(uintptr_t)sock, &remote_sa, (int)sizeof(remote_sa), (void*)0, 0, &sent, &op->ov);
+    if (ok) return 1;
+    int werr = g_wsa_last_err ? g_wsa_last_err() : (int)GetLastError();
+    if (werr == WSA_IO_PENDING) return 1;
+
+    illvm_pal_free(op);
+    cb(ctx, 0, werr);
     return 1;
 }
 

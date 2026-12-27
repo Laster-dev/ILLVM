@@ -1257,8 +1257,36 @@ namespace System.Net.Http
             => SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
         public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, HttpCompletionOption completionOption)
             => SendAsync(request, completionOption, CancellationToken.None);
-        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, HttpCompletionOption completionOption, CancellationToken cancellationToken)
-            => Task.Run(() => Send(request, completionOption, cancellationToken), cancellationToken);
+        public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, HttpCompletionOption completionOption, CancellationToken cancellationToken)
+        {
+            if (request == null) throw new ArgumentNullException("request");
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _pendingRequestsCts.Token);
+            CancellationToken token = linkedCts.Token;
+            token.ThrowIfCancellationRequested();
+
+            Uri uri = request.RequestUri;
+            if (uri == null) uri = BaseAddress;
+            else if (!uri.IsAbsoluteUri && BaseAddress != null) uri = new Uri(BaseAddress, uri.OriginalString);
+            if (uri == null || !uri.IsAbsoluteUri)
+                throw new InvalidOperationException("An invalid request URI was provided.");
+
+            request.RequestUri = uri;
+            foreach (var kv in DefaultRequestHeaders)
+            {
+                if (!request.Headers.Contains(kv.Key))
+                    request.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+            }
+
+            if (_clientHandler == null)
+            {
+                Task<HttpResponseMessage> handlerTask = _handler.SendAsync(request, token);
+                if (Timeout > TimeSpan.Zero && Timeout != System.Threading.Timeout.InfiniteTimeSpan)
+                    return await handlerTask.WaitAsync(Timeout, token).ConfigureAwait(false);
+                return await handlerTask.ConfigureAwait(false);
+            }
+
+            return await Task.Run(() => Send(request, completionOption, token), token).ConfigureAwait(false);
+        }
 
         public Task<HttpResponseMessage> GetAsync(string requestUri)
             => GetAsync(requestUri, HttpCompletionOption.ResponseContentRead, CancellationToken.None);
@@ -1280,33 +1308,57 @@ namespace System.Net.Http
 
         public Task<string> GetStringAsync(string requestUri)
             => GetStringAsync(requestUri, CancellationToken.None);
-        public Task<string> GetStringAsync(string requestUri, CancellationToken cancellationToken)
-            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsString(); }, cancellationToken);
+        public async Task<string> GetStringAsync(string requestUri, CancellationToken cancellationToken)
+        {
+            using var resp = await SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        }
 
         public Task<string> GetStringAsync(Uri requestUri)
             => GetStringAsync(requestUri, CancellationToken.None);
-        public Task<string> GetStringAsync(Uri requestUri, CancellationToken cancellationToken)
-            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsString(); }, cancellationToken);
+        public async Task<string> GetStringAsync(Uri requestUri, CancellationToken cancellationToken)
+        {
+            using var resp = await SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        }
 
         public Task<byte[]> GetByteArrayAsync(string requestUri)
             => GetByteArrayAsync(requestUri, CancellationToken.None);
-        public Task<byte[]> GetByteArrayAsync(string requestUri, CancellationToken cancellationToken)
-            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsByteArray(); }, cancellationToken);
+        public async Task<byte[]> GetByteArrayAsync(string requestUri, CancellationToken cancellationToken)
+        {
+            using var resp = await SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+        }
 
         public Task<byte[]> GetByteArrayAsync(Uri requestUri)
             => GetByteArrayAsync(requestUri, CancellationToken.None);
-        public Task<byte[]> GetByteArrayAsync(Uri requestUri, CancellationToken cancellationToken)
-            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsByteArray(); }, cancellationToken);
+        public async Task<byte[]> GetByteArrayAsync(Uri requestUri, CancellationToken cancellationToken)
+        {
+            using var resp = await SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+        }
 
         public Task<Stream> GetStreamAsync(string requestUri)
             => GetStreamAsync(requestUri, CancellationToken.None);
-        public Task<Stream> GetStreamAsync(string requestUri, CancellationToken cancellationToken)
-            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsStream(cancellationToken); }, cancellationToken);
+        public async Task<Stream> GetStreamAsync(string requestUri, CancellationToken cancellationToken)
+        {
+            using var resp = await SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         public Task<Stream> GetStreamAsync(Uri requestUri)
             => GetStreamAsync(requestUri, CancellationToken.None);
-        public Task<Stream> GetStreamAsync(Uri requestUri, CancellationToken cancellationToken)
-            => Task.Run(() => { using var resp = Send(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken); resp.EnsureSuccessStatusCode(); return resp.Content.ReadAsStream(cancellationToken); }, cancellationToken);
+        public async Task<Stream> GetStreamAsync(Uri requestUri, CancellationToken cancellationToken)
+        {
+            using var resp = await SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         public Task<HttpResponseMessage> PostAsync(string requestUri, HttpContent content)
             => PostAsync(requestUri, content, CancellationToken.None);

@@ -722,26 +722,116 @@ namespace System.Net.Sockets
 
         public void Shutdown(SocketShutdown how) => NativeShutdown(_handle, (int)how);
 
-        public Task<Socket> AcceptAsync() => Task.Run(() => Accept());
-        public Task<Socket> AcceptAsync(Socket acceptSocket) => Task.Run(() => Accept());
-        public ValueTask<Socket> AcceptAsync(CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<Socket>(cancellationToken) : new ValueTask<Socket>(AcceptAsync());
-        public ValueTask<Socket> AcceptAsync(Socket acceptSocket, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<Socket>(cancellationToken) : new ValueTask<Socket>(AcceptAsync(acceptSocket));
+        public Task<Socket> AcceptAsync()
+        {
+            if (_handle < 0) return Task.FromException<Socket>(new ObjectDisposedException("Socket"));
+            var tcs = new TaskCompletionSource<Socket>();
+            AddressFamily af = _addressFamily;
+            SocketType st = _socketType;
+            ProtocolType pt = _protocolType;
+            int ok = AsyncRuntimeNative.SockAcceptAsync(_handle, (acceptedHandle, err) =>
+            {
+                if (err != 0 || acceptedHandle < 0)
+                {
+                    tcs.TrySetException(new SocketException(err != 0 ? err : -1));
+                    return;
+                }
+                var accepted = new Socket(acceptedHandle, af, st, pt, connected: true);
+                accepted._isBound = true;
+                tcs.TrySetResult(accepted);
+            });
+            if (ok == 0)
+                return Task.Run(() => Accept());
+            return tcs.Task;
+        }
 
-        public Task ConnectAsync(EndPoint remoteEP) => Task.Run(() => Connect(remoteEP));
-        public Task ConnectAsync(IPAddress address, int port) => Task.Run(() => Connect(address, port));
-        public Task ConnectAsync(IPAddress[] addresses, int port) => Task.Run(() => Connect(addresses, port));
-        public Task ConnectAsync(string host, int port) => Task.Run(() => Connect(host, port));
+        public Task<Socket> AcceptAsync(Socket acceptSocket) => AcceptAsync();
+
+        public ValueTask<Socket> AcceptAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<Socket>(cancellationToken);
+            Task<Socket> t = AcceptAsync();
+            return new ValueTask<Socket>(cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t);
+        }
+
+        public ValueTask<Socket> AcceptAsync(Socket acceptSocket, CancellationToken cancellationToken)
+            => AcceptAsync(cancellationToken);
+
+        public Task ConnectAsync(EndPoint remoteEP)
+        {
+            if (_handle < 0) return Task.FromException(new ObjectDisposedException("Socket"));
+            var ep = remoteEP as IPEndPoint;
+            if (ep == null) return Task.FromException(new ArgumentException("Only IPEndPoint is supported."));
+            var tcs = new TaskCompletionSource();
+            var weakSelf = new WeakReference<Socket>(this);
+            int ok = AsyncRuntimeNative.SockConnectV4Async(_handle, ep.Address.RawAddress, ep.Port, (nbytes, err) =>
+            {
+                if (err != 0)
+                {
+                    tcs.TrySetException(new SocketException(err));
+                    return;
+                }
+                if (weakSelf.TryGetTarget(out Socket self))
+                {
+                    self._remoteEndPoint = ep;
+                    self._connected = true;
+                    self._isBound = true;
+                }
+                tcs.TrySetResult();
+            });
+            if (ok == 0)
+                return Task.Run(() => Connect(remoteEP));
+            return tcs.Task;
+        }
+
+        public Task ConnectAsync(IPAddress address, int port) => ConnectAsync(new IPEndPoint(address, port));
+
+        public async Task ConnectAsync(IPAddress[] addresses, int port)
+        {
+            if (addresses == null) throw new ArgumentNullException("addresses");
+            if (addresses.Length == 0) throw new ArgumentException("No IP addresses provided.", "addresses");
+            Exception last = null;
+            for (int i = 0; i < addresses.Length; i++)
+            {
+                try
+                {
+                    await ConnectAsync(addresses[i], port).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception ex) { last = ex; }
+            }
+            if (last != null) throw last;
+        }
+
+        public async Task ConnectAsync(string host, int port)
+        {
+            IPAddress[] addrs = Dns.GetHostAddresses(host);
+            await ConnectAsync(addrs, port).ConfigureAwait(false);
+        }
 
         public ValueTask ConnectAsync(EndPoint remoteEP, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(ConnectAsync(remoteEP));
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            Task t = ConnectAsync(remoteEP);
+            return new ValueTask(cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t);
+        }
+
         public ValueTask ConnectAsync(IPAddress address, int port, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(ConnectAsync(address, port));
+            => ConnectAsync(new IPEndPoint(address, port), cancellationToken);
+
         public ValueTask ConnectAsync(IPAddress[] addresses, int port, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(ConnectAsync(addresses, port));
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            Task t = ConnectAsync(addresses, port);
+            return new ValueTask(cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t);
+        }
+
         public ValueTask ConnectAsync(string host, int port, CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(ConnectAsync(host, port));
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            Task t = ConnectAsync(host, port);
+            return new ValueTask(cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t);
+        }
 
         public ValueTask DisconnectAsync(bool reuseSocket, CancellationToken cancellationToken = default)
             => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : new ValueTask(Task.Run(() => Disconnect(reuseSocket)));
@@ -1110,7 +1200,7 @@ namespace System.Net.Sockets
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
-            return _socket.ReceiveAsync(buffer, offset, count);
+            return _socket.ReceiveAsync(new Memory<byte>(buffer, offset, count), SocketFlags.None, cancellationToken).AsTask();
         }
         public override int Read(Span<byte> buffer) => base.Read(buffer);
         public override int ReadByte() => base.ReadByte();
@@ -1118,14 +1208,33 @@ namespace System.Net.Sockets
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
-            return _socket.SendAsync(buffer, offset, count);
+            return WriteAsyncCore(new ReadOnlyMemory<byte>(buffer, offset, count), cancellationToken).AsTask();
         }
         public override void Write(ReadOnlySpan<byte> buffer) => base.Write(buffer);
         public override void WriteByte(byte value) => base.WriteByte(value);
         public override void Flush() { }
         public override Task FlushAsync(CancellationToken cancellationToken) => cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : Task.CompletedTask;
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer, cancellationToken);
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => base.WriteAsync(buffer, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            return _socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
+        }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            return WriteAsyncCore(buffer, cancellationToken);
+        }
+
+        private async ValueTask WriteAsyncCore(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+        {
+            int totalSent = 0;
+            while (totalSent < buffer.Length)
+            {
+                int n = await _socket.SendAsync(buffer.Slice(totalSent), SocketFlags.None, cancellationToken).ConfigureAwait(false);
+                if (n <= 0) break;
+                totalSent += n;
+            }
+        }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public void Close(int timeout) => Dispose();
