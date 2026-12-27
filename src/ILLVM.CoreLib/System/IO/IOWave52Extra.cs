@@ -4,6 +4,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Text;
 using System.Threading;
@@ -17,13 +18,34 @@ namespace Microsoft.Win32.SafeHandles
 
         public bool IsAsync { get; internal set; }
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_create_anonymous_pipe")]
+        private static extern int NativeCreateAnonymousPipe(
+            out IntPtr readHandle,
+            out IntPtr writeHandle,
+            int asyncRead,
+            int asyncWrite);
+
         public static void CreateAnonymousPipe(
             out SafeFileHandle readHandle,
             out SafeFileHandle writeHandle,
             bool asyncRead = false,
             bool asyncWrite = false)
         {
-            throw new PlatformNotSupportedException();
+            if (NativeCreateAnonymousPipe(out IntPtr hRead, out IntPtr hWrite, asyncRead ? 1 : 0, asyncWrite ? 1 : 0) == 0)
+            {
+                throw new System.IO.IOException("Failed to create anonymous pipe.");
+            }
+
+            readHandle = new SafeFileHandle(hRead, ownsHandle: true)
+            {
+                Type = System.IO.FileHandleType.Pipe,
+                IsAsync = asyncRead
+            };
+            writeHandle = new SafeFileHandle(hWrite, ownsHandle: true)
+            {
+                Type = System.IO.FileHandleType.Pipe,
+                IsAsync = asyncWrite
+            };
         }
     }
 }
@@ -235,9 +257,22 @@ namespace System.IO
 
     public partial class FileSystemInfo
     {
+        private bool _dataInitialized;
+        private long _creationTimeUtcTicks;
+        private long _lastAccessTimeUtcTicks;
+
+        private void EnsureDataInitialized()
+        {
+            if (!_dataInitialized)
+            {
+                File.TryGetTimesUtc(FullPath, out _creationTimeUtcTicks, out _lastAccessTimeUtcTicks, out _);
+                _dataInitialized = true;
+            }
+        }
+
         public FileSystemInfo? ResolveLinkTarget(bool returnFinalTarget)
         {
-            throw new PlatformNotSupportedException();
+            return File.ResolveLinkTarget(FullPath, returnFinalTarget);
         }
 
         public DateTime CreationTime
@@ -248,8 +283,16 @@ namespace System.IO
 
         public DateTime CreationTimeUtc
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get
+            {
+                EnsureDataInitialized();
+                return new DateTime(_creationTimeUtcTicks, DateTimeKind.Utc);
+            }
+            set
+            {
+                File.SetCreationTimeUtc(FullPath, value);
+                _dataInitialized = false;
+            }
         }
 
         public DateTime LastAccessTime
@@ -260,8 +303,16 @@ namespace System.IO
 
         public DateTime LastAccessTimeUtc
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get
+            {
+                EnsureDataInitialized();
+                return new DateTime(_lastAccessTimeUtcTicks, DateTimeKind.Utc);
+            }
+            set
+            {
+                File.SetLastAccessTimeUtc(FullPath, value);
+                _dataInitialized = false;
+            }
         }
 
         public UnixFileMode UnixFileMode
@@ -270,16 +321,31 @@ namespace System.IO
             set => throw new PlatformNotSupportedException();
         }
 
-        public string? LinkTarget => throw new PlatformNotSupportedException();
+        public string? LinkTarget
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(FullPath))
+                    return null;
+                int rc = File.ResolveLinkTargetCore(FullPath, returnFinalTarget: false, out string? target, out _);
+                return rc == 1 ? target : null;
+            }
+        }
 
         public void CreateAsSymbolicLink(string pathToTarget)
         {
-            throw new PlatformNotSupportedException();
+            bool isDir = this is DirectoryInfo;
+            if (!File.CreateSymbolicLinkCore(FullPath, pathToTarget, isDir))
+            {
+                throw new IOException("Failed to create symbolic link: " + FullPath);
+            }
+            _dataInitialized = false;
         }
 
         public virtual void Refresh()
         {
-            throw new PlatformNotSupportedException();
+            _dataInitialized = false;
+            EnsureDataInitialized();
         }
     }
 

@@ -21,9 +21,12 @@ typedef enum IllvmStdStream {
 } IllvmStdStream;
 
 /* 内存管理 */
-void* illvm_pal_alloc_zero(size_t bytes);
-void* illvm_pal_alloc(size_t bytes);
-void  illvm_pal_free(void* ptr);
+void*   illvm_pal_alloc_zero(size_t bytes);
+void*   illvm_pal_alloc(size_t bytes);
+void    illvm_pal_free(void* ptr);
+int32_t illvm_pal_mem_get_available(uint64_t* out_avail_pagefile, uint64_t* out_avail_virtual);
+void*   illvm_pal_mem_reserve(size_t bytes);
+int32_t illvm_pal_mem_release(void* address);
 
 /* 控制台标准流 */
 int32_t illvm_pal_stream_write(IllvmStdStream stream, const void* data, uint32_t length);
@@ -90,6 +93,19 @@ int32_t illvm_pal_dir_delete(const uint16_t* path);
 int32_t illvm_pal_set_current_dir(const uint16_t* path);
 int32_t illvm_pal_file_get_attributes(const uint16_t* path);
 int32_t illvm_pal_file_set_attributes(const uint16_t* path, int32_t attrs);
+int32_t illvm_pal_fs_get_attributes_handle(void* handle);
+int32_t illvm_pal_fs_get_times(const uint16_t* path, int64_t* out_creation_ticks, int64_t* out_access_ticks, int64_t* out_write_ticks);
+int32_t illvm_pal_fs_set_times(const uint16_t* path, int64_t creation_ticks, int64_t access_ticks, int64_t write_ticks);
+int32_t illvm_pal_fs_get_times_handle(void* handle, int64_t* out_creation_ticks, int64_t* out_access_ticks, int64_t* out_write_ticks);
+int32_t illvm_pal_fs_set_times_handle(void* handle, int64_t creation_ticks, int64_t access_ticks, int64_t write_ticks);
+int32_t illvm_pal_fs_create_symlink(const uint16_t* link_path, const uint16_t* target_path, int32_t is_dir);
+int32_t illvm_pal_fs_read_symlink(const uint16_t* path, uint16_t** out_target, uint32_t* out_len);
+int32_t illvm_pal_fs_resolve_final_target(const uint16_t* path, uint16_t** out_target, uint32_t* out_len, int32_t* out_is_dir);
+int32_t illvm_pal_fs_create_anonymous_pipe(void** out_read_handle, void** out_write_handle, int32_t async_read, int32_t async_write);
+
+/* Unicode 规范化（Win32 NormalizeString / IsNormalizedString） */
+int32_t illvm_pal_is_normalized_string(const uint16_t* src, int32_t src_len, int32_t form);
+int32_t illvm_pal_normalize_string(int32_t form, const uint16_t* src, int32_t src_len, uint16_t* dst, int32_t dst_len);
 
 /* 流式文件句柄（FileStream）与目录枚举 */
 void*   illvm_pal_fs_open(const uint16_t* path, int32_t mode, int32_t access, int32_t share);
@@ -142,6 +158,7 @@ void     illvm_pal_thread_join(void* handle);
 void     illvm_pal_thread_sleep(int32_t milliseconds);
 int32_t  illvm_pal_thread_yield(void);
 int32_t  illvm_pal_current_thread_id(void);
+int32_t  illvm_pal_thread_get_id(void* handle);
 void*    illvm_pal_lock_create(void);
 void     illvm_pal_lock_enter(void* lock_handle);
 int32_t  illvm_pal_lock_try_enter(void* lock_handle);
@@ -161,6 +178,8 @@ void*    illvm_pal_mutex_create(int32_t initial_owner);
 int32_t  illvm_pal_mutex_release(void* handle);
 void*    illvm_pal_semaphore_create(int32_t initial_count, int32_t max_count);
 int32_t  illvm_pal_semaphore_release(void* handle, int32_t release_count);
+int32_t  illvm_pal_sync_wait_multiple(void* const* handles, int32_t count, int32_t wait_all, int32_t timeout_ms);
+int32_t  illvm_pal_sync_signal_and_wait(void* to_signal, void* to_wait_on, int32_t timeout_ms);
 
 /* 网络套接字与 DNS（仅在引用网络模块时按需链接 ws2_32） */
 int64_t  illvm_pal_tcp_listen(int32_t port);

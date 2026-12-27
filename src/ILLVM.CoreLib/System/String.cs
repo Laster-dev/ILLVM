@@ -228,10 +228,10 @@ namespace System
         public string ToUpperInvariant() => ChangeCaseInvariant(this, true);
         public string ToUpperOrdinal() => ChangeCaseInvariant(this, true);
 
-        public bool IsNormalized() => true;
-        public bool IsNormalized(NormalizationForm normalizationForm) => true;
-        public string Normalize() => this;
-        public string Normalize(NormalizationForm normalizationForm) => this;
+        public bool IsNormalized() => IsNormalized(NormalizationForm.FormC);
+        public bool IsNormalized(NormalizationForm normalizationForm) => NormalizationNative.IsNormalized(this.AsSpan(), (int)normalizationForm);
+        public string Normalize() => Normalize(NormalizationForm.FormC);
+        public string Normalize(NormalizationForm normalizationForm) => NormalizationNative.Normalize(this, (int)normalizationForm);
 
         /* === 空白与字符裁剪 === */
         public string Trim()

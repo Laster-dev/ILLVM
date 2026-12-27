@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace System
 {
@@ -170,12 +171,63 @@ namespace System.Threading
         }
     }
 
-    /// <summary>封装等待对共享资源的独占访问的操作系统特定对象（基于 Win32 WaitForSingleObject）。</summary>
+    /// <summary>封装等待对共享资源的独占访问的操作系统特定对象（基于 Win32 WaitForSingleObject / WaitForMultipleObjects）。</summary>
     public abstract partial class WaitHandle : IDisposable
     {
-        public virtual IntPtr Handle { get; set; }
+        private IntPtr _handle;
+        private SafeWaitHandle _safeWaitHandle;
+        private bool _ownsNativeHandle;
         internal SharedNamedHandle _sharedHandle;
         private bool _disposed;
+
+        public virtual IntPtr Handle
+        {
+            get => _safeWaitHandle != null ? _safeWaitHandle.DangerousGetHandle() : _handle;
+            set
+            {
+                if ((nint)value == (nint)0 || (nint)value == (nint)(-1))
+                {
+                    _safeWaitHandle = null;
+                    _handle = value;
+                    _ownsNativeHandle = false;
+                }
+                else
+                {
+                    _handle = value;
+                    _safeWaitHandle = null;
+                }
+            }
+        }
+
+        internal void SetOwnedNativeHandle(IntPtr handle)
+        {
+            _handle = handle;
+            _ownsNativeHandle = (nint)handle != (nint)0 && (nint)handle != (nint)(-1);
+            _safeWaitHandle = null;
+        }
+
+        internal SafeWaitHandle GetSafeWaitHandleCore()
+        {
+            if (_safeWaitHandle != null)
+                return _safeWaitHandle;
+            if ((nint)_handle != (nint)0 && (nint)_handle != (nint)(-1))
+            {
+                // ownsHandle: false here because WaitHandle._ownsNativeHandle (or _sharedHandle) owns NativeClose;
+                // prevents any double-close even if SafeWaitHandle.ReleaseHandle() closes OS handles.
+                _safeWaitHandle = new SafeWaitHandle(_handle, ownsHandle: false);
+                return _safeWaitHandle;
+            }
+            return new SafeWaitHandle(new IntPtr(-1), ownsHandle: false);
+        }
+
+        internal void SetSafeWaitHandleCore(SafeWaitHandle value)
+        {
+            if (ReferenceEquals(value, _safeWaitHandle))
+                return;
+            _safeWaitHandle = value;
+            _handle = value != null ? value.DangerousGetHandle() : IntPtr.Zero;
+            _ownsNativeHandle = false;
+        }
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sync_wait")]
         internal static extern bool NativeWait(IntPtr handle, int timeoutMs);
@@ -183,15 +235,37 @@ namespace System.Threading
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sync_close")]
         internal static extern void NativeClose(IntPtr handle);
 
-        public virtual bool WaitOne() => NativeWait(Handle, -1);
-        public virtual bool WaitOne(int millisecondsTimeout) => NativeWait(Handle, millisecondsTimeout);
-        public virtual bool WaitOne(TimeSpan timeout) => NativeWait(Handle, (int)timeout.TotalMilliseconds);
+        public virtual bool WaitOne() => WaitOne(-1);
+
+        public virtual bool WaitOne(int millisecondsTimeout)
+        {
+            if (millisecondsTimeout < -1)
+                throw new ArgumentOutOfRangeException("millisecondsTimeout");
+            IntPtr h = Handle;
+            if (_disposed || (nint)h == (nint)0 || (nint)h == (nint)(-1))
+                throw new ObjectDisposedException("WaitHandle");
+            return NativeWait(h, millisecondsTimeout);
+        }
+
+        public virtual bool WaitOne(TimeSpan timeout)
+        {
+            long totalMs = (long)timeout.TotalMilliseconds;
+            if (totalMs < -1 || totalMs > int.MaxValue)
+                throw new ArgumentOutOfRangeException("timeout");
+            return WaitOne((int)totalMs);
+        }
 
         public virtual void Close() => Dispose();
 
-        ~WaitHandle() => Dispose();
+        ~WaitHandle() => Dispose(false);
 
         public virtual void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        protected virtual void Dispose(bool explicitDisposing)
         {
             if (!_disposed)
             {
@@ -200,12 +274,25 @@ namespace System.Threading
                 {
                     NamedWaitHandleRegistry.Release(_sharedHandle);
                     _sharedHandle = null;
-                    Handle = default;
+                    _safeWaitHandle = null;
+                    _handle = default;
+                    _ownsNativeHandle = false;
                 }
-                else if ((nint)Handle != (nint)0)
+                else
                 {
-                    NativeClose(Handle);
-                    Handle = default;
+                    IntPtr h = _handle;
+                    bool shouldClose = _ownsNativeHandle && (nint)h != (nint)0 && (nint)h != (nint)(-1);
+                    if (_safeWaitHandle != null)
+                    {
+                        _safeWaitHandle.Dispose();
+                        _safeWaitHandle = null;
+                    }
+                    if (shouldClose)
+                    {
+                        NativeClose(h);
+                    }
+                    _handle = default;
+                    _ownsNativeHandle = false;
                 }
             }
         }
@@ -225,7 +312,7 @@ namespace System.Threading
 
         internal EventWaitHandle(bool initialState, bool manualReset)
         {
-            Handle = NativeCreate(manualReset, initialState);
+            SetOwnedNativeHandle(NativeCreate(manualReset, initialState));
         }
 
         private EventWaitHandle(SharedNamedHandle shared)
@@ -254,7 +341,7 @@ namespace System.Threading
             bool manual = mode == EventResetMode.ManualReset;
             if (string.IsNullOrEmpty(name))
             {
-                Handle = NativeCreate(manual, initialState);
+                SetOwnedNativeHandle(NativeCreate(manual, initialState));
                 createdNew = true;
             }
             else
@@ -372,7 +459,7 @@ namespace System.Threading
 
         public Mutex(bool initiallyOwned)
         {
-            Handle = NativeCreate(initiallyOwned);
+            SetOwnedNativeHandle(NativeCreate(initiallyOwned));
         }
 
         public Mutex(bool initiallyOwned, string name)
@@ -391,7 +478,7 @@ namespace System.Threading
         {
             if (string.IsNullOrEmpty(name))
             {
-                Handle = NativeCreate(initiallyOwned);
+                SetOwnedNativeHandle(NativeCreate(initiallyOwned));
                 createdNew = true;
             }
             else
@@ -468,7 +555,7 @@ namespace System.Threading
 
             if (string.IsNullOrEmpty(name))
             {
-                Handle = NativeCreate(initialCount, maximumCount);
+                SetOwnedNativeHandle(NativeCreate(initialCount, maximumCount));
                 createdNew = true;
             }
             else

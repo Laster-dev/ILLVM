@@ -907,11 +907,19 @@ namespace System.Threading
     public partial class WaitHandle
     {
         public const int WaitTimeout = 258;
+        private const int MaxWaitHandles = 64;
+        private const int WaitAbandonedBase = 0x80;
+
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_sync_wait_multiple")]
+        private static extern unsafe int NativeWaitMultiple(IntPtr* handles, int count, int waitAll, int timeoutMs);
+
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_sync_signal_and_wait")]
+        private static extern int NativeSignalAndWait(IntPtr toSignal, IntPtr toWaitOn, int timeoutMs);
 
         public SafeWaitHandle SafeWaitHandle
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get => GetSafeWaitHandleCore();
+            set => SetSafeWaitHandleCore(value);
         }
 
         public virtual bool WaitOne(TimeSpan timeout, bool exitContext)
@@ -949,7 +957,37 @@ namespace System.Threading
         {
             ArgumentNullException.ThrowIfNull(toSignal);
             ArgumentNullException.ThrowIfNull(toWaitOn);
-            throw new PlatformNotSupportedException();
+            if (millisecondsTimeout < -1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout));
+            }
+            _ = exitContext;
+
+            IntPtr hSignal = toSignal.Handle;
+            IntPtr hWait = toWaitOn.Handle;
+            if ((nint)hSignal == (nint)0 || (nint)hSignal == (nint)(-1))
+            {
+                throw new ObjectDisposedException(nameof(toSignal));
+            }
+            if ((nint)hWait == (nint)0 || (nint)hWait == (nint)(-1))
+            {
+                throw new ObjectDisposedException(nameof(toWaitOn));
+            }
+
+            int r = NativeSignalAndWait(hSignal, hWait, millisecondsTimeout);
+            if (r == 0)
+            {
+                return true;
+            }
+            if (r == WaitTimeout)
+            {
+                return false;
+            }
+            if (r == WaitAbandonedBase)
+            {
+                throw new AbandonedMutexException();
+            }
+            throw new InvalidOperationException("SignalObjectAndWait failed.");
         }
 
         public static bool WaitAll(WaitHandle[] waitHandles)
@@ -977,10 +1015,61 @@ namespace System.Threading
             return WaitAll(waitHandles, millisecondsTimeout, false);
         }
 
-        public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout, bool exitContext)
+        public static unsafe bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout, bool exitContext)
         {
             ArgumentNullException.ThrowIfNull(waitHandles);
-            throw new PlatformNotSupportedException();
+            if (waitHandles.Length == 0)
+            {
+                throw new ArgumentException("Cannot wait on an empty array.", nameof(waitHandles));
+            }
+            if (waitHandles.Length > MaxWaitHandles)
+            {
+                throw new NotSupportedException("The number of WaitHandles must be less than or equal to 64.");
+            }
+            if (millisecondsTimeout < -1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout));
+            }
+            _ = exitContext;
+
+            int count = waitHandles.Length;
+            IntPtr* nativeHandles = stackalloc IntPtr[count];
+            for (int i = 0; i < count; i++)
+            {
+                WaitHandle wh = waitHandles[i];
+                if (wh is null)
+                {
+                    throw new ArgumentNullException(nameof(waitHandles));
+                }
+                IntPtr h = wh.Handle;
+                if ((nint)h == (nint)0 || (nint)h == (nint)(-1))
+                {
+                    throw new ObjectDisposedException(nameof(WaitHandle));
+                }
+                for (int j = 0; j < i; j++)
+                {
+                    if (nativeHandles[j] == h)
+                    {
+                        throw new DuplicateWaitObjectException(nameof(waitHandles), "Duplicate WaitHandle objects are not permitted in WaitAll.");
+                    }
+                }
+                nativeHandles[i] = h;
+            }
+
+            int r = NativeWaitMultiple(nativeHandles, count, waitAll: 1, millisecondsTimeout);
+            if (r >= 0 && r < count)
+            {
+                return true;
+            }
+            if (r == WaitTimeout)
+            {
+                return false;
+            }
+            if (r >= WaitAbandonedBase && r < WaitAbandonedBase + count)
+            {
+                throw new AbandonedMutexException();
+            }
+            throw new InvalidOperationException("WaitForMultipleObjects failed.");
         }
 
         public static int WaitAny(WaitHandle[] waitHandles)
@@ -1008,10 +1097,55 @@ namespace System.Threading
             return WaitAny(waitHandles, millisecondsTimeout, false);
         }
 
-        public static int WaitAny(WaitHandle[] waitHandles, int millisecondsTimeout, bool exitContext)
+        public static unsafe int WaitAny(WaitHandle[] waitHandles, int millisecondsTimeout, bool exitContext)
         {
             ArgumentNullException.ThrowIfNull(waitHandles);
-            throw new PlatformNotSupportedException();
+            if (waitHandles.Length == 0)
+            {
+                throw new ArgumentException("Cannot wait on an empty array.", nameof(waitHandles));
+            }
+            if (waitHandles.Length > MaxWaitHandles)
+            {
+                throw new NotSupportedException("The number of WaitHandles must be less than or equal to 64.");
+            }
+            if (millisecondsTimeout < -1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout));
+            }
+            _ = exitContext;
+
+            int count = waitHandles.Length;
+            IntPtr* nativeHandles = stackalloc IntPtr[count];
+            for (int i = 0; i < count; i++)
+            {
+                WaitHandle wh = waitHandles[i];
+                if (wh is null)
+                {
+                    throw new ArgumentNullException(nameof(waitHandles));
+                }
+                IntPtr h = wh.Handle;
+                if ((nint)h == (nint)0 || (nint)h == (nint)(-1))
+                {
+                    throw new ObjectDisposedException(nameof(WaitHandle));
+                }
+                nativeHandles[i] = h;
+            }
+
+            int r = NativeWaitMultiple(nativeHandles, count, waitAll: 0, millisecondsTimeout);
+            if (r >= 0 && r < count)
+            {
+                return r;
+            }
+            if (r == WaitTimeout)
+            {
+                return WaitTimeout;
+            }
+            if (r >= WaitAbandonedBase && r < WaitAbandonedBase + count)
+            {
+                int idx = r - WaitAbandonedBase;
+                throw new AbandonedMutexException(idx, waitHandles[idx]);
+            }
+            throw new InvalidOperationException("WaitForMultipleObjects failed.");
         }
     }
 

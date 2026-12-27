@@ -557,6 +557,8 @@ namespace System.Threading.Tasks
             var thread = new Thread(() =>
             {
                 if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
+                int? previousTaskId = s_currentTaskId;
+                s_currentTaskId = t.Id;
                 try
                 {
                     action();
@@ -565,6 +567,10 @@ namespace System.Threading.Tasks
                 catch (Exception ex)
                 {
                     t.TrySetException(ex);
+                }
+                finally
+                {
+                    s_currentTaskId = previousTaskId;
                 }
             });
             thread.IsBackground = true;
@@ -580,6 +586,8 @@ namespace System.Threading.Tasks
             var thread = new Thread(() =>
             {
                 if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
+                int? previousTaskId = s_currentTaskId;
+                s_currentTaskId = t.Id;
                 try
                 {
                     t.TrySetResult(function());
@@ -587,6 +595,10 @@ namespace System.Threading.Tasks
                 catch (Exception ex)
                 {
                     t.TrySetException(ex);
+                }
+                finally
+                {
+                    s_currentTaskId = previousTaskId;
                 }
             });
             thread.IsBackground = true;
@@ -602,6 +614,8 @@ namespace System.Threading.Tasks
             AsyncRuntimeNative.PostWork(() =>
             {
                 if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
+                int? previousTaskId = s_currentTaskId;
+                s_currentTaskId = t.Id;
                 try
                 {
                     action();
@@ -610,6 +624,10 @@ namespace System.Threading.Tasks
                 catch (Exception ex)
                 {
                     t.TrySetException(ex);
+                }
+                finally
+                {
+                    s_currentTaskId = previousTaskId;
                 }
             });
             return t;
@@ -625,6 +643,8 @@ namespace System.Threading.Tasks
             AsyncRuntimeNative.PostWork(() =>
             {
                 if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
+                int? previousTaskId = s_currentTaskId;
+                s_currentTaskId = t.Id;
                 try
                 {
                     t.TrySetResult(function());
@@ -632,6 +652,10 @@ namespace System.Threading.Tasks
                 catch (Exception ex)
                 {
                     t.TrySetException(ex);
+                }
+                finally
+                {
+                    s_currentTaskId = previousTaskId;
                 }
             });
             return t;
@@ -643,6 +667,8 @@ namespace System.Threading.Tasks
             var t = new Task();
             AsyncRuntimeNative.PostWork(() =>
             {
+                int? previousTaskId = s_currentTaskId;
+                s_currentTaskId = t.Id;
                 try
                 {
                     Task inner = function();
@@ -658,6 +684,10 @@ namespace System.Threading.Tasks
                 {
                     t.TrySetException(ex);
                 }
+                finally
+                {
+                    s_currentTaskId = previousTaskId;
+                }
             });
             return t;
         }
@@ -668,6 +698,8 @@ namespace System.Threading.Tasks
             var t = new Task<TResult>();
             AsyncRuntimeNative.PostWork(() =>
             {
+                int? previousTaskId = s_currentTaskId;
+                s_currentTaskId = t.Id;
                 try
                 {
                     Task<TResult> inner = function();
@@ -682,6 +714,10 @@ namespace System.Threading.Tasks
                 catch (Exception ex)
                 {
                     t.TrySetException(ex);
+                }
+                finally
+                {
+                    s_currentTaskId = previousTaskId;
                 }
             });
             return t;

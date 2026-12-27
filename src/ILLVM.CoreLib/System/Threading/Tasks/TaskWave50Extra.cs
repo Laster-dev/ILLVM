@@ -372,13 +372,19 @@ public partial class Task
         ITimer? timer = null;
         CancellationTokenRegistration ctr = default;
 
+        void Cleanup()
+        {
+            ITimer? t = Interlocked.Exchange(ref timer, null);
+            t?.Dispose();
+            ctr.Dispose();
+        }
+
         AddContinuation(() =>
         {
             if (IsFaulted) tcs.TrySetException(RawException ?? Exception!);
             else if (IsCanceled) tcs.TrySetCanceled();
             else tcs.TrySetResult();
-            timer?.Dispose();
-            ctr.Dispose();
+            Cleanup();
         });
 
         if (cancellationToken.CanBeCanceled)
@@ -386,19 +392,21 @@ public partial class Task
             ctr = cancellationToken.Register(() =>
             {
                 tcs.TrySetCanceled(cancellationToken);
-                timer?.Dispose();
-                ctr.Dispose();
+                Cleanup();
             });
         }
 
         if (timeoutMs > 0)
         {
-            timer = timeProvider.CreateTimer(_ =>
+            ITimer created = timeProvider.CreateTimer(_ =>
             {
                 tcs.TrySetException(new TimeoutException());
-                timer?.Dispose();
-                ctr.Dispose();
+                Cleanup();
             }, null, timeout, Timeout.InfiniteTimeSpan);
+            if (tcs.Task.IsCompleted)
+                created.Dispose();
+            else
+                Volatile.Write(ref timer, created);
         }
 
         return tcs.Task;
@@ -574,30 +582,62 @@ public partial class Task
 
             public TTask Current => _current;
 
-            public async ValueTask<bool> MoveNextAsync()
+            public ValueTask<bool> MoveNextAsync()
             {
-                while (true)
+                _cancellationToken.ThrowIfCancellationRequested();
+                if (_owner.TryDequeue(out TTask item))
                 {
-                    _cancellationToken.ThrowIfCancellationRequested();
-                    if (_owner.TryDequeue(out TTask item))
+                    _current = item;
+                    return new ValueTask<bool>(true);
+                }
+
+                var tcs = new TaskCompletionSource<bool>();
+                _ = WaitNextLoopAsync(tcs);
+                return new ValueTask<bool>(tcs.Task);
+            }
+
+            private async Task WaitNextLoopAsync(TaskCompletionSource<bool> result)
+            {
+                try
+                {
+                    while (true)
                     {
-                        _current = item;
-                        return true;
+                        _cancellationToken.ThrowIfCancellationRequested();
+                        if (_owner.TryDequeue(out TTask item))
+                        {
+                            _current = item;
+                            result.TrySetResult(true);
+                            return;
+                        }
+                        bool hasMore = await _owner.WaitForNextAsync(_cancellationToken).ConfigureAwait(false);
+                        if (!hasMore && !_owner.TryDequeue(out item))
+                        {
+                            result.TrySetResult(false);
+                            return;
+                        }
+                        if (hasMore && _owner.TryDequeue(out item))
+                        {
+                            _current = item;
+                            result.TrySetResult(true);
+                            return;
+                        }
                     }
-                    bool hasMore = await _owner.WaitForNextAsync(_cancellationToken).ConfigureAwait(false);
-                    if (!hasMore && !_owner.TryDequeue(out item))
-                    {
-                        return false;
-                    }
-                    if (hasMore && _owner.TryDequeue(out item))
-                    {
-                        _current = item;
-                        return true;
-                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    result.TrySetCanceled(_cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    result.TrySetException(ex);
                 }
             }
 
-            public ValueTask DisposeAsync() => default;
+            public ValueTask DisposeAsync()
+            {
+                _current = null!;
+                return default;
+            }
         }
     }
 
@@ -669,24 +709,33 @@ public partial class Task
         ITimer? timer = null;
         CancellationTokenRegistration ctr = default;
 
+        void Cleanup()
+        {
+            ITimer? t = Interlocked.Exchange(ref timer, null);
+            t?.Dispose();
+            ctr.Dispose();
+        }
+
         if (cancellationToken.CanBeCanceled)
         {
             ctr = cancellationToken.Register(() =>
             {
                 tcs.TrySetCanceled(cancellationToken);
-                timer?.Dispose();
-                ctr.Dispose();
+                Cleanup();
             });
         }
 
         if (delayMs > 0)
         {
-            timer = timeProvider.CreateTimer(_ =>
+            ITimer created = timeProvider.CreateTimer(_ =>
             {
                 tcs.TrySetResult();
-                timer?.Dispose();
-                ctr.Dispose();
+                Cleanup();
             }, null, delay, Timeout.InfiniteTimeSpan);
+            if (tcs.Task.IsCompleted)
+                created.Dispose();
+            else
+                Volatile.Write(ref timer, created);
         }
 
         return tcs.Task;
@@ -700,6 +749,8 @@ public partial class Task
         AsyncRuntimeNative.PostWork(() =>
         {
             if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
+            int? previousTaskId = s_currentTaskId;
+            s_currentTaskId = t.Id;
             try
             {
                 Task? inner = function();
@@ -715,6 +766,10 @@ public partial class Task
             {
                 t.TrySetException(ex);
             }
+            finally
+            {
+                s_currentTaskId = previousTaskId;
+            }
         });
         return t;
     }
@@ -727,6 +782,8 @@ public partial class Task
         AsyncRuntimeNative.PostWork(() =>
         {
             if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
+            int? previousTaskId = s_currentTaskId;
+            s_currentTaskId = t.Id;
             try
             {
                 Task<TResult>? inner = function();
@@ -741,6 +798,10 @@ public partial class Task
             catch (Exception ex)
             {
                 t.TrySetException(ex);
+            }
+            finally
+            {
+                s_currentTaskId = previousTaskId;
             }
         });
         return t;
@@ -1277,13 +1338,19 @@ public partial class Task<TResult>
         ITimer? timer = null;
         CancellationTokenRegistration ctr = default;
 
+        void Cleanup()
+        {
+            ITimer? t = Interlocked.Exchange(ref timer, null);
+            t?.Dispose();
+            ctr.Dispose();
+        }
+
         AddContinuation(() =>
         {
             if (IsFaulted) tcs.TrySetException(RawException ?? Exception!);
             else if (IsCanceled) tcs.TrySetCanceled();
             else tcs.TrySetResult(GetResultCore());
-            timer?.Dispose();
-            ctr.Dispose();
+            Cleanup();
         });
 
         if (cancellationToken.CanBeCanceled)
@@ -1291,19 +1358,21 @@ public partial class Task<TResult>
             ctr = cancellationToken.Register(() =>
             {
                 tcs.TrySetCanceled(cancellationToken);
-                timer?.Dispose();
-                ctr.Dispose();
+                Cleanup();
             });
         }
 
         if (timeoutMs > 0)
         {
-            timer = timeProvider.CreateTimer(_ =>
+            ITimer created = timeProvider.CreateTimer(_ =>
             {
                 tcs.TrySetException(new TimeoutException());
-                timer?.Dispose();
-                ctr.Dispose();
+                Cleanup();
             }, null, timeout, Timeout.InfiniteTimeSpan);
+            if (tcs.Task.IsCompleted)
+                created.Dispose();
+            else
+                Volatile.Write(ref timer, created);
         }
 
         return tcs.Task;

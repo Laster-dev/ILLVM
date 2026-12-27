@@ -33,11 +33,13 @@ namespace System.Threading
     /// <summary>标准 .NET 原生操作系统线程（底层通过 Win32 CreateThread，ARC 确定性清理）。</summary>
     public sealed class Thread : IDisposable
     {
+        private static int s_nextUnstartedId = 0x40000000;
         private ThreadStart _start;
         private IntPtr _handle;
         private bool _joined;
         private bool _started;
         private int _managedThreadId;
+        private int _pendingThreadId;
         private string _name;
         private bool _isBackground;
         private ThreadPriority _priority = ThreadPriority.Normal;
@@ -51,6 +53,9 @@ namespace System.Threading
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_thread_start_action")]
         private static extern IntPtr NativeStartThread(ThreadStart start);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_thread_get_id")]
+        private static extern int NativeGetThreadId(IntPtr hThread);
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_thread_set_priority")]
         private static extern int NativeSetPriority(IntPtr hThread, int priority);
@@ -80,7 +85,22 @@ namespace System.Threading
 
         public static Thread CurrentThread => new Thread(CurrentThreadId);
 
-        public int ManagedThreadId => _managedThreadId != 0 ? _managedThreadId : CurrentThreadId;
+        public int ManagedThreadId
+        {
+            get
+            {
+                int tid = Volatile.Read(ref _managedThreadId);
+                if (tid != 0) return tid;
+                int pending = Volatile.Read(ref _pendingThreadId);
+                if (pending == 0)
+                {
+                    pending = Interlocked.Increment(ref s_nextUnstartedId);
+                    int prev = Interlocked.CompareExchange(ref _pendingThreadId, pending, 0);
+                    if (prev != 0) pending = prev;
+                }
+                return pending;
+            }
+        }
         public string Name { get => _name; set => _name = value; }
         public bool IsBackground { get => _isBackground; set => _isBackground = value; }
         public bool IsThreadPoolThread => false;
@@ -147,11 +167,18 @@ namespace System.Threading
         /// <summary>启动操作系统线程执行委托。</summary>
         // 原生线程执行期间必须保持 Thread 实例存活：委托的 target 持有 this，
         // 原生线程退出时释放委托，Thread 才随最后一个引用确定销毁。
-        private void RunStart() => _start();
+        private void RunStart()
+        {
+            Volatile.Write(ref _managedThreadId, CurrentThreadId);
+            _start();
+        }
 
         public void Start()
         {
             _handle = NativeStartThread(RunStart);
+            int osTid = (nint)_handle != (nint)0 ? NativeGetThreadId(_handle) : 0;
+            if (osTid != 0)
+                Volatile.Write(ref _managedThreadId, osTid);
             _started = true;
             _joined = false;
             if (_priority != ThreadPriority.Normal && (nint)_handle != (nint)0)

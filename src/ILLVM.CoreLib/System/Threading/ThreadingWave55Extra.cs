@@ -70,7 +70,8 @@ namespace System.Threading
                 if (Interlocked.Exchange(ref finished, 1) != 0)
                     return;
 
-                timer?.Dispose();
+                ITimer? t = Interlocked.Exchange(ref timer, null);
+                t?.Dispose();
                 ctr.Dispose();
                 Volatile.Write(ref _waiting, 0);
                 if (canceled)
@@ -103,7 +104,11 @@ namespace System.Threading
 
             if (_timeProvider is not null)
             {
-                timer = _timeProvider.CreateTimer(_ => onTick(), null, TimeSpan.FromMilliseconds(delayMs), Timeout.InfiniteTimeSpan);
+                ITimer created = _timeProvider.CreateTimer(_ => onTick(), null, TimeSpan.FromMilliseconds(delayMs), Timeout.InfiniteTimeSpan);
+                if (Volatile.Read(ref finished) != 0)
+                    created.Dispose();
+                else
+                    Volatile.Write(ref timer, created);
             }
             else
             {
@@ -144,13 +149,13 @@ namespace System.Threading
         public static SafeWaitHandle GetSafeWaitHandle(this WaitHandle waitHandle)
         {
             ArgumentNullException.ThrowIfNull(waitHandle);
-            throw new PlatformNotSupportedException("WaitHandle does not yet have SafeWaitHandle backing storage.");
+            return waitHandle.SafeWaitHandle;
         }
 
         public static void SetSafeWaitHandle(this WaitHandle waitHandle, SafeWaitHandle? value)
         {
             ArgumentNullException.ThrowIfNull(waitHandle);
-            throw new PlatformNotSupportedException("WaitHandle does not yet have SafeWaitHandle backing storage.");
+            waitHandle.SetSafeWaitHandleCore(value);
         }
     }
 }
@@ -368,14 +373,21 @@ namespace System.Runtime.ExceptionServices
         public static Exception SetCurrentStackTrace(Exception source)
         {
             ArgumentNullException.ThrowIfNull(source);
-            throw new PlatformNotSupportedException("Runtime stack trace capture/mutation on Exception is not supported.");
+            if (source.StackTrace is not null)
+                throw new InvalidOperationException("The stack trace has already been set on this exception.");
+            string trace = new System.Diagnostics.StackTrace(1, true).ToString();
+            source.SetStackTraceText(trace);
+            return source;
         }
 
         public static Exception SetRemoteStackTrace(Exception source, string stackTrace)
         {
             ArgumentNullException.ThrowIfNull(source);
             ArgumentNullException.ThrowIfNull(stackTrace);
-            throw new PlatformNotSupportedException("Remote stack trace storage on Exception is not supported.");
+            if (source.StackTrace is not null)
+                throw new InvalidOperationException("The stack trace has already been set on this exception.");
+            source.SetRemoteStackTraceText(stackTrace + Environment.NewLine);
+            return source;
         }
     }
 
@@ -412,10 +424,52 @@ namespace System.Runtime
 
     public sealed class MemoryFailPoint : IDisposable
     {
+        private static long s_reservedBytes;
+        private readonly long _sizeBytes;
+        private IntPtr _reservedAddress;
+        private int _disposed;
+
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_pal_mem_get_available")]
+        private static extern int NativeGetAvailableMemory(out ulong availPageFile, out ulong availVirtual);
+
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_pal_mem_reserve")]
+        private static extern IntPtr NativeReserveMemory(nuint bytes);
+
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_pal_mem_release")]
+        private static extern int NativeReleaseMemory(IntPtr address);
+
         public MemoryFailPoint(int sizeInMegabytes)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sizeInMegabytes);
-            throw new PlatformNotSupportedException("OS virtual memory reservation/commit-charge query API is not yet exposed in PAL.");
+
+            ulong sizeBytes = (ulong)sizeInMegabytes << 20;
+            if (IntPtr.Size == 4 && sizeBytes > int.MaxValue)
+            {
+                throw new InsufficientMemoryException("Insufficient virtual address space for the requested MemoryFailPoint.");
+            }
+
+            if (NativeGetAvailableMemory(out ulong availPageFile, out ulong availVirtual) != 0)
+            {
+                long currentReserved = Volatile.Read(ref s_reservedBytes);
+                if (sizeBytes > availPageFile || (currentReserved > 0 && (ulong)currentReserved > availPageFile - sizeBytes))
+                {
+                    throw new InsufficientMemoryException("Insufficient available pagefile/commit memory for the requested MemoryFailPoint.");
+                }
+                if (sizeBytes > availVirtual)
+                {
+                    throw new InsufficientMemoryException("Insufficient available virtual address space for the requested MemoryFailPoint.");
+                }
+            }
+
+            IntPtr reserved = NativeReserveMemory((nuint)sizeBytes);
+            if (reserved == IntPtr.Zero)
+            {
+                throw new InsufficientMemoryException("Failed to reserve contiguous virtual address space for the requested MemoryFailPoint.");
+            }
+
+            _sizeBytes = (long)sizeBytes;
+            _reservedAddress = reserved;
+            Interlocked.Add(ref s_reservedBytes, _sizeBytes);
         }
 
         ~MemoryFailPoint()
@@ -431,6 +485,20 @@ namespace System.Runtime
 
         private void Dispose(bool disposing)
         {
+            _ = disposing;
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                IntPtr addr = _reservedAddress;
+                _reservedAddress = IntPtr.Zero;
+                if (addr != IntPtr.Zero)
+                {
+                    NativeReleaseMemory(addr);
+                }
+                if (_sizeBytes > 0)
+                {
+                    Interlocked.Add(ref s_reservedBytes, -_sizeBytes);
+                }
+            }
         }
     }
 

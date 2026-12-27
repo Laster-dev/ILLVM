@@ -416,13 +416,14 @@ namespace System.Threading
         private const long MaxSupportedTimeout = 0xfffffffe;
         private static long s_activeCount;
 
-        private readonly TimerCallback _callback;
-        private readonly object _state;
+        private TimerCallback _callback;
+        private object _state;
         private readonly Lock _sync = new Lock();
         private long _dueTimeMs;
         private long _periodMs;
         private int _changeVersion;
         private int _disposed;
+        private bool _workerRunning;
         private Thread _worker;
 
         public Timer(TimerCallback callback, int dueTime, int period)
@@ -433,10 +434,11 @@ namespace System.Threading
 
         private void StartWorkerIfNeededLocked()
         {
-            if (_disposed != 0 || _worker != null || _dueTimeMs < 0)
+            if (_disposed != 0 || _workerRunning || _dueTimeMs < 0)
                 return;
             _worker = new Thread(RunLoop);
             _worker.IsBackground = true;
+            _workerRunning = true;
             _worker.Start();
         }
 
@@ -449,12 +451,16 @@ namespace System.Threading
                 _sync.Enter();
                 try
                 {
-                    if (_disposed != 0) break;
+                    if (_disposed != 0)
+                    {
+                        _workerRunning = false;
+                        break;
+                    }
                     due = _dueTimeMs;
                     ver = _changeVersion;
                     if (due < 0)
                     {
-                        _worker = null;
+                        _workerRunning = false;
                         break;
                     }
                 }
@@ -466,19 +472,25 @@ namespace System.Threading
                 if (Volatile.Read(ref _disposed) != 0)
                     break;
 
-                _callback(_state);
+                TimerCallback cb = _callback;
+                object st = _state;
+                if (cb != null) cb(st);
 
                 long period;
                 _sync.Enter();
                 try
                 {
-                    if (_disposed != 0) break;
+                    if (_disposed != 0)
+                    {
+                        _workerRunning = false;
+                        break;
+                    }
                     if (_changeVersion != ver) continue;
                     period = _periodMs;
                     if (period < 0)
                     {
                         _dueTimeMs = -1;
-                        _worker = null;
+                        _workerRunning = false;
                         break;
                     }
                     _dueTimeMs = period;
@@ -511,6 +523,7 @@ namespace System.Threading
                 if (_disposed != 0) return false;
                 _disposed = 1;
                 _changeVersion++;
+                _workerRunning = false;
                 worker = _worker;
                 _worker = null;
             }
@@ -521,6 +534,13 @@ namespace System.Threading
             {
                 worker.Join();
             }
+            _sync.Enter();
+            try
+            {
+                _callback = null;
+                _state = null;
+            }
+            finally { _sync.Exit(); }
             return true;
         }
 

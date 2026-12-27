@@ -156,3 +156,69 @@ int32_t illvm_dir_find_next(void* find_handle, IllvmString** out_name, int32_t* 
     if (out_is_dir) *out_is_dir = is_dir;
     return 1;
 }
+
+int32_t illvm_fs_get_times(
+    IllvmString* path,
+    int64_t* out_creation_ticks,
+    int64_t* out_access_ticks,
+    int64_t* out_write_ticks)
+{
+    if (!path || path->length == 0) return 0;
+    return illvm_pal_fs_get_times(path->data, out_creation_ticks, out_access_ticks, out_write_ticks);
+}
+
+int32_t illvm_fs_set_times(
+    IllvmString* path,
+    int64_t creation_ticks,
+    int64_t access_ticks,
+    int64_t write_ticks)
+{
+    if (!path || path->length == 0) return 0;
+    return illvm_pal_fs_set_times(path->data, creation_ticks, access_ticks, write_ticks);
+}
+
+int32_t illvm_fs_create_symlink(IllvmString* link_path, IllvmString* target_path, int32_t is_dir) {
+    if (!link_path || !target_path || link_path->length == 0 || target_path->length == 0) return 0;
+    return illvm_pal_fs_create_symlink(link_path->data, target_path->data, is_dir);
+}
+
+int32_t illvm_fs_resolve_link_target(
+    IllvmString* path,
+    int32_t return_final,
+    IllvmString** out_target,
+    int32_t* out_is_dir)
+{
+    if (out_target && *out_target) {
+        illvm_arc_release(*out_target);
+        *out_target = (IllvmString*)0;
+    }
+    if (out_is_dir) *out_is_dir = 0;
+    if (!path || path->length == 0) return -1;
+
+    uint16_t* target_buf = (uint16_t*)0;
+    uint32_t  target_len = 0;
+    int32_t   is_dir     = 0;
+    int32_t   rc         = 0;
+
+    if (return_final) {
+        rc = illvm_pal_fs_resolve_final_target(path->data, &target_buf, &target_len, &is_dir);
+    } else {
+        rc = illvm_pal_fs_read_symlink(path->data, &target_buf, &target_len);
+        if (rc == 1) {
+            int32_t attr = illvm_pal_file_get_attributes(path->data);
+            is_dir = (attr >= 0 && (attr & 0x10) != 0) ? 1 : 0;
+        }
+    }
+
+    if (rc != 1) {
+        if (target_buf) illvm_pal_free(target_buf);
+        return rc;
+    }
+
+    IllvmString* s = illvm_string_from_utf16(target_buf, (int32_t)target_len);
+    illvm_pal_free(target_buf);
+    if (out_target) *out_target = s;
+    else illvm_arc_release(s);
+    if (out_is_dir) *out_is_dir = is_dir;
+    return 1;
+}

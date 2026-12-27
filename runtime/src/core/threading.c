@@ -117,3 +117,11 @@ int32_t illvm_volatile_read_bool(const int8_t* location) {
 void illvm_volatile_write_bool(int8_t* location, int32_t value) {
     __atomic_store_n(location, value ? 1 : 0, __ATOMIC_RELEASE);
 }
+
+int32_t illvm_sync_wait_multiple(void* const* handles, int32_t count, int32_t wait_all, int32_t timeout_ms) {
+    return illvm_pal_sync_wait_multiple(handles, count, wait_all, timeout_ms);
+}
+
+int32_t illvm_sync_signal_and_wait(void* to_signal, void* to_wait_on, int32_t timeout_ms) {
+    return illvm_pal_sync_signal_and_wait(to_signal, to_wait_on, timeout_ms);
+}

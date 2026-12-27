@@ -19,8 +19,74 @@ typedef int32_t BOOL;
 #define OPEN_EXISTING           3u
 #define OPEN_ALWAYS             4u
 #define TRUNCATE_EXISTING       5u
-#define FILE_ATTRIBUTE_DIRECTORY 0x00000010u
-#define FILE_ATTRIBUTE_NORMAL   0x00000080u
+#define FILE_ATTRIBUTE_DIRECTORY             0x00000010u
+#define FILE_ATTRIBUTE_NORMAL                0x00000080u
+#define FILE_ATTRIBUTE_REPARSE_POINT         0x00000400u
+#define FILE_WRITE_ATTRIBUTES                0x00000100u
+#define FILE_FLAG_OPEN_REPARSE_POINT         0x00200000u
+#define FILE_FLAG_BACKUP_SEMANTICS           0x02000000u
+#define FILE_FLAG_FIRST_PIPE_INSTANCE        0x00080000u
+#define FILE_FLAG_OVERLAPPED                 0x40000000u
+#define PIPE_ACCESS_INBOUND                  0x00000001u
+#define PIPE_TYPE_BYTE                       0x00000000u
+#define PIPE_READMODE_BYTE                   0x00000000u
+#define PIPE_WAIT                            0x00000000u
+#define SYMBOLIC_LINK_FLAG_DIRECTORY         0x00000001u
+#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x00000002u
+#define FSCTL_GET_REPARSE_POINT              0x000900A8u
+#define IO_REPARSE_TAG_SYMLINK               0xA000000Cu
+#define IO_REPARSE_TAG_MOUNT_POINT           0xA0000003u
+#define MAXIMUM_REPARSE_DATA_BUFFER_SIZE     16384u
+#define ERROR_INVALID_PARAMETER              87u
+#define DOTNET_FILETIME_OFFSET               504911232000000000LL
+
+typedef struct {
+    DWORD dwLowDateTime;
+    DWORD dwHighDateTime;
+} WIN32_FILETIME;
+
+typedef struct {
+    DWORD          dwFileAttributes;
+    WIN32_FILETIME ftCreationTime;
+    WIN32_FILETIME ftLastAccessTime;
+    WIN32_FILETIME ftLastWriteTime;
+    DWORD          nFileSizeHigh;
+    DWORD          nFileSizeLow;
+} WIN32_FILE_ATTRIBUTE_DATA;
+
+typedef struct {
+    DWORD          dwFileAttributes;
+    WIN32_FILETIME ftCreationTime;
+    WIN32_FILETIME ftLastAccessTime;
+    WIN32_FILETIME ftLastWriteTime;
+    DWORD          dwVolumeSerialNumber;
+    DWORD          nFileSizeHigh;
+    DWORD          nFileSizeLow;
+    DWORD          nNumberOfLinks;
+    DWORD          nFileIndexHigh;
+    DWORD          nFileIndexLow;
+} BY_HANDLE_FILE_INFORMATION;
+
+typedef struct {
+    uint32_t ReparseTag;
+    uint16_t ReparseDataLength;
+    uint16_t Reserved;
+    uint16_t SubstituteNameOffset;
+    uint16_t SubstituteNameLength;
+    uint16_t PrintNameOffset;
+    uint16_t PrintNameLength;
+    uint32_t Flags;
+} REPARSE_SYMLINK_HEADER;
+
+typedef struct {
+    uint32_t ReparseTag;
+    uint16_t ReparseDataLength;
+    uint16_t Reserved;
+    uint16_t SubstituteNameOffset;
+    uint16_t SubstituteNameLength;
+    uint16_t PrintNameOffset;
+    uint16_t PrintNameLength;
+} REPARSE_MOUNT_HEADER;
 
 typedef struct {
     DWORD    dwFileAttributes;
@@ -66,6 +132,32 @@ __declspec(dllimport) BOOL   __stdcall ReadFile(
 __declspec(dllimport) BOOL   __stdcall WriteFile(
     HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite,
     DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
+__declspec(dllimport) BOOL   __stdcall GetFileAttributesExW(
+    const uint16_t* lpFileName, DWORD fInfoLevelId, void* lpFileInformation);
+__declspec(dllimport) BOOL   __stdcall GetFileTime(
+    HANDLE hFile, WIN32_FILETIME* lpCreationTime,
+    WIN32_FILETIME* lpLastAccessTime, WIN32_FILETIME* lpLastWriteTime);
+__declspec(dllimport) BOOL   __stdcall SetFileTime(
+    HANDLE hFile, const WIN32_FILETIME* lpCreationTime,
+    const WIN32_FILETIME* lpLastAccessTime, const WIN32_FILETIME* lpLastWriteTime);
+__declspec(dllimport) BOOL   __stdcall GetFileInformationByHandle(
+    HANDLE hFile, BY_HANDLE_FILE_INFORMATION* lpFileInformation);
+__declspec(dllimport) uint8_t __stdcall CreateSymbolicLinkW(
+    const uint16_t* lpSymlinkFileName, const uint16_t* lpTargetFileName, DWORD dwFlags);
+__declspec(dllimport) BOOL   __stdcall DeviceIoControl(
+    HANDLE hDevice, DWORD dwIoControlCode,
+    void* lpInBuffer, DWORD nInBufferSize,
+    void* lpOutBuffer, DWORD nOutBufferSize,
+    DWORD* lpBytesReturned, void* lpOverlapped);
+__declspec(dllimport) DWORD  __stdcall GetFinalPathNameByHandleW(
+    HANDLE hFile, uint16_t* lpszFilePath, DWORD cchFilePath, DWORD dwFlags);
+__declspec(dllimport) BOOL   __stdcall CreatePipe(
+    HANDLE* hReadPipe, HANDLE* hWritePipe, void* lpPipeAttributes, DWORD nSize);
+__declspec(dllimport) HANDLE __stdcall CreateNamedPipeW(
+    const uint16_t* lpName, DWORD dwOpenMode, DWORD dwPipeMode,
+    DWORD nMaxInstances, DWORD nOutBufferSize, DWORD nInBufferSize,
+    DWORD nDefaultTimeOut, void* lpSecurityAttributes);
+__declspec(dllimport) DWORD  __stdcall GetCurrentProcessId(void);
 
 int32_t illvm_pal_file_write_all(const uint16_t* path, const void* data, uint32_t length) {
     if (!path) return 0;
@@ -304,4 +396,389 @@ int32_t illvm_pal_dir_find_next(void* find_handle, uint16_t* name_buf, uint32_t 
 
 void illvm_pal_dir_find_close(void* find_handle) {
     if (find_handle) FindClose((HANDLE)find_handle);
+}
+
+static int64_t filetime_to_dotnet_ticks(WIN32_FILETIME ft) {
+    uint64_t raw = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    return (int64_t)raw + DOTNET_FILETIME_OFFSET;
+}
+
+static int32_t dotnet_ticks_to_filetime(int64_t ticks, WIN32_FILETIME* out_ft) {
+    if (ticks < DOTNET_FILETIME_OFFSET) return 0;
+    uint64_t raw = (uint64_t)(ticks - DOTNET_FILETIME_OFFSET);
+    out_ft->dwLowDateTime  = (DWORD)(raw & 0xFFFFFFFFu);
+    out_ft->dwHighDateTime = (DWORD)(raw >> 32);
+    return 1;
+}
+
+int32_t illvm_pal_fs_get_attributes_handle(void* handle) {
+    if (!handle || handle == INVALID_HANDLE_VALUE) return -1;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle((HANDLE)handle, &info)) return -1;
+    return (int32_t)info.dwFileAttributes;
+}
+
+int32_t illvm_pal_fs_get_times(
+    const uint16_t* path,
+    int64_t* out_creation_ticks,
+    int64_t* out_access_ticks,
+    int64_t* out_write_ticks)
+{
+    if (!path) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(path, 0 /* GetFileExInfoStandard */, &data)) return 0;
+    if (out_creation_ticks) *out_creation_ticks = filetime_to_dotnet_ticks(data.ftCreationTime);
+    if (out_access_ticks)   *out_access_ticks   = filetime_to_dotnet_ticks(data.ftLastAccessTime);
+    if (out_write_ticks)    *out_write_ticks    = filetime_to_dotnet_ticks(data.ftLastWriteTime);
+    return 1;
+}
+
+int32_t illvm_pal_fs_set_times(
+    const uint16_t* path,
+    int64_t creation_ticks,
+    int64_t access_ticks,
+    int64_t write_ticks)
+{
+    if (!path) return 0;
+    WIN32_FILETIME ftC, ftA, ftW;
+    const WIN32_FILETIME* pC = (const WIN32_FILETIME*)0;
+    const WIN32_FILETIME* pA = (const WIN32_FILETIME*)0;
+    const WIN32_FILETIME* pW = (const WIN32_FILETIME*)0;
+    if (creation_ticks >= 0) {
+        if (!dotnet_ticks_to_filetime(creation_ticks, &ftC)) return 0;
+        pC = &ftC;
+    }
+    if (access_ticks >= 0) {
+        if (!dotnet_ticks_to_filetime(access_ticks, &ftA)) return 0;
+        pA = &ftA;
+    }
+    if (write_ticks >= 0) {
+        if (!dotnet_ticks_to_filetime(write_ticks, &ftW)) return 0;
+        pW = &ftW;
+    }
+    HANDLE h = CreateFileW(
+        path,
+        FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        (void*)0,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        (void*)0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BOOL ok = SetFileTime(h, pC, pA, pW);
+    CloseHandle(h);
+    return ok ? 1 : 0;
+}
+
+int32_t illvm_pal_fs_get_times_handle(
+    void* handle,
+    int64_t* out_creation_ticks,
+    int64_t* out_access_ticks,
+    int64_t* out_write_ticks)
+{
+    if (!handle || handle == INVALID_HANDLE_VALUE) return 0;
+    WIN32_FILETIME ftC, ftA, ftW;
+    if (!GetFileTime((HANDLE)handle, &ftC, &ftA, &ftW)) return 0;
+    if (out_creation_ticks) *out_creation_ticks = filetime_to_dotnet_ticks(ftC);
+    if (out_access_ticks)   *out_access_ticks   = filetime_to_dotnet_ticks(ftA);
+    if (out_write_ticks)    *out_write_ticks    = filetime_to_dotnet_ticks(ftW);
+    return 1;
+}
+
+int32_t illvm_pal_fs_set_times_handle(
+    void* handle,
+    int64_t creation_ticks,
+    int64_t access_ticks,
+    int64_t write_ticks)
+{
+    if (!handle || handle == INVALID_HANDLE_VALUE) return 0;
+    WIN32_FILETIME ftC, ftA, ftW;
+    const WIN32_FILETIME* pC = (const WIN32_FILETIME*)0;
+    const WIN32_FILETIME* pA = (const WIN32_FILETIME*)0;
+    const WIN32_FILETIME* pW = (const WIN32_FILETIME*)0;
+    if (creation_ticks >= 0) {
+        if (!dotnet_ticks_to_filetime(creation_ticks, &ftC)) return 0;
+        pC = &ftC;
+    }
+    if (access_ticks >= 0) {
+        if (!dotnet_ticks_to_filetime(access_ticks, &ftA)) return 0;
+        pA = &ftA;
+    }
+    if (write_ticks >= 0) {
+        if (!dotnet_ticks_to_filetime(write_ticks, &ftW)) return 0;
+        pW = &ftW;
+    }
+    return SetFileTime((HANDLE)handle, pC, pA, pW) ? 1 : 0;
+}
+
+int32_t illvm_pal_fs_create_symlink(const uint16_t* link_path, const uint16_t* target_path, int32_t is_dir) {
+    if (!link_path || !target_path) return 0;
+    DWORD flags = is_dir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0u;
+    if (CreateSymbolicLinkW(link_path, target_path, flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+        return 1;
+    if (GetLastError() == ERROR_INVALID_PARAMETER) {
+        return CreateSymbolicLinkW(link_path, target_path, flags) ? 1 : 0;
+    }
+    return 0;
+}
+
+int32_t illvm_pal_fs_read_symlink(const uint16_t* path, uint16_t** out_target, uint32_t* out_len) {
+    if (out_target) *out_target = (uint16_t*)0;
+    if (out_len) *out_len = 0;
+    if (!path) return -1;
+
+    DWORD attr = GetFileAttributesW(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) return -1;
+    if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return 0;
+
+    HANDLE h = CreateFileW(
+        path,
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        (void*)0,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        (void*)0);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+
+    uint8_t* rdb = (uint8_t*)illvm_pal_alloc(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    if (!rdb) {
+        CloseHandle(h);
+        return -1;
+    }
+
+    DWORD bytes_returned = 0;
+    BOOL ok = DeviceIoControl(
+        h,
+        FSCTL_GET_REPARSE_POINT,
+        (void*)0, 0,
+        rdb, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+        &bytes_returned,
+        (void*)0);
+    CloseHandle(h);
+
+    if (!ok || bytes_returned < sizeof(REPARSE_MOUNT_HEADER)) {
+        illvm_pal_free(rdb);
+        return -1;
+    }
+
+    uint32_t tag = ((const REPARSE_MOUNT_HEADER*)rdb)->ReparseTag;
+    const uint8_t* path_buf = (const uint8_t*)0;
+    uint32_t header_size = 0;
+    uint16_t sub_off = 0, sub_len = 0, prt_off = 0, prt_len = 0;
+
+    if (tag == IO_REPARSE_TAG_SYMLINK) {
+        if (bytes_returned < sizeof(REPARSE_SYMLINK_HEADER)) {
+            illvm_pal_free(rdb);
+            return -1;
+        }
+        const REPARSE_SYMLINK_HEADER* hdr = (const REPARSE_SYMLINK_HEADER*)rdb;
+        sub_off = hdr->SubstituteNameOffset;
+        sub_len = hdr->SubstituteNameLength;
+        prt_off = hdr->PrintNameOffset;
+        prt_len = hdr->PrintNameLength;
+        header_size = (uint32_t)sizeof(REPARSE_SYMLINK_HEADER);
+        path_buf = rdb + header_size;
+    } else if (tag == IO_REPARSE_TAG_MOUNT_POINT) {
+        const REPARSE_MOUNT_HEADER* hdr = (const REPARSE_MOUNT_HEADER*)rdb;
+        sub_off = hdr->SubstituteNameOffset;
+        sub_len = hdr->SubstituteNameLength;
+        prt_off = hdr->PrintNameOffset;
+        prt_len = hdr->PrintNameLength;
+        header_size = (uint32_t)sizeof(REPARSE_MOUNT_HEADER);
+        path_buf = rdb + header_size;
+    } else {
+        illvm_pal_free(rdb);
+        return 0;
+    }
+
+    uint32_t use_off = (prt_len > 0) ? prt_off : sub_off;
+    uint32_t use_len = (prt_len > 0) ? prt_len : sub_len;
+    int32_t  used_sub = (prt_len == 0) ? 1 : 0;
+
+    if ((use_off & 1u) != 0 || (use_len & 1u) != 0 || use_off + use_len > bytes_returned - header_size) {
+        illvm_pal_free(rdb);
+        return -1;
+    }
+
+    const uint16_t* src = (const uint16_t*)(path_buf + use_off);
+    uint32_t chars = use_len / 2u;
+
+    /* 若回退到 SubstituteName 且含 \??\ 前缀（如 \??\C:\...），剥离内核对象前缀 */
+    if (used_sub && chars >= 6 &&
+        src[0] == '\\' && src[1] == '?' && src[2] == '?' && src[3] == '\\' && src[5] == ':') {
+        src += 4;
+        chars -= 4;
+    }
+
+    uint16_t* dst = (uint16_t*)illvm_pal_alloc((size_t)(chars + 1u) * sizeof(uint16_t));
+    if (!dst) {
+        illvm_pal_free(rdb);
+        return -1;
+    }
+    for (uint32_t i = 0; i < chars; i++) dst[i] = src[i];
+    dst[chars] = 0;
+
+    illvm_pal_free(rdb);
+    if (out_target) *out_target = dst;
+    else illvm_pal_free(dst);
+    if (out_len) *out_len = chars;
+    return 1;
+}
+
+int32_t illvm_pal_fs_resolve_final_target(
+    const uint16_t* path,
+    uint16_t** out_target,
+    uint32_t* out_len,
+    int32_t* out_is_dir)
+{
+    if (out_target) *out_target = (uint16_t*)0;
+    if (out_len) *out_len = 0;
+    if (out_is_dir) *out_is_dir = 0;
+    if (!path) return -1;
+
+    DWORD attr = GetFileAttributesW(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) return -1;
+    if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return 0;
+
+    HANDLE h = CreateFileW(
+        path,
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        (void*)0,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        (void*)0);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+
+    BY_HANDLE_FILE_INFORMATION info;
+    int32_t is_dir = 0;
+    if (GetFileInformationByHandle(h, &info)) {
+        is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+    }
+
+    DWORD needed = GetFinalPathNameByHandleW(h, (uint16_t*)0, 0, 0 /* FILE_NAME_NORMALIZED | VOLUME_NAME_DOS */);
+    if (needed == 0) {
+        CloseHandle(h);
+        return -1;
+    }
+
+    uint16_t* buf = (uint16_t*)illvm_pal_alloc((size_t)(needed + 1u) * sizeof(uint16_t));
+    if (!buf) {
+        CloseHandle(h);
+        return -1;
+    }
+
+    DWORD len = GetFinalPathNameByHandleW(h, buf, needed + 1u, 0);
+    CloseHandle(h);
+    if (len == 0 || len > needed) {
+        illvm_pal_free(buf);
+        return -1;
+    }
+
+    const uint16_t* start = buf;
+    uint32_t out_chars = (uint32_t)len;
+    if (out_chars >= 8 &&
+        buf[0] == '\\' && buf[1] == '\\' && buf[2] == '?' && buf[3] == '\\' &&
+        buf[4] == 'U'  && buf[5] == 'N'  && buf[6] == 'C' && buf[7] == '\\') {
+        /* \\?\UNC\server\share -> \\server\share */
+        buf[6] = '\\';
+        start = buf + 6;
+        out_chars -= 6;
+    } else if (out_chars >= 4 &&
+               buf[0] == '\\' && buf[1] == '\\' && buf[2] == '?' && buf[3] == '\\') {
+        /* \\?\C:\path -> C:\path */
+        start = buf + 4;
+        out_chars -= 4;
+    }
+
+    if (start != buf) {
+        for (uint32_t i = 0; i < out_chars; i++) buf[i] = start[i];
+        buf[out_chars] = 0;
+    }
+
+    if (out_target) *out_target = buf;
+    else illvm_pal_free(buf);
+    if (out_len) *out_len = out_chars;
+    if (out_is_dir) *out_is_dir = is_dir;
+    return 1;
+}
+
+static uint64_t g_anon_pipe_seq = 0;
+
+static void append_hex_u64(uint16_t* dst, uint32_t* pos, uint64_t val) {
+    static const uint16_t hex[16] = {
+        '0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f'
+    };
+    for (int i = 15; i >= 0; i--) {
+        dst[(*pos)++] = hex[(val >> (i * 4)) & 0xFu];
+    }
+}
+
+int32_t illvm_pal_fs_create_anonymous_pipe(
+    void** out_read_handle,
+    void** out_write_handle,
+    int32_t async_read,
+    int32_t async_write)
+{
+    if (!out_read_handle || !out_write_handle) return 0;
+    *out_read_handle = (void*)0;
+    *out_write_handle = (void*)0;
+
+    if (!async_read && !async_write) {
+        HANDLE hRead = (HANDLE)0;
+        HANDLE hWrite = (HANDLE)0;
+        if (!CreatePipe(&hRead, &hWrite, (void*)0, 0)) return 0;
+        *out_read_handle = hRead;
+        *out_write_handle = hWrite;
+        return 1;
+    }
+
+    /* Windows CreatePipe 不支持 OVERLAPPED，异步管道通过唯一命名管道创建（对齐 .NET 11） */
+    static const uint16_t prefix[] = {
+        '\\','\\','.','\\','p','i','p','e','\\','i','l','l','v','m','.','a','n','o','n','.'
+    };
+    uint16_t name[96];
+    uint32_t pos = 0;
+    for (uint32_t i = 0; i < (uint32_t)(sizeof(prefix) / sizeof(prefix[0])); i++) {
+        name[pos++] = prefix[i];
+    }
+    uint64_t pid = (uint64_t)GetCurrentProcessId();
+    uint64_t seq = __atomic_add_fetch(&g_anon_pipe_seq, 1ULL, __ATOMIC_RELAXED);
+    append_hex_u64(name, &pos, pid);
+    name[pos++] = '.';
+    append_hex_u64(name, &pos, seq);
+    name[pos] = 0;
+
+    DWORD openMode = PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE;
+    if (async_read) openMode |= FILE_FLAG_OVERLAPPED;
+
+    HANDLE hRead = CreateNamedPipeW(
+        name,
+        openMode,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        1,
+        4096,
+        4096,
+        0,
+        (void*)0);
+    if (hRead == INVALID_HANDLE_VALUE) return 0;
+
+    DWORD writeFlags = async_write ? FILE_FLAG_OVERLAPPED : FILE_ATTRIBUTE_NORMAL;
+    HANDLE hWrite = CreateFileW(
+        name,
+        GENERIC_WRITE,
+        0,
+        (void*)0,
+        OPEN_EXISTING,
+        writeFlags,
+        (void*)0);
+    if (hWrite == INVALID_HANDLE_VALUE) {
+        CloseHandle(hRead);
+        return 0;
+    }
+
+    *out_read_handle = hRead;
+    *out_write_handle = hWrite;
+    return 1;
 }

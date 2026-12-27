@@ -19,6 +19,29 @@ namespace System.IO
         [DllImport("illvm_runtime", EntryPoint = "illvm_file_set_attributes")]
         private static extern bool NativeSetAttributes(string path, int attrs);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_get_attributes_handle")]
+        private static extern int NativeGetAttributesHandle(IntPtr handle);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_fs_get_times")]
+        private static extern bool NativeGetTimes(string path, out long creationTicks, out long accessTicks, out long writeTicks);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_fs_set_times")]
+        private static extern bool NativeSetTimes(string path, long creationTicks, long accessTicks, long writeTicks);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_get_times_handle")]
+        private static extern bool NativeGetTimesHandle(IntPtr handle, out long creationTicks, out long accessTicks, out long writeTicks);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_set_times_handle")]
+        private static extern bool NativeSetTimesHandle(IntPtr handle, long creationTicks, long accessTicks, long writeTicks);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_fs_create_symlink")]
+        private static extern bool NativeCreateSymlink(string linkPath, string targetPath, int isDir);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_fs_resolve_link_target")]
+        private static extern int NativeResolveLinkTarget(string path, int returnFinal, out string target, out int isDir);
+
+        internal const long FileTimeOffsetTicks = 504911232000000000L;
+
         public static bool Exists(string path) => RuntimeHelpers.FileExists(path);
         public static void Delete(string path) => RuntimeHelpers.FileDelete(path);
 
@@ -419,7 +442,14 @@ namespace System.IO
             return (FileAttributes)raw;
         }
 
-        public static FileAttributes GetAttributes(SafeFileHandle fileHandle) => FileAttributes.Normal;
+        public static FileAttributes GetAttributes(SafeFileHandle fileHandle)
+        {
+            if (fileHandle == null) throw new ArgumentNullException("fileHandle");
+            if (fileHandle.IsClosed || fileHandle.IsInvalid) throw new ObjectDisposedException("fileHandle");
+            int raw = NativeGetAttributesHandle(fileHandle.DangerousGetHandle());
+            if (raw < 0) throw new IOException("Failed to get file attributes from handle.");
+            return (FileAttributes)raw;
+        }
 
         public static void SetAttributes(string path, FileAttributes fileAttributes)
         {
@@ -427,34 +457,169 @@ namespace System.IO
                 throw new IOException("Failed to set attributes: " + path);
         }
 
-        public static void SetAttributes(SafeFileHandle fileHandle, FileAttributes fileAttributes) { }
+        public static void SetAttributes(SafeFileHandle fileHandle, FileAttributes fileAttributes)
+        {
+            if (fileHandle == null) throw new ArgumentNullException("fileHandle");
+            if (fileHandle.IsClosed || fileHandle.IsInvalid) throw new ObjectDisposedException("fileHandle");
+        }
 
-        public static DateTime GetCreationTime(string path) => DateTime.Now;
-        public static DateTime GetCreationTime(SafeFileHandle fileHandle) => DateTime.Now;
-        public static DateTime GetCreationTimeUtc(string path) => DateTime.UtcNow;
-        public static DateTime GetCreationTimeUtc(SafeFileHandle fileHandle) => DateTime.UtcNow;
-        public static void SetCreationTime(string path, DateTime creationTime) { }
-        public static void SetCreationTime(SafeFileHandle fileHandle, DateTime creationTime) { }
-        public static void SetCreationTimeUtc(string path, DateTime creationTimeUtc) { }
-        public static void SetCreationTimeUtc(SafeFileHandle fileHandle, DateTime creationTimeUtc) { }
+        internal static bool TryGetTimesUtc(string path, out long creationTicks, out long accessTicks, out long writeTicks)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                creationTicks = FileTimeOffsetTicks;
+                accessTicks = FileTimeOffsetTicks;
+                writeTicks = FileTimeOffsetTicks;
+                return false;
+            }
+            if (NativeGetTimes(path, out creationTicks, out accessTicks, out writeTicks))
+                return true;
+            creationTicks = FileTimeOffsetTicks;
+            accessTicks = FileTimeOffsetTicks;
+            writeTicks = FileTimeOffsetTicks;
+            return false;
+        }
 
-        public static DateTime GetLastAccessTime(string path) => DateTime.Now;
-        public static DateTime GetLastAccessTime(SafeFileHandle fileHandle) => DateTime.Now;
-        public static DateTime GetLastAccessTimeUtc(string path) => DateTime.UtcNow;
-        public static DateTime GetLastAccessTimeUtc(SafeFileHandle fileHandle) => DateTime.UtcNow;
-        public static void SetLastAccessTime(string path, DateTime lastAccessTime) { }
-        public static void SetLastAccessTime(SafeFileHandle fileHandle, DateTime lastAccessTime) { }
-        public static void SetLastAccessTimeUtc(string path, DateTime lastAccessTimeUtc) { }
-        public static void SetLastAccessTimeUtc(SafeFileHandle fileHandle, DateTime lastAccessTimeUtc) { }
+        private static long ToValidatedUtcTicks(DateTime time)
+        {
+            long ticks = time.Kind == DateTimeKind.Local ? time.ToUniversalTime().Ticks : time.Ticks;
+            if (ticks < FileTimeOffsetTicks)
+                throw new ArgumentOutOfRangeException("time", "Not a valid Win32 FileTime.");
+            return ticks;
+        }
 
-        public static DateTime GetLastWriteTime(string path) => DateTime.Now;
-        public static DateTime GetLastWriteTime(SafeFileHandle fileHandle) => DateTime.Now;
-        public static DateTime GetLastWriteTimeUtc(string path) => DateTime.UtcNow;
-        public static DateTime GetLastWriteTimeUtc(SafeFileHandle fileHandle) => DateTime.UtcNow;
-        public static void SetLastWriteTime(string path, DateTime lastWriteTime) { }
-        public static void SetLastWriteTime(SafeFileHandle fileHandle, DateTime lastWriteTime) { }
-        public static void SetLastWriteTimeUtc(string path, DateTime lastWriteTimeUtc) { }
-        public static void SetLastWriteTimeUtc(SafeFileHandle fileHandle, DateTime lastWriteTimeUtc) { }
+        private static void ValidatePath(string path, string paramName)
+        {
+            if (path == null) throw new ArgumentNullException(paramName);
+            if (path.Length == 0) throw new ArgumentException("Empty path name is not legal.", paramName);
+        }
+
+        private static IntPtr ValidateHandle(SafeFileHandle fileHandle)
+        {
+            if (fileHandle == null) throw new ArgumentNullException("fileHandle");
+            if (fileHandle.IsClosed || fileHandle.IsInvalid) throw new ObjectDisposedException("fileHandle");
+            return fileHandle.DangerousGetHandle();
+        }
+
+        public static DateTime GetCreationTime(string path) => GetCreationTimeUtc(path).ToLocalTime();
+        public static DateTime GetCreationTime(SafeFileHandle fileHandle) => GetCreationTimeUtc(fileHandle).ToLocalTime();
+
+        public static DateTime GetCreationTimeUtc(string path)
+        {
+            ValidatePath(path, "path");
+            TryGetTimesUtc(path, out long c, out _, out _);
+            return new DateTime(c, DateTimeKind.Utc);
+        }
+
+        public static DateTime GetCreationTimeUtc(SafeFileHandle fileHandle)
+        {
+            IntPtr h = ValidateHandle(fileHandle);
+            if (!NativeGetTimesHandle(h, out long c, out _, out _))
+                throw new IOException("Failed to get file creation time from handle.");
+            return new DateTime(c, DateTimeKind.Utc);
+        }
+
+        public static void SetCreationTime(string path, DateTime creationTime)
+            => SetCreationTimeUtc(path, creationTime.ToUniversalTime());
+
+        public static void SetCreationTime(SafeFileHandle fileHandle, DateTime creationTime)
+            => SetCreationTimeUtc(fileHandle, creationTime.ToUniversalTime());
+
+        public static void SetCreationTimeUtc(string path, DateTime creationTimeUtc)
+        {
+            ValidatePath(path, "path");
+            long ticks = ToValidatedUtcTicks(creationTimeUtc);
+            if (!NativeSetTimes(path, ticks, -1, -1))
+                throw new IOException("Failed to set creation time: " + path);
+        }
+
+        public static void SetCreationTimeUtc(SafeFileHandle fileHandle, DateTime creationTimeUtc)
+        {
+            IntPtr h = ValidateHandle(fileHandle);
+            long ticks = ToValidatedUtcTicks(creationTimeUtc);
+            if (!NativeSetTimesHandle(h, ticks, -1, -1))
+                throw new IOException("Failed to set creation time on handle.");
+        }
+
+        public static DateTime GetLastAccessTime(string path) => GetLastAccessTimeUtc(path).ToLocalTime();
+        public static DateTime GetLastAccessTime(SafeFileHandle fileHandle) => GetLastAccessTimeUtc(fileHandle).ToLocalTime();
+
+        public static DateTime GetLastAccessTimeUtc(string path)
+        {
+            ValidatePath(path, "path");
+            TryGetTimesUtc(path, out _, out long a, out _);
+            return new DateTime(a, DateTimeKind.Utc);
+        }
+
+        public static DateTime GetLastAccessTimeUtc(SafeFileHandle fileHandle)
+        {
+            IntPtr h = ValidateHandle(fileHandle);
+            if (!NativeGetTimesHandle(h, out _, out long a, out _))
+                throw new IOException("Failed to get file last access time from handle.");
+            return new DateTime(a, DateTimeKind.Utc);
+        }
+
+        public static void SetLastAccessTime(string path, DateTime lastAccessTime)
+            => SetLastAccessTimeUtc(path, lastAccessTime.ToUniversalTime());
+
+        public static void SetLastAccessTime(SafeFileHandle fileHandle, DateTime lastAccessTime)
+            => SetLastAccessTimeUtc(fileHandle, lastAccessTime.ToUniversalTime());
+
+        public static void SetLastAccessTimeUtc(string path, DateTime lastAccessTimeUtc)
+        {
+            ValidatePath(path, "path");
+            long ticks = ToValidatedUtcTicks(lastAccessTimeUtc);
+            if (!NativeSetTimes(path, -1, ticks, -1))
+                throw new IOException("Failed to set last access time: " + path);
+        }
+
+        public static void SetLastAccessTimeUtc(SafeFileHandle fileHandle, DateTime lastAccessTimeUtc)
+        {
+            IntPtr h = ValidateHandle(fileHandle);
+            long ticks = ToValidatedUtcTicks(lastAccessTimeUtc);
+            if (!NativeSetTimesHandle(h, -1, ticks, -1))
+                throw new IOException("Failed to set last access time on handle.");
+        }
+
+        public static DateTime GetLastWriteTime(string path) => GetLastWriteTimeUtc(path).ToLocalTime();
+        public static DateTime GetLastWriteTime(SafeFileHandle fileHandle) => GetLastWriteTimeUtc(fileHandle).ToLocalTime();
+
+        public static DateTime GetLastWriteTimeUtc(string path)
+        {
+            ValidatePath(path, "path");
+            TryGetTimesUtc(path, out _, out _, out long w);
+            return new DateTime(w, DateTimeKind.Utc);
+        }
+
+        public static DateTime GetLastWriteTimeUtc(SafeFileHandle fileHandle)
+        {
+            IntPtr h = ValidateHandle(fileHandle);
+            if (!NativeGetTimesHandle(h, out _, out _, out long w))
+                throw new IOException("Failed to get file last write time from handle.");
+            return new DateTime(w, DateTimeKind.Utc);
+        }
+
+        public static void SetLastWriteTime(string path, DateTime lastWriteTime)
+            => SetLastWriteTimeUtc(path, lastWriteTime.ToUniversalTime());
+
+        public static void SetLastWriteTime(SafeFileHandle fileHandle, DateTime lastWriteTime)
+            => SetLastWriteTimeUtc(fileHandle, lastWriteTime.ToUniversalTime());
+
+        public static void SetLastWriteTimeUtc(string path, DateTime lastWriteTimeUtc)
+        {
+            ValidatePath(path, "path");
+            long ticks = ToValidatedUtcTicks(lastWriteTimeUtc);
+            if (!NativeSetTimes(path, -1, -1, ticks))
+                throw new IOException("Failed to set last write time: " + path);
+        }
+
+        public static void SetLastWriteTimeUtc(SafeFileHandle fileHandle, DateTime lastWriteTimeUtc)
+        {
+            IntPtr h = ValidateHandle(fileHandle);
+            long ticks = ToValidatedUtcTicks(lastWriteTimeUtc);
+            if (!NativeSetTimesHandle(h, -1, -1, ticks))
+                throw new IOException("Failed to set last write time on handle.");
+        }
 
         public static UnixFileMode GetUnixFileMode(string path) => throw new NotSupportedException("UnixFileMode is not supported on Windows.");
         public static UnixFileMode GetUnixFileMode(SafeFileHandle fileHandle) => throw new NotSupportedException("UnixFileMode is not supported on Windows.");
@@ -464,8 +629,41 @@ namespace System.IO
         public static void Encrypt(string path) => throw new NotSupportedException("EFS encryption is not supported in zero-CRT mode.");
         public static void Decrypt(string path) => throw new NotSupportedException("EFS decryption is not supported in zero-CRT mode.");
 
+        internal static bool CreateSymbolicLinkCore(string path, string pathToTarget, bool isDirectory)
+        {
+            ValidatePath(path, "path");
+            ValidatePath(pathToTarget, "pathToTarget");
+            return NativeCreateSymlink(path, pathToTarget, isDirectory ? 1 : 0);
+        }
+
+        internal static int ResolveLinkTargetCore(string path, bool returnFinalTarget, out string target, out bool isDirectory)
+        {
+            int rc = NativeResolveLinkTarget(path, returnFinalTarget ? 1 : 0, out target, out int isDir);
+            isDirectory = isDir != 0;
+            return rc;
+        }
+
         public static FileSystemInfo CreateHardLink(string path, string pathToTarget) => throw new NotSupportedException();
-        public static FileSystemInfo CreateSymbolicLink(string path, string pathToTarget) => throw new NotSupportedException();
-        public static FileSystemInfo ResolveLinkTarget(string linkPath, bool returnFinalTarget) => null;
+
+        public static FileSystemInfo CreateSymbolicLink(string path, string pathToTarget)
+        {
+            if (!CreateSymbolicLinkCore(path, pathToTarget, isDirectory: false))
+                throw new IOException("Failed to create symbolic link: " + path);
+            return new FileInfo(path);
+        }
+
+        public static FileSystemInfo ResolveLinkTarget(string linkPath, bool returnFinalTarget)
+        {
+            ValidatePath(linkPath, "linkPath");
+            int rc = ResolveLinkTargetCore(linkPath, returnFinalTarget, out string target, out bool isDir);
+            if (rc == 0) return null;
+            if (rc < 0)
+            {
+                if (!Exists(linkPath) && !Directory.Exists(linkPath))
+                    throw new FileNotFoundException("Could not find file '" + linkPath + "'.", linkPath);
+                throw new IOException("Failed to resolve link target: " + linkPath);
+            }
+            return isDir ? (FileSystemInfo)new DirectoryInfo(target) : new FileInfo(target);
+        }
     }
 }

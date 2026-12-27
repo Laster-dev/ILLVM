@@ -9,16 +9,23 @@ typedef uint32_t DWORD;
 typedef int32_t BOOL;
 typedef DWORD (__stdcall *Win32ThreadProc)(void* lpParameter);
 
-#define INFINITE 0xFFFFFFFFu
+#define INFINITE             0xFFFFFFFFu
+#define WAIT_OBJECT_0        0x00000000u
+#define WAIT_ABANDONED_0     0x00000080u
+#define WAIT_TIMEOUT         0x00000102u
+#define MAXIMUM_WAIT_OBJECTS 64
 
 __declspec(dllimport) HANDLE __stdcall CreateThread(
     void* lpThreadAttributes, size_t dwStackSize, Win32ThreadProc lpStartAddress,
     void* lpParameter, DWORD dwCreationFlags, DWORD* lpThreadId);
 __declspec(dllimport) DWORD  __stdcall WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds);
+__declspec(dllimport) DWORD  __stdcall WaitForMultipleObjects(DWORD nCount, const HANDLE* lpHandles, BOOL bWaitAll, DWORD dwMilliseconds);
+__declspec(dllimport) DWORD  __stdcall SignalObjectAndWait(HANDLE hObjectToSignal, HANDLE hObjectToWaitOn, DWORD dwMilliseconds, BOOL bAlertable);
 __declspec(dllimport) BOOL   __stdcall CloseHandle(HANDLE hObject);
 __declspec(dllimport) void   __stdcall Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL   __stdcall SwitchToThread(void);
 __declspec(dllimport) DWORD  __stdcall GetCurrentThreadId(void);
+__declspec(dllimport) DWORD  __stdcall GetThreadId(HANDLE Thread);
 __declspec(dllimport) void   __stdcall AcquireSRWLockExclusive(void* SRWLock);
 __declspec(dllimport) uint8_t __stdcall TryAcquireSRWLockExclusive(void* SRWLock);
 __declspec(dllimport) void   __stdcall ReleaseSRWLockExclusive(void* SRWLock);
@@ -79,6 +86,11 @@ int32_t illvm_pal_thread_yield(void) {
 
 int32_t illvm_pal_current_thread_id(void) {
     return (int32_t)GetCurrentThreadId();
+}
+
+int32_t illvm_pal_thread_get_id(void* handle) {
+    if (!handle) return 0;
+    return (int32_t)GetThreadId((HANDLE)handle);
 }
 
 typedef struct PalLock {
@@ -162,4 +174,27 @@ int32_t illvm_pal_semaphore_release(void* handle, int32_t release_count) {
     int32_t prev = 0;
     if (!ReleaseSemaphore((HANDLE)handle, release_count, &prev)) return -1;
     return prev;
+}
+
+int32_t illvm_pal_sync_wait_multiple(void* const* handles, int32_t count, int32_t wait_all, int32_t timeout_ms) {
+    if (!handles || count <= 0 || count > MAXIMUM_WAIT_OBJECTS) return -1;
+    DWORD ms = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
+    DWORD r = WaitForMultipleObjects((DWORD)count, (const HANDLE*)handles, wait_all ? 1 : 0, ms);
+    if (r >= WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + (DWORD)count)
+        return (int32_t)(r - WAIT_OBJECT_0);
+    if (r >= WAIT_ABANDONED_0 && r < WAIT_ABANDONED_0 + (DWORD)count)
+        return (int32_t)(0x80u + (r - WAIT_ABANDONED_0));
+    if (r == WAIT_TIMEOUT)
+        return (int32_t)WAIT_TIMEOUT;
+    return -1;
+}
+
+int32_t illvm_pal_sync_signal_and_wait(void* to_signal, void* to_wait_on, int32_t timeout_ms) {
+    if (!to_signal || !to_wait_on) return -1;
+    DWORD ms = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
+    DWORD r = SignalObjectAndWait((HANDLE)to_signal, (HANDLE)to_wait_on, ms, 0);
+    if (r == WAIT_OBJECT_0)    return 0;
+    if (r == WAIT_ABANDONED_0) return 0x80;
+    if (r == WAIT_TIMEOUT)     return (int32_t)WAIT_TIMEOUT;
+    return -1;
 }
