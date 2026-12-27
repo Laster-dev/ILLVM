@@ -337,10 +337,53 @@ namespace System.Security.Cryptography
 
     public partial class SignatureDescription
     {
-        public SignatureDescription(System.Security.SecurityElement el) => throw new PlatformNotSupportedException("SecurityElement-based SignatureDescription is not supported.");
-        public virtual AsymmetricSignatureDeformatter CreateDeformatter(AsymmetricAlgorithm key) => throw new PlatformNotSupportedException("Reflection-based CreateDeformatter is not supported.");
-        public virtual AsymmetricSignatureFormatter CreateFormatter(AsymmetricAlgorithm key) => throw new PlatformNotSupportedException("Reflection-based CreateFormatter is not supported.");
-        public virtual HashAlgorithm? CreateDigest() => throw new PlatformNotSupportedException("Reflection-based CreateDigest is not supported.");
+        public SignatureDescription(System.Security.SecurityElement el)
+        {
+            ArgumentNullException.ThrowIfNull(el);
+            KeyAlgorithm = el.SearchForTextOfTag("Key");
+            DigestAlgorithm = el.SearchForTextOfTag("Digest");
+            FormatterAlgorithm = el.SearchForTextOfTag("Formatter");
+            DeformatterAlgorithm = el.SearchForTextOfTag("Deformatter");
+        }
+
+        public virtual AsymmetricSignatureDeformatter CreateDeformatter(AsymmetricAlgorithm key)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            AsymmetricSignatureDeformatter def;
+            if (key is RSA)
+                def = new RSAPKCS1SignatureDeformatter(key);
+            else if (key is DSA)
+                def = new DSASignatureDeformatter(key);
+            else
+                throw new CryptographicException($"Unsupported signature deformatter algorithm '{DeformatterAlgorithm ?? key.GetType().Name}'.");
+            return def;
+        }
+
+        public virtual AsymmetricSignatureFormatter CreateFormatter(AsymmetricAlgorithm key)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            AsymmetricSignatureFormatter fmt;
+            if (key is RSA)
+                fmt = new RSAPKCS1SignatureFormatter(key);
+            else if (key is DSA)
+                fmt = new DSASignatureFormatter(key);
+            else
+                throw new CryptographicException($"Unsupported signature formatter algorithm '{FormatterAlgorithm ?? key.GetType().Name}'.");
+            return fmt;
+        }
+
+        public virtual HashAlgorithm? CreateDigest()
+        {
+            if (string.IsNullOrEmpty(DigestAlgorithm))
+                return null;
+            string alg = DigestAlgorithm!;
+            if (alg.IndexOf("SHA512", StringComparison.OrdinalIgnoreCase) >= 0) return SHA512.Create();
+            if (alg.IndexOf("SHA384", StringComparison.OrdinalIgnoreCase) >= 0) return SHA384.Create();
+            if (alg.IndexOf("SHA256", StringComparison.OrdinalIgnoreCase) >= 0) return SHA256.Create();
+            if (alg.IndexOf("SHA1", StringComparison.OrdinalIgnoreCase) >= 0) return SHA1.Create();
+            if (alg.IndexOf("MD5", StringComparison.OrdinalIgnoreCase) >= 0) return MD5.Create();
+            return null;
+        }
     }
 
     public sealed partial class SP800108HmacCounterKdf

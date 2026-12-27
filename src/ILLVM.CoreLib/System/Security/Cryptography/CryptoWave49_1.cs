@@ -249,8 +249,12 @@ namespace System.Security.Cryptography
             }
         }
 
-        public byte[] DeriveKeyMaterial(CngKey otherPartyPublicKey) =>
-            throw new PlatformNotSupportedException("DeriveKeyMaterial from CngKey requires native NCrypt interop.");
+        public byte[] DeriveKeyMaterial(CngKey otherPartyPublicKey)
+        {
+            ArgumentNullException.ThrowIfNull(otherPartyPublicKey);
+            using var otherEcdh = new ECDiffieHellmanCng(otherPartyPublicKey);
+            return DeriveKeyMaterial(otherEcdh.PublicKey);
+        }
 
         public override byte[] DeriveKeyTls(ECDiffieHellmanPublicKey otherPartyPublicKey, byte[] prfLabel, byte[] prfSeed)
         {

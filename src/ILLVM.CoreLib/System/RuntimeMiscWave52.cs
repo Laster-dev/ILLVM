@@ -1223,14 +1223,31 @@ namespace System.Threading
             return Change((long)dueTime, (long)period);
         }
 
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_pal_event_set")]
+        private static extern void NativeTimerNotifyEventSet(IntPtr handle);
+
         public bool Dispose(WaitHandle notifyObject)
         {
             ArgumentNullException.ThrowIfNull(notifyObject);
-            if (notifyObject is not EventWaitHandle eventWaitHandle)
-                throw new PlatformNotSupportedException("Timer.Dispose(WaitHandle) currently requires an EventWaitHandle because PAL lacks generic WaitHandle signaling.");
-
             bool disposedNow = DisposeCore();
-            eventWaitHandle.Set();
+            if (notifyObject is EventWaitHandle eventWaitHandle)
+            {
+                eventWaitHandle.Set();
+            }
+            else if (notifyObject is Semaphore semaphore)
+            {
+                semaphore.Release();
+            }
+            else if (notifyObject is Mutex mutex)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
+            else
+            {
+                IntPtr h = notifyObject.Handle;
+                if (h != IntPtr.Zero)
+                    NativeTimerNotifyEventSet(h);
+            }
             return disposedNow;
         }
 

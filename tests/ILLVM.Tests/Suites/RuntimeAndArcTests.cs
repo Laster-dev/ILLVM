@@ -870,4 +870,190 @@ public static class RuntimeAndArcTests
         }
     }
 
+    [IllvmTest("runtime", Name = "WindowsComWinRtAndPnseParity", Order = 280)]
+    public static void TestWindowsComWinRtAndPnseParity()
+    {
+        string code = """
+            using System;
+            using System.Collections;
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            using System.Runtime.InteropServices.Marshalling;
+            using System.Runtime.InteropServices.WindowsRuntime;
+            using System.Security;
+            using System.Security.Cryptography;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            public sealed class MyComTarget
+            {
+                public int Value;
+                public MyComTarget(int v) { Value = v; }
+            }
+
+            public sealed unsafe class TestComWrappers : ComWrappers
+            {
+                public static readonly Guid IID_IMyTarget = new Guid("12345678-1234-5678-9ABC-DEF012345678");
+                private ComInterfaceEntry _entry;
+                private IntPtr* _vtbl;
+
+                public TestComWrappers()
+                {
+                    GetIUnknownImpl(out IntPtr qi, out IntPtr addRef, out IntPtr release);
+                    _vtbl = (IntPtr*)Marshal.AllocCoTaskMem(IntPtr.Size * 3);
+                    _vtbl[0] = qi;
+                    _vtbl[1] = addRef;
+                    _vtbl[2] = release;
+                    _entry = new ComInterfaceEntry { IID = IID_IMyTarget, Vtable = (IntPtr)_vtbl };
+                }
+
+                public void FreeVtbl()
+                {
+                    if (_vtbl != null) { Marshal.FreeCoTaskMem((IntPtr)_vtbl); _vtbl = null; }
+                }
+
+                protected override ComInterfaceEntry* ComputeVtables(object obj, CreateComInterfaceFlags flags, out int count)
+                {
+                    if (obj is MyComTarget)
+                    {
+                        fixed (ComInterfaceEntry* p = &_entry) { count = 1; return p; }
+                    }
+                    count = 0;
+                    return null;
+                }
+
+                protected override object CreateObject(IntPtr externalComObject, CreateObjectFlags flags)
+                    => new ComObject(externalComObject);
+
+                protected override void ReleaseObjects(IEnumerable objects) { }
+            }
+
+            public class Program
+            {
+                static unsafe bool TestComAndComWrappers()
+                {
+                    // 1. Real ole32 CoTaskMemAlloc/ReAlloc/Free + oleaut32 BSTR round-trip
+                    IntPtr mem = Marshal.AllocCoTaskMem(16);
+                    Marshal.WriteInt32(mem, 0x13572468);
+                    mem = Marshal.ReAllocCoTaskMem(mem, 64);
+                    bool coMemOk = Marshal.ReadInt32(mem) == 0x13572468;
+                    Marshal.FreeCoTaskMem(mem);
+
+                    IntPtr bstr = Marshal.StringToBSTR("ILLVM_COM_BSTR_测试");
+                    string bstrBack = Marshal.PtrToStringBSTR(bstr);
+                    Marshal.ZeroFreeBSTR(bstr);
+                    bool bstrOk = bstrBack == "ILLVM_COM_BSTR_测试";
+
+                    // 2. Real ComWrappers CCW + QueryInterface + ComInterfaceDispatch.GetInstance<T> + RCW identity
+                    var cw = new TestComWrappers();
+                    var target = new MyComTarget(4242);
+                    IntPtr pUnk = cw.GetOrCreateComInterfaceForObject(target, CreateComInterfaceFlags.None);
+                    bool qiOk = false;
+                    bool dispatchOk = false;
+                    bool rcwOk = false;
+                    try
+                    {
+                        Guid iid = TestComWrappers.IID_IMyTarget;
+                        int hr = Marshal.QueryInterface(pUnk, ref iid, out IntPtr pTarget);
+                        qiOk = hr == 0 && pTarget != IntPtr.Zero;
+                        if (qiOk)
+                        {
+                            MyComTarget roundTripped = ComWrappers.ComInterfaceDispatch.GetInstance<MyComTarget>((ComWrappers.ComInterfaceDispatch*)pTarget);
+                            dispatchOk = ReferenceEquals(roundTripped, target) && roundTripped.Value == 4242;
+
+                            var rcw1 = (ComObject)cw.GetOrCreateObjectForComInstance(pTarget, CreateObjectFlags.None);
+                            var rcw2 = (ComObject)cw.GetOrCreateObjectForComInstance(pUnk, CreateObjectFlags.None);
+                            rcwOk = ReferenceEquals(rcw1, rcw2);
+                            rcw1.Dispose();
+                            Marshal.Release(pTarget);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.Release(pUnk);
+                        cw.FreeVtbl();
+                    }
+
+                    bool hrOk = Marshal.GetExceptionForHR(unchecked((int)0x80004002)) is InvalidCastException;
+                    return coMemOk && bstrOk && qiOk && dispatchOk && rcwOk && hrOk;
+                }
+
+                static bool TestWinRtActivation()
+                {
+                    int initHr = WindowsRuntimeMarshal.Initialize(RoInitType.MultiThreaded);
+                    bool shouldUninit = initHr >= 0;
+                    try
+                    {
+                        using var hs = new HStringHandle("Windows.Data.Json.JsonObject");
+                        bool hstrOk = hs.ToString() == "Windows.Data.Json.JsonObject";
+
+                        // Activate real WinRT Windows.Data.Json.JsonObject via combase.dll RoActivateInstance
+                        IntPtr jsonObj = WindowsRuntimeMarshal.ActivateInstance("Windows.Data.Json.JsonObject");
+                        bool actOk = jsonObj != IntPtr.Zero;
+                        if (actOk)
+                        {
+                            Guid iidIInspectable = new Guid("AF86E2E0-B12D-4c6a-9C5A-D7AA65101E90");
+                            int hrQi = Marshal.QueryInterface(jsonObj, ref iidIInspectable, out IntPtr insp);
+                            actOk = hrQi == 0 && insp != IntPtr.Zero;
+                            if (insp != IntPtr.Zero) Marshal.Release(insp);
+                            Marshal.Release(jsonObj);
+                        }
+                        return hstrOk && actOk;
+                    }
+                    finally
+                    {
+                        if (shouldUninit) WindowsRuntimeMarshal.Uninitialize();
+                    }
+                }
+
+                static bool TestPnseClosures()
+                {
+                    // 1. Timer.Dispose(WaitHandle) with Semaphore
+                    using var sem = new Semaphore(0, 1);
+                    var timer = new Timer(_ => { }, null, 10000, Timeout.Infinite);
+                    bool timerOk = timer.Dispose(sem) && sem.WaitOne(1000);
+
+                    // 2. SignatureDescription (SecurityElement + CreateDigest + CreateFormatter/Deformatter)
+                    var el = new SecurityElement("SignatureDescription");
+                    el.AddChild(new SecurityElement("Digest", "SHA256"));
+                    var sd = new SignatureDescription(el);
+                    using HashAlgorithm digest = sd.CreateDigest();
+                    using var rsa = RSA.Create(2048);
+                    var fmt = sd.CreateFormatter(rsa);
+                    var def = sd.CreateDeformatter(rsa);
+                    bool sigDescOk = digest != null && fmt != null && def != null;
+
+                    // 3. PQC CNG GetKey + CngKey ctors
+                    using var mlkem = new MLKemCng(MLKemAlgorithm.MLKem768);
+                    CngKey kemKey = mlkem.GetKey();
+                    using var mlkem2 = new MLKemCng(kemKey);
+                    using var mldsa = new MLDsaCng(MLDsaAlgorithm.MLDsa65);
+                    CngKey dsaKey = mldsa.GetKey();
+                    using var mldsa2 = new MLDsaCng(dsaKey);
+                    using var slh = new SlhDsaCng(SlhDsaAlgorithm.SlhDsaSha2_128s);
+                    CngKey slhKey = slh.GetKey();
+                    using var slh2 = new SlhDsaCng(slhKey);
+                    bool pqcCngOk = kemKey != null && dsaKey != null && slhKey != null && mlkem2 != null && mldsa2 != null && slh2 != null;
+
+                    // 4. AsyncHelpers.UnsafeAwaitAwaiter
+                    AsyncHelpers.UnsafeAwaitAwaiter(Task.Delay(10).GetAwaiter());
+                    return timerOk && sigDescOk && pqcCngOk;
+                }
+
+                public static int Main()
+                {
+                    bool com = TestComAndComWrappers();
+                    bool winrt = TestWinRtActivation();
+                    bool pnse = TestPnseClosures();
+                    bool all = com && winrt && pnse;
+                    Console.WriteLine($"COM={com} WINRT={winrt} PNSE={pnse}");
+                    Console.WriteLine($"COM_WINRT_PNSE_OK={all}");
+                    return all ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("WindowsComWinRtAndPnseParity", "WinComWinRtTest", code, "COM_WINRT_PNSE_OK=True", allowUnsafe: true);
+    }
+
 }

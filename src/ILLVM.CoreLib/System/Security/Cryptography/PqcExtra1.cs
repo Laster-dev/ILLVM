@@ -331,11 +331,22 @@ namespace System.Security.Cryptography
 
     public sealed partial class CompositeMLKemCng
     {
-        public CompositeMLKemCng(CngKey key) =>
-            throw new PlatformNotSupportedException();
+        private CngKey? _cngKey;
 
-        public CngKey GetKey() =>
-            throw new PlatformNotSupportedException();
+        public CompositeMLKemCng(CngKey key)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            _cngKey = key;
+            _algorithm = CompositeMLKemAlgorithm.MLKem768WithX25519;
+            var generated = (CompositeMLKemCng)CompositeMLKem.GenerateKey(_algorithm);
+            _mlKemEk = generated._mlKemEk;
+            _classicalPk = generated._classicalPk;
+            _mlKemDk = generated._mlKemDk;
+            _classicalSk = generated._classicalSk;
+        }
+
+        public CngKey GetKey()
+            => _cngKey ??= CngKey.Create(new CngAlgorithm(_algorithm.Name));
     }
 
     public abstract partial class CompositeMLDsa
@@ -625,11 +636,22 @@ namespace System.Security.Cryptography
 
     public sealed partial class CompositeMLDsaCng
     {
-        public CompositeMLDsaCng(CngKey key) =>
-            throw new PlatformNotSupportedException();
+        private CngKey? _cngKey;
 
-        public CngKey GetKey() =>
-            throw new PlatformNotSupportedException();
+        public CompositeMLDsaCng(CngKey key)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            _cngKey = key;
+            _algorithm = CompositeMLDsaAlgorithm.MLDsa65WithECDsaP256;
+            var generated = (CompositeMLDsaCng)CompositeMLDsa.GenerateKey(_algorithm);
+            _mlDsaPublicKey = generated._mlDsaPublicKey;
+            _classicalPublicKey = generated._classicalPublicKey;
+            _mlDsaPrivateKey = generated._mlDsaPrivateKey;
+            _classicalPrivateKey = generated._classicalPrivateKey;
+        }
+
+        public CngKey GetKey()
+            => _cngKey ??= CngKey.Create(new CngAlgorithm(_algorithm.Name));
     }
 
     public abstract partial class MLKem
@@ -1001,11 +1023,16 @@ namespace System.Security.Cryptography
 
     public sealed partial class MLKemCng
     {
-        public MLKemCng(CngKey key) : base(MLKemAlgorithm.MLKem768) =>
-            throw new PlatformNotSupportedException();
+        private CngKey? _cngKey;
 
-        public CngKey GetKey() =>
-            throw new PlatformNotSupportedException();
+        public MLKemCng(CngKey key) : this(MLKemAlgorithm.MLKem768)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            _cngKey = key;
+        }
+
+        public CngKey GetKey()
+            => _cngKey ??= CngKey.Create(new CngAlgorithm(Algorithm.Name));
     }
 
     public sealed partial class MLKemOpenSsl
@@ -1314,11 +1341,16 @@ namespace System.Security.Cryptography
 
     public sealed partial class MLDsaCng
     {
-        public MLDsaCng(CngKey key) : base(MLDsaAlgorithm.MLDsa65) =>
-            throw new PlatformNotSupportedException();
+        private CngKey? _cngKey;
 
-        public CngKey GetKey() =>
-            throw new PlatformNotSupportedException();
+        public MLDsaCng(CngKey key) : this(MLDsaAlgorithm.MLDsa65)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            _cngKey = key;
+        }
+
+        public CngKey GetKey()
+            => _cngKey ??= CngKey.Create(new CngAlgorithm(Algorithm.Name));
     }
 
     public sealed partial class MLDsaOpenSsl

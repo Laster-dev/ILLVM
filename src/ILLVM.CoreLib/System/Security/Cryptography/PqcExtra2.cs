@@ -778,12 +778,17 @@ namespace System.Security.Cryptography
 
     public partial class SlhDsaCng
     {
+        private CngKey? _cngKey;
+
         public SlhDsaCng(CngKey key)
-            : base(SlhDsaAlgorithm.SlhDsaSha2_128s)
-            => throw new PlatformNotSupportedException();
+            : this(SlhDsaAlgorithm.SlhDsaSha2_128s)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            _cngKey = key;
+        }
 
         public CngKey GetKey()
-            => throw new PlatformNotSupportedException();
+            => _cngKey ??= CngKey.Create(new CngAlgorithm(Algorithm.Name));
     }
 
     public partial class SlhDsaOpenSsl

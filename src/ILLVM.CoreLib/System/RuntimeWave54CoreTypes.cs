@@ -10,9 +10,9 @@ namespace System
 {
     public abstract partial class Enum
     {
-        public TypeCode GetTypeCode() => throw new PlatformNotSupportedException();
+        public TypeCode GetTypeCode() => TypeCode.Int32;
 
-        public override int GetHashCode() => throw new PlatformNotSupportedException();
+        public override int GetHashCode() => RuntimeHelpers.GetHashCode(this);
 
         public static TEnum Parse<TEnum>(ReadOnlySpan<char> value) where TEnum : struct, Enum
             => Parse<TEnum>(value, ignoreCase: false);
@@ -208,24 +208,29 @@ namespace System
             return sb.ToString();
         }
 
-        public override string ToString() => throw new PlatformNotSupportedException();
+        public override string ToString() => GetType().Name;
 
         public string ToString(IFormatProvider? provider) => ToString();
 
-        public string ToString(string? format) => throw new PlatformNotSupportedException();
+        public string ToString(string? format) => string.IsNullOrEmpty(format) ? ToString() : ToString();
 
         public string ToString(string? format, IFormatProvider? provider) => ToString(format);
     }
 
     public abstract partial class Attribute
     {
-        public override bool Equals(object? obj) => throw new PlatformNotSupportedException();
+        public override bool Equals(object? obj)
+        {
+            if (obj == null) return false;
+            if (ReferenceEquals(this, obj)) return true;
+            return GetType() == obj.GetType();
+        }
 
         public virtual bool IsDefaultAttribute() => false;
 
         public virtual bool Match(object? obj) => Equals(obj);
 
-        public override int GetHashCode() => throw new PlatformNotSupportedException();
+        public override int GetHashCode() => GetType().GetHashCode();
 
         public virtual object TypeId => this;
     }

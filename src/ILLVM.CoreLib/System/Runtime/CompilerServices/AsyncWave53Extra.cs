@@ -45,7 +45,9 @@ namespace System.Runtime.CompilerServices
                 return;
             }
 
-            throw new PlatformNotSupportedException();
+            using var done = new ManualResetEventSlim(false);
+            awaiter.OnCompleted(() => done.Set());
+            done.Wait();
         }
 
         public static void HandleAsyncEntryPoint(Task task)
@@ -53,7 +55,11 @@ namespace System.Runtime.CompilerServices
 
         public static void UnsafeAwaitAwaiter<TAwaiter>(TAwaiter awaiter)
             where TAwaiter : ICriticalNotifyCompletion
-            => throw new PlatformNotSupportedException();
+        {
+            using var done = new ManualResetEventSlim(false);
+            awaiter.UnsafeOnCompleted(() => done.Set());
+            done.Wait();
+        }
     }
 
     [Serializable]

@@ -67,7 +67,7 @@ namespace System.Runtime.InteropServices
     /// <summary>
     /// 标准 .NET 11 原生内存与互操作封送工具类（零 CRT，底层直调 Win32 ProcessHeap）。
     /// </summary>
-    public static unsafe class Marshal
+    public static unsafe partial class Marshal
     {
         [DllImport("kernel32.dll", EntryPoint = "GetProcessHeap")]
         private static extern IntPtr Win32GetProcessHeap();
@@ -93,7 +93,7 @@ namespace System.Runtime.InteropServices
         public static void ThrowExceptionForHR(int errorCode)
         {
             if (errorCode < 0)
-                throw new Exception("COM/Win32 HRESULT failed: 0x" + ((uint)errorCode).ToString("X8"));
+                throw GetExceptionForHR(errorCode);
         }
 
         public static IntPtr AllocHGlobal(int cb) => AllocHGlobal((IntPtr)cb);
@@ -114,8 +114,27 @@ namespace System.Runtime.InteropServices
             if (p != null) Win32HeapFree(Win32GetProcessHeap(), 0, p);
         }
 
-        public static IntPtr AllocCoTaskMem(int cb) => AllocHGlobal(cb);
-        public static void FreeCoTaskMem(IntPtr ptr) => FreeHGlobal(ptr);
+        public static IntPtr AllocCoTaskMem(int cb)
+        {
+            if (cb < 0) throw new ArgumentOutOfRangeException("cb");
+            void* p = NativeCoTaskMemAlloc((UIntPtr)(ulong)(cb == 0 ? 1 : cb));
+            if (p == null) throw new OutOfMemoryException("CoTaskMemAlloc failed.");
+            return (IntPtr)p;
+        }
+
+        public static IntPtr ReAllocCoTaskMem(IntPtr pv, int cb)
+        {
+            if (cb < 0) throw new ArgumentOutOfRangeException("cb");
+            void* p = NativeCoTaskMemRealloc(pv.ToPointer(), (UIntPtr)(ulong)(cb == 0 ? 1 : cb));
+            if (p == null) throw new OutOfMemoryException("CoTaskMemRealloc failed.");
+            return (IntPtr)p;
+        }
+
+        public static void FreeCoTaskMem(IntPtr ptr)
+        {
+            void* p = ptr.ToPointer();
+            if (p != null) NativeCoTaskMemFree(p);
+        }
 
         public static void ZeroFreeCoTaskMemUTF8(IntPtr s)
         {

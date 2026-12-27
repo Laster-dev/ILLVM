@@ -871,3 +871,27 @@ void* illvm_ncrypt_sign_hash(int64_t hKey, void* hashArr, int32_t flags) { (void
 int32_t illvm_ncrypt_verify_signature(int64_t hKey, void* hashArr, void* sigArr, int32_t flags) { (void)hKey; (void)hashArr; (void)sigArr; (void)flags; return 0; }
 void* illvm_ncrypt_encrypt(int64_t hKey, void* dataArr, int32_t flags) { (void)hKey; (void)dataArr; (void)flags; return illvm_array_alloc(0, 1, 0); }
 void* illvm_ncrypt_decrypt(int64_t hKey, void* dataArr, int32_t flags) { (void)hKey; (void)dataArr; (void)flags; return illvm_array_alloc(0, 1, 0); }
+
+/* COM / WinRT cross-platform stubs */
+void illvm_pal_com_get_iunknown_impl(void** a, void** b, void** c) { if (a) *a = 0; if (b) *b = 0; if (c) *c = 0; }
+void* illvm_pal_com_create_ccw(void* obj, const void* e, int32_t n) { (void)obj; (void)e; (void)n; return 0; }
+void* illvm_pal_com_dispatch_get_instance(void* p) { (void)p; return 0; }
+int32_t illvm_pal_com_query_interface(void* u, const void* i, void** o) { (void)u; (void)i; if (o) *o = 0; return (int32_t)0x80004002u; }
+int32_t illvm_pal_com_add_ref(void* u) { (void)u; return 0; }
+int32_t illvm_pal_com_release(void* u) { (void)u; return 0; }
+int32_t illvm_pal_com_initialize(uint32_t c) { (void)c; return (int32_t)0x80004001u; }
+void illvm_pal_com_uninitialize(void) {}
+int32_t illvm_pal_com_create_instance(const void* clsid, uint32_t ctx, const void* iid, void** o) { (void)clsid; (void)ctx; (void)iid; if (o) *o = 0; return (int32_t)0x80004001u; }
+void* illvm_pal_com_task_mem_alloc(size_t cb) { return illvm_pal_alloc(cb); }
+void* illvm_pal_com_task_mem_realloc(void* pv, size_t cb) { return (void)pv; return illvm_pal_alloc(cb); }
+void illvm_pal_com_task_mem_free(void* pv) { illvm_pal_free(pv); }
+void* illvm_pal_com_bstr_alloc(const uint16_t* s, int32_t l) { (void)s; (void)l; return 0; }
+void illvm_pal_com_bstr_free(void* b) { (void)b; }
+int32_t illvm_pal_com_bstr_len(void* b) { (void)b; return 0; }
+int32_t illvm_pal_winrt_init(int32_t t) { (void)t; return (int32_t)0x80004001u; }
+void illvm_pal_winrt_uninit(void) {}
+int32_t illvm_pal_winrt_hstring_create(const uint16_t* c, int32_t l, void** o) { (void)c; (void)l; if (o) *o = 0; return (int32_t)0x80004001u; }
+int32_t illvm_pal_winrt_hstring_delete(void* h) { (void)h; return (int32_t)0x80004001u; }
+const uint16_t* illvm_pal_winrt_hstring_buffer(void* h, int32_t* l) { (void)h; if (l) *l = 0; return 0; }
+int32_t illvm_pal_winrt_get_activation_factory(void* h, const void* i, void** o) { (void)h; (void)i; if (o) *o = 0; return (int32_t)0x80004001u; }
+int32_t illvm_pal_winrt_activate_instance(void* h, void** o) { (void)h; if (o) *o = 0; return (int32_t)0x80004001u; }
