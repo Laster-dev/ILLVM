@@ -45,12 +45,23 @@ namespace System.Runtime.InteropServices
     {
         public static Architecture OSArchitecture => Architecture.X64;
         public static Architecture ProcessArchitecture => Architecture.X64;
-        public static string OSDescription => "Microsoft Windows (x64)";
+        public static string OSDescription =>
+            OperatingSystem.IsLinux() ? "Linux" :
+            OperatingSystem.IsMacOS() ? "macOS" :
+            "Microsoft Windows (x64)";
         public static string FrameworkDescription => "ILLVM Native AOT (.NET 11 CoreLib)";
-        public static string RuntimeIdentifier => "win-x64";
+        public static string RuntimeIdentifier =>
+            OperatingSystem.IsLinux() ? "linux-x64" :
+            OperatingSystem.IsMacOS() ? "osx-arm64" :
+            "win-x64";
 
         public static bool IsOSPlatform(OSPlatform osPlatform)
-            => osPlatform == OSPlatform.Windows;
+        {
+            if (OperatingSystem.IsWindows()) return osPlatform == OSPlatform.Windows;
+            if (OperatingSystem.IsLinux()) return osPlatform == OSPlatform.Linux;
+            if (OperatingSystem.IsMacOS()) return osPlatform == OSPlatform.OSX;
+            return false;
+        }
     }
 
     /// <summary>

@@ -139,6 +139,9 @@ namespace System.IO
             _encoding = encoding ?? Encoding.UTF8;
             _leaveOpen = leaveOpen;
         }
+        public StreamWriter(Stream stream) : this(stream, null, -1, false) { }
+        public StreamWriter(Stream stream, Encoding encoding) : this(stream, encoding, -1, false) { }
+        public StreamWriter(Stream stream, Encoding encoding, int bufferSize) : this(stream, encoding, bufferSize, false) { }
         public StreamWriter(Stream stream, Encoding encoding, bool leaveOpen) : this(stream, encoding, 1024, leaveOpen) { }
 
         public StreamWriter(string path) : this(path, false, Encoding.UTF8, 1024) { }

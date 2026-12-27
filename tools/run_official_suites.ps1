@@ -101,6 +101,34 @@ $suites = @(
         Flags = @("--strip-dynamic")
         Files = "GenericVectorUnsupportedTests.cs"
         Extra = ""
+    },
+    @{
+        Name = "vectors_v3"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Numerics.Vectors\tests"
+        Flags = @("--fix-unsafe")
+        Files = "Vector3Tests.cs,MathHelper.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\GenericMathTestMemberData.cs"
+    },
+    @{
+        Name = "vectors_v4"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Numerics.Vectors\tests"
+        Flags = @("--fix-unsafe")
+        Files = "Vector4Tests.cs,MathHelper.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\GenericMathTestMemberData.cs"
+    },
+    @{
+        Name = "matrix3x2"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Numerics.Vectors\tests"
+        Flags = @("--fix-unsafe")
+        Files = "Matrix3x2Tests.cs,MathHelper.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\GenericMathTestMemberData.cs"
+    },
+    @{
+        Name = "plane_quaternion"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Numerics.Vectors\tests"
+        Flags = @("--fix-unsafe")
+        Files = "PlaneTests.cs,QuaternionTests.cs,MathHelper.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\GenericMathTestMemberData.cs"
     }
 )
 

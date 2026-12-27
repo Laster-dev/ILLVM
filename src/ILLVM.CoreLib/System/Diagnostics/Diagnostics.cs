@@ -1459,9 +1459,9 @@ namespace System.Runtime.InteropServices
         public IntPtr StandardInput { get; }
         public IntPtr StandardOutput { get; }
         public IntPtr StandardError { get; }
-        public byte* ResolvedPath { get; }
-        public byte** Arguments { get; }
-        public byte** EnvironmentVariables { get; }
+        public byte* ResolvedPath { get; private set; }
+        public byte** Arguments { get; private set; }
+        public byte** EnvironmentVariables { get; private set; }
 
         internal UnixProcessStartArguments(System.Diagnostics.ProcessStartInfo psi)
         {
@@ -1472,7 +1472,138 @@ namespace System.Runtime.InteropServices
         {
             if (startInfo == null) throw new ArgumentNullException("startInfo");
             if (callback == null) throw new ArgumentNullException("callback");
-            throw new PlatformNotSupportedException("UnixProcessStartArguments.Start is not supported on Windows.");
+            if (OperatingSystem.IsWindows())
+            {
+                throw new PlatformNotSupportedException("UnixProcessStartArguments.Start is not supported on Windows.");
+            }
+
+            if (startInfo.RedirectStandardInput || startInfo.RedirectStandardOutput || startInfo.RedirectStandardError)
+            {
+                throw new NotSupportedException("Standard stream redirection is not supported by UnixProcessStartArguments.Start.");
+            }
+
+            if (string.IsNullOrEmpty(startInfo.FileName))
+            {
+                throw new InvalidOperationException("The FileName property of ProcessStartInfo must be set.");
+            }
+
+            var args = new UnixProcessStartArguments(startInfo);
+            try
+            {
+                args.Populate();
+                int pid = callback(args);
+                return System.Diagnostics.Process.GetProcessById(pid);
+            }
+            finally
+            {
+                args.Release();
+            }
+        }
+
+        private void Populate()
+        {
+            string fileName = ProcessStartInfo.FileName;
+            ResolvedPath = AllocUtf8(ResolveExecutable(fileName));
+
+            var argv = new System.Collections.Generic.List<string> { fileName };
+            if (ProcessStartInfo.ArgumentList.Count > 0)
+            {
+                argv.AddRange(ProcessStartInfo.ArgumentList);
+            }
+            else if (!string.IsNullOrEmpty(ProcessStartInfo.Arguments))
+            {
+                argv.AddRange(ProcessStartInfo.Arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            }
+
+            Arguments = AllocUtf8Array(argv);
+
+            var envp = new System.Collections.Generic.List<string>();
+            foreach (System.Collections.Generic.KeyValuePair<string, string> kv in ProcessStartInfo.Environment)
+            {
+                if (kv.Value != null)
+                {
+                    envp.Add(kv.Key + "=" + kv.Value);
+                }
+            }
+
+            EnvironmentVariables = AllocUtf8Array(envp);
+        }
+
+        private void Release()
+        {
+            FreeUtf8Array(Arguments);
+            FreeUtf8Array(EnvironmentVariables);
+            if (ResolvedPath != null)
+            {
+                NativeMemory.Free(ResolvedPath);
+            }
+
+            ResolvedPath = null;
+            Arguments = null;
+            EnvironmentVariables = null;
+        }
+
+        private static string ResolveExecutable(string fileName)
+        {
+            if (fileName.IndexOf('/') >= 0)
+            {
+                return fileName;
+            }
+
+            string path = System.Environment.GetEnvironmentVariable("PATH");
+            if (!string.IsNullOrEmpty(path))
+            {
+                foreach (string dir in path.Split(':', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string candidate = dir + "/" + fileName;
+                    if (System.IO.File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            return fileName;
+        }
+
+        private static byte* AllocUtf8(string value)
+        {
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(value);
+            byte* p = (byte*)NativeMemory.Alloc((UIntPtr)(uint)(bytes.Length + 1));
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                p[i] = bytes[i];
+            }
+
+            p[bytes.Length] = 0;
+            return p;
+        }
+
+        private static byte** AllocUtf8Array(System.Collections.Generic.List<string> values)
+        {
+            byte** array = (byte**)NativeMemory.Alloc((UIntPtr)(uint)(values.Count + 1), (UIntPtr)(uint)sizeof(byte*));
+            for (int i = 0; i < values.Count; i++)
+            {
+                array[i] = AllocUtf8(values[i]);
+            }
+
+            array[values.Count] = null;
+            return array;
+        }
+
+        private static void FreeUtf8Array(byte** array)
+        {
+            if (array == null)
+            {
+                return;
+            }
+
+            for (byte** p = array; *p != null; p++)
+            {
+                NativeMemory.Free(*p);
+            }
+
+            NativeMemory.Free(array);
         }
     }
 

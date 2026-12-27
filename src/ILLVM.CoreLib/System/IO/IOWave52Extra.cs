@@ -315,10 +315,63 @@ namespace System.IO
             }
         }
 
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_get_unix_mode")]
+        private static extern unsafe int NativeGetUnixMode(char* path);
+
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_pal_fs_set_unix_mode")]
+        private static extern unsafe int NativeSetUnixMode(char* path, int mode);
+
         public UnixFileMode UnixFileMode
         {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
+            get
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    throw new PlatformNotSupportedException();
+                }
+
+                int mode;
+                unsafe
+                {
+                    fixed (char* p = FullPath)
+                    {
+                        mode = NativeGetUnixMode(p);
+                    }
+                }
+
+                if (mode < 0)
+                {
+                    throw new IOException("Unable to read the Unix file mode of '" + FullPath + "'.");
+                }
+
+                return (UnixFileMode)mode;
+            }
+            set
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    throw new PlatformNotSupportedException();
+                }
+
+                if ((int)value < 0 || ((int)value & ~0xFFF) != 0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                }
+
+                int result;
+                unsafe
+                {
+                    fixed (char* p = FullPath)
+                    {
+                        result = NativeSetUnixMode(p, (int)value);
+                    }
+                }
+
+                if (result < 0)
+                {
+                    throw new IOException("Unable to set the Unix file mode of '" + FullPath + "'.");
+                }
+            }
         }
 
         public string? LinkTarget

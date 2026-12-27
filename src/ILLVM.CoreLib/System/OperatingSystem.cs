@@ -53,9 +53,12 @@ namespace System
 
         public override string ToString() => VersionString;
 
-        public static bool IsWindows() => true;
-        public static bool IsLinux() => false;
-        public static bool IsMacOS() => false;
+        [System.Runtime.InteropServices.DllImport("illvm_runtime", EntryPoint = "illvm_pal_os_platform")]
+        private static extern int NativeGetOsPlatform();
+
+        public static bool IsWindows() => NativeGetOsPlatform() == 1;
+        public static bool IsLinux() => NativeGetOsPlatform() == 2;
+        public static bool IsMacOS() => NativeGetOsPlatform() == 3;
         public static bool IsMacCatalyst() => false;
         public static bool IsFreeBSD() => false;
         public static bool IsAndroid() => false;
@@ -68,17 +71,23 @@ namespace System
         public static bool IsOSPlatform(string platform)
         {
             if (platform == null) throw new ArgumentNullException("platform");
-            return string.Equals(platform, "WINDOWS", StringComparison.OrdinalIgnoreCase);
+            int os = NativeGetOsPlatform();
+            if (os == 1) return string.Equals(platform, "WINDOWS", StringComparison.OrdinalIgnoreCase);
+            if (os == 2) return string.Equals(platform, "LINUX", StringComparison.OrdinalIgnoreCase);
+            if (os == 3) return string.Equals(platform, "OSX", StringComparison.OrdinalIgnoreCase) || string.Equals(platform, "MACOS", StringComparison.OrdinalIgnoreCase);
+            return false;
         }
 
         public static bool IsOSPlatformVersionAtLeast(string platform, int major, int minor = 0, int build = 0, int revision = 0)
         {
             if (!IsOSPlatform(platform)) return false;
-            return IsWindowsVersionAtLeast(major, minor, build, revision);
+            if (IsWindows()) return IsWindowsVersionAtLeast(major, minor, build, revision);
+            return true;
         }
 
         public static bool IsWindowsVersionAtLeast(int major, int minor = 0, int build = 0, int revision = 0)
         {
+            if (!IsWindows()) return false;
             // Windows 10/11 (10.0.19041+)
             const int curMajor = 10;
             const int curMinor = 0;
