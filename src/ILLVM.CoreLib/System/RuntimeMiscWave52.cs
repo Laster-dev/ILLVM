@@ -1017,7 +1017,7 @@ namespace System.Threading
 
     public partial class Timer
     {
-        public static long ActiveCount => throw new PlatformNotSupportedException();
+        public static long ActiveCount => Volatile.Read(ref s_activeCount);
 
         public Timer(TimerCallback callback)
             : this(callback, null, TimeSpan.FromMilliseconds(-1), TimeSpan.FromMilliseconds(-1))
@@ -1037,7 +1037,23 @@ namespace System.Threading
         public Timer(TimerCallback callback, object? state, long dueTime, long period)
         {
             ArgumentNullException.ThrowIfNull(callback);
-            throw new PlatformNotSupportedException();
+            if (dueTime < -1 || dueTime > MaxSupportedTimeout)
+                throw new ArgumentOutOfRangeException(nameof(dueTime));
+            if (period < -1 || period > MaxSupportedTimeout)
+                throw new ArgumentOutOfRangeException(nameof(period));
+
+            _callback = callback;
+            _state = state!;
+            _dueTimeMs = dueTime;
+            _periodMs = period;
+            Interlocked.Increment(ref s_activeCount);
+
+            _sync.Enter();
+            try
+            {
+                StartWorkerIfNeededLocked();
+            }
+            finally { _sync.Exit(); }
         }
         public Timer(TimerCallback callback, object? state, uint dueTime, uint period)
             : this(callback, state, (long)dueTime, (long)period)
@@ -1051,7 +1067,22 @@ namespace System.Threading
 
         public bool Change(long dueTime, long period)
         {
-            throw new PlatformNotSupportedException();
+            if (dueTime < -1 || dueTime > MaxSupportedTimeout)
+                throw new ArgumentOutOfRangeException(nameof(dueTime));
+            if (period < -1 || period > MaxSupportedTimeout)
+                throw new ArgumentOutOfRangeException(nameof(period));
+
+            _sync.Enter();
+            try
+            {
+                if (_disposed != 0) return false;
+                _dueTimeMs = dueTime;
+                _periodMs = period;
+                _changeVersion++;
+                StartWorkerIfNeededLocked();
+                return true;
+            }
+            finally { _sync.Exit(); }
         }
         public bool Change(uint dueTime, uint period)
         {
@@ -1061,7 +1092,12 @@ namespace System.Threading
         public bool Dispose(WaitHandle notifyObject)
         {
             ArgumentNullException.ThrowIfNull(notifyObject);
-            throw new PlatformNotSupportedException();
+            if (notifyObject is not EventWaitHandle eventWaitHandle)
+                throw new PlatformNotSupportedException("Timer.Dispose(WaitHandle) currently requires an EventWaitHandle because PAL lacks generic WaitHandle signaling.");
+
+            bool disposedNow = DisposeCore();
+            eventWaitHandle.Set();
+            return disposedNow;
         }
 
         public ValueTask DisposeAsync()

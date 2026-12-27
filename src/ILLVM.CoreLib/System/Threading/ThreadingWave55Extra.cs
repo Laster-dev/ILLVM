@@ -297,9 +297,29 @@ namespace System.Threading.Tasks
 
         public virtual int MaximumConcurrencyLevel => int.MaxValue;
 
+        internal virtual void QueueTaskInternal(Action work) => AsyncRuntimeNative.PostWork(work);
+
+        private sealed class SynchronizationContextTaskScheduler : TaskScheduler
+        {
+            private readonly SynchronizationContext _syncContext;
+
+            public SynchronizationContextTaskScheduler(SynchronizationContext syncContext)
+            {
+                _syncContext = syncContext;
+            }
+
+            public override int MaximumConcurrencyLevel => 1;
+
+            internal override void QueueTaskInternal(Action work)
+                => _syncContext.Post(_ => work(), null);
+        }
+
         public static TaskScheduler FromCurrentSynchronizationContext()
         {
-            throw new PlatformNotSupportedException("TaskScheduler does not yet have a virtual QueueTask/SynchronizationContext dispatch pipeline.");
+            SynchronizationContext? current = SynchronizationContext.Current;
+            if (current is null)
+                throw new InvalidOperationException("The current SynchronizationContext may not be used as a TaskScheduler.");
+            return new SynchronizationContextTaskScheduler(current);
         }
     }
 

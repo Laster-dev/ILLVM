@@ -73,34 +73,110 @@ namespace System.Runtime.CompilerServices
     public readonly struct ConfiguredTaskAwaitable
     {
         private readonly Task _task;
-        internal ConfiguredTaskAwaitable(Task task) { _task = task; }
-        public ConfiguredTaskAwaiter GetAwaiter() => new ConfiguredTaskAwaiter(_task);
+        private readonly ConfigureAwaitOptions _options;
+        internal ConfiguredTaskAwaitable(Task task) : this(task, ConfigureAwaitOptions.ContinueOnCapturedContext) { }
+        internal ConfiguredTaskAwaitable(Task task, ConfigureAwaitOptions options) { _task = task; _options = options; }
+        public ConfiguredTaskAwaiter GetAwaiter() => new ConfiguredTaskAwaiter(_task, _options);
 
         public readonly struct ConfiguredTaskAwaiter : ICriticalNotifyCompletion
         {
             private readonly Task _task;
-            internal ConfiguredTaskAwaiter(Task task) { _task = task; }
-            public bool IsCompleted => _task == null || _task.IsCompleted;
-            public void OnCompleted(Action continuation) => _task.AddContinuation(continuation);
-            public void UnsafeOnCompleted(Action continuation) => _task.AddContinuation(continuation);
-            public void GetResult() { if (_task != null) _task.Wait(); }
+            private readonly ConfigureAwaitOptions _options;
+            internal ConfiguredTaskAwaiter(Task task) : this(task, ConfigureAwaitOptions.ContinueOnCapturedContext) { }
+            internal ConfiguredTaskAwaiter(Task task, ConfigureAwaitOptions options) { _task = task; _options = options; }
+            public bool IsCompleted => (_options & ConfigureAwaitOptions.ForceYielding) == 0 && (_task == null || _task.IsCompleted);
+            public void OnCompleted(Action continuation) => ScheduleContinuation(_task, _options, continuation);
+            public void UnsafeOnCompleted(Action continuation) => ScheduleContinuation(_task, _options, continuation);
+            public void GetResult()
+            {
+                if (_task == null) return;
+                if ((_options & ConfigureAwaitOptions.SuppressThrowing) != 0)
+                {
+                    if (!_task.IsCompleted)
+                    {
+                        try { _task.Wait(); } catch { }
+                    }
+                    return;
+                }
+                _task.Wait();
+            }
+
+            private static void ScheduleContinuation(Task task, ConfigureAwaitOptions options, Action continuation)
+            {
+                if (continuation == null) return;
+                SynchronizationContext captured = (options & ConfigureAwaitOptions.ContinueOnCapturedContext) != 0
+                    ? SynchronizationContext.Current
+                    : null;
+                Action dispatch = captured != null
+                    ? () => captured.Post(_ => continuation(), null)
+                    : continuation;
+
+                bool forceYield = (options & ConfigureAwaitOptions.ForceYielding) != 0;
+                if (forceYield)
+                {
+                    if (task != null && !task.IsCompleted)
+                        task.AddContinuation(() => AsyncRuntimeNative.PostWork(dispatch));
+                    else
+                        AsyncRuntimeNative.PostWork(dispatch);
+                }
+                else if (task != null)
+                {
+                    task.AddContinuation(dispatch);
+                }
+                else
+                {
+                    AsyncRuntimeNative.PostWork(dispatch);
+                }
+            }
         }
     }
 
     public readonly struct ConfiguredTaskAwaitable<TResult>
     {
         private readonly Task<TResult> _task;
-        internal ConfiguredTaskAwaitable(Task<TResult> task) { _task = task; }
-        public ConfiguredTaskAwaiter GetAwaiter() => new ConfiguredTaskAwaiter(_task);
+        private readonly ConfigureAwaitOptions _options;
+        internal ConfiguredTaskAwaitable(Task<TResult> task) : this(task, ConfigureAwaitOptions.ContinueOnCapturedContext) { }
+        internal ConfiguredTaskAwaitable(Task<TResult> task, ConfigureAwaitOptions options) { _task = task; _options = options; }
+        public ConfiguredTaskAwaiter GetAwaiter() => new ConfiguredTaskAwaiter(_task, _options);
 
         public readonly struct ConfiguredTaskAwaiter : ICriticalNotifyCompletion
         {
             private readonly Task<TResult> _task;
-            internal ConfiguredTaskAwaiter(Task<TResult> task) { _task = task; }
-            public bool IsCompleted => _task == null || _task.IsCompleted;
-            public void OnCompleted(Action continuation) => _task.AddContinuation(continuation);
-            public void UnsafeOnCompleted(Action continuation) => _task.AddContinuation(continuation);
+            private readonly ConfigureAwaitOptions _options;
+            internal ConfiguredTaskAwaiter(Task<TResult> task) : this(task, ConfigureAwaitOptions.ContinueOnCapturedContext) { }
+            internal ConfiguredTaskAwaiter(Task<TResult> task, ConfigureAwaitOptions options) { _task = task; _options = options; }
+            public bool IsCompleted => (_options & ConfigureAwaitOptions.ForceYielding) == 0 && (_task == null || _task.IsCompleted);
+            public void OnCompleted(Action continuation) => ScheduleContinuation(_task, _options, continuation);
+            public void UnsafeOnCompleted(Action continuation) => ScheduleContinuation(_task, _options, continuation);
             public TResult GetResult() => _task != null ? _task.Result : default;
+
+            private static void ScheduleContinuation(Task<TResult> task, ConfigureAwaitOptions options, Action continuation)
+            {
+                if (continuation == null) return;
+                SynchronizationContext captured = (options & ConfigureAwaitOptions.ContinueOnCapturedContext) != 0
+                    ? SynchronizationContext.Current
+                    : null;
+                Action dispatch = captured != null
+                    ? () => captured.Post(_ => continuation(), null)
+                    : continuation;
+
+                bool forceYield = (options & ConfigureAwaitOptions.ForceYielding) != 0;
+                if (forceYield)
+                {
+                    if (task != null && !task.IsCompleted)
+                        task.AddContinuation(() => AsyncRuntimeNative.PostWork(dispatch));
+                    else
+                        AsyncRuntimeNative.PostWork(dispatch);
+                }
+                else if (task != null)
+                {
+                    task.AddContinuation(dispatch);
+                }
+                else
+                {
+                    AsyncRuntimeNative.PostWork(dispatch);
+                }
+            }
         }
     }
 

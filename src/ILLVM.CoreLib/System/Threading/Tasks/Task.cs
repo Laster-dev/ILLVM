@@ -119,6 +119,9 @@ namespace System.Threading.Tasks
         private static Task s_completedTask;
         private static TaskFactory s_factory;
 
+        [ThreadStatic]
+        private protected static int? s_currentTaskId;
+
         public static TaskFactory Factory => s_factory ?? (s_factory = new TaskFactory());
 
         private int _state;
@@ -225,7 +228,8 @@ namespace System.Threading.Tasks
         internal Exception RawException => _exception;
 
         public TaskAwaiter GetAwaiter() => new TaskAwaiter(this);
-        public ConfiguredTaskAwaitable ConfigureAwait(bool continueOnCapturedContext) => new ConfiguredTaskAwaitable(this);
+        public ConfiguredTaskAwaitable ConfigureAwait(bool continueOnCapturedContext)
+            => new ConfiguredTaskAwaitable(this, continueOnCapturedContext ? ConfigureAwaitOptions.ContinueOnCapturedContext : ConfigureAwaitOptions.None);
 
         internal bool TrySetCompleted()
         {
@@ -427,6 +431,8 @@ namespace System.Threading.Tasks
                 TrySetCanceled();
                 return;
             }
+            int? previousTaskId = s_currentTaskId;
+            s_currentTaskId = Id;
             try
             {
                 if (act != null) act();
@@ -436,6 +442,10 @@ namespace System.Threading.Tasks
             catch (Exception ex)
             {
                 TrySetException(ex);
+            }
+            finally
+            {
+                s_currentTaskId = previousTaskId;
             }
         }
 
@@ -873,6 +883,8 @@ namespace System.Threading.Tasks
                 TrySetCanceled();
                 return;
             }
+            int? previousTaskId = s_currentTaskId;
+            s_currentTaskId = Id;
             try
             {
                 TResult res = fn != null ? fn() : stateFn(state);
@@ -881,6 +893,10 @@ namespace System.Threading.Tasks
             catch (Exception ex)
             {
                 TrySetException(ex);
+            }
+            finally
+            {
+                s_currentTaskId = previousTaskId;
             }
         }
 
@@ -907,7 +923,7 @@ namespace System.Threading.Tasks
 
         public new TaskAwaiter<TResult> GetAwaiter() => new TaskAwaiter<TResult>(this);
         public new ConfiguredTaskAwaitable<TResult> ConfigureAwait(bool continueOnCapturedContext)
-            => new ConfiguredTaskAwaitable<TResult>(this);
+            => new ConfiguredTaskAwaitable<TResult>(this, continueOnCapturedContext ? ConfigureAwaitOptions.ContinueOnCapturedContext : ConfigureAwaitOptions.None);
         public new Task<TResult> WaitAsync(CancellationToken cancellationToken) => this;
         public Task ContinueWith(Action<Task<TResult>> continuationAction)
         {

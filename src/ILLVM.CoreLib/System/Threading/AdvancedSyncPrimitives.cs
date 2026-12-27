@@ -413,65 +413,120 @@ namespace System.Threading
     /// <summary>基于后台原生线程的定时器（对齐 System.Threading.Timer 核心能力，支持一次性与周期触发，ARC 确定性销毁）。</summary>
     public sealed partial class Timer : IDisposable
     {
+        private const long MaxSupportedTimeout = 0xfffffffe;
+        private static long s_activeCount;
+
         private readonly TimerCallback _callback;
-        private int _dueTimeMs;
-        private int _periodMs;
+        private readonly object _state;
+        private readonly Lock _sync = new Lock();
+        private long _dueTimeMs;
+        private long _periodMs;
+        private int _changeVersion;
         private int _disposed;
         private Thread _worker;
 
         public Timer(TimerCallback callback, int dueTime, int period)
-        {
-            _callback = callback ?? throw new ArgumentNullException("callback");
-            _dueTimeMs = dueTime;
-            _periodMs = period;
-            if (dueTime >= 0)
-            {
-                _worker = new Thread(RunLoop);
-                _worker.IsBackground = true;
-                _worker.Start();
-            }
-        }
+            : this(callback, null, (long)dueTime, (long)period) { }
 
         public Timer(TimerCallback callback, TimeSpan dueTime, TimeSpan period)
-            : this(callback, (int)dueTime.TotalMilliseconds, (int)period.TotalMilliseconds) { }
+            : this(callback, null, (long)dueTime.TotalMilliseconds, (long)period.TotalMilliseconds) { }
+
+        private void StartWorkerIfNeededLocked()
+        {
+            if (_disposed != 0 || _worker != null || _dueTimeMs < 0)
+                return;
+            _worker = new Thread(RunLoop);
+            _worker.IsBackground = true;
+            _worker.Start();
+        }
 
         private void RunLoop()
         {
-            if (_dueTimeMs > 0) SleepInterruptible(_dueTimeMs);
             while (Volatile.Read(ref _disposed) == 0)
             {
-                _callback(null);
-                int p = Volatile.Read(ref _periodMs);
-                if (p <= 0) break;
-                SleepInterruptible(p);
+                long due;
+                int ver;
+                _sync.Enter();
+                try
+                {
+                    if (_disposed != 0) break;
+                    due = _dueTimeMs;
+                    ver = _changeVersion;
+                    if (due < 0)
+                    {
+                        _worker = null;
+                        break;
+                    }
+                }
+                finally { _sync.Exit(); }
+
+                if (due > 0 && !SleepInterruptible(due, ver))
+                    continue;
+
+                if (Volatile.Read(ref _disposed) != 0)
+                    break;
+
+                _callback(_state);
+
+                long period;
+                _sync.Enter();
+                try
+                {
+                    if (_disposed != 0) break;
+                    if (_changeVersion != ver) continue;
+                    period = _periodMs;
+                    if (period < 0)
+                    {
+                        _dueTimeMs = -1;
+                        _worker = null;
+                        break;
+                    }
+                    _dueTimeMs = period;
+                }
+                finally { _sync.Exit(); }
             }
         }
 
-        private void SleepInterruptible(int ms)
+        private bool SleepInterruptible(long ms, int expectedVersion)
         {
             long end = Environment.TickCount64 + ms;
-            while (Volatile.Read(ref _disposed) == 0)
+            while (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _changeVersion) == expectedVersion)
             {
                 long rem = end - Environment.TickCount64;
-                if (rem <= 0) break;
+                if (rem <= 0) return true;
                 Thread.Sleep(rem > 10 ? 10 : (int)rem);
             }
+            return false;
         }
 
         public bool Change(int dueTime, int period)
+            => Change((long)dueTime, (long)period);
+
+        private bool DisposeCore()
         {
-            Volatile.Write(ref _dueTimeMs, dueTime);
-            Volatile.Write(ref _periodMs, period);
-            return Volatile.Read(ref _disposed) == 0;
+            Thread worker;
+            _sync.Enter();
+            try
+            {
+                if (_disposed != 0) return false;
+                _disposed = 1;
+                _changeVersion++;
+                worker = _worker;
+                _worker = null;
+            }
+            finally { _sync.Exit(); }
+
+            Interlocked.Decrement(ref s_activeCount);
+            if (worker != null && worker.ManagedThreadId != Thread.CurrentThreadId)
+            {
+                worker.Join();
+            }
+            return true;
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0 && _worker != null)
-            {
-                _worker.Join();
-                _worker = null;
-            }
+            DisposeCore();
         }
     }
 

@@ -58,8 +58,7 @@ public partial class Task
     public Task(Action<object?> action, object? state, TaskCreationOptions creationOptions)
         : this(null, action ?? throw new ArgumentNullException("action"), state, CancellationToken.None, creationOptions, isCreated: true) { }
 
-    public static int? CurrentId
-        => throw new PlatformNotSupportedException("Current executing task tracking is not yet wired into Task.ExecuteScheduledWork.");
+    public static int? CurrentId => s_currentTaskId;
 
     public TaskCreationOptions CreationOptions => _creationOptions;
 
@@ -95,7 +94,15 @@ public partial class Task
     }
 
     public ConfiguredTaskAwaitable ConfigureAwait(ConfigureAwaitOptions options)
-        => throw new PlatformNotSupportedException("ConfiguredTaskAwaitable does not yet carry ConfigureAwaitOptions.");
+    {
+        const ConfigureAwaitOptions validMask =
+            ConfigureAwaitOptions.ContinueOnCapturedContext |
+            ConfigureAwaitOptions.SuppressThrowing |
+            ConfigureAwaitOptions.ForceYielding;
+        if ((options & ~validMask) != 0)
+            throw new ArgumentOutOfRangeException("options");
+        return new ConfiguredTaskAwaitable(this, options);
+    }
 
     private protected static void CheckContinuationOptions(TaskContinuationOptions continuationOptions)
     {
@@ -122,7 +129,7 @@ public partial class Task
         return true;
     }
 
-    private protected static void ScheduleContinuationWork(TaskContinuationOptions continuationOptions, Action work)
+    private protected static void ScheduleContinuationWork(TaskContinuationOptions continuationOptions, TaskScheduler? scheduler, Action work)
     {
         if ((continuationOptions & TaskContinuationOptions.LongRunning) != 0)
         {
@@ -133,6 +140,10 @@ public partial class Task
         else if ((continuationOptions & TaskContinuationOptions.ExecuteSynchronously) != 0)
         {
             work();
+        }
+        else if (scheduler != null && scheduler != TaskScheduler.Default)
+        {
+            scheduler.QueueTaskInternal(work);
         }
         else
         {
@@ -158,7 +169,7 @@ public partial class Task
                 return;
             }
 
-            ScheduleContinuationWork(continuationOptions, () =>
+            ScheduleContinuationWork(continuationOptions, scheduler, () =>
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -197,7 +208,7 @@ public partial class Task
                 return;
             }
 
-            ScheduleContinuationWork(continuationOptions, () =>
+            ScheduleContinuationWork(continuationOptions, scheduler, () =>
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -236,7 +247,7 @@ public partial class Task
                 return;
             }
 
-            ScheduleContinuationWork(continuationOptions, () =>
+            ScheduleContinuationWork(continuationOptions, scheduler, () =>
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -274,7 +285,7 @@ public partial class Task
                 return;
             }
 
-            ScheduleContinuationWork(continuationOptions, () =>
+            ScheduleContinuationWork(continuationOptions, scheduler, () =>
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -995,7 +1006,14 @@ public partial class Task<TResult>
         => s_factory ?? (s_factory = new TaskFactory<TResult>());
 
     public new ConfiguredTaskAwaitable<TResult> ConfigureAwait(ConfigureAwaitOptions options)
-        => throw new PlatformNotSupportedException("ConfiguredTaskAwaitable<TResult> does not yet carry ConfigureAwaitOptions.");
+    {
+        const ConfigureAwaitOptions validMask =
+            ConfigureAwaitOptions.ContinueOnCapturedContext |
+            ConfigureAwaitOptions.ForceYielding;
+        if ((options & ~validMask) != 0)
+            throw new ArgumentOutOfRangeException("options");
+        return new ConfiguredTaskAwaitable<TResult>(this, options);
+    }
 
     private Task ContinueWithTypedCore(Action<Task<TResult>, object?> continuationAction, object? state, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler)
     {
@@ -1015,7 +1033,7 @@ public partial class Task<TResult>
                 return;
             }
 
-            ScheduleContinuationWork(continuationOptions, () =>
+            ScheduleContinuationWork(continuationOptions, scheduler, () =>
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -1054,7 +1072,7 @@ public partial class Task<TResult>
                 return;
             }
 
-            ScheduleContinuationWork(continuationOptions, () =>
+            ScheduleContinuationWork(continuationOptions, scheduler, () =>
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -1093,7 +1111,7 @@ public partial class Task<TResult>
                 return;
             }
 
-            ScheduleContinuationWork(continuationOptions, () =>
+            ScheduleContinuationWork(continuationOptions, scheduler, () =>
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -1131,7 +1149,7 @@ public partial class Task<TResult>
                 return;
             }
 
-            ScheduleContinuationWork(continuationOptions, () =>
+            ScheduleContinuationWork(continuationOptions, scheduler, () =>
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
