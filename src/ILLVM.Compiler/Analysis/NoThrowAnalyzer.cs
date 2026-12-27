@@ -97,6 +97,11 @@ public static class NoThrowAnalyzer
                 {
                     var (cSym, cSpec) = candidates[i];
                     if (cSpec.Definition.IsAbstract) continue;
+                    if (reachability.ConstructedTypeKeys.Count > 0 && !cSpec.Definition.DeclaringType.IsValueType)
+                    {
+                        var cDeclKey = new SpecializedType(cSpec.Definition.DeclaringType, cSpec.TypeArgs).Key;
+                        if (!reachability.ConstructedTypeKeys.Contains(cDeclKey)) continue;
+                    }
                     if (IsSubclassOrImplements(cSpec.Definition.DeclaringType, targetDeclFull))
                         implDeps.Add(cSym);
                 }
@@ -128,9 +133,41 @@ public static class NoThrowAnalyzer
             bool localMayThrow = false;
             var ctx = spec.Context;
             TypeReference? constrained = null;
+            var reachableOffsets = reachability.FeatureSwitches?.ComputeReachableOffsets(def);
+
+            // 收集 catch (Exception) / catch (object) 全捕获 try 区间：区间内抛出的异常不会逸出当前方法
+            List<(int Start, int End)>? catchAllTryRanges = null;
+            if (def.Body.HasExceptionHandlers)
+            {
+                foreach (var eh in def.Body.ExceptionHandlers)
+                {
+                    if (eh.HandlerType == ExceptionHandlerType.Catch &&
+                        eh.CatchType != null &&
+                        eh.CatchType.FullName is "System.Exception" or "System.Object")
+                    {
+                        catchAllTryRanges ??= new List<(int, int)>();
+                        catchAllTryRanges.Add((eh.TryStart.Offset, eh.TryEnd?.Offset ?? int.MaxValue));
+                    }
+                }
+            }
+
+            bool IsCoveredByCatchAll(int offset)
+            {
+                if (catchAllTryRanges == null) return false;
+                for (int r = 0; r < catchAllTryRanges.Count; r++)
+                    if (offset >= catchAllTryRanges[r].Start && offset < catchAllTryRanges[r].End)
+                        return true;
+                return false;
+            }
 
             foreach (var instr in def.Body.Instructions)
             {
+                if (reachableOffsets != null && !reachableOffsets.Contains(instr.Offset))
+                {
+                    constrained = null;
+                    continue;
+                }
+
                 var code = instr.OpCode.Code;
                 if (code == Code.Constrained)
                 {
@@ -138,10 +175,16 @@ public static class NoThrowAnalyzer
                     continue;
                 }
 
+                bool caughtByAll = IsCoveredByCatchAll(instr.Offset);
+
                 if (code is Code.Throw or Code.Rethrow or Code.Calli)
                 {
-                    localMayThrow = true;
-                    break;
+                    if (!caughtByAll)
+                    {
+                        localMayThrow = true;
+                        break;
+                    }
+                    continue;
                 }
 
                 if (code is Code.Call or Code.Callvirt or Code.Newobj)
@@ -153,20 +196,28 @@ public static class NoThrowAnalyzer
 
                     if (resolved == null)
                     {
-                        localMayThrow = true;
-                        break;
+                        if (!caughtByAll) { localMayThrow = true; break; }
+                        continue;
                     }
+
+                    // 编译期折叠的 [FeatureSwitchDefinition] / OperatingSystem.Is*() 调用无函数调用与异常
+                    if (code is Code.Call or Code.Callvirt &&
+                        reachability.FeatureSwitches?.TryEvaluateConstantBoolCall(resolved).HasValue == true)
+                        continue;
 
                     // Delegate.Invoke / BeginInvoke / EndInvoke 是间接调用，保守视为可能抛出
                     if (TypeLayoutEngine.IsDelegateType(resolved.DeclaringType) &&
                         resolved.Name is "Invoke" or "BeginInvoke" or "EndInvoke")
                     {
-                        localMayThrow = true;
-                        break;
+                        if (!caughtByAll) { localMayThrow = true; break; }
+                        continue;
                     }
 
                     // P/Invoke 外部 C/Win32 函数不会调用 @illvm_eh_throw
                     if (resolved.IsPInvokeImpl || ReachabilityAnalyzer.HasDllImportAttribute(resolved))
+                        continue;
+
+                    if (caughtByAll)
                         continue;
 
                     var concreteDecl = ctx.Substitute(mr.DeclaringType);

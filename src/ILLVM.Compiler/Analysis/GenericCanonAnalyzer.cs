@@ -269,9 +269,9 @@ public static class GenericCanonAnalyzer
     private static bool HasCanonicalizableGenericArg(SpecializedMethod spec)
     {
         foreach (var t in spec.TypeArgs)
-            if (!t.IsValueType || TryGetEnumUnderlyingType(t) != null) return true;
+            if (IsCanonicalizedType(t)) return true;
         foreach (var t in spec.MethodArgs)
-            if (!t.IsValueType || TryGetEnumUnderlyingType(t) != null) return true;
+            if (IsCanonicalizedType(t)) return true;
         return false;
     }
 
@@ -290,6 +290,7 @@ public static class GenericCanonAnalyzer
 
     private static string FormatCanonArg(TypeReference t)
     {
+        if (t.MetadataType == MetadataType.String) return "System.String";
         if (!t.IsValueType) return "__Canon";
         var enumUnderlying = TryGetEnumUnderlyingType(t);
         if (enumUnderlying != null) return "__Enum_" + enumUnderlying;
@@ -323,7 +324,7 @@ public static class GenericCanonAnalyzer
     }
 
     private static bool IsCanonicalizedType(TypeReference t)
-        => !t.IsValueType || TryGetEnumUnderlyingType(t) != null;
+        => t.MetadataType != MetadataType.String && (!t.IsValueType || TryGetEnumUnderlyingType(t) != null);
 
     /// <summary>
     /// 判断类型引用中是否包含在当前上下文中被规范化（__Canon / __Enum_*）的泛型形参。

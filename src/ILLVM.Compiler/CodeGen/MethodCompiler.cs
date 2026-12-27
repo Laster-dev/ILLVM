@@ -61,6 +61,7 @@ public sealed class MethodCompiler
     private bool[] _argHasAlloca = [];
     private bool[] _addressTakenLocals = [];
     private Dictionary<int, List<StackSlot>>? _currentEntryStacks;
+    private bool _currentMethodIsCtor;
     private readonly HashSet<string> _usedTargetFeatures = new(StringComparer.Ordinal);
 
     private bool ConsumeVolatile() { var v = _isVolatile; _isVolatile = false; return v; }
@@ -96,6 +97,7 @@ public sealed class MethodCompiler
         _unalignedAlign = null;
         _usedTargetFeatures.Clear();
         var def = method.Definition;
+        _currentMethodIsCtor = def.IsConstructor;
         var ctx = method.Context;
         var fnName = LlvmTypeMapper.MangleMethodName(method);
         var concreteRetType = ctx.Substitute(def.ReturnType);
@@ -437,8 +439,17 @@ public sealed class MethodCompiler
         {
             _funcs.AppendLine("bb_eh_unwind:");
             int unwindStart = _funcs.Length;
-            EmitReleaseAllSlots(method);
-            _funcs.AppendLine(retType == "void" ? "  ret void" : $"  ret {retType} {IrModuleContext.ZeroLiteral(retType)}");
+            if (_emittedSharedEpilogueJump)
+            {
+                if (retType != "void")
+                    _funcs.AppendLine($"  store {retType} {IrModuleContext.ZeroLiteral(retType)}, ptr %ret.slot");
+                _funcs.AppendLine("  br label %bb_epilogue");
+            }
+            else
+            {
+                EmitReleaseAllSlots(method);
+                _funcs.AppendLine(retType == "void" ? "  ret void" : $"  ret {retType} {IrModuleContext.ZeroLiteral(retType)}");
+            }
             if (entryDbgLoc >= 0)
                 DebugInfoEmitter.AttachDbgToRange(_funcs, unwindStart, entryDbgLoc);
         }
@@ -577,6 +588,7 @@ public sealed class MethodCompiler
     private void EmitReleaseAllSlots(SpecializedMethod method)
     {
         var def = method.Definition;
+        _currentMethodIsCtor = def.IsConstructor;
         var ctx = method.Context;
         var batch = new List<string>(4);
 
@@ -823,6 +835,7 @@ public sealed class MethodCompiler
         List<ExceptionHandler> handlers)
     {
         var def = method.Definition;
+        _currentMethodIsCtor = def.IsConstructor;
         var ctx = method.Context;
 
         switch (instr.OpCode.Code)
@@ -2364,10 +2377,18 @@ public sealed class MethodCompiler
             _funcs.AppendLine($"  {loaded} = load {volStr}{fieldInfo.LlvmType}, ptr {fp}{alignStr}");
         }
 
-        // 先 retain 被读取的字段（ARC 对象或含 ARC 字段的 struct），再 release 源对象/源 struct 副本
-        if (fieldInfo.IsArcManaged)
+        // 先 retain 被读取的字段（ARC 对象或含 ARC 字段的 struct），再 release 源对象/源 struct 副本。
+        // 优化：若源对象为借用引用（只读参数或未取地址局部）且字段为 initonly（readonly）且当前非构造函数，
+        // 源对象存活期间该字段不可变，可直接按借用语义压栈，省去 retain + release。
+        bool borrowLoadedField = fieldInfo.IsArcManaged &&
+            fieldInfo.Field.IsInitOnly &&
+            !_currentMethodIsCtor &&
+            !declLayout.IsValueType &&
+            targetSlot.IsBorrowed;
+
+        if (fieldInfo.IsArcManaged && !borrowLoadedField)
             _funcs.AppendLine($"  call void @illvm_arc_retain(ptr {loaded})");
-        else if (HasStructArcFields(fieldInfo.ConcreteFieldType))
+        else if (!fieldInfo.IsArcManaged && HasStructArcFields(fieldInfo.ConcreteFieldType))
         {
             var tmpField = NextTemp();
             _funcs.AppendLine($"  {tmpField} = alloca {fieldInfo.LlvmType}");
@@ -2381,7 +2402,7 @@ public sealed class MethodCompiler
             EmitReleaseStructValueArcFields(concreteDecl, targetVal);
 
         var st = WidenToStackType(fieldInfo.LlvmType);
-        Push(stack, new StackSlot(st, fieldInfo.IsArcManaged), CoerceValue(loaded, fieldInfo.LlvmType, st, LlvmTypeMapper.IsUnsigned(fieldInfo.ConcreteFieldType)));
+        Push(stack, new StackSlot(st, fieldInfo.IsArcManaged && !borrowLoadedField, isBorrowed: borrowLoadedField, borrowedLocalIndex: borrowLoadedField ? targetSlot.BorrowedLocalIndex : -1), CoerceValue(loaded, fieldInfo.LlvmType, st, LlvmTypeMapper.IsUnsigned(fieldInfo.ConcreteFieldType)));
     }
 
     private void EmitStoreField(FieldReference fieldRef, GenericContext ctx, List<StackSlot> stack)
@@ -2751,6 +2772,7 @@ public sealed class MethodCompiler
     private bool HasAnyCleanupSlots(SpecializedMethod method)
     {
         var def = method.Definition;
+        _currentMethodIsCtor = def.IsConstructor;
         var ctx = method.Context;
         for (int i = 0; i < def.Body.Variables.Count; i++)
         {
@@ -5777,6 +5799,7 @@ public sealed class MethodCompiler
         HashSet<(int Depth, StackSlot Slot)> usedSlots)
     {
         var def = method.Definition;
+        _currentMethodIsCtor = def.IsConstructor;
         var ctx = method.Context;
 
         void PushSim(string t, bool isArc = false)

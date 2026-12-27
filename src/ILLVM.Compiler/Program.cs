@@ -251,8 +251,9 @@ internal static class Program
         {
             "none" or "off" or "false" => LtoMode.None,
             "thin" => LtoMode.Thin,
+            "full" => LtoMode.Full,
             "auto" => LtoMode.Auto,
-            _ => throw new ArgumentException($"Invalid --lto value '{value}'. Expected: none | thin | auto")
+            _ => throw new ArgumentException($"Invalid --lto value '{value}'. Expected: none | thin | full | auto")
         };
     }
 
@@ -285,7 +286,7 @@ internal static class Program
     {
         Console.WriteLine("ILLVM - IL to LLVM IR Static AOT Compiler (No-GC / ARC / Zero-CRT)");
         Console.WriteLine("Usage: illvm <input.dll> [-o <output>] [--target <win-x64|linux-x64|linux-arm64|osx-arm64>] [--emit-ir <file.ll>] [--emit-obj]");
-        Console.WriteLine("             [--runtime <runtime_dir>] [--clang <clang.exe>] [-O0|-O1|-O2|-O3|-Os|-Oz] [--lto=none|thin] [--thinlto]");
+        Console.WriteLine("             [--runtime <runtime_dir>] [--clang <clang.exe>] [-O0|-O1|-O2|-O3|-Os|-Oz] [--lto=none|thin|full] [--thinlto]");
         Console.WriteLine("             [--cache-dir <dir>] [--no-cache] [--debug|-g] [--debug-arc] [--feature-switch <Name>=<true|false>]");
     }
 

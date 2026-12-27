@@ -54,8 +54,9 @@ internal static class ArcPeepholeOptimizer
         // 0.5 扫描被取地址的局部变量 %l.<k>（如 ldloca 传给 ref/out 参数）；未被取地址的 %l.<k> 在同块内被覆盖前绝对存活
         var addressTakenLocals = FindAddressTakenLocals(lines);
 
-        // 按基本块边界逐块扫描；对于单前驱直落块 bb_eh_ok_*，跨块继承永生常量（@.str.*/null/@__illvm_type_*）栈槽映射
-        var carriedImmortals = new Dictionary<string, string>(StringComparer.Ordinal);
+        // 按基本块边界逐块扫描；对于单前驱直落块 bb_eh_ok_*，跨块安全延续栈槽/别名/局部所有权状态
+        // （不延续 pendingRetains，避免异常分派路径出现过度释放）
+        EhOkCarryState? carriedState = null;
         int bbStart = 0;
         while (bbStart < lines.Length)
         {
@@ -65,7 +66,7 @@ internal static class ArcPeepholeOptimizer
 
             var hdr = lines[bbStart].TrimEnd('\r');
             bool isSinglePredEhOk = hdr.StartsWith("bb_eh_ok_", StringComparison.Ordinal);
-            OptimizeBasicBlock(lines, bbStart, bbEnd, borrowedArgNames, addressTakenLocals, deleted, isSinglePredEhOk ? carriedImmortals : null, out carriedImmortals);
+            OptimizeBasicBlock(lines, bbStart, bbEnd, borrowedArgNames, addressTakenLocals, deleted, isSinglePredEhOk ? carriedState : null, out carriedState);
             bbStart = bbEnd;
         }
 
@@ -179,6 +180,12 @@ internal static class ArcPeepholeOptimizer
         return taken;
     }
 
+    private sealed record EhOkCarryState(
+        Dictionary<string, string> SlotValues,
+        Dictionary<string, string> Aliases,
+        Dictionary<string, string> LocalSourceOf,
+        Dictionary<string, string> LocalHoldsValue);
+
     private static void OptimizeBasicBlock(
         string[] lines,
         int start,
@@ -186,19 +193,25 @@ internal static class ArcPeepholeOptimizer
         HashSet<string> borrowedArgNames,
         HashSet<string> addressTakenLocals,
         bool[] deleted,
-        Dictionary<string, string>? incomingImmortals,
-        out Dictionary<string, string> outgoingImmortals)
+        EhOkCarryState? incomingState,
+        out EhOkCarryState outgoingState)
     {
         // %s_* 栈槽 -> 当前存入的规范 SSA 值
-        var slotValues = incomingImmortals != null
-            ? new Dictionary<string, string>(incomingImmortals, StringComparer.Ordinal)
+        var slotValues = incomingState != null
+            ? new Dictionary<string, string>(incomingState.SlotValues, StringComparer.Ordinal)
             : new Dictionary<string, string>(StringComparer.Ordinal);
         // %tN -> 规范 SSA 值（通过 %s_* 栈槽 load 还原）
-        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        var aliases = incomingState != null
+            ? new Dictionary<string, string>(incomingState.Aliases, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
         // %tN -> 来源局部变量 %l.k（仅记录未被取地址的 ptr 局部变量的直接 load）
-        var localSourceOf = new Dictionary<string, string>(StringComparer.Ordinal);
+        var localSourceOf = incomingState != null
+            ? new Dictionary<string, string>(incomingState.LocalSourceOf, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
         // 规范 SSA 值 -> 当前强持有该值的未取地址局部变量 %l.k（store ptr X, ptr %l.k 后建立，覆写 %l.k 时失效）
-        var localHoldsValue = new Dictionary<string, string>(StringComparer.Ordinal);
+        var localHoldsValue = incomingState != null
+            ? new Dictionary<string, string>(incomingState.LocalHoldsValue, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
         // 尚未逃逸的新鲜拥有返回值（allocator / @illvm_fn_* / @illvm_iface_* 返回的 +1 指针）；
         // 在首次存入未取地址局部变量 %l.k 时，其 +1 转移给 %l.k，不会误消费同值上的 pending retain。
         var freshOwned = new HashSet<string>(StringComparer.Ordinal);
@@ -371,12 +384,7 @@ internal static class ArcPeepholeOptimizer
             }
         }
 
-        outgoingImmortals = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var kv in slotValues)
-        {
-            if (IsImmortalOrNull(kv.Value))
-                outgoingImmortals[kv.Key] = kv.Value;
-        }
+        outgoingState = new EhOkCarryState(slotValues, aliases, localSourceOf, localHoldsValue);
     }
 
     private static void ClearNonBorrowedPending(Dictionary<string, Stack<(int LineIdx, bool IsBorrowed, string? OwnerLocal)>> pending)
@@ -529,6 +537,7 @@ internal static class ArcPeepholeOptimizer
     private static bool IsImmortalOrNull(string operand)
     {
         return operand == "null" ||
+               operand.StartsWith("%ea.", StringComparison.Ordinal) ||
                operand.StartsWith("@.str.", StringComparison.Ordinal) ||
                operand.StartsWith("@__illvm_type_", StringComparison.Ordinal) ||
                operand.StartsWith("@illvm_type_", StringComparison.Ordinal) ||

@@ -15,7 +15,9 @@ public enum LtoMode
     /// <summary>禁用 LTO，使用标准 COFF 目标文件链接。</summary>
     None,
     /// <summary>启用 ThinLTO（若未找到 lld-link 则自动回退并输出诊断提示）。</summary>
-    Thin
+    Thin,
+    /// <summary>启用 Full LTO（全程序跨模块优化，体积最小）。</summary>
+    Full
 }
 
 /// <summary>
@@ -236,7 +238,7 @@ public static class ClangDriver
             ? (options.DebugInfo ? "-O0" : "-Os")
             : options.OptimizationLevel;
 
-        bool useThinLto = ResolveThinLto(target, options.Lto, options.DebugInfo, clangPath, out string? lldToolPath);
+        string? ltoFlag = ResolveLtoFlag(target, options.Lto, options.DebugInfo, clangPath, out string? lldToolPath);
         string clangVersion = GetClangVersion(clangPath);
 
         string? noCacheWorkDir = null;
@@ -251,16 +253,16 @@ public static class ClangDriver
             // 1. 构建或命中内容寻址运行时静态库（仅编译目标平台 PAL 子目录，冷缓存时多核并行编译）
             string runtimeLib = EnsureRuntimeStaticLib(
                 clangPath, target, runtimeDir, cache, optFlag,
-                options.DebugArc, options.DebugInfo, useThinLto, clangVersion, noCacheWorkDir);
+                options.DebugArc, options.DebugInfo, ltoFlag, clangVersion, noCacheWorkDir);
 
-            // 2. 将用户 LLVM IR 编译为目标文件 (.obj / .o / ThinLTO bitcode)，多 TU 时多核并行且按内容哈希缓存
+            // 2. 将用户 LLVM IR 编译为目标文件 (.obj / .o / LTO bitcode)，多 TU 时多核并行且按内容哈希缓存
             string[] userObjs = shards != null
                 ? CompileIrShardsToObjects(
                     clangPath, target, shards, cache, optFlag,
-                    options.DebugInfo, useThinLto, clangVersion, noCacheWorkDir)
+                    options.DebugInfo, ltoFlag, clangVersion, noCacheWorkDir)
                 : [CompileIrToObject(
                     clangPath, target, irFilePath!, cache, optFlag,
-                    options.DebugInfo, useThinLto, clangVersion, noCacheWorkDir)];
+                    options.DebugInfo, ltoFlag, clangVersion, noCacheWorkDir)];
 
             if (options.EmitObjectOnly)
             {
@@ -280,7 +282,7 @@ public static class ClangDriver
             // 3. 链接最终零 CRT 原生可执行文件（所有分片按确定性顺序传入）
             LinkExecutable(
                 clangPath, target, lldToolPath, userObjs, runtimeLib, fullOutputExe,
-                cache, options.DebugInfo, useThinLto, options.OptimizationLevel ?? (options.DebugInfo ? "-O0" : "-O2"), options.NativeLibraries);
+                cache, options.DebugInfo, ltoFlag, options.OptimizationLevel ?? (options.DebugInfo ? "-O0" : "-O2"), options.NativeLibraries);
         }
         finally
         {
@@ -292,7 +294,7 @@ public static class ClangDriver
         }
     }
 
-    private static bool ResolveThinLto(TargetPlatform target, LtoMode requested, bool debugInfo, string clangPath, out string? lldToolPath)
+    private static string? ResolveLtoFlag(TargetPlatform target, LtoMode requested, bool debugInfo, string clangPath, out string? lldToolPath)
     {
         lldToolPath = target.Os switch
         {
@@ -303,21 +305,21 @@ public static class ClangDriver
         };
 
         if (requested == LtoMode.None)
-            return false;
+            return null;
 
         if (requested == LtoMode.Auto && debugInfo)
-            return false;
+            return null;
 
         // macOS 交叉链接由 ld64.lld 直接执行，Auto 模式下默认使用标准 Mach-O 目标文件以保证跨宿主稳定性
         if (target.IsMacOs && requested == LtoMode.Auto)
-            return false;
+            return null;
 
         if (lldToolPath != null)
-            return true;
+            return requested == LtoMode.Full ? "-flto" : "-flto=thin";
 
         Console.Error.WriteLine(
-            $"[ILLVM] Note: LLD linker for {target.Rid} not found; falling back to standard object linking (ThinLTO disabled).");
-        return false;
+            $"[ILLVM] Note: LLD linker for {target.Rid} not found; falling back to standard object linking (LTO disabled).");
+        return null;
     }
 
     private static string EnsureRuntimeStaticLib(
@@ -328,7 +330,7 @@ public static class ClangDriver
         string optFlag,
         bool debugArc,
         bool debugInfo,
-        bool thinLto,
+        string? ltoFlag,
         string clangVersion,
         string? noCacheWorkDir)
     {
@@ -372,9 +374,9 @@ public static class ClangDriver
                 commonFlags.Add("-gcodeview");
         }
 
-        // ThinLTO 模式下，startup/intrinsics.c（及非 Windows 下的 startup/entry.c）保持为标准目标文件，
+        // LTO 模式下，startup/intrinsics.c（及非 Windows 下的 startup/entry.c）保持为标准目标文件，
         // 确保后端隐式生成的 memcpy/memset/memcmp/bcmp/__chkstk/_fltused 以及 _start 入口符号始终可见。
-        string ltoFlagsKey = $"target={target.Rid} " + string.Join(" ", thinLto ? [.. commonFlags, "-flto=thin"] : commonFlags);
+        string ltoFlagsKey = $"target={target.Rid} " + string.Join(" ", ltoFlag != null ? [.. commonFlags, ltoFlag] : commonFlags);
         string plainFlagsKey = $"target={target.Rid} " + string.Join(" ", commonFlags);
 
         var units = new RuntimeUnit[cFiles.Length];
@@ -387,8 +389,8 @@ public static class ClangDriver
             string safeName = $"{target.Rid}_{Path.ChangeExtension(relPath.Replace('\\', '_').Replace('/', '_'), null)}";
             bool isIntrinsics = relPath.EndsWith("intrinsics.c", StringComparison.OrdinalIgnoreCase);
             bool isPosixEntry = !target.IsWindows && relPath.EndsWith("entry.c", StringComparison.OrdinalIgnoreCase);
-            bool unitThinLto = thinLto && !isIntrinsics && !isPosixEntry;
-            string flagsKey = unitThinLto ? ltoFlagsKey : plainFlagsKey;
+            string? unitLtoFlag = (!isIntrinsics && !isPosixEntry) ? ltoFlag : null;
+            string flagsKey = unitLtoFlag != null ? ltoFlagsKey : plainFlagsKey;
 
             string key = BuildCache.ComputeRuntimeUnitKey(clangVersion, flagsKey, headersHash, relPath, cFile);
             unitKeys[i] = key;
@@ -397,7 +399,7 @@ public static class ClangDriver
                 ? cache.GetRuntimeObjectPath(safeName, key, target.ObjectExtension)
                 : Path.Combine(noCacheWorkDir!, "runtime", $"{safeName}{target.ObjectExtension}");
 
-            units[i] = new RuntimeUnit(cFile, objPath, unitThinLto);
+            units[i] = new RuntimeUnit(cFile, objPath, unitLtoFlag);
         }
 
         string libKey = BuildCache.ComputeRuntimeLibKey(clangVersion, unitKeys, target.Rid);
@@ -426,8 +428,8 @@ public static class ClangDriver
 
                     var cArgs = new List<string>(commonFlags.Count + 8);
                     cArgs.AddRange(commonFlags);
-                    if (unit.UseThinLto)
-                        cArgs.Add("-flto=thin");
+                    if (unit.LtoFlag != null)
+                        cArgs.Add(unit.LtoFlag);
                     cArgs.Add($"-I\"{incDir}\"");
                     cArgs.Add("-c");
                     cArgs.Add($"\"{unit.SourcePath}\"");
@@ -489,7 +491,7 @@ public static class ClangDriver
         }
     }
 
-    private static List<string> BuildIrCompileFlags(TargetPlatform target, string optFlag, bool debugInfo, bool thinLto)
+    private static List<string> BuildIrCompileFlags(TargetPlatform target, string optFlag, bool debugInfo, string? ltoFlag)
     {
         var irFlags = new List<string>();
         if (!target.IsWindows)
@@ -521,9 +523,9 @@ public static class ClangDriver
             irFlags.Add("-mllvm");
             irFlags.Add("-enable-machine-outliner=always");
         }
-        if (thinLto)
+        if (ltoFlag != null)
         {
-            irFlags.Add("-flto=thin");
+            irFlags.Add(ltoFlag);
         }
         return irFlags;
     }
@@ -535,11 +537,11 @@ public static class ClangDriver
         BuildCache cache,
         string optFlag,
         bool debugInfo,
-        bool thinLto,
+        string? ltoFlag,
         string clangVersion,
         string? noCacheWorkDir)
     {
-        var irFlags = BuildIrCompileFlags(target, optFlag, debugInfo, thinLto);
+        var irFlags = BuildIrCompileFlags(target, optFlag, debugInfo, ltoFlag);
         string flagsKey = $"target={target.Rid} " + string.Join(" ", irFlags);
         string irFlagsPrefix = string.Join(" ", irFlags);
         var objPaths = new string[shards.Count];
@@ -610,11 +612,11 @@ public static class ClangDriver
         BuildCache cache,
         string optFlag,
         bool debugInfo,
-        bool thinLto,
+        string? ltoFlag,
         string clangVersion,
         string? noCacheWorkDir)
     {
-        var irFlags = BuildIrCompileFlags(target, optFlag, debugInfo, thinLto);
+        var irFlags = BuildIrCompileFlags(target, optFlag, debugInfo, ltoFlag);
 
         string flagsKey = $"target={target.Rid} " + string.Join(" ", irFlags);
         string irHash = BuildCache.ComputeIrObjectKey(clangVersion, flagsKey, irFilePath);
@@ -687,28 +689,28 @@ public static class ClangDriver
         string outputExePath,
         BuildCache cache,
         bool debugInfo,
-        bool thinLto,
+        string? ltoFlag,
         string optLevel,
         IEnumerable<string>? nativeLibraries)
     {
         if (target.IsLinux)
         {
-            LinkLinuxExecutable(clangPath, target, userObjPaths, runtimeLibPath, outputExePath, cache, debugInfo, thinLto, optLevel);
+            LinkLinuxExecutable(clangPath, target, userObjPaths, runtimeLibPath, outputExePath, cache, debugInfo, ltoFlag, optLevel);
             return;
         }
 
         if (target.IsMacOs)
         {
-            LinkMacOsExecutable(clangPath, target, lldToolPath, userObjPaths, runtimeLibPath, outputExePath, cache, thinLto);
+            LinkMacOsExecutable(clangPath, target, lldToolPath, userObjPaths, runtimeLibPath, outputExePath, cache, ltoFlag);
             return;
         }
 
         var args = new List<string>();
         if (lldToolPath != null)
             args.Add("-fuse-ld=lld");
-        if (thinLto)
+        if (ltoFlag != null)
         {
-            args.Add("-flto=thin");
+            args.Add(ltoFlag);
             args.Add(optLevel);
         }
         if (debugInfo)
@@ -740,7 +742,7 @@ public static class ClangDriver
             args.Add("\"-Wl,/MERGE:.pdata=.rdata\"");
         }
 
-        if (thinLto && cache.Enabled)
+        if (ltoFlag == "-flto=thin" && cache.Enabled)
         {
             Directory.CreateDirectory(cache.ThinLtoDir);
             args.Add($"\"-Wl,/lldltocache:{cache.ThinLtoDir}\"");
@@ -786,7 +788,7 @@ public static class ClangDriver
         args.Add("-o");
         args.Add($"\"{outputExePath}\"");
 
-        RunTool(clangPath, string.Join(" ", args), thinLto ? "clang (ThinLTO link)" : "clang (link)");
+        RunTool(clangPath, string.Join(" ", args), ltoFlag == "-flto" ? "clang (Full LTO link)" : ltoFlag != null ? "clang (ThinLTO link)" : "clang (link)");
     }
 
     private static void LinkLinuxExecutable(
@@ -797,7 +799,7 @@ public static class ClangDriver
         string outputExePath,
         BuildCache cache,
         bool debugInfo,
-        bool thinLto,
+        string? ltoFlag,
         string optLevel)
     {
         var args = new List<string>
@@ -810,11 +812,11 @@ public static class ClangDriver
             "-Wl,--gc-sections"
         };
 
-        if (thinLto)
+        if (ltoFlag != null)
         {
-            args.Add("-flto=thin");
+            args.Add(ltoFlag);
             args.Add(optLevel);
-            if (cache.Enabled)
+            if (ltoFlag == "-flto=thin" && cache.Enabled)
             {
                 Directory.CreateDirectory(cache.ThinLtoDir);
                 args.Add($"\"-Wl,--thinlto-cache-dir={cache.ThinLtoDir}\"");
@@ -830,7 +832,7 @@ public static class ClangDriver
         args.Add("-o");
         args.Add($"\"{outputExePath}\"");
 
-        RunTool(clangPath, string.Join(" ", args), thinLto ? $"clang ({target.Rid} ThinLTO link)" : $"clang ({target.Rid} link)");
+        RunTool(clangPath, string.Join(" ", args), ltoFlag != null ? $"clang ({target.Rid} LTO link)" : $"clang ({target.Rid} link)");
     }
 
     private static void LinkMacOsExecutable(
@@ -841,7 +843,7 @@ public static class ClangDriver
         string runtimeLibPath,
         string outputExePath,
         BuildCache cache,
-        bool thinLto)
+        string? ltoFlag)
     {
         // 优先直接调用 ld64.lld，避免在无 Apple SDK 的 Windows/Linux 宿主上被 clang driver 自动注入 -lSystem
         if (ld64LldPath != null)
@@ -853,7 +855,7 @@ public static class ClangDriver
                 "-e", "__start",
                 "-dead_strip"
             };
-            if (thinLto && cache.Enabled)
+            if (ltoFlag == "-flto=thin" && cache.Enabled)
             {
                 Directory.CreateDirectory(cache.ThinLtoDir);
                 ldArgs.Add("-cache_path_lto");
@@ -878,8 +880,8 @@ public static class ClangDriver
             "-Wl,-dead_strip",
             "-Wl,-platform_version,macos,13.0,13.0"
         };
-        if (thinLto)
-            args.Add("-flto=thin");
+        if (ltoFlag != null)
+            args.Add(ltoFlag);
         foreach (var objPath in userObjPaths)
             args.Add($"\"{objPath}\"");
         args.Add($"\"{runtimeLibPath}\"");
@@ -943,5 +945,5 @@ public static class ClangDriver
         return stdout;
     }
 
-    private readonly record struct RuntimeUnit(string SourcePath, string ObjPath, bool UseThinLto);
+    private readonly record struct RuntimeUnit(string SourcePath, string ObjPath, string? LtoFlag);
 }
