@@ -1,0 +1,83 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <PackageId>ILLVM.Sdk</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>ILLVM Contributors</Authors>
+    <Description>Standalone MSBuild SDK for ILLVM: Zero-GC (ARC), Zero-CRT, LLVM AOT native C# toolchain and runtime.</Description>
+    <PackageTags>illvm;aot;llvm;arc;zero-crt;msbuild-sdk;csharp</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageType>MSBuildSdk</PackageType>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <NoWarn>$(NoWarn);CS2008;NU5100;NU5101;NU5128;NU5129</NoWarn>
+
+    <_IllvmRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..'))</_IllvmRepoRoot>
+    <_IllvmCoreLibOutDir>$(_IllvmRepoRoot)\src\ILLVM.CoreLib\bin\Release\net11.0</_IllvmCoreLibOutDir>
+    <_IllvmAnalyzersOutDir>$(_IllvmRepoRoot)\src\ILLVM.Analyzers\bin\Release\netstandard2.0</_IllvmAnalyzersOutDir>
+    <_IllvmCompilerOutDir>$(_IllvmRepoRoot)\src\ILLVM.Compiler\bin\Release\net11.0</_IllvmCompilerOutDir>
+    <_IllvmRuntimeDir>$(_IllvmRepoRoot)\runtime</_IllvmRuntimeDir>
+  </PropertyGroup>
+
+  <!-- Package README -->
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <!-- MSBuild SDK entry points -->
+  <ItemGroup>
+    <None Include="Sdk\Sdk.props" Pack="true" PackagePath="Sdk\" />
+    <None Include="Sdk\Sdk.targets" Pack="true" PackagePath="Sdk\" />
+  </ItemGroup>
+
+  <!-- Debugger visualizers -->
+  <ItemGroup>
+    <None Include="..\ILLVM.natvis" Pack="true" PackagePath="build\" />
+  </ItemGroup>
+
+  <!-- Zero-GC CoreLib -->
+  <ItemGroup>
+    <None Include="$(_IllvmCoreLibOutDir)\ILLVM.CoreLib.dll" Pack="true" PackagePath="lib\" />
+    <None Include="$(_IllvmCoreLibOutDir)\ILLVM.CoreLib.xml" Pack="true" PackagePath="lib\" Condition="Exists('$(_IllvmCoreLibOutDir)\ILLVM.CoreLib.xml')" />
+  </ItemGroup>
+
+  <!-- Roslyn real-time ILLVM analyzers -->
+  <ItemGroup>
+    <None Include="$(_IllvmAnalyzersOutDir)\ILLVM.Analyzers.dll" Pack="true" PackagePath="analyzers\dotnet\cs\" />
+  </ItemGroup>
+
+  <!-- ILLVM AOT compiler & dependencies -->
+  <ItemGroup>
+    <None Include="$(_IllvmCompilerOutDir)\**\*"
+          Exclude="$(_IllvmCompilerOutDir)\**\*.pdb"
+          Pack="true"
+          PackagePath="tools\compiler\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Zero-CRT C runtime headers and multi-platform PAL sources -->
+  <ItemGroup>
+    <None Include="$(_IllvmRuntimeDir)\include\**\*"
+          Pack="true"
+          PackagePath="runtime\include\%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Include="$(_IllvmRuntimeDir)\src\**\*"
+          Exclude="$(_IllvmRuntimeDir)\src\**\*.obj;$(_IllvmRuntimeDir)\src\**\*.o;$(_IllvmRuntimeDir)\src\**\*.a;$(_IllvmRuntimeDir)\src\**\*.lib"
+          Pack="true"
+          PackagePath="runtime\src\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Fail fast if Release build artifacts are missing before generating the .nupkg -->
+  <Target Name="ValidateIllvmSdkPayload" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(_IllvmCoreLibOutDir)\ILLVM.CoreLib.dll')"
+           Text="Missing '$(_IllvmCoreLibOutDir)\ILLVM.CoreLib.dll'. Build ILLVM.CoreLib in Release first (or run tools/pack_sdk.ps1)." />
+    <Error Condition="!Exists('$(_IllvmAnalyzersOutDir)\ILLVM.Analyzers.dll')"
+           Text="Missing '$(_IllvmAnalyzersOutDir)\ILLVM.Analyzers.dll'. Build ILLVM.Analyzers in Release first (or run tools/pack_sdk.ps1)." />
+    <Error Condition="!Exists('$(_IllvmCompilerOutDir)\illvm.dll')"
+           Text="Missing '$(_IllvmCompilerOutDir)\illvm.dll'. Build ILLVM.Compiler in Release first (or run tools/pack_sdk.ps1)." />
+    <Error Condition="!Exists('$(_IllvmRuntimeDir)\include\illvm\pal.h')"
+           Text="Missing runtime headers under '$(_IllvmRuntimeDir)\include'." />
+  </Target>
+</Project>

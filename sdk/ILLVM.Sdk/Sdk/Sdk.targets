@@ -1,0 +1,59 @@
+<!--
+  ILLVM.Sdk - Sdk.targets
+  Mounts ILLVM.CoreLib, ILLVM.Analyzers, ILLVM.natvis, and invokes the bundled ILLVM AOT compiler after Build.
+-->
+<Project>
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <IllvmDebugArc Condition="'$(IllvmDebugArc)' == '' and '$(Configuration)' == 'Debug'">true</IllvmDebugArc>
+    <IllvmCompilerExe Condition="'$(IllvmCompilerExe)' == '' and Exists('$(IllvmSdkRoot)\tools\compiler\illvm.exe') and '$([MSBuild]::IsOSPlatform(Windows))' == 'true'">$(IllvmSdkRoot)\tools\compiler\illvm.exe</IllvmCompilerExe>
+    <IllvmCompilerDll Condition="'$(IllvmCompilerDll)' == ''">$(IllvmSdkRoot)\tools\compiler\illvm.dll</IllvmCompilerDll>
+
+    <_IllvmNativeExt>.exe</_IllvmNativeExt>
+    <_IllvmNativeExt Condition="'$(IllvmTarget)' != '' and !$(IllvmTarget.StartsWith('win-'))"></_IllvmNativeExt>
+    <IllvmNativeOutput Condition="'$(IllvmNativeOutput)' == ''">$(TargetDir)$(AssemblyName)$(_IllvmNativeExt)</IllvmNativeOutput>
+    <RunCommand Condition="'$(OutputType)' == 'Exe'">$(IllvmNativeOutput)</RunCommand>
+  </PropertyGroup>
+
+  <!-- Automatically reference bundled ILLVM.CoreLib (Zero-GC standard library) -->
+  <ItemGroup Condition="'$(IllvmDisableCoreLib)' != 'true' and Exists('$(IllvmSdkRoot)\lib\ILLVM.CoreLib.dll')">
+    <Reference Include="ILLVM.CoreLib">
+      <HintPath>$(IllvmSdkRoot)\lib\ILLVM.CoreLib.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Automatically attach bundled ILLVM Roslyn Analyzer -->
+  <ItemGroup Condition="'$(IllvmDisableAnalyzer)' != 'true' and Exists('$(IllvmSdkRoot)\analyzers\dotnet\cs\ILLVM.Analyzers.dll')">
+    <Analyzer Include="$(IllvmSdkRoot)\analyzers\dotnet\cs\ILLVM.Analyzers.dll" />
+  </ItemGroup>
+
+  <!-- Attach Visual Studio Natvis visualizer for ARC objects/strings/arrays -->
+  <ItemGroup Condition="Exists('$(IllvmSdkRoot)\build\ILLVM.natvis')">
+    <Natvis Include="$(IllvmSdkRoot)\build\ILLVM.natvis" Visible="false" />
+  </ItemGroup>
+
+  <!-- Statically compile managed IL (.dll) into a Zero-CRT native executable -->
+  <Target Name="IllvmCompileNative" AfterTargets="Build" Condition="'$(OutputType)' == 'Exe'">
+    <PropertyGroup>
+      <_IllvmCompilerInvocation Condition="'$(IllvmCompilerExe)' != '' and Exists('$(IllvmCompilerExe)')">&quot;$(IllvmCompilerExe)&quot;</_IllvmCompilerInvocation>
+      <_IllvmCompilerInvocation Condition="'$(_IllvmCompilerInvocation)' == '' and Exists('$(IllvmCompilerDll)')">dotnet &quot;$(IllvmCompilerDll)&quot;</_IllvmCompilerInvocation>
+
+      <_IllvmTargetFlag Condition="'$(IllvmTarget)' != ''">--target $(IllvmTarget)</_IllvmTargetFlag>
+      <_IllvmDebugFlag Condition="'$(IllvmDebugArc)' == 'true'">--debug-arc</_IllvmDebugFlag>
+      <_IllvmDebugInfoFlag Condition="'$(Configuration)' == 'Debug' or '$(IllvmDebugInfo)' == 'true'">--debug</_IllvmDebugInfoFlag>
+      <_IllvmLtoFlag Condition="'$(IllvmLto)' != ''">--lto=$(IllvmLto)</_IllvmLtoFlag>
+      <_IllvmNoCacheFlag Condition="'$(IllvmNoCache)' == 'true'">--no-cache</_IllvmNoCacheFlag>
+      <_IllvmCacheDirFlag Condition="'$(IllvmCacheDir)' != ''">--cache-dir &quot;$(IllvmCacheDir)&quot;</_IllvmCacheDirFlag>
+      <_IllvmNoBoxingFlag Condition="'$(IllvmNoBoxing)' == 'true'">--no-boxing</_IllvmNoBoxingFlag>
+    </PropertyGroup>
+
+    <Error Condition="'$(_IllvmCompilerInvocation)' == ''"
+           Text="ILLVM compiler not found in ILLVM.Sdk package under '$(IllvmSdkRoot)\tools\compiler\'." />
+    <Error Condition="!Exists('$(IllvmRuntimeDir)\include\illvm\pal.h')"
+           Text="ILLVM runtime sources not found at '$(IllvmRuntimeDir)'." />
+
+    <Exec Command="$(_IllvmCompilerInvocation) &quot;$(TargetPath)&quot; -o &quot;$(IllvmNativeOutput)&quot; --runtime &quot;$(IllvmRuntimeDir)&quot; $(_IllvmTargetFlag) $(_IllvmDebugFlag) $(_IllvmDebugInfoFlag) $(_IllvmLtoFlag) $(_IllvmNoCacheFlag) $(_IllvmCacheDirFlag) $(_IllvmNoBoxingFlag)" />
+  </Target>
+</Project>
