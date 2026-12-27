@@ -121,13 +121,28 @@ namespace System.Security.Cryptography
             throw new PlatformNotSupportedException();
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+            Pkcs8PbeCodec.TryCopyTo(ExportEncryptedPkcs8PrivateKey(password, pbeParameters), destination, out bytesWritten);
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+            Pkcs8PbeCodec.TryCopyTo(ExportEncryptedPkcs8PrivateKey(password, pbeParameters), destination, out bytesWritten);
 
         public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException();
+            Pkcs8PbeCodec.TryCopyTo(Pkcs8PbeCodec.EncodeEcPrivateKeyInfo(ExportParameters(includePrivateParameters: true)), destination, out bytesWritten);
+
+        public override byte[] ExportPkcs8PrivateKey() =>
+            Pkcs8PbeCodec.EncodeEcPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+
+        public override byte[] ExportSubjectPublicKeyInfo() =>
+            Asn1Helper.EncodeEcSubjectPublicKeyInfo(ExportParameters(includePrivateParameters: false));
+
+        public override bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten) =>
+            Pkcs8PbeCodec.TryCopyTo(ExportSubjectPublicKeyInfo(), destination, out bytesWritten);
+
+        public override void ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ECParameters p = Asn1Helper.DecodeEcSubjectPublicKeyInfo(source, out bytesRead);
+            ImportParameters(p);
+        }
 
         public override byte[] DeriveKeyFromHmac(ECDiffieHellmanPublicKey otherPartyPublicKey, HashAlgorithmName hashAlgorithm, byte[]? hmacKey, byte[]? secretPrepend, byte[]? secretAppend)
         {
@@ -181,11 +196,31 @@ namespace System.Security.Cryptography
             }
         }
 
-        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters) =>
-            throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDiffieHellmanCng.");
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeEcPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, password, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
-        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters) =>
-            throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDiffieHellmanCng.");
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeEcPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, password, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
         public override KeySizes[] LegalKeySizes => new[] { new KeySizes(256, 384, 128), new KeySizes(521, 521, 0) };
 
@@ -205,20 +240,53 @@ namespace System.Security.Cryptography
             }
         }
 
-        public string ToXmlString(ECKeyXmlFormat format) =>
-            throw new PlatformNotSupportedException();
+        public string ToXmlString(ECKeyXmlFormat format)
+        {
+            if (format != ECKeyXmlFormat.Rfc4050)
+                throw new ArgumentOutOfRangeException(nameof(format));
+            ECParameters p = ExportParameters(includePrivateParameters: false);
+            return EcXmlHelper.ToRfc4050Xml("ECDHKeyValue", p);
+        }
 
-        public void FromXmlString(string xmlString, ECKeyXmlFormat format) =>
-            throw new PlatformNotSupportedException();
+        public void FromXmlString(string xmlString, ECKeyXmlFormat format)
+        {
+            ArgumentNullException.ThrowIfNull(xmlString);
+            if (format != ECKeyXmlFormat.Rfc4050)
+                throw new ArgumentOutOfRangeException(nameof(format));
+            ImportParameters(EcXmlHelper.FromRfc4050Xml(xmlString));
+        }
 
-        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, ReadOnlySpan<byte> source, out int bytesRead) =>
-            throw new PlatformNotSupportedException();
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, password, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
-        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead) =>
-            throw new PlatformNotSupportedException();
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, password, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
-        public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead) =>
-            throw new PlatformNotSupportedException();
+        public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ECParameters p = Pkcs8PbeCodec.DecodeEcPrivateKeyInfo(source, out bytesRead);
+            ImportParameters(p);
+        }
     }
 
     public partial class RC2CryptoServiceProvider
@@ -259,13 +327,13 @@ namespace System.Security.Cryptography
         }
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException("PKCS#8 export is not supported for RSACng.");
+            Pkcs8PbeCodec.TryCopyTo(ExportEncryptedPkcs8PrivateKey(password, pbeParameters), destination, out bytesWritten);
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException("PKCS#8 export is not supported for RSACng.");
+            Pkcs8PbeCodec.TryCopyTo(ExportEncryptedPkcs8PrivateKey(password, pbeParameters), destination, out bytesWritten);
 
         public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten) =>
-            throw new PlatformNotSupportedException("PKCS#8 export is not supported for RSACng.");
+            Pkcs8PbeCodec.TryCopyTo(Asn1Helper.EncodeRsaPkcs8PrivateKey(ExportParameters(includePrivateParameters: true)), destination, out bytesWritten);
 
         public override bool TrySignHash(ReadOnlySpan<byte> hash, Span<byte> destination, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding, out int bytesWritten)
         {
@@ -283,20 +351,67 @@ namespace System.Security.Cryptography
         public override bool VerifyHash(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> signature, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding) =>
             VerifyHash(hash.ToArray(), signature.ToArray(), hashAlgorithm, padding);
 
-        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters) =>
-            throw new PlatformNotSupportedException();
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters)
+        {
+            byte[] pkcs8 = Asn1Helper.EncodeRsaPkcs8PrivateKey(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, password, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
-        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters) =>
-            throw new PlatformNotSupportedException();
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters)
+        {
+            byte[] pkcs8 = Asn1Helper.EncodeRsaPkcs8PrivateKey(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, password, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
-        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, ReadOnlySpan<byte> source, out int bytesRead) =>
-            throw new PlatformNotSupportedException();
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, password, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
-        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead) =>
-            throw new PlatformNotSupportedException();
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, password, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
-        public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead) =>
-            throw new PlatformNotSupportedException();
+        public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            (string oid, _, byte[] privKeyBytes, int read) = Pkcs8PbeCodec.DecodePrivateKeyInfo(source);
+            if (!string.Equals(oid, Asn1Helper.OidRsaEncryption, StringComparison.Ordinal))
+                throw new CryptographicException($"Expected RSA OID '{Asn1Helper.OidRsaEncryption}', got '{oid}'.");
+            RSAParameters p = Asn1Helper.DecodeRsaPrivateKeyPkcs1(privKeyBytes, out _);
+            ImportParameters(p);
+            bytesRead = read;
+        }
     }
 
     public partial class SHA1CryptoServiceProvider
@@ -465,6 +580,62 @@ namespace System.Security.Cryptography
         {
             get => base.Key;
             set => base.Key = value;
+        }
+    }
+
+    internal static class EcXmlHelper
+    {
+        public static string ToRfc4050Xml(string rootElement, ECParameters p)
+        {
+            string curveOid = Asn1Helper.GetCurveOid(p.Curve);
+            string urn = curveOid switch
+            {
+                Asn1Helper.OidNistP256 => "urn:oid:1.2.840.10045.3.1.7",
+                Asn1Helper.OidNistP384 => "urn:oid:1.3.132.0.34",
+                Asn1Helper.OidNistP521 => "urn:oid:1.3.132.0.35",
+                _ => "urn:oid:" + curveOid
+            };
+            string xStr = p.Q.X is not null ? Convert.ToBase64String(p.Q.X) : string.Empty;
+            string yStr = p.Q.Y is not null ? Convert.ToBase64String(p.Q.Y) : string.Empty;
+            return $"<{rootElement} xmlns=\"http://www.w3.org/2001/04/xmldsig-more#\"><DomainParameters><NamedCurve URN=\"{urn}\" /></DomainParameters><PublicKey><X Value=\"{xStr}\" xsi:type=\"PrimeFieldElemType\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" /><Y Value=\"{yStr}\" xsi:type=\"PrimeFieldElemType\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" /></PublicKey></{rootElement}>";
+        }
+
+        public static ECParameters FromRfc4050Xml(string xml)
+        {
+            string? urn = ExtractAttribute(xml, "URN=\"");
+            if (string.IsNullOrEmpty(urn))
+                throw new CryptographicException("Missing NamedCurve URN in RFC 4050 XML.");
+            string oid = urn!.StartsWith("urn:oid:", StringComparison.OrdinalIgnoreCase) ? urn.Substring(8) : urn;
+
+            int xIdx = xml.IndexOf("<X ", StringComparison.Ordinal);
+            int yIdx = xml.IndexOf("<Y ", StringComparison.Ordinal);
+            if (xIdx < 0 || yIdx < 0)
+                throw new CryptographicException("Missing PublicKey X/Y elements in RFC 4050 XML.");
+
+            string? xB64 = ExtractAttribute(xml.Substring(xIdx), "Value=\"");
+            string? yB64 = ExtractAttribute(xml.Substring(yIdx), "Value=\"");
+            if (xB64 is null || yB64 is null)
+                throw new CryptographicException("Missing PublicKey X/Y Value attributes in RFC 4050 XML.");
+
+            return new ECParameters
+            {
+                Curve = ECCurve.CreateFromValue(oid),
+                Q = new ECPoint
+                {
+                    X = Convert.FromBase64String(xB64),
+                    Y = Convert.FromBase64String(yB64)
+                }
+            };
+        }
+
+        private static string? ExtractAttribute(string xml, string prefix)
+        {
+            int start = xml.IndexOf(prefix, StringComparison.Ordinal);
+            if (start < 0) return null;
+            start += prefix.Length;
+            int end = xml.IndexOf('"', start);
+            if (end < 0) return null;
+            return xml.Substring(start, end - start);
         }
     }
 

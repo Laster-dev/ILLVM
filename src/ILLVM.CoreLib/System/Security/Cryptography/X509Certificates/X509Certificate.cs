@@ -134,10 +134,26 @@ namespace System.Security.Cryptography.X509Certificates
         }
 
         public byte[] ExportPkcs12(Pkcs12ExportPbeParameters exportParameters, string password)
-            => throw new PlatformNotSupportedException("PKCS#12 export is not supported.");
+        {
+            PbeParameters pbe = exportParameters switch
+            {
+                Pkcs12ExportPbeParameters.Pkcs12TripleDesSha1 => new PbeParameters(PbeEncryptionAlgorithm.TripleDes3KeyPkcs12, HashAlgorithmName.SHA1, 2048),
+                Pkcs12ExportPbeParameters.Pbes2Aes256Sha256 => new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 2048),
+                _ => new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 2048)
+            };
+            return ExportPkcs12(pbe, password);
+        }
 
         public byte[] ExportPkcs12(PbeParameters pbeParameters, string password)
-            => throw new PlatformNotSupportedException("PKCS#12 export is not supported.");
+        {
+            ArgumentNullException.ThrowIfNull(pbeParameters);
+            var col = new X509Certificate2Collection();
+            if (this is X509Certificate2 c2)
+                col.Add(c2);
+            else
+                col.Add(new X509Certificate2(GetRawCertData()));
+            return Pkcs12Codec.Export(col, pbeParameters, password.AsSpan());
+        }
 
         public virtual void Import(byte[] rawData) => Import(rawData, (string)null, X509KeyStorageFlags.DefaultKeySet);
 
@@ -519,10 +535,21 @@ namespace System.Security.Cryptography.X509Certificates
         }
 
         public byte[] ExportPkcs12(Pkcs12ExportPbeParameters exportParameters, string password)
-            => throw new PlatformNotSupportedException("PKCS#12 export is not supported.");
+        {
+            PbeParameters pbe = exportParameters switch
+            {
+                Pkcs12ExportPbeParameters.Pkcs12TripleDesSha1 => new PbeParameters(PbeEncryptionAlgorithm.TripleDes3KeyPkcs12, HashAlgorithmName.SHA1, 2048),
+                Pkcs12ExportPbeParameters.Pbes2Aes256Sha256 => new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 2048),
+                _ => new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 2048)
+            };
+            return ExportPkcs12(pbe, password);
+        }
 
         public byte[] ExportPkcs12(PbeParameters pbeParameters, string password)
-            => throw new PlatformNotSupportedException("PKCS#12 export is not supported.");
+        {
+            ArgumentNullException.ThrowIfNull(pbeParameters);
+            return Pkcs12Codec.Export(this, pbeParameters, password.AsSpan());
+        }
 
         public string ExportPkcs7Pem() => throw new NotSupportedException("PKCS#7 PEM export is not supported.");
         public bool TryExportPkcs7Pem(Span<char> destination, out int charsWritten) { charsWritten = 0; return false; }
@@ -593,5 +620,310 @@ namespace System.Security.Cryptography.X509Certificates
 
         public static X509Certificate2 LoadCertificateFromFile(string path)
             => new X509Certificate2(path);
+    }
+
+    /// <summary>
+    /// Minimal RFC 7292 PKCS#12 PFX DER builder and parser supporting CertBag, PKCS8ShroudedKeyBag (PBES2),
+    /// RFC 7292 §B.2 MAC KDF (HMAC-SHA256 / HMAC-SHA1), and Pkcs12LoaderLimits enforcement.
+    /// </summary>
+    internal static class Pkcs12Codec
+    {
+        private const string OidData = "1.2.840.113549.1.7.1";
+        private const string OidPkcs8ShroudedKeyBag = "1.2.840.113549.1.12.10.1.2";
+        private const string OidCertBag = "1.2.840.113549.1.12.10.1.3";
+        private const string OidX509Certificate = "1.2.840.113549.1.9.22.1";
+        private const string OidSha1 = "1.3.14.3.2.26";
+        private const string OidSha256 = "2.16.840.1.101.3.4.2.1";
+
+        internal static byte[] Export(X509Certificate2Collection certificates, PbeParameters pbeParameters, ReadOnlySpan<char> password)
+        {
+            var bags = new List<byte[]>();
+            for (int i = 0; i < certificates.Count; i++)
+            {
+                X509Certificate2 cert = certificates[i];
+                byte[] certRaw = cert.RawData;
+                if (certRaw != null && certRaw.Length > 0)
+                {
+                    byte[] certBagValue = Asn1Helper.EncodeSequence(
+                        Asn1Helper.EncodeOid(OidX509Certificate),
+                        Asn1Helper.EncodeContextSpecific(0, true, Asn1Helper.EncodeOctetString(certRaw)));
+                    byte[] safeBag = Asn1Helper.EncodeSequence(
+                        Asn1Helper.EncodeOid(OidCertBag),
+                        Asn1Helper.EncodeContextSpecific(0, true, certBagValue));
+                    bags.Add(safeBag);
+                }
+
+                AsymmetricAlgorithm priv = cert.PrivateKey;
+                if (priv != null)
+                {
+                    byte[] encPkcs8 = ExportEncryptedPrivateKey(priv, password, pbeParameters);
+                    if (encPkcs8 != null)
+                    {
+                        byte[] keyBag = Asn1Helper.EncodeSequence(
+                            Asn1Helper.EncodeOid(OidPkcs8ShroudedKeyBag),
+                            Asn1Helper.EncodeContextSpecific(0, true, encPkcs8));
+                        bags.Add(keyBag);
+                    }
+                }
+            }
+
+            byte[] safeContents = Asn1Helper.EncodeSequence(bags);
+            byte[] contentInfo = Asn1Helper.EncodeSequence(
+                Asn1Helper.EncodeOid(OidData),
+                Asn1Helper.EncodeContextSpecific(0, true, Asn1Helper.EncodeOctetString(safeContents)));
+            byte[] authSafeBytes = Asn1Helper.EncodeSequence(contentInfo);
+
+            byte[] authSafeCi = Asn1Helper.EncodeSequence(
+                Asn1Helper.EncodeOid(OidData),
+                Asn1Helper.EncodeContextSpecific(0, true, Asn1Helper.EncodeOctetString(authSafeBytes)));
+
+            HashAlgorithmName macHash = pbeParameters.HashAlgorithm == HashAlgorithmName.SHA1
+                ? HashAlgorithmName.SHA1
+                : HashAlgorithmName.SHA256;
+            string macOid = macHash == HashAlgorithmName.SHA1 ? OidSha1 : OidSha256;
+            int macLen = macHash == HashAlgorithmName.SHA1 ? 20 : 32;
+            byte[] macSalt = RandomNumberGenerator.GetBytes(16);
+            int macIter = pbeParameters.IterationCount;
+            byte[] macKey = DerivePkcs12MacKey(password, macSalt, macIter, macHash, macLen);
+            byte[] macValue;
+            try
+            {
+                macValue = CryptographicOperations.HmacData(macHash, macKey, authSafeBytes);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(macKey);
+            }
+
+            byte[] digestInfo = Asn1Helper.EncodeSequence(
+                Pkcs8PbeCodec.EncodeAlgorithmIdentifier(macOid, Asn1Helper.EncodeNull()),
+                Asn1Helper.EncodeOctetString(macValue));
+            byte[] macData = Asn1Helper.EncodeSequence(
+                digestInfo,
+                Asn1Helper.EncodeOctetString(macSalt),
+                Asn1Helper.EncodeInteger(macIter));
+
+            return Asn1Helper.EncodeSequence(Asn1Helper.EncodeInteger(3), authSafeCi, macData);
+        }
+
+        internal static X509Certificate2Collection LoadCollection(
+            ReadOnlySpan<byte> data,
+            ReadOnlySpan<char> password,
+            Pkcs12LoaderLimits loaderLimits)
+        {
+            Pkcs12LoaderLimits limits = loaderLimits ?? Pkcs12LoaderLimits.Defaults;
+            int off = 0;
+            ReadOnlySpan<byte> pfxSeq = Asn1Helper.ReadTlvExpect(data, ref off, Asn1Helper.TagSequence);
+
+            int pOff = 0;
+            ReadOnlySpan<byte> ver = Asn1Helper.ReadTlvExpect(pfxSeq, ref pOff, Asn1Helper.TagInteger);
+            if (ver.Length == 0 || ver[0] != 3)
+                throw new CryptographicException("Unsupported PKCS#12 PFX version.");
+
+            ReadOnlySpan<byte> authSafeCi = Asn1Helper.ReadTlvExpect(pfxSeq, ref pOff, Asn1Helper.TagSequence);
+            int ciOff = 0;
+            string ciOid = Asn1Helper.ReadOid(authSafeCi, ref ciOff);
+            if (!string.Equals(ciOid, OidData, StringComparison.Ordinal))
+                throw new CryptographicException($"Unsupported PKCS#12 authSafe ContentInfo OID '{ciOid}'.");
+            ReadOnlySpan<byte> ciCtx = Asn1Helper.ReadTlvExpect(authSafeCi, ref ciOff, 0xA0);
+            int octOff = 0;
+            ReadOnlySpan<byte> authSafeBytes = Asn1Helper.ReadTlvExpect(ciCtx, ref octOff, Asn1Helper.TagOctetString);
+
+            // Optional MacData verification
+            if (pOff < pfxSeq.Length && pfxSeq[pOff] == Asn1Helper.TagSequence)
+            {
+                ReadOnlySpan<byte> macSeq = Asn1Helper.ReadTlvExpect(pfxSeq, ref pOff, Asn1Helper.TagSequence);
+                int mOff = 0;
+                ReadOnlySpan<byte> digestInfo = Asn1Helper.ReadTlvExpect(macSeq, ref mOff, Asn1Helper.TagSequence);
+                ReadOnlySpan<byte> macSalt = Asn1Helper.ReadTlvExpect(macSeq, ref mOff, Asn1Helper.TagOctetString);
+                int macIter = 1;
+                if (mOff < macSeq.Length && macSeq[mOff] == Asn1Helper.TagInteger)
+                {
+                    ReadOnlySpan<byte> iterVal = Asn1Helper.ReadTlvExpect(macSeq, ref mOff, Asn1Helper.TagInteger);
+                    macIter = 0;
+                    for (int i = 0; i < iterVal.Length; i++) macIter = (macIter << 8) | iterVal[i];
+                }
+
+                if (limits.MacIterationLimit.HasValue && macIter > limits.MacIterationLimit.Value)
+                    throw new Pkcs12LoadLimitExceededException("PKCS#12 MAC iteration count exceeds limit.");
+
+                int diOff = 0;
+                (string macAlgOid, _) = Pkcs8PbeCodec.ReadAlgorithmIdentifier(digestInfo, ref diOff);
+                ReadOnlySpan<byte> expectedMac = Asn1Helper.ReadTlvExpect(digestInfo, ref diOff, Asn1Helper.TagOctetString);
+                HashAlgorithmName macHash = macAlgOid switch
+                {
+                    OidSha1 => HashAlgorithmName.SHA1,
+                    OidSha256 => HashAlgorithmName.SHA256,
+                    "2.16.840.1.101.3.4.2.2" => HashAlgorithmName.SHA384,
+                    "2.16.840.1.101.3.4.2.3" => HashAlgorithmName.SHA512,
+                    _ => throw new CryptographicException($"Unsupported PKCS#12 MAC digest OID '{macAlgOid}'.")
+                };
+                int macLen = expectedMac.Length;
+                byte[] macKey = DerivePkcs12MacKey(password, macSalt.ToArray(), macIter, macHash, macLen);
+                try
+                {
+                    byte[] computed = CryptographicOperations.HmacData(macHash, macKey, authSafeBytes);
+                    if (!CryptographicOperations.FixedTimeEquals(computed, expectedMac))
+                        throw new CryptographicException("The specified network password is not correct.");
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(macKey);
+                }
+            }
+
+            var certs = new X509Certificate2Collection();
+            AsymmetricAlgorithm pendingKey = null;
+            int certCount = 0;
+            int keyCount = 0;
+
+            int asOff = 0;
+            ReadOnlySpan<byte> asSeq = Asn1Helper.ReadTlvExpect(authSafeBytes, ref asOff, Asn1Helper.TagSequence);
+            int innerOff = 0;
+            while (innerOff < asSeq.Length)
+            {
+                ReadOnlySpan<byte> partCi = Asn1Helper.ReadTlvExpect(asSeq, ref innerOff, Asn1Helper.TagSequence);
+                int pCiOff = 0;
+                string partOid = Asn1Helper.ReadOid(partCi, ref pCiOff);
+                if (!string.Equals(partOid, OidData, StringComparison.Ordinal))
+                {
+                    if (limits.IgnoreEncryptedAuthSafes) continue;
+                    throw new CryptographicException($"Unsupported PKCS#12 SafeContent OID '{partOid}'.");
+                }
+                ReadOnlySpan<byte> pCtx = Asn1Helper.ReadTlvExpect(partCi, ref pCiOff, 0xA0);
+                int pOctOff = 0;
+                ReadOnlySpan<byte> safeContentsBytes = Asn1Helper.ReadTlvExpect(pCtx, ref pOctOff, Asn1Helper.TagOctetString);
+
+                int scOff = 0;
+                ReadOnlySpan<byte> scSeq = Asn1Helper.ReadTlvExpect(safeContentsBytes, ref scOff, Asn1Helper.TagSequence);
+                int bagOff = 0;
+                while (bagOff < scSeq.Length)
+                {
+                    ReadOnlySpan<byte> bagSeq = Asn1Helper.ReadTlvExpect(scSeq, ref bagOff, Asn1Helper.TagSequence);
+                    int bOff = 0;
+                    string bagId = Asn1Helper.ReadOid(bagSeq, ref bOff);
+                    ReadOnlySpan<byte> bagValCtx = Asn1Helper.ReadTlvExpect(bagSeq, ref bOff, 0xA0);
+
+                    if (string.Equals(bagId, OidCertBag, StringComparison.Ordinal))
+                    {
+                        certCount++;
+                        if (limits.MaxCertificates.HasValue && certCount > limits.MaxCertificates.Value)
+                            throw new Pkcs12LoadLimitExceededException("PKCS#12 certificate count exceeds limit.");
+
+                        int cbOff = 0;
+                        ReadOnlySpan<byte> cbSeq = Asn1Helper.ReadTlvExpect(bagValCtx, ref cbOff, Asn1Helper.TagSequence);
+                        int cbiOff = 0;
+                        string certTypeOid = Asn1Helper.ReadOid(cbSeq, ref cbiOff);
+                        if (string.Equals(certTypeOid, OidX509Certificate, StringComparison.Ordinal))
+                        {
+                            ReadOnlySpan<byte> certCtx = Asn1Helper.ReadTlvExpect(cbSeq, ref cbiOff, 0xA0);
+                            int cOctOff = 0;
+                            ReadOnlySpan<byte> certDer = Asn1Helper.ReadTlvExpect(certCtx, ref cOctOff, Asn1Helper.TagOctetString);
+                            certs.Add(new X509Certificate2(certDer));
+                        }
+                    }
+                    else if (string.Equals(bagId, OidPkcs8ShroudedKeyBag, StringComparison.Ordinal) && !limits.IgnorePrivateKeys)
+                    {
+                        keyCount++;
+                        if (limits.MaxKeys.HasValue && keyCount > limits.MaxKeys.Value)
+                            throw new Pkcs12LoadLimitExceededException("PKCS#12 key count exceeds limit.");
+
+                        byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(bagValCtx, password, out _);
+                        try
+                        {
+                            pendingKey = ImportPrivateKeyFromPkcs8(pkcs8);
+                        }
+                        finally
+                        {
+                            CryptographicOperations.ZeroMemory(pkcs8);
+                        }
+                    }
+                }
+            }
+
+            if (pendingKey != null && certs.Count > 0)
+            {
+                certs[0].PrivateKey = pendingKey;
+            }
+
+            return certs;
+        }
+
+        private static byte[] ExportEncryptedPrivateKey(AsymmetricAlgorithm priv, ReadOnlySpan<char> password, PbeParameters pbeParameters)
+        {
+            if (priv is RSA rsa)
+                return rsa.ExportEncryptedPkcs8PrivateKey(password, pbeParameters);
+            if (priv is ECDsa ecdsa)
+                return ecdsa.ExportEncryptedPkcs8PrivateKey(password, pbeParameters);
+            if (priv is DSA dsa)
+                return dsa.ExportEncryptedPkcs8PrivateKey(password, pbeParameters);
+            return null;
+        }
+
+        internal static AsymmetricAlgorithm ImportPrivateKeyFromPkcs8(ReadOnlySpan<byte> pkcs8)
+        {
+            (string oid, _, byte[] privBytes, _) = Pkcs8PbeCodec.DecodePrivateKeyInfo(pkcs8);
+            if (string.Equals(oid, Asn1Helper.OidRsaEncryption, StringComparison.Ordinal))
+            {
+                RSA rsa = RSA.Create();
+                rsa.ImportParameters(Asn1Helper.DecodeRsaPrivateKeyPkcs1(privBytes, out _));
+                return rsa;
+            }
+            if (string.Equals(oid, Asn1Helper.OidEcPublicKey, StringComparison.Ordinal))
+            {
+                ECDsa ecdsa = ECDsa.Create();
+                ecdsa.ImportParameters(Pkcs8PbeCodec.DecodeEcPrivateKeyInfo(pkcs8, out _));
+                return ecdsa;
+            }
+            if (string.Equals(oid, Pkcs8PbeCodec.OidDsa, StringComparison.Ordinal))
+            {
+                DSA dsa = DSA.Create();
+                dsa.ImportParameters(Pkcs8PbeCodec.DecodeDsaPrivateKeyInfo(pkcs8, out _));
+                return dsa;
+            }
+            throw new CryptographicException($"Unsupported PKCS#8 private key OID '{oid}'.");
+        }
+
+        // RFC 7292 Appendix B.2 Key Derivation (id = 3 for MAC key)
+        private static byte[] DerivePkcs12MacKey(ReadOnlySpan<char> password, byte[] salt, int iterations, HashAlgorithmName hashAlgorithm, int keyLength)
+        {
+            int v = (hashAlgorithm == HashAlgorithmName.SHA384 || hashAlgorithm == HashAlgorithmName.SHA512) ? 128 : 64;
+
+            byte[] D = new byte[v];
+            for (int i = 0; i < v; i++) D[i] = 3; // ID=3 (integrity/MAC key)
+
+            byte[] passBytes = new byte[(password.Length + 1) * 2];
+            for (int i = 0; i < password.Length; i++)
+            {
+                passBytes[i * 2] = (byte)(password[i] >> 8);
+                passBytes[i * 2 + 1] = (byte)password[i];
+            }
+
+            int sLen = v * ((salt.Length + v - 1) / v);
+            int pLen = v * ((passBytes.Length + v - 1) / v);
+            byte[] I = new byte[sLen + pLen];
+            for (int i = 0; i < sLen; i++) I[i] = salt[i % salt.Length];
+            for (int i = 0; i < pLen; i++) I[sLen + i] = passBytes[i % passBytes.Length];
+
+            byte[] derived = new byte[keyLength];
+            int pos = 0;
+            byte[] buf = new byte[D.Length + I.Length];
+            while (pos < keyLength)
+            {
+                Buffer.BlockCopy(D, 0, buf, 0, D.Length);
+                Buffer.BlockCopy(I, 0, buf, D.Length, I.Length);
+                byte[] A = CryptographicOperations.HashData(hashAlgorithm, (ReadOnlySpan<byte>)buf);
+                for (int r = 1; r < iterations; r++)
+                    A = CryptographicOperations.HashData(hashAlgorithm, (ReadOnlySpan<byte>)A);
+
+                int copy = Math.Min(A.Length, keyLength - pos);
+                Buffer.BlockCopy(A, 0, derived, pos, copy);
+                pos += copy;
+            }
+            CryptographicOperations.ZeroMemory(passBytes);
+            CryptographicOperations.ZeroMemory(I);
+            CryptographicOperations.ZeroMemory(buf);
+            return derived;
+        }
     }
 }

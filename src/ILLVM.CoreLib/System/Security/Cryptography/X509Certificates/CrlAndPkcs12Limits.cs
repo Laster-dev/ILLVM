@@ -435,7 +435,8 @@ namespace System.Security.Cryptography.X509Certificates
         private static byte[] EncodeTime(DateTimeOffset value)
         {
             DateTimeOffset utc = value.ToUniversalTime();
-            string formatted = utc.ToString("yyMMddHHmmss") + "Z";
+            int yy = utc.Year % 100;
+            string formatted = $"{yy:D2}{utc.Month:D2}{utc.Day:D2}{utc.Hour:D2}{utc.Minute:D2}{utc.Second:D2}Z";
             byte[] bytes = System.Text.Encoding.ASCII.GetBytes(formatted);
             return EncodeTagged(0x17, bytes);
         }

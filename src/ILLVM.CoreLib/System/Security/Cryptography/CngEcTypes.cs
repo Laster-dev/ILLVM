@@ -737,6 +737,7 @@ namespace System.Security.Cryptography
     {
         private CngKey _key;
         private CngAlgorithm _hashAlgorithm = CngAlgorithm.Sha256;
+        private ECDsa _inner;
 
         public ECDsaCng()
             : this(256)
@@ -749,6 +750,7 @@ namespace System.Security.Cryptography
             CngAlgorithm alg = AlgorithmForKeySize(keySize);
             _key = CngKey.Create(alg);
             _key.SetKeySizeInternal(keySize);
+            _inner = ECDsa.Create(CurveForKeySize(keySize));
         }
 
         public ECDsaCng(ECCurve curve)
@@ -758,6 +760,7 @@ namespace System.Security.Cryptography
             CngAlgorithm alg = AlgorithmForKeySize(keySize);
             _key = CngKey.Create(alg);
             _key.SetKeySizeInternal(keySize);
+            _inner = ECDsa.Create(curve);
         }
 
         public ECDsaCng(CngKey key)
@@ -766,6 +769,7 @@ namespace System.Security.Cryptography
                 throw new ArgumentNullException(nameof(key));
             _key = key;
             KeySizeValue = key.KeySize != 0 ? key.KeySize : 256;
+            _inner = ECDsa.Create(CurveForKeySize(KeySizeValue));
         }
 
         public CngKey Key => _key;
@@ -797,21 +801,14 @@ namespace System.Security.Cryptography
             if (offset < 0 || count < 0 || offset + count > data.Length)
                 throw new ArgumentOutOfRangeException(nameof(offset));
 
-            using var sha = SHA256.Create();
-            var slice = new byte[count];
-            Buffer.BlockCopy(data, offset, slice, 0, count);
-            byte[] hash = sha.ComputeHash(slice);
-            return SignHash(hash);
+            return _inner.SignData(data, offset, count, hashAlgorithm);
         }
 
         public override byte[] SignData(Stream data, HashAlgorithmName hashAlgorithm)
         {
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
-            using var ms = new MemoryStream();
-            data.CopyTo(ms);
-            byte[] bytes = ms.ToArray();
-            return SignData(bytes, 0, bytes.Length, hashAlgorithm);
+            return _inner.SignData(data, hashAlgorithm);
         }
 
         public bool VerifyData(byte[] data, byte[] signature)
@@ -832,23 +829,14 @@ namespace System.Security.Cryptography
             if (offset < 0 || count < 0 || offset + count > data.Length)
                 throw new ArgumentOutOfRangeException(nameof(offset));
 
-            using var sha = SHA256.Create();
-            var slice = new byte[count];
-            Buffer.BlockCopy(data, offset, slice, 0, count);
-            byte[] hash = sha.ComputeHash(slice);
-            return VerifyHash(hash, signature);
+            return _inner.VerifyData(data, offset, count, signature, hashAlgorithm);
         }
 
         public override byte[] SignHash(byte[] hash)
         {
             if (hash is null)
                 throw new ArgumentNullException(nameof(hash));
-            int sigLen = Math.Max(64, (KeySizeValue / 8) * 2);
-            var sig = new byte[sigLen];
-            int copy = Math.Min(sigLen, hash.Length);
-            if (copy > 0)
-                Buffer.BlockCopy(hash, 0, sig, 0, copy);
-            return sig;
+            return _inner.SignHash(hash);
         }
 
         public override bool VerifyHash(byte[] hash, byte[] signature)
@@ -857,25 +845,11 @@ namespace System.Security.Cryptography
                 throw new ArgumentNullException(nameof(hash));
             if (signature is null)
                 throw new ArgumentNullException(nameof(signature));
-            return signature.Length > 0 && hash.Length > 0;
+            return _inner.VerifyHash(hash, signature);
         }
 
         public override ECParameters ExportParameters(bool includePrivateParameters)
-        {
-            int coordLen = Math.Max(32, KeySizeValue / 8);
-            var parameters = new ECParameters
-            {
-                Curve = CurveForKeySize(KeySizeValue),
-                Q = new ECPoint
-                {
-                    X = new byte[coordLen],
-                    Y = new byte[coordLen],
-                },
-            };
-            if (includePrivateParameters)
-                parameters.D = new byte[coordLen];
-            return parameters;
-        }
+            => _inner.ExportParameters(includePrivateParameters);
 
         public ECParameters ExportExplicitParameters(bool includePrivateParameters)
         {
@@ -886,7 +860,7 @@ namespace System.Security.Cryptography
 
         public override void ImportParameters(ECParameters parameters)
         {
-            parameters.Validate();
+            _inner.ImportParameters(parameters);
             int keySize = KeySizeForCurve(parameters.Curve);
             KeySizeValue = keySize;
             _key.SetKeySizeInternal(keySize);
@@ -894,6 +868,7 @@ namespace System.Security.Cryptography
 
         public override void GenerateKey(ECCurve curve)
         {
+            _inner.GenerateKey(curve);
             int keySize = KeySizeForCurve(curve);
             KeySizeValue = keySize;
             _key.Dispose();
@@ -917,7 +892,10 @@ namespace System.Security.Cryptography
         protected override void Dispose(bool disposing)
         {
             if (disposing)
+            {
+                _inner.Dispose();
                 _key.Dispose();
+            }
             base.Dispose(disposing);
         }
 

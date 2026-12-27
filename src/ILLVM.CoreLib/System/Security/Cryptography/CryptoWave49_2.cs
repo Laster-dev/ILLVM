@@ -19,18 +19,18 @@ namespace System.Security.Cryptography
 
     public sealed partial class CngAlgorithm
     {
-        public static CngAlgorithm CompositeMLDsa => throw new PlatformNotSupportedException();
-        public static CngAlgorithm CompositeMLKem => throw new PlatformNotSupportedException();
+        public static CngAlgorithm CompositeMLDsa => field ??= new CngAlgorithm("COMPOSITE-ML-DSA");
+        public static CngAlgorithm CompositeMLKem => field ??= new CngAlgorithm("COMPOSITE-ML-KEM");
     }
 
     public sealed partial class CngKeyBlobFormat
     {
-        public static CngKeyBlobFormat MLKemPrivateBlob => throw new PlatformNotSupportedException();
-        public static CngKeyBlobFormat MLKemPrivateSeedBlob => throw new PlatformNotSupportedException();
-        public static CngKeyBlobFormat MLKemPublicBlob => throw new PlatformNotSupportedException();
-        public static CngKeyBlobFormat PQDsaPrivateBlob => throw new PlatformNotSupportedException();
-        public static CngKeyBlobFormat PQDsaPrivateSeedBlob => throw new PlatformNotSupportedException();
-        public static CngKeyBlobFormat PQDsaPublicBlob => throw new PlatformNotSupportedException();
+        public static CngKeyBlobFormat MLKemPrivateBlob => field ??= new CngKeyBlobFormat("MLKEMPRIVATEBLOB");
+        public static CngKeyBlobFormat MLKemPrivateSeedBlob => field ??= new CngKeyBlobFormat("MLKEMPRIVATESEEDBLOB");
+        public static CngKeyBlobFormat MLKemPublicBlob => field ??= new CngKeyBlobFormat("MLKEMPUBLICBLOB");
+        public static CngKeyBlobFormat PQDsaPrivateBlob => field ??= new CngKeyBlobFormat("PQDSAPRIVATEBLOB");
+        public static CngKeyBlobFormat PQDsaPrivateSeedBlob => field ??= new CngKeyBlobFormat("PQDSAPRIVATESEEDBLOB");
+        public static CngKeyBlobFormat PQDsaPublicBlob => field ??= new CngKeyBlobFormat("PQDSAPUBLICBLOB");
     }
 
     public sealed partial class DESCryptoServiceProvider
@@ -59,9 +59,23 @@ namespace System.Security.Cryptography
             }
         }
 
-        public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) => throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDsaCng.");
-        public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) => throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDsaCng.");
-        public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten) => throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDsaCng.");
+        public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
+            Pkcs8PbeCodec.TryCopyTo(ExportEncryptedPkcs8PrivateKey(passwordBytes, pbeParameters), destination, out bytesWritten);
+        public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
+            Pkcs8PbeCodec.TryCopyTo(ExportEncryptedPkcs8PrivateKey(password, pbeParameters), destination, out bytesWritten);
+        public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten) =>
+            Pkcs8PbeCodec.TryCopyTo(Pkcs8PbeCodec.EncodeEcPrivateKeyInfo(ExportParameters(includePrivateParameters: true)), destination, out bytesWritten);
+        public override byte[] ExportPkcs8PrivateKey() =>
+            Pkcs8PbeCodec.EncodeEcPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+        public override byte[] ExportSubjectPublicKeyInfo() =>
+            Asn1Helper.EncodeEcSubjectPublicKeyInfo(ExportParameters(includePrivateParameters: false));
+        public override bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten) =>
+            Pkcs8PbeCodec.TryCopyTo(ExportSubjectPublicKeyInfo(), destination, out bytesWritten);
+        public override void ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ECParameters p = Asn1Helper.DecodeEcSubjectPublicKeyInfo(source, out bytesRead);
+            ImportParameters(p);
+        }
         public override bool TrySignHash(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
         {
             byte[] signature = SignHash(hash.ToArray());
@@ -88,18 +102,77 @@ namespace System.Security.Cryptography
         }
         public override bool VerifyHash(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> signature) =>
             VerifyHash(hash.ToArray(), signature.ToArray());
-        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters) => throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDsaCng.");
-        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters) => throw new PlatformNotSupportedException("PKCS#8 export is not supported for ECDsaCng.");
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeEcPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, passwordBytes, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeEcPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, password, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
         public byte[] SignData(byte[] data, int offset, int count)
         {
             ArgumentNullException.ThrowIfNull(data);
             return SignData(data, offset, count, HashAlgorithmName.SHA256);
         }
-        public string ToXmlString(ECKeyXmlFormat format) => throw new PlatformNotSupportedException("XML key export is not supported for ECDsaCng.");
-        public void FromXmlString(string xmlString, ECKeyXmlFormat format) => throw new PlatformNotSupportedException("XML key import is not supported for ECDsaCng.");
-        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead) => throw new PlatformNotSupportedException("PKCS#8 import is not supported for ECDsaCng.");
-        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead) => throw new PlatformNotSupportedException("PKCS#8 import is not supported for ECDsaCng.");
-        public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead) => throw new PlatformNotSupportedException("PKCS#8 import is not supported for ECDsaCng.");
+        public string ToXmlString(ECKeyXmlFormat format)
+        {
+            if (format != ECKeyXmlFormat.Rfc4050)
+                throw new ArgumentOutOfRangeException(nameof(format));
+            return EcXmlHelper.ToRfc4050Xml("ECDSAKeyValue", ExportParameters(includePrivateParameters: false));
+        }
+        public void FromXmlString(string xmlString, ECKeyXmlFormat format)
+        {
+            ArgumentNullException.ThrowIfNull(xmlString);
+            if (format != ECKeyXmlFormat.Rfc4050)
+                throw new ArgumentOutOfRangeException(nameof(format));
+            ImportParameters(EcXmlHelper.FromRfc4050Xml(xmlString));
+        }
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, passwordBytes, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, password, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
+        public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ECParameters p = Pkcs8PbeCodec.DecodeEcPrivateKeyInfo(source, out bytesRead);
+            ImportParameters(p);
+        }
     }
 
     public sealed partial class RijndaelManaged
@@ -135,18 +208,60 @@ namespace System.Security.Cryptography
         public override int KeySize => KeySizeValue;
         public override byte[] DecryptValue(byte[] rgb) => throw new PlatformNotSupportedException();
         public override byte[] EncryptValue(byte[] rgb) => throw new PlatformNotSupportedException();
-        public byte[] SignData(Stream inputStream, object halg) => throw new PlatformNotSupportedException();
-        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead) => throw new PlatformNotSupportedException();
-        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead) => throw new PlatformNotSupportedException();
+        public byte[] SignData(Stream inputStream, object halg)
+        {
+            ArgumentNullException.ThrowIfNull(inputStream);
+            ArgumentNullException.ThrowIfNull(halg);
+            HashAlgorithmName hashAlg = halg switch
+            {
+                HashAlgorithmName h => h,
+                SHA1 => HashAlgorithmName.SHA1,
+                SHA256 => HashAlgorithmName.SHA256,
+                SHA384 => HashAlgorithmName.SHA384,
+                SHA512 => HashAlgorithmName.SHA512,
+                MD5 => HashAlgorithmName.MD5,
+                string s => s.ToUpperInvariant() switch
+                {
+                    "SHA1" or "SHA-1" or "1.3.14.3.2.26" => HashAlgorithmName.SHA1,
+                    "SHA256" or "SHA-256" or "2.16.840.1.101.3.4.2.1" => HashAlgorithmName.SHA256,
+                    "SHA384" or "SHA-384" or "2.16.840.1.101.3.4.2.2" => HashAlgorithmName.SHA384,
+                    "SHA512" or "SHA-512" or "2.16.840.1.101.3.4.2.3" => HashAlgorithmName.SHA512,
+                    "MD5" or "1.2.840.113549.2.5" => HashAlgorithmName.MD5,
+                    _ => throw new CryptographicException($"Unsupported hash algorithm '{s}'.")
+                },
+                _ => throw new ArgumentException("Hash algorithm must be a HashAlgorithm instance, HashAlgorithmName, or algorithm name/OID string.", nameof(halg))
+            };
+            return SignData(inputStream, hashAlg, RSASignaturePadding.Pkcs1);
+        }
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, passwordBytes, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, password, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
     }
 
     public partial class RSAPKCS1KeyExchangeDeformatter
     {
-        public RandomNumberGenerator? RNG
-        {
-            get => throw new PlatformNotSupportedException();
-            set => throw new PlatformNotSupportedException();
-        }
+        public RandomNumberGenerator? RNG { get; set; }
     }
 
     public sealed partial class SafeEvpPKeyHandle

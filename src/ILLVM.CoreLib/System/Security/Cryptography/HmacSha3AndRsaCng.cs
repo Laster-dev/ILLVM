@@ -424,7 +424,7 @@ namespace System.Security.Cryptography
 
     public sealed partial class RSACng : RSA
     {
-        private RSAParameters _parameters;
+        private RSA _inner;
         private CngKey _key;
         private bool _disposed;
 
@@ -437,8 +437,9 @@ namespace System.Security.Cryptography
         {
             KeySizeValue = keySize;
             LegalKeySizesValue = new[] { new KeySizes(1024, 16384, 64) };
-            _parameters = RsaKeyStore.CreateParameters(keySize, includePrivate: true);
+            _inner = RSA.Create(keySize);
             _key = CngKey.Create(CngAlgorithm.Rsa);
+            _key.SetKeySizeInternal(keySize);
         }
 
         public RSACng(CngKey key)
@@ -446,7 +447,7 @@ namespace System.Security.Cryptography
             _key = key ?? throw new ArgumentNullException(nameof(key));
             KeySizeValue = key.KeySize > 0 ? key.KeySize : 2048;
             LegalKeySizesValue = new[] { new KeySizes(1024, 16384, 64) };
-            _parameters = RsaKeyStore.CreateParameters(KeySizeValue, includePrivate: true);
+            _inner = RSA.Create(KeySizeValue);
         }
 
         public CngKey Key
@@ -462,64 +463,100 @@ namespace System.Security.Cryptography
         public override string? KeyExchangeAlgorithm => "RSA-PKCS1-KeyEx";
         public override string? SignatureAlgorithm => "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
 
+        public override int KeySize
+        {
+            get => _inner.KeySize;
+            set
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
+                _inner.KeySize = value;
+                KeySizeValue = _inner.KeySize;
+                _key.SetKeySizeInternal(KeySizeValue);
+            }
+        }
+
         public override RSAParameters ExportParameters(bool includePrivateParameters)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
-            return RsaKeyStore.CloneParameters(_parameters, includePrivateParameters);
+            return _inner.ExportParameters(includePrivateParameters);
         }
 
         public override void ImportParameters(RSAParameters parameters)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
-            _parameters = RsaKeyStore.CloneParameters(parameters, includePrivate: true);
-            if (_parameters.Modulus is not null)
-                KeySizeValue = _parameters.Modulus.Length * 8;
+            _inner.ImportParameters(parameters);
+            KeySizeValue = _inner.KeySize;
+            _key.SetKeySizeInternal(KeySizeValue);
+        }
+
+        public override byte[] ExportSubjectPublicKeyInfo()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
+            return _inner.ExportSubjectPublicKeyInfo();
+        }
+
+        public override bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
+            return _inner.TryExportSubjectPublicKeyInfo(destination, out bytesWritten);
+        }
+
+        public override void ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
+            _inner.ImportSubjectPublicKeyInfo(source, out bytesRead);
+            KeySizeValue = _inner.KeySize;
+        }
+
+        public override byte[] ExportPkcs8PrivateKey()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
+            return _inner.ExportPkcs8PrivateKey();
         }
 
         public override byte[] Encrypt(byte[] data, RSAEncryptionPadding padding)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
             if (data is null) throw new ArgumentNullException(nameof(data));
             if (padding is null) throw new ArgumentNullException(nameof(padding));
-            return RsaKeyStore.TransformBlock(data, KeySize, _parameters.Modulus, _parameters.Exponent);
+            return _inner.Encrypt(data, padding);
         }
 
         public override byte[] Decrypt(byte[] data, RSAEncryptionPadding padding)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
             if (data is null) throw new ArgumentNullException(nameof(data));
             if (padding is null) throw new ArgumentNullException(nameof(padding));
-            return RsaKeyStore.TransformBlock(data, KeySize, _parameters.Modulus, _parameters.Exponent);
+            return _inner.Decrypt(data, padding);
         }
 
         public override byte[] SignHash(byte[] hash, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
             if (hash is null) throw new ArgumentNullException(nameof(hash));
             if (padding is null) throw new ArgumentNullException(nameof(padding));
-            byte[] keyMat = _parameters.D ?? _parameters.Exponent ?? new byte[] { 0x33 };
-            return RsaKeyStore.TransformBlock(hash, KeySize, _parameters.Modulus, keyMat);
+            return _inner.SignHash(hash, hashAlgorithm, padding);
         }
 
         public override bool VerifyHash(byte[] hash, byte[] signature, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
             if (hash is null) throw new ArgumentNullException(nameof(hash));
             if (signature is null) throw new ArgumentNullException(nameof(signature));
             if (padding is null) throw new ArgumentNullException(nameof(padding));
-            byte[] expected = SignHash(hash, hashAlgorithm, padding);
-            return CryptographicOperations.FixedTimeEquals(expected, signature);
+            return _inner.VerifyHash(hash, signature, hashAlgorithm, padding);
         }
 
         public new byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
         {
-            if (data is null) throw new ArgumentNullException(nameof(data));
-            byte[] hash = RsaKeyStore.ComputeHash(data, hashAlgorithm);
-            return SignHash(hash, hashAlgorithm, padding);
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
+            return _inner.SignData(data, hashAlgorithm, padding);
         }
 
         public new bool VerifyData(byte[] data, byte[] signature, HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
         {
-            if (data is null) throw new ArgumentNullException(nameof(data));
-            if (signature is null) throw new ArgumentNullException(nameof(signature));
-            byte[] hash = RsaKeyStore.ComputeHash(data, hashAlgorithm);
-            return VerifyHash(hash, signature, hashAlgorithm, padding);
+            if (_disposed) throw new ObjectDisposedException(nameof(RSACng));
+            return _inner.VerifyData(data, signature, hashAlgorithm, padding);
         }
 
         protected override void Dispose(bool disposing)
@@ -527,10 +564,10 @@ namespace System.Security.Cryptography
             if (!_disposed)
             {
                 if (disposing)
+                {
+                    _inner.Dispose();
                     _key.Dispose();
-                if (_parameters.D is not null) Array.Clear(_parameters.D, 0, _parameters.D.Length);
-                if (_parameters.P is not null) Array.Clear(_parameters.P, 0, _parameters.P.Length);
-                if (_parameters.Q is not null) Array.Clear(_parameters.Q, 0, _parameters.Q.Length);
+                }
                 _disposed = true;
             }
             base.Dispose(disposing);

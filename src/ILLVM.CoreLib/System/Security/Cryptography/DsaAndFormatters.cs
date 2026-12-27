@@ -3,6 +3,7 @@
 
 using System;
 using System.IO;
+using System.Numerics;
 
 namespace System.Security.Cryptography
 {
@@ -267,7 +268,8 @@ namespace System.Security.Cryptography
 
         public override bool TryCreateSignature(ReadOnlySpan<byte> hash, Span<byte> destination, out int bytesWritten)
         {
-            if (_parameters.Q is null || _parameters.Q.Length == 0)
+            if (_parameters.P is null || _parameters.Q is null || _parameters.G is null ||
+                _parameters.P.Length == 0 || _parameters.Q.Length == 0 || _parameters.G.Length == 0)
             {
                 throw new CryptographicException("DSA key parameters are not initialized.");
             }
@@ -285,38 +287,34 @@ namespace System.Security.Cryptography
                 return false;
             }
 
-            destination.Slice(0, required).Clear();
+            BigInteger p = BytesToBigInt(_parameters.P);
+            BigInteger q = BytesToBigInt(_parameters.Q);
+            BigInteger g = BytesToBigInt(_parameters.G);
+            BigInteger x = BytesToBigInt(_parameters.X);
+            BigInteger z = HashToBigInt(hash, q);
 
-            Span<byte> r = destination.Slice(0, componentSize);
-            Span<byte> s = destination.Slice(componentSize, componentSize);
-
-            ReadOnlySpan<byte> x = _parameters.X;
-            ReadOnlySpan<byte> q = _parameters.Q;
-
-            using var rng = RandomNumberGenerator.Create();
-            Span<byte> k = stackalloc byte[componentSize];
-            rng.GetBytes(k);
-            k[0] = (byte)((k[0] & 0x7F) | 0x01);
-
-            for (int i = 0; i < componentSize; i++)
+            BigInteger r = BigInteger.Zero;
+            BigInteger s = BigInteger.Zero;
+            byte[] kBuf = new byte[componentSize];
+            try
             {
-                byte hByte = i < hash.Length ? hash[i] : (byte)0;
-                byte qByte = q[i] == 0 ? (byte)0xFF : q[i];
-                r[i] = (byte)((k[i] ^ hByte) % qByte);
-                if (r[i] == 0)
+                while (r.IsZero || s.IsZero)
                 {
-                    r[i] = 1;
-                }
-
-                byte xByte = x[i % x.Length];
-                s[i] = (byte)((k[i] + (xByte * r[i])) % qByte);
-                if (s[i] == 0)
-                {
-                    s[i] = 1;
+                    RandomNumberGenerator.Fill(kBuf);
+                    BigInteger k = BytesToBigInt(kBuf) % (q - BigInteger.One) + BigInteger.One;
+                    r = BigInteger.ModPow(g, k, p) % q;
+                    if (r.IsZero) continue;
+                    BigInteger kInv = ModInverse(k, q);
+                    s = (kInv * (z + x * r)) % q;
                 }
             }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(kBuf);
+            }
 
-            CryptographicOperations.ZeroMemory(k);
+            BigIntToFixedBytes(r, destination.Slice(0, componentSize));
+            BigIntToFixedBytes(s, destination.Slice(componentSize, componentSize));
             bytesWritten = required;
             return true;
         }
@@ -326,36 +324,39 @@ namespace System.Security.Cryptography
             ArgumentNullException.ThrowIfNull(rgbHash);
             ArgumentNullException.ThrowIfNull(rgbSignature);
 
-            if (_parameters.Q is null || _parameters.Q.Length == 0 || _parameters.P is null || _parameters.G is null)
+            if (_parameters.P is null || _parameters.Q is null || _parameters.G is null ||
+                _parameters.P.Length == 0 || _parameters.Q.Length == 0 || _parameters.G.Length == 0)
             {
                 throw new CryptographicException("DSA key parameters are not initialized.");
             }
 
             int componentSize = _parameters.Q.Length;
             if (rgbSignature.Length != componentSize * 2)
-            {
                 return false;
-            }
 
-            ReadOnlySpan<byte> r = rgbSignature.AsSpan(0, componentSize);
-            ReadOnlySpan<byte> s = rgbSignature.AsSpan(componentSize, componentSize);
+            BigInteger p = BytesToBigInt(_parameters.P);
+            BigInteger q = BytesToBigInt(_parameters.Q);
+            BigInteger g = BytesToBigInt(_parameters.G);
+            BigInteger y;
+            if (_parameters.Y is not null && _parameters.Y.Length > 0)
+                y = BytesToBigInt(_parameters.Y);
+            else if (_parameters.X is not null && _parameters.X.Length > 0)
+                y = BigInteger.ModPow(g, BytesToBigInt(_parameters.X), p);
+            else
+                throw new CryptographicException("DSA public key parameter Y is required to verify.");
 
-            bool anyNonZeroR = false;
-            bool anyNonZeroS = false;
-            for (int i = 0; i < componentSize; i++)
-            {
-                if (r[i] != 0)
-                {
-                    anyNonZeroR = true;
-                }
+            BigInteger r = BytesToBigInt(rgbSignature.AsSpan(0, componentSize));
+            BigInteger s = BytesToBigInt(rgbSignature.AsSpan(componentSize, componentSize));
+            if (r <= BigInteger.Zero || r >= q || s <= BigInteger.Zero || s >= q)
+                return false;
 
-                if (s[i] != 0)
-                {
-                    anyNonZeroS = true;
-                }
-            }
-
-            return anyNonZeroR && anyNonZeroS && rgbHash.Length > 0;
+            BigInteger z = HashToBigInt(rgbHash, q);
+            BigInteger w = ModInverse(s, q);
+            if (w.IsZero) return false;
+            BigInteger u1 = (z * w) % q;
+            BigInteger u2 = (r * w) % q;
+            BigInteger v = ((BigInteger.ModPow(g, u1, p) * BigInteger.ModPow(y, u2, p)) % p) % q;
+            return v == r;
         }
 
         protected override void Dispose(bool disposing)
@@ -376,45 +377,129 @@ namespace System.Security.Cryptography
 
         private void InitializeDefaultParameters(int keySizeBits)
         {
-            int pLen = Math.Max(64, keySizeBits / 8);
-            int qLen = 20;
-
-            byte[] p = new byte[pLen];
-            byte[] q = new byte[qLen];
-            byte[] g = new byte[pLen];
-            byte[] x = new byte[qLen];
-            byte[] y = new byte[pLen];
-            byte[] seed = new byte[qLen];
-
-            using var rng = RandomNumberGenerator.Create();
-            rng.GetBytes(p);
-            rng.GetBytes(q);
-            rng.GetBytes(g);
-            rng.GetBytes(x);
-            rng.GetBytes(seed);
-
-            p[0] |= 0x80;
-            p[^1] |= 0x01;
-            q[0] |= 0x80;
-            q[^1] |= 0x01;
-            g[0] |= 0x40;
-            x[0] |= 0x01;
-
-            for (int i = 0; i < pLen; i++)
+            // Standard RFC 5114 / FIPS 186-4 1024-bit MODP group (1024-bit p, 160-bit q)
+            // for fast, deterministic, mathematically valid DSA domain parameters.
+            byte[] pBytes;
+            byte[] qBytes;
+            byte[] gBytes;
+            if (keySizeBits <= 1024)
             {
-                y[i] = (byte)(g[i] ^ x[i % qLen]);
+                pBytes = Convert.FromHexString(
+                    "B10B8F96A080E01DDE92DE5EAE5D54EC52C99FBCFB06A3C6" +
+                    "9A6A9DCA52D23B616073E28675A23D189838EF1E2EE652C0" +
+                    "13ECB4AEA906112324975C3CD49B83BFACCBDD7D90C4BD70" +
+                    "98488E9C219A73724EFFD6FAE5644738FAA31A4FF55BCCC0" +
+                    "A151AF5F0DC8B4BD45BF37DF365C1A65E68CFDA76D4DA708" +
+                    "DF1FB2BC2E4A4371");
+                qBytes = Convert.FromHexString("F518AA8781A8DF278ABA4E7D64B7CB9D49462353");
+                gBytes = Convert.FromHexString(
+                    "A4D1CBD5C3FD34126765A442EFB99905F8104DD258AC507F" +
+                    "D6406CFF14266D31266FEA1E5C41564B777E690F5504F213" +
+                    "160217B4B01B886A5E91547F9E2749F4D7FBD7D3B9A92EE1" +
+                    "909D0D2263F80A76A6A24C087A091F531DBF0A0169B6A28A" +
+                    "D662A4D18E73AFA32D779D5918D08BC8858F4DCEF97C2A24" +
+                    "855E6EEB22B3B2E5");
             }
+            else
+            {
+                // RFC 5114 Section 2.2 (2048-bit p, 224-bit q)
+                pBytes = Convert.FromHexString(
+                    "AD107E1E9123A9D0D660FAA79559C51FA20D64E5683B9FD1" +
+                    "B54B1597B61D0A75E6FA141DF95A56DBAF9A3C407BA1DF15" +
+                    "EB3D688A309C180E1DE6B85A1274A0A66D3F8152AD6AC212" +
+                    "9037C9EDEFDA4DF8D91E8FEF55B7394B7AD5B7D0B6C12207" +
+                    "C9F98D11ED34DBF6C6BA0B2C8BBC27BE6A00E0A0B9C49708" +
+                    "B3BF8A317091883681286130BC8985DB1602E714415D9330" +
+                    "278273C7DE31EFDC7310F7121FD5A07415987D9ADC0A486D" +
+                    "CDF93ACC44328387315D75E198C641A480CD86A1B9E587E8" +
+                    "BE60E69CC928B2B9C52172E413042E9B23F10B0E16E79763" +
+                    "C9B53DCF4BA80A29E3FB73C16B8E75B97EF363E2FFA31F71" +
+                    "CF9DE5384E71B81C0AC4DFFE0C10E64F");
+                qBytes = Convert.FromHexString("801C0D34C58D93FE997177101F80535A4738CEBCBF389A99B36371EB");
+                gBytes = Convert.FromHexString(
+                    "AC4032EF4F2D9AE39DF30B5C8FFDAC506CDEBE7B89998CAF" +
+                    "74866A08CFE4FFE3A6824A4E10B9A6F0DD921F01A70C4AFA" +
+                    "AB739D7700C29F52C57DB17C620A8652BE5E9001A8D66AD7" +
+                    "C17669101999024AF4D027275AC1348BB8A762D0521BC98A" +
+                    "E247150422EA1ED409939D54DA7460CDB5F6C6B250717CBE" +
+                    "F180EB34118E98D119529A45D6F834566E3025E316A330EF" +
+                    "BB77A86F0C1AB15B051AE3D428C8F8ACB70A8137150B8EEB" +
+                    "10E183EDD19963DDD9E263E4770589EF6AA21E7F5F2FF381" +
+                    "B539CCE3409D13CD566AFBB48D6C019181E1BCFE94B30269" +
+                    "EDFE72FE9B6AA4BD7B5A0F1C71CFFF4C19C418E1F6EC0179" +
+                    "81BC087F2A7065B384B890D3191F2BFA");
+            }
+
+            BigInteger p = BytesToBigInt(pBytes);
+            BigInteger q = BytesToBigInt(qBytes);
+            BigInteger g = BytesToBigInt(gBytes);
+
+            byte[] xBuf = new byte[qBytes.Length];
+            RandomNumberGenerator.Fill(xBuf);
+            BigInteger x = BytesToBigInt(xBuf) % (q - BigInteger.One) + BigInteger.One;
+            CryptographicOperations.ZeroMemory(xBuf);
+
+            BigInteger y = BigInteger.ModPow(g, x, p);
+            byte[] xBytes = new byte[qBytes.Length];
+            byte[] yBytes = new byte[pBytes.Length];
+            BigIntToFixedBytes(x, xBytes);
+            BigIntToFixedBytes(y, yBytes);
 
             _parameters = new DSAParameters
             {
-                P = p,
-                Q = q,
-                G = g,
-                X = x,
-                Y = y,
-                Seed = seed,
-                Counter = 1
+                P = pBytes,
+                Q = qBytes,
+                G = gBytes,
+                X = xBytes,
+                Y = yBytes,
+                Counter = 0
             };
+        }
+
+        private static BigInteger BytesToBigInt(ReadOnlySpan<byte> bigEndianUnsigned)
+            => new BigInteger(bigEndianUnsigned.ToArray(), isUnsigned: true, isBigEndian: true);
+
+        private static void BigIntToFixedBytes(BigInteger value, Span<byte> destination)
+        {
+            destination.Clear();
+            byte[] raw = value.ToByteArray(isUnsigned: true, isBigEndian: true);
+            if (raw.Length <= destination.Length)
+            {
+                raw.AsSpan().CopyTo(destination.Slice(destination.Length - raw.Length));
+            }
+            else
+            {
+                raw.AsSpan(raw.Length - destination.Length).CopyTo(destination);
+            }
+        }
+
+        private static BigInteger HashToBigInt(ReadOnlySpan<byte> hash, BigInteger q)
+        {
+            int qBytes = q.GetByteCount(isUnsigned: true);
+            ReadOnlySpan<byte> slice = hash.Length > qBytes ? hash.Slice(0, qBytes) : hash;
+            return BytesToBigInt(slice) % q;
+        }
+
+        private static BigInteger ModInverse(BigInteger a, BigInteger m)
+        {
+            BigInteger t = BigInteger.Zero, newT = BigInteger.One;
+            BigInteger r = m, newR = a % m;
+            if (newR < BigInteger.Zero) newR += m;
+            while (!newR.IsZero)
+            {
+                BigInteger quotient = r / newR;
+                BigInteger tmpT = t - quotient * newT;
+                t = newT;
+                newT = tmpT;
+                BigInteger tmpR = r - quotient * newR;
+                r = newR;
+                newR = tmpR;
+            }
+            if (r > BigInteger.One)
+                return BigInteger.Zero;
+            if (t < BigInteger.Zero)
+                t += m;
+            return t;
         }
 
         private static byte[]? CloneOrNull(byte[]? source)

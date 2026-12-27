@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace System.Security.Cryptography
 {
@@ -24,16 +25,68 @@ namespace System.Security.Cryptography
         }
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten)
-            => throw new PlatformNotSupportedException("PKCS#8 export is not supported for DSA.");
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeDsaPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.TryCopyTo(Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, passwordBytes, pbeParameters), destination, out bytesWritten);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten)
-            => throw new PlatformNotSupportedException("PKCS#8 export is not supported for DSA.");
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeDsaPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.TryCopyTo(Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, password, pbeParameters), destination, out bytesWritten);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
         public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten)
-            => throw new PlatformNotSupportedException("PKCS#8 export is not supported for DSA.");
+            => Pkcs8PbeCodec.TryCopyTo(Pkcs8PbeCodec.EncodeDsaPrivateKeyInfo(ExportParameters(includePrivateParameters: true)), destination, out bytesWritten);
+
+        public override byte[] ExportPkcs8PrivateKey()
+            => Pkcs8PbeCodec.EncodeDsaPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeDsaPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, passwordBytes, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
+
+        public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters)
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeDsaPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, password, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
+
+        public override byte[] ExportSubjectPublicKeyInfo()
+            => Pkcs8PbeCodec.EncodeDsaSubjectPublicKeyInfo(ExportParameters(includePrivateParameters: false));
 
         public override bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten)
-            => throw new PlatformNotSupportedException("SPKI export is not supported for DSA.");
+            => Pkcs8PbeCodec.TryCopyTo(Pkcs8PbeCodec.EncodeDsaSubjectPublicKeyInfo(ExportParameters(includePrivateParameters: false)), destination, out bytesWritten);
 
         public virtual bool TrySignData(ReadOnlySpan<byte> data, Span<byte> destination, HashAlgorithmName hashAlgorithm, DSASignatureFormat signatureFormat, out int bytesWritten)
         {
@@ -155,62 +208,187 @@ namespace System.Security.Cryptography
             => new DSACng(keySizeInBits);
 
         public override string ToXmlString(bool includePrivateParameters)
-            => throw new PlatformNotSupportedException();
+        {
+            DSAParameters p = ExportParameters(includePrivateParameters);
+            var sb = new StringBuilder();
+            sb.Append("<DSAKeyValue>");
+            if (p.P is not null) sb.Append("<P>").Append(Convert.ToBase64String(p.P)).Append("</P>");
+            if (p.Q is not null) sb.Append("<Q>").Append(Convert.ToBase64String(p.Q)).Append("</Q>");
+            if (p.G is not null) sb.Append("<G>").Append(Convert.ToBase64String(p.G)).Append("</G>");
+            if (p.Y is not null) sb.Append("<Y>").Append(Convert.ToBase64String(p.Y)).Append("</Y>");
+            if (p.J is not null) sb.Append("<J>").Append(Convert.ToBase64String(p.J)).Append("</J>");
+            if (p.Seed is not null)
+            {
+                sb.Append("<Seed>").Append(Convert.ToBase64String(p.Seed)).Append("</Seed>");
+                sb.Append("<PgenCounter>").Append(Convert.ToBase64String(BitConverter.GetBytes(p.Counter))).Append("</PgenCounter>");
+            }
+            if (includePrivateParameters && p.X is not null)
+                sb.Append("<X>").Append(Convert.ToBase64String(p.X)).Append("</X>");
+            sb.Append("</DSAKeyValue>");
+            return sb.ToString();
+        }
 
         public override void FromXmlString(string xmlString)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(xmlString);
+            DSAParameters p = new DSAParameters
+            {
+                P = ReadXmlBase64(xmlString, "P"),
+                Q = ReadXmlBase64(xmlString, "Q"),
+                G = ReadXmlBase64(xmlString, "G"),
+                Y = ReadXmlBase64(xmlString, "Y"),
+                J = ReadXmlBase64(xmlString, "J"),
+                X = ReadXmlBase64(xmlString, "X"),
+                Seed = ReadXmlBase64(xmlString, "Seed")
+            };
+            byte[]? counterBytes = ReadXmlBase64(xmlString, "PgenCounter");
+            if (counterBytes is not null && counterBytes.Length >= 4)
+                p.Counter = BitConverter.ToInt32(counterBytes, 0);
+            ImportParameters(p);
+        }
+
+        private static byte[]? ReadXmlBase64(string xml, string tag)
+        {
+            string open = "<" + tag + ">";
+            string close = "</" + tag + ">";
+            int s = xml.IndexOf(open, StringComparison.Ordinal);
+            if (s < 0) return null;
+            s += open.Length;
+            int e = xml.IndexOf(close, s, StringComparison.Ordinal);
+            if (e < 0) return null;
+            string inner = xml.Substring(s, e - s).Trim();
+            return inner.Length == 0 ? null : Convert.FromBase64String(inner);
+        }
 
         public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead)
-            => throw new PlatformNotSupportedException();
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, passwordBytes, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
         public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
-            => throw new PlatformNotSupportedException();
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, password, out bytesRead);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out _);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
         public override void ImportFromEncryptedPem(ReadOnlySpan<char> input, ReadOnlySpan<byte> passwordBytes)
-            => throw new PlatformNotSupportedException();
+        {
+            if (!PemEncoding.TryFind(input, out PemFields fields))
+                throw new ArgumentException("No PEM-encoded data found.", nameof(input));
+            ReadOnlySpan<char> label = input[fields.Label];
+            if (!label.SequenceEqual("ENCRYPTED PRIVATE KEY".AsSpan()))
+                throw new ArgumentException("Expected ENCRYPTED PRIVATE KEY PEM block.", nameof(input));
+            byte[] der = Convert.FromBase64String(input[fields.Base64Data].ToString());
+            ImportEncryptedPkcs8PrivateKey(passwordBytes, der, out _);
+        }
 
         public override void ImportFromEncryptedPem(ReadOnlySpan<char> input, ReadOnlySpan<char> password)
-            => throw new PlatformNotSupportedException();
+        {
+            if (!PemEncoding.TryFind(input, out PemFields fields))
+                throw new ArgumentException("No PEM-encoded data found.", nameof(input));
+            ReadOnlySpan<char> label = input[fields.Label];
+            if (!label.SequenceEqual("ENCRYPTED PRIVATE KEY".AsSpan()))
+                throw new ArgumentException("Expected ENCRYPTED PRIVATE KEY PEM block.", nameof(input));
+            byte[] der = Convert.FromBase64String(input[fields.Base64Data].ToString());
+            ImportEncryptedPkcs8PrivateKey(password, der, out _);
+        }
 
         public override void ImportFromPem(ReadOnlySpan<char> input)
-            => throw new PlatformNotSupportedException();
+        {
+            if (!PemEncoding.TryFind(input, out PemFields fields))
+                throw new ArgumentException("No PEM-encoded data found.", nameof(input));
+            ReadOnlySpan<char> label = input[fields.Label];
+            byte[] der = Convert.FromBase64String(input[fields.Base64Data].ToString());
+            if (label.SequenceEqual("PRIVATE KEY".AsSpan()))
+            {
+                ImportPkcs8PrivateKey(der, out _);
+                return;
+            }
+            if (label.SequenceEqual("PUBLIC KEY".AsSpan()))
+            {
+                ImportSubjectPublicKeyInfo(der, out _);
+                return;
+            }
+            throw new ArgumentException($"Unsupported PEM label '{label.ToString()}' for DSA.", nameof(input));
+        }
 
         public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead)
-            => throw new PlatformNotSupportedException();
+        {
+            DSAParameters p = Pkcs8PbeCodec.DecodeDsaPrivateKeyInfo(source, out bytesRead);
+            ImportParameters(p);
+        }
 
         public override void ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source, out int bytesRead)
-            => throw new PlatformNotSupportedException();
+        {
+            DSAParameters p = Pkcs8PbeCodec.DecodeDsaSubjectPublicKeyInfo(source, out bytesRead);
+            ImportParameters(p);
+        }
     }
 
     public sealed partial class DSACng
     {
         public DSACng(CngKey key)
-            => throw new PlatformNotSupportedException();
+            => throw new PlatformNotSupportedException("DSACng(CngKey) requires native NCrypt interop.");
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten)
-            => throw new PlatformNotSupportedException();
+            => base.TryExportEncryptedPkcs8PrivateKey(passwordBytes, pbeParameters, destination, out bytesWritten);
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten)
-            => throw new PlatformNotSupportedException();
+            => base.TryExportEncryptedPkcs8PrivateKey(password, pbeParameters, destination, out bytesWritten);
 
         public override bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten)
-            => throw new PlatformNotSupportedException();
+            => base.TryExportPkcs8PrivateKey(destination, out bytesWritten);
 
         public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters)
-            => throw new PlatformNotSupportedException();
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeDsaPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, passwordBytes, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
         public override byte[] ExportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, PbeParameters pbeParameters)
-            => throw new PlatformNotSupportedException();
+        {
+            byte[] pkcs8 = Pkcs8PbeCodec.EncodeDsaPrivateKeyInfo(ExportParameters(includePrivateParameters: true));
+            try
+            {
+                return Pkcs8PbeCodec.EncryptPrivateKeyInfo(pkcs8, password, pbeParameters);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
 
         public CngKey Key => throw new PlatformNotSupportedException("DSACng Key property requires native NCrypt interop.");
 
         public override KeySizes[] LegalKeySizes => new[] { new KeySizes(512, 1024, 64), new KeySizes(2048, 3072, 1024) };
 
         public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead)
-            => throw new PlatformNotSupportedException();
+            => base.ImportEncryptedPkcs8PrivateKey(passwordBytes, source, out bytesRead);
 
         public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
-            => throw new PlatformNotSupportedException();
+            => base.ImportEncryptedPkcs8PrivateKey(password, source, out bytesRead);
     }
 
     public sealed partial class DSACryptoServiceProvider
@@ -227,7 +405,59 @@ namespace System.Security.Cryptography
             => VerifyData(buffer, signature, HashAlgorithmName.SHA1);
 
         public byte[] ExportCspBlob(bool includePrivateParameters)
-            => throw new PlatformNotSupportedException("Legacy CryptoAPI DSA CSP blob export is not supported.");
+        {
+            DSAParameters p = ExportParameters(includePrivateParameters);
+            if (p.P is null || p.Q is null || p.G is null)
+                throw new CryptographicException("DSA parameters P, Q, and G are required.");
+            int pLen = p.P.Length;
+            int qLen = p.Q.Length;
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            // Win32 PUBLICKEYSTRUC (8 bytes) + DSSPUBKEY (8 bytes)
+            bw.Write(includePrivateParameters ? (byte)0x07 : (byte)0x06); // PRIVATEKEYBLOB / PUBLICKEYBLOB
+            bw.Write((byte)0x02); // CUR_BLOB_VERSION
+            bw.Write((ushort)0);  // reserved
+            bw.Write(0x00002200u); // CALG_DSS_SIGN
+            bw.Write(includePrivateParameters ? 0x32535344u : 0x31535344u); // "DSS2" / "DSS1"
+            bw.Write((uint)(pLen * 8));
+            WriteReversedFixed(bw, p.P, pLen);
+            WriteReversedFixed(bw, p.Q, qLen);
+            WriteReversedFixed(bw, p.G, pLen);
+            if (includePrivateParameters)
+            {
+                if (p.X is null) throw new CryptographicException("DSA private key parameter X is required.");
+                WriteReversedFixed(bw, p.X, qLen);
+            }
+            else
+            {
+                if (p.Y is null) throw new CryptographicException("DSA public key parameter Y is required.");
+                WriteReversedFixed(bw, p.Y, pLen);
+            }
+            bw.Write((uint)p.Counter);
+            byte[] seed = new byte[20];
+            if (p.Seed is not null)
+                Array.Copy(p.Seed, seed, Math.Min(p.Seed.Length, 20));
+            WriteReversedFixed(bw, seed, 20);
+            bw.Flush();
+            return ms.ToArray();
+        }
+
+        private static void WriteReversedFixed(BinaryWriter bw, byte[] bigEndian, int length)
+        {
+            for (int i = 0; i < length; i++)
+            {
+                int srcIdx = bigEndian.Length - 1 - i;
+                bw.Write(srcIdx >= 0 ? bigEndian[srcIdx] : (byte)0);
+            }
+        }
+
+        private static byte[] ReadReversedFixed(BinaryReader br, int length)
+        {
+            byte[] raw = br.ReadBytes(length);
+            if (raw.Length != length) throw new CryptographicException("Truncated DSA CSP blob.");
+            Array.Reverse(raw);
+            return raw;
+        }
 
         public byte[] SignData(Stream inputStream)
             => SignData(inputStream, HashAlgorithmName.SHA1);
@@ -249,13 +479,44 @@ namespace System.Security.Cryptography
         }
 
         public void ImportCspBlob(byte[] keyBlob)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(keyBlob);
+            if (keyBlob.Length < 16)
+                throw new CryptographicException("Invalid DSA CSP blob.");
+            using var ms = new MemoryStream(keyBlob);
+            using var br = new BinaryReader(ms);
+            byte bType = br.ReadByte();
+            _ = br.ReadByte();   // version
+            _ = br.ReadUInt16(); // reserved
+            _ = br.ReadUInt32(); // aiKeyAlg
+            uint magic = br.ReadUInt32();
+            bool isPrivate = bType == 0x07 && magic == 0x32535344u;
+            if (!isPrivate && !(bType == 0x06 && magic == 0x31535344u))
+                throw new CryptographicException("Invalid DSA CSP blob header.");
+
+            int pLen = (int)(br.ReadUInt32() / 8);
+            const int qLen = 20;
+            byte[] p = ReadReversedFixed(br, pLen);
+            byte[] q = ReadReversedFixed(br, qLen);
+            byte[] g = ReadReversedFixed(br, pLen);
+            DSAParameters parms = new DSAParameters { P = p, Q = q, G = g };
+            if (isPrivate)
+                parms.X = ReadReversedFixed(br, qLen);
+            else
+                parms.Y = ReadReversedFixed(br, pLen);
+            if (ms.Length - ms.Position >= 24)
+            {
+                parms.Counter = (int)br.ReadUInt32();
+                parms.Seed = ReadReversedFixed(br, 20);
+            }
+            ImportParameters(parms);
+        }
 
         public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead)
-            => throw new PlatformNotSupportedException();
+            => base.ImportEncryptedPkcs8PrivateKey(passwordBytes, source, out bytesRead);
 
         public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
-            => throw new PlatformNotSupportedException();
+            => base.ImportEncryptedPkcs8PrivateKey(password, source, out bytesRead);
     }
 
     public sealed partial class DSAOpenSsl
@@ -278,13 +539,25 @@ namespace System.Security.Cryptography.X509Certificates
     public static class DSACertificateExtensions
     {
         public static DSA? GetDSAPrivateKey(this X509Certificate2 certificate)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(certificate);
+            return certificate.PrivateKey as DSA;
+        }
 
         public static DSA? GetDSAPublicKey(this X509Certificate2 certificate)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(certificate);
+            return certificate.PublicKey?.GetDSAPublicKey();
+        }
 
         public static X509Certificate2 CopyWithPrivateKey(this X509Certificate2 certificate, DSA privateKey)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(certificate);
+            ArgumentNullException.ThrowIfNull(privateKey);
+            var copy = new X509Certificate2(certificate.RawData);
+            copy.PrivateKey = privateKey;
+            return copy;
+        }
     }
 
     public sealed class Pkcs12LoadLimitExceededException : CryptographicException

@@ -96,9 +96,9 @@ namespace System.Security.Cryptography
         }
 
         public PasswordDeriveBytes(byte[] password, byte[]? salt, string hashName, int iterations, CspParameters? cspParams)
-            : base()
+            : this(password, salt, hashName, iterations)
         {
-            throw new PlatformNotSupportedException();
+            _ = cspParams;
         }
 
         public PasswordDeriveBytes(string strPassword, byte[]? rgbSalt, CspParameters? cspParams)
@@ -107,13 +107,27 @@ namespace System.Security.Cryptography
         }
 
         public PasswordDeriveBytes(string strPassword, byte[]? rgbSalt, string strHashName, int iterations, CspParameters? cspParams)
-            : base()
+            : this(strPassword, rgbSalt, strHashName, iterations)
         {
-            throw new PlatformNotSupportedException();
+            _ = cspParams;
         }
 
         public byte[] CryptDeriveKey(string? algname, string? alghashname, int keySize, byte[]? rgbIV)
-            => throw new PlatformNotSupportedException();
+        {
+            int keyBytes = keySize > 0 ? (keySize + 7) / 8 : 16;
+            string savedHash = _hashName;
+            try
+            {
+                if (!string.IsNullOrEmpty(alghashname))
+                    _hashName = alghashname!;
+                Reset();
+                return GetBytes(keyBytes);
+            }
+            finally
+            {
+                _hashName = savedHash;
+            }
+        }
     }
 
     public partial class RC2
