@@ -184,8 +184,8 @@ namespace System.Text.Json.Serialization
 
         private sealed class DefaultReferenceResolver : ReferenceResolver
         {
-            private readonly Dictionary<string, object> _idToObj = new Dictionary<string, object>();
-            private readonly Dictionary<object, string> _objToId = new Dictionary<object, string>();
+            private readonly Dictionary<string, object> _idToObj = new Dictionary<string, object>(StringComparer.Ordinal);
+            private readonly Dictionary<object, string> _objToId = new Dictionary<object, string>(ReferenceEqualityComparer.Instance);
             private int _count;
 
             public override void AddReference(string referenceId, object value)

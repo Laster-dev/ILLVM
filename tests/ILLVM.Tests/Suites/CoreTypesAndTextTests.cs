@@ -1523,4 +1523,117 @@ public static class CoreTypesAndTextTests
         Assert("NumericDateSeqJson Deep BitStack (>64) TrySkip rollback, JsonSerializer & cold Task cancellation", rOut.Contains("JSON=True,True,True,True"), rOut);
     }
 
+    [IllvmTest("text", Name = "JsonPreserveRefFactoryAndWhenEachCwso", Order = 315)]
+    public static void TestJsonPreserveRefFactoryAndWhenEachCwso()
+    {
+        Console.WriteLine("\n[Test] Phase 3: Json ReferenceHandler.Preserve/IgnoreCycles, JsonConverterFactory & Task.WhenEach CWSO");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Text.Json;
+            using System.Text.Json.Serialization;
+            using System.Threading.Tasks;
+
+            public sealed class GraphNode
+            {
+                public string Name { get; set; } = "";
+                public GraphNode? Next { get; set; }
+            }
+
+            public sealed class BoxedTag
+            {
+                public string Value { get; set; } = "";
+            }
+
+            public sealed class BoxedTagConverterFactory : JsonConverterFactory
+            {
+                public override bool CanConvert(Type typeToConvert) => typeToConvert == typeof(BoxedTag);
+                public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
+                    => new InnerConverter();
+
+                private sealed class InnerConverter : JsonConverter<BoxedTag>
+                {
+                    public override BoxedTag Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+                        => new BoxedTag { Value = "FACTORY:" + (reader.GetString() ?? "") };
+                    public override void Write(Utf8JsonWriter writer, BoxedTag value, JsonSerializerOptions options)
+                        => writer.WriteStringValue(value.Value);
+                }
+            }
+
+            public static class Program
+            {
+                private static async Task<int> RunWhenEachAsync()
+                {
+                    int total = 0;
+                    var tasks = new List<Task<int>>();
+                    for (int i = 1; i <= 6; i++)
+                    {
+                        int captured = i;
+                        tasks.Add(Task.Run(async () =>
+                        {
+                            await Task.Delay(captured * 5);
+                            return captured * 10;
+                        }));
+                    }
+                    await foreach (Task<int> done in Task.WhenEach(tasks))
+                    {
+                        total += await done;
+                    }
+                    return total;
+                }
+
+                public static int Main()
+                {
+                    // 1. ReferenceHandler.Preserve ($id / $ref)
+                    var a = new GraphNode { Name = "A" };
+                    var b = new GraphNode { Name = "B", Next = a };
+                    a.Next = b;
+
+                    var preserveOpts = new JsonSerializerOptions { ReferenceHandler = ReferenceHandler.Preserve };
+                    string preserveJson = JsonSerializer.Serialize(a, preserveOpts);
+                    GraphNode? restored = JsonSerializer.Deserialize<GraphNode>(preserveJson, preserveOpts);
+                    bool preserveOk = preserveJson.Contains("\"$id\":\"1\"")
+                        && preserveJson.Contains("\"$ref\":\"1\"")
+                        && restored != null
+                        && restored.Name == "A"
+                        && restored.Next != null
+                        && restored.Next.Name == "B"
+                        && ReferenceEquals(restored.Next.Next, restored);
+
+                    // 2. ReferenceHandler.IgnoreCycles
+                    var ignoreOpts = new JsonSerializerOptions { ReferenceHandler = ReferenceHandler.IgnoreCycles };
+                    string ignoreJson = JsonSerializer.Serialize(a, ignoreOpts);
+                    bool ignoreOk = !ignoreJson.Contains("$id") && ignoreJson.Contains("\"Next\":null");
+
+                    // Break test cycles cleanly
+                    a.Next = null;
+                    b.Next = null;
+                    if (restored != null)
+                    {
+                        if (restored.Next != null) restored.Next.Next = null;
+                        restored.Next = null;
+                    }
+
+                    // 3. JsonConverterFactory
+                    var facOpts = new JsonSerializerOptions();
+                    facOpts.Converters.Add(new BoxedTagConverterFactory());
+                    string tagJson = JsonSerializer.Serialize(new BoxedTag { Value = "ok" }, facOpts);
+                    BoxedTag? tagBack = JsonSerializer.Deserialize<BoxedTag>(tagJson, facOpts);
+                    bool factoryOk = tagJson == "\"ok\"" && tagBack != null && tagBack.Value == "FACTORY:ok";
+
+                    // 4. Task.WhenEach with nested closure
+                    int sum = RunWhenEachAsync().GetAwaiter().GetResult();
+                    bool whenEachOk = sum == 210;
+
+                    bool allOk = preserveOk && ignoreOk && factoryOk && whenEachOk;
+                    Console.WriteLine($"PRESERVE={preserveOk} IGNORE={ignoreOk} FACTORY={factoryOk} WHENEACH={whenEachOk}({sum})");
+                    Console.WriteLine($"PHASE3_OK={allOk}");
+                    return allOk ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("Phase3 JsonPreserveRefFactoryAndWhenEach", "Phase3JsonWhenEachTest", code, "PHASE3_OK=True");
+    }
+
 }

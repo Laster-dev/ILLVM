@@ -322,10 +322,29 @@ internal static class ReflectionMetadataEmitter
         EmitLookupDispatcher(mod, "illvm_refl_get_properties", byTid);
     }
 
+    private static TypeReference[] ResolveDeclaringTypeArgs(SpecializedType owner, TypeDefinition declaringType)
+    {
+        if (owner.Definition.FullName == declaringType.FullName)
+            return owner.TypeArgs;
+        var curDef = owner.Definition;
+        var curCtx = owner.Context;
+        while (curDef != null && curDef.BaseType != null && curDef.BaseType.FullName != "System.Object")
+        {
+            var baseRef = curCtx.Substitute(curDef.BaseType);
+            var baseDef = baseRef.Resolve();
+            var baseArgs = GenericContext.ExtractTypeArgs(baseRef);
+            if (baseDef != null && baseDef.FullName == declaringType.FullName)
+                return baseArgs;
+            curDef = baseDef;
+            curCtx = new GenericContext(baseArgs, []);
+        }
+        return owner.TypeArgs;
+    }
+
     private static void EmitPropertyGetterThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition getter, TypeReference propType)
     {
         var sb = new StringBuilder();
-        var specGetter = new SpecializedMethod(getter, owner.TypeArgs, []);
+        var specGetter = new SpecializedMethod(getter, ResolveDeclaringTypeArgs(owner, getter.DeclaringType), []);
         var callee = mod.ResolveMethodSymbol(specGetter);
         var retLlvm = mod.Types.MapType(propType);
 
@@ -353,7 +372,7 @@ internal static class ReflectionMetadataEmitter
     private static void EmitPropertySetterThunk(IrModuleContext mod, string fnName, SpecializedType owner, MethodDefinition setter, TypeReference propType)
     {
         var sb = new StringBuilder();
-        var specSetter = new SpecializedMethod(setter, owner.TypeArgs, []);
+        var specSetter = new SpecializedMethod(setter, ResolveDeclaringTypeArgs(owner, setter.DeclaringType), []);
         var callee = mod.ResolveMethodSymbol(specSetter);
 
         sb.AppendLine($"define internal void @{fnName}(ptr %obj, ptr %val, ptr swifterror %eh.err) unnamed_addr {{");
