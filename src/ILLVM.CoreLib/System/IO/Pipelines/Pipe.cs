@@ -186,6 +186,7 @@ namespace System.IO.Pipelines
             if (obj == null) return ReadCursor;
             int index = position.GetInteger() & 0x7FFFFFFF;
             if (obj is PipeSegment seg) return seg.RunningIndex + index;
+            if (obj is byte[] arr && arr.Length == 0 && index == 0) return ReadCursor;
             throw new ArgumentOutOfRangeException("position");
         }
     }
@@ -421,6 +422,8 @@ namespace System.IO.Pipelines
                 _state.ReaderTcs = tcs;
                 _state.ReadInProgress = true;
             }
+            if (!cancellationToken.CanBeCanceled)
+                return new ValueTask<ReadResult>(tcs.Task);
             return AwaitReadAsync(tcs, cancellationToken);
         }
 
@@ -660,6 +663,10 @@ namespace System.IO.Pipelines
                 return ValueTask.FromCanceled<FlushResult>(cancellationToken);
 
             TaskCompletionSource<FlushResult>? tcs = null;
+            TaskCompletionSource<ReadResult>? readerTcs = null;
+            ReadResult readerResult = default;
+            bool readerCompleted = false;
+            bool flushCanceled = false;
             using (_state.Sync.EnterScope())
             {
                 if (_state.WriterCompleted)
@@ -668,28 +675,41 @@ namespace System.IO.Pipelines
                     throw new InvalidOperationException("Flushing is already in progress.");
 
                 _state.CommitLocked();
-                SignalReaderAfterCommitLocked();
-
-                if (_state.ReaderCompleted)
-                    return new ValueTask<FlushResult>(new FlushResult(false, true));
-
-                if (_state.PendingFlushCanceled)
+                if (_state.ReaderTcs != null && (_state.CommittedEnd > _state.ExaminedEnd || _state.WriterCompleted))
                 {
-                    _state.PendingFlushCanceled = false;
-                    return new ValueTask<FlushResult>(new FlushResult(true, false));
+                    readerTcs = _state.ReaderTcs;
+                    _state.ReaderTcs = null;
+                    readerResult = new ReadResult(_state.BuildSequenceLocked(), false, _state.WriterCompleted);
                 }
 
-                if (_state.Options.PauseWriterThreshold > 0 &&
+                if (_state.ReaderCompleted)
+                {
+                    readerCompleted = true;
+                }
+                else if (_state.PendingFlushCanceled)
+                {
+                    _state.PendingFlushCanceled = false;
+                    flushCanceled = true;
+                }
+                else if (_state.Options.PauseWriterThreshold > 0 &&
                     _state.UnconsumedBytes > _state.Options.PauseWriterThreshold)
                 {
                     tcs = new TaskCompletionSource<FlushResult>();
                     _state.WriterTcs = tcs;
                     _state.FlushInProgress = true;
                 }
-                else
-                {
-                    return new ValueTask<FlushResult>(new FlushResult(false, false));
-                }
+            }
+
+            if (readerTcs != null)
+                PipeWakeScheduler.ScheduleReader(_state, readerTcs, readerResult);
+
+            if (tcs == null)
+            {
+                if (readerCompleted)
+                    return new ValueTask<FlushResult>(new FlushResult(false, true));
+                if (flushCanceled)
+                    return new ValueTask<FlushResult>(new FlushResult(true, false));
+                return new ValueTask<FlushResult>(new FlushResult(false, false));
             }
 
             return AwaitFlushAsync(tcs, cancellationToken);
@@ -848,7 +868,11 @@ namespace System.IO.Pipelines
             state.Options.ReaderScheduler.Schedule(static s =>
             {
                 var w = (ReaderWake)s;
-                w.Tcs.TrySetResult(w.Result);
+                TaskCompletionSource<ReadResult> target = w.Tcs;
+                ReadResult res = w.Result;
+                w.Tcs = null!;
+                w.Result = default;
+                target.TrySetResult(res);
             }, wake);
         }
 
@@ -860,7 +884,11 @@ namespace System.IO.Pipelines
             state.Options.WriterScheduler.Schedule(static s =>
             {
                 var w = (WriterWake)s;
-                w.Tcs.TrySetResult(w.Result);
+                TaskCompletionSource<FlushResult> target = w.Tcs;
+                FlushResult res = w.Result;
+                w.Tcs = null!;
+                w.Result = default;
+                target.TrySetResult(res);
             }, wake);
         }
     }

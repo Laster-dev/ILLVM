@@ -14,6 +14,8 @@ namespace ILLVM.Compiler.Analysis;
 public sealed class OwnershipAnalysisResult
 {
     public HashSet<string> GroupRcTypes { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> GroupRcSccIds { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, HashSet<int>> BaseTypeToSccIds { get; } = new(StringComparer.Ordinal);
     public HashSet<string> NonOwningFields { get; } = new(StringComparer.Ordinal);
     public int AcyclicTypeCount { get; set; }
     public int WeakenedEdgeCount => NonOwningFields.Count;
@@ -21,6 +23,27 @@ public sealed class OwnershipAnalysisResult
 
     public bool IsGroupRcType(SpecializedType spec) => GroupRcTypes.Contains(spec.Key);
     public bool IsGroupRcType(TypeReference typeRef) => GroupRcTypes.Contains(GenericContext.FormatTypeKey(typeRef));
+
+    /// <summary>
+    /// 仅当 owner 属于某 CWSO SCC 且 fieldType（或其可达子类型/动态目标）可能落入同一 SCC 时，
+    /// 才发射 @illvm_cwso_store_edge；跨不同 SCC 的边构成无环 DAG，必须走普通 ARC 边，
+    /// 严禁在运行时将不相交的 SCC 误合并为同一群组。
+    /// </summary>
+    public bool ShouldUseCwsoStoreEdge(SpecializedType ownerSpec, TypeReference fieldType)
+    {
+        if (!GroupRcSccIds.TryGetValue(ownerSpec.Key, out int ownerScc))
+            return false;
+        var resolved = fieldType.Resolve();
+        if (resolved == null || resolved.FullName == "System.Object" ||
+            resolved.IsInterface || TypeLayoutEngine.IsDelegateType(resolved))
+            return true;
+        var fieldKey = GenericContext.FormatTypeKey(fieldType);
+        if (GroupRcSccIds.TryGetValue(fieldKey, out int fieldScc) && fieldScc == ownerScc)
+            return true;
+        if (BaseTypeToSccIds.TryGetValue(fieldKey, out var subSccs) && subSccs.Contains(ownerScc))
+            return true;
+        return false;
+    }
 
     public bool IsNonOwningField(SpecializedType ownerSpec, FieldDefinition field)
     {
@@ -90,6 +113,7 @@ public static class OwnershipAnalyzer
         var graph = BuildStrongGraph(nodes, result.NonOwningFields);
         var sccs = ComputeTarjanSccs(graph);
 
+        int nextSccId = 1;
         foreach (var scc in sccs)
         {
             bool isCyclic = scc.Count > 1 || (scc.Count == 1 && HasSelfEdge(graph, scc[0]));
@@ -99,19 +123,22 @@ public static class OwnershipAnalyzer
                 continue;
             }
 
+            int sccId = nextSccId++;
             // 仅将包含至少一个实际非抽象、非 CoreLib 内部基础设施或确有直接环边的节点纳入 Layer 3 Group-RC
             foreach (var key in scc)
             {
                 result.GroupRcTypes.Add(key);
+                result.GroupRcSccIds[key] = sccId;
             }
         }
 
-        // 抽象基类的字段（如 JsonNode._parent）也属于群组成员的布局；将其抽象基类键标记为
-        // Group-RC，使字段存储/读取按群组语义处理，避免基类声明字段退化为普通 ARC 强引用环。
+        // 记录所有 Group-RC 类型的基类链归属：抽象基类（如 JsonNode._parent / ReadOnlySequenceSegment.Next）
+        // 标记为同 SCC 的 Group-RC，同时为所有非抽象基类建立 BaseTypeToSccIds 索引供多态字段精准判定。
         var groupedKeys = new List<string>(result.GroupRcTypes);
         foreach (var key in groupedKeys)
         {
             if (!nodes.TryGetValue(key, out var spec)) continue;
+            int sccId = result.GroupRcSccIds[key];
             var cur = spec;
             while (cur.Definition.BaseType != null)
             {
@@ -119,8 +146,17 @@ public static class OwnershipAnalyzer
                 var baseDef = SafeResolve(baseRef);
                 if (baseDef == null || IsIgnoredNode(baseDef)) break;
                 var baseSpec = new SpecializedType(baseDef, GenericContext.ExtractTypeArgs(baseRef));
+                if (!result.BaseTypeToSccIds.TryGetValue(baseSpec.Key, out var set))
+                {
+                    set = new HashSet<int>();
+                    result.BaseTypeToSccIds[baseSpec.Key] = set;
+                }
+                set.Add(sccId);
                 if (baseDef.IsAbstract)
+                {
                     result.GroupRcTypes.Add(baseSpec.Key);
+                    result.GroupRcSccIds.TryAdd(baseSpec.Key, sccId);
+                }
                 cur = baseSpec;
             }
         }

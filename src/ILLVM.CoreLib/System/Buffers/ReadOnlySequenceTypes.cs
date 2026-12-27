@@ -199,7 +199,7 @@ namespace System.Buffers
         /// <summary>
         /// Indicates whether the <see cref="ReadOnlySequence{T}"/> consists of a single segment.
         /// </summary>
-        public bool IsSingleSegment => !IsMultiSegment;
+        public bool IsSingleSegment => ReferenceEquals(_startObject, _endObject);
 
         private bool IsMultiSegment => (_startInteger & FlagMultiSegment) != 0;
 
@@ -279,9 +279,6 @@ namespace System.Buffers
 
             if (sAbs < seqStart || eAbs > seqEnd || eAbs < sAbs)
                 ThrowHelper.ThrowArgumentOutOfRange(nameof(start));
-
-            if (startSegment == endSegment)
-                return new ReadOnlySequence<T>(startSegment.Memory.Slice(sIdx, eIdx - sIdx));
 
             return new ReadOnlySequence<T>(startSegment, sIdx, endSegment, eIdx);
         }
@@ -663,6 +660,37 @@ namespace System.Buffers
 
                 return _sequence.TryGet(ref _currentPosition, out _currentMemory, advance: true);
             }
+        }
+    }
+
+    public static partial class BuffersExtensions
+    {
+        public static SequencePosition? PositionOf<T>(this in ReadOnlySequence<T> source, T value) where T : IEquatable<T>?
+        {
+            if (source.IsEmpty) return null;
+            if (source.IsSingleSegment)
+            {
+                ReadOnlySpan<T> span = source.FirstSpan;
+                for (int i = 0; i < span.Length; i++)
+                {
+                    if (value is null ? span[i] is null : value.Equals(span[i]))
+                        return source.GetPosition(i);
+                }
+                return null;
+            }
+            SequencePosition pos = source.Start;
+            SequencePosition result = pos;
+            while (source.TryGet(ref pos, out ReadOnlyMemory<T> mem, advance: true))
+            {
+                ReadOnlySpan<T> span = mem.Span;
+                for (int i = 0; i < span.Length; i++)
+                {
+                    if (value is null ? span[i] is null : value.Equals(span[i]))
+                        return source.GetPosition(i, result);
+                }
+                result = pos;
+            }
+            return null;
         }
     }
 

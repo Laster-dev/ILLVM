@@ -748,17 +748,22 @@ public partial class Task
         var t = new Task();
         AsyncRuntimeNative.PostWork(() =>
         {
+            Func<Task?>? fn = function;
+            function = null!;
             if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
             int? previousTaskId = s_currentTaskId;
             s_currentTaskId = t.Id;
             try
             {
-                Task? inner = function();
+                Task? inner = fn!();
+                fn = null;
                 if (inner == null) { t.TrySetCompleted(); return; }
                 inner.AddContinuation(() =>
                 {
-                    if (inner.IsFaulted) t.TrySetException(inner.RawException ?? inner.Exception!);
-                    else if (inner.IsCanceled) t.TrySetCanceled();
+                    Task done = inner;
+                    inner = null;
+                    if (done.IsFaulted) t.TrySetException(done.RawException ?? done.Exception!);
+                    else if (done.IsCanceled) t.TrySetCanceled();
                     else t.TrySetCompleted();
                 });
             }
@@ -781,18 +786,23 @@ public partial class Task
         var t = new Task<TResult>();
         AsyncRuntimeNative.PostWork(() =>
         {
+            Func<Task<TResult>?>? fn = function;
+            function = null!;
             if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
             int? previousTaskId = s_currentTaskId;
             s_currentTaskId = t.Id;
             try
             {
-                Task<TResult>? inner = function();
+                Task<TResult>? inner = fn!();
+                fn = null;
                 if (inner == null) { t.TrySetResult(default!); return; }
                 inner.AddContinuation(() =>
                 {
-                    if (inner.IsFaulted) t.TrySetException(inner.RawException ?? inner.Exception!);
-                    else if (inner.IsCanceled) t.TrySetCanceled();
-                    else t.TrySetResult(inner.GetResultCore());
+                    Task<TResult> done = inner;
+                    inner = null;
+                    if (done.IsFaulted) t.TrySetException(done.RawException ?? done.Exception!);
+                    else if (done.IsCanceled) t.TrySetCanceled();
+                    else t.TrySetResult(done.GetResultCore());
                 });
             }
             catch (Exception ex)

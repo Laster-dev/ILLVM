@@ -79,7 +79,14 @@ namespace System.IO.Pipelines
                 var work = new ScheduledWork();
                 work.Action = action;
                 work.State = state;
-                Threading.ThreadPool.QueueUserWorkItem(static w => w.Action(w.State), work, false);
+                Threading.ThreadPool.QueueUserWorkItem(static w =>
+                {
+                    Action<object> act = w.Action;
+                    object st = w.State;
+                    w.Action = null!;
+                    w.State = null!;
+                    act(st);
+                }, work, false);
             }
 
             private sealed class ScheduledWork

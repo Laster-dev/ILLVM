@@ -556,12 +556,15 @@ namespace System.Threading.Tasks
             var t = new Task();
             var thread = new Thread(() =>
             {
+                Action act = action;
+                action = null;
                 if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
                 int? previousTaskId = s_currentTaskId;
                 s_currentTaskId = t.Id;
                 try
                 {
-                    action();
+                    act();
+                    act = null;
                     t.TrySetCompleted();
                 }
                 catch (Exception ex)
@@ -585,12 +588,16 @@ namespace System.Threading.Tasks
             var t = new Task<TResult>();
             var thread = new Thread(() =>
             {
+                Func<TResult> fn = function;
+                function = null;
                 if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
                 int? previousTaskId = s_currentTaskId;
                 s_currentTaskId = t.Id;
                 try
                 {
-                    t.TrySetResult(function());
+                    TResult res = fn();
+                    fn = null;
+                    t.TrySetResult(res);
                 }
                 catch (Exception ex)
                 {
@@ -613,12 +620,15 @@ namespace System.Threading.Tasks
             var t = new Task();
             AsyncRuntimeNative.PostWork(() =>
             {
+                Action act = action;
+                action = null;
                 if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
                 int? previousTaskId = s_currentTaskId;
                 s_currentTaskId = t.Id;
                 try
                 {
-                    action();
+                    act();
+                    act = null;
                     t.TrySetCompleted();
                 }
                 catch (Exception ex)
@@ -642,12 +652,16 @@ namespace System.Threading.Tasks
             var t = new Task<TResult>();
             AsyncRuntimeNative.PostWork(() =>
             {
+                Func<TResult> fn = function;
+                function = null;
                 if (cancellationToken.IsCancellationRequested) { t.TrySetCanceled(); return; }
                 int? previousTaskId = s_currentTaskId;
                 s_currentTaskId = t.Id;
                 try
                 {
-                    t.TrySetResult(function());
+                    TResult res = fn();
+                    fn = null;
+                    t.TrySetResult(res);
                 }
                 catch (Exception ex)
                 {
@@ -667,16 +681,21 @@ namespace System.Threading.Tasks
             var t = new Task();
             AsyncRuntimeNative.PostWork(() =>
             {
+                Func<Task> fn = function;
+                function = null;
                 int? previousTaskId = s_currentTaskId;
                 s_currentTaskId = t.Id;
                 try
                 {
-                    Task inner = function();
+                    Task inner = fn();
+                    fn = null;
                     if (inner == null) { t.TrySetCompleted(); return; }
                     inner.AddContinuation(() =>
                     {
-                        if (inner.IsFaulted) t.TrySetException(inner.RawException);
-                        else if (inner.IsCanceled) t.TrySetCanceled();
+                        Task done = inner;
+                        inner = null;
+                        if (done.IsFaulted) t.TrySetException(done.RawException);
+                        else if (done.IsCanceled) t.TrySetCanceled();
                         else t.TrySetCompleted();
                     });
                 }
@@ -698,17 +717,22 @@ namespace System.Threading.Tasks
             var t = new Task<TResult>();
             AsyncRuntimeNative.PostWork(() =>
             {
+                Func<Task<TResult>> fn = function;
+                function = null;
                 int? previousTaskId = s_currentTaskId;
                 s_currentTaskId = t.Id;
                 try
                 {
-                    Task<TResult> inner = function();
+                    Task<TResult> inner = fn();
+                    fn = null;
                     if (inner == null) { t.TrySetResult(default); return; }
                     inner.AddContinuation(() =>
                     {
-                        if (inner.IsFaulted) t.TrySetException(inner.RawException);
-                        else if (inner.IsCanceled) t.TrySetCanceled();
-                        else t.TrySetResult(inner.GetResultCore());
+                        Task<TResult> done = inner;
+                        inner = null;
+                        if (done.IsFaulted) t.TrySetException(done.RawException);
+                        else if (done.IsCanceled) t.TrySetCanceled();
+                        else t.TrySetResult(done.GetResultCore());
                     });
                 }
                 catch (Exception ex)

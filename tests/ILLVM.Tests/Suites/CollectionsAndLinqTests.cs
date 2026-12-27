@@ -589,4 +589,179 @@ public static class CollectionsAndLinqTests
         Assert("EcoParity all checks pass", rOut.Contains("ECO=True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
     }
 
+    [IllvmTest("collections", Name = "DeepMultiNamespaceBclParity", Order = 450)]
+    public static void TestDeepMultiNamespaceBclParity()
+    {
+        Console.WriteLine("\n[Test] Phase 4: Deep Multi-Namespace BCL Parity (Regex, XDocument, Immutable, Channels, Pipelines, Asn1+Crypto)");
+        const string code = """
+            using System;
+            using System.Buffers;
+            using System.Collections.Generic;
+            using System.Collections.Immutable;
+            using System.Formats.Asn1;
+            using System.IO.Pipelines;
+            using System.Linq;
+            using System.Security.Cryptography;
+            using System.Text;
+            using System.Text.RegularExpressions;
+            using System.Threading.Channels;
+            using System.Threading.Tasks;
+            using System.Xml.Linq;
+
+            public static class Program
+            {
+                private static bool TestRegex()
+                {
+                    var rx = new Regex(@"(?<key>[a-z]+)=(?<val>\d+)", RegexOptions.IgnoreCase);
+                    var matches = rx.Matches("Alpha=10; beta=25; GAMMA=99");
+                    bool mOk = matches.Count == 3
+                        && matches[0].Groups["key"].Value == "Alpha" && matches[0].Groups["val"].Value == "10"
+                        && matches[2].Groups["key"].Value == "GAMMA" && matches[2].Groups["val"].Value == "99";
+                    string replaced = rx.Replace("x=3, y=7", m => m.Groups["key"].Value.ToUpperInvariant() + ":" + (int.Parse(m.Groups["val"].Value) * 2).ToString());
+                    string[] parts = Regex.Split("a12b345c", @"\d+");
+                    return mOk && replaced == "X:6, Y:14" && parts.Length == 3 && parts[0] == "a" && parts[1] == "b" && parts[2] == "c";
+                }
+
+                private static bool TestXmlLinq()
+                {
+                    XNamespace ns = "https://illvm.dev/ns";
+                    var doc = new XDocument(
+                        new XElement(ns + "root",
+                            new XAttribute("ver", "11"),
+                            new XElement(ns + "item", new XAttribute("id", "1"), "alpha"),
+                            new XElement(ns + "item", new XAttribute("id", "2"), "beta")));
+                    string xml = doc.ToString();
+                    var parsed = XDocument.Parse(xml);
+                    var items = parsed.Root!.Elements(ns + "item").ToList();
+                    return parsed.Root.Attribute("ver")?.Value == "11"
+                        && items.Count == 2
+                        && items[0].Value == "alpha"
+                        && items[1].Attribute("id")?.Value == "2";
+                }
+
+                private static bool TestImmutable()
+                {
+                    var a1 = ImmutableArray.Create(1, 2, 3);
+                    var a2 = a1.Add(4);
+                    var l1 = ImmutableList<string>.Empty.Add("x").Add("y");
+                    var l2 = l1.SetItem(0, "z");
+                    var d1 = ImmutableDictionary<string, int>.Empty.Add("k1", 10);
+                    var d2 = d1.SetItem("k1", 20).Add("k2", 30);
+                    var s1 = ImmutableHashSet<int>.Empty.Add(5).Add(10);
+                    var s2 = s1.Remove(5).Add(15);
+                    return a1.Length == 3 && a2.Length == 4 && a2[3] == 4
+                        && l1[0] == "x" && l2[0] == "z"
+                        && d1["k1"] == 10 && d2["k1"] == 20 && d2["k2"] == 30
+                        && s1.Contains(5) && !s2.Contains(5) && s2.Contains(15);
+                }
+
+                private static async Task<bool> TestChannelsAsync()
+                {
+                    var ch = Channel.CreateBounded<int>(new BoundedChannelOptions(4)
+                    {
+                        FullMode = BoundedChannelFullMode.Wait
+                    });
+                    var producer = Task.Run(async () =>
+                    {
+                        for (int i = 1; i <= 20; i++)
+                            await ch.Writer.WriteAsync(i);
+                        ch.Writer.Complete();
+                    });
+                    int sum = 0;
+                    await foreach (int v in ch.Reader.ReadAllAsync())
+                        sum += v;
+                    await producer;
+                    return sum == 210;
+                }
+
+                private static async Task<bool> TestPipelinesAsync()
+                {
+                    var pipe = new Pipe();
+                    var writerTask = Task.Run(async () =>
+                    {
+                        for (int i = 0; i < 4; i++)
+                        {
+                            byte[] msg = Encoding.UTF8.GetBytes($"LINE_{i}\n");
+                            var mem = pipe.Writer.GetMemory(msg.Length);
+                            msg.CopyTo(mem);
+                            pipe.Writer.Advance(msg.Length);
+                            await pipe.Writer.FlushAsync();
+                        }
+                        await pipe.Writer.CompleteAsync();
+                    });
+
+                    var lines = new List<string>();
+                    while (true)
+                    {
+                        ReadResult res = await pipe.Reader.ReadAsync();
+                        ReadOnlySequence<byte> buf = res.Buffer;
+                        while (true)
+                        {
+                            SequencePosition? nl = buf.PositionOf((byte)'\n');
+                            if (nl == null) break;
+                            var slice = buf.Slice(0, nl.Value);
+                            lines.Add(Encoding.UTF8.GetString(slice.ToArray()));
+                            buf = buf.Slice(buf.GetPosition(1, nl.Value));
+                        }
+                        pipe.Reader.AdvanceTo(buf.Start, buf.End);
+                        if (res.IsCompleted) break;
+                    }
+                    await pipe.Reader.CompleteAsync();
+                    await writerTask;
+                    return lines.Count == 4 && lines[0] == "LINE_0" && lines[3] == "LINE_3";
+                }
+
+                private static bool TestAsn1AndCrypto()
+                {
+                    byte[] key = new byte[32];
+                    byte[] nonce = new byte[12];
+                    RandomNumberGenerator.Fill(key);
+                    RandomNumberGenerator.Fill(nonce);
+                    byte[] plain = Encoding.UTF8.GetBytes("ILLVM-Phase4-AesGcm-Asn1");
+                    byte[] cipher = new byte[plain.Length];
+                    byte[] tag = new byte[16];
+                    using (var gcm = new AesGcm(key, 16))
+                        gcm.Encrypt(nonce, plain, cipher, tag);
+
+                    var w = new AsnWriter(AsnEncodingRules.DER);
+                    using (w.PushSequence())
+                    {
+                        w.WriteOctetString(nonce);
+                        w.WriteOctetString(cipher);
+                        w.WriteOctetString(tag);
+                    }
+                    byte[] der = w.Encode();
+
+                    var r = new AsnReader(der, AsnEncodingRules.DER);
+                    var seq = r.ReadSequence();
+                    byte[] n2 = seq.ReadOctetString();
+                    byte[] c2 = seq.ReadOctetString();
+                    byte[] t2 = seq.ReadOctetString();
+                    seq.ThrowIfNotEmpty();
+
+                    byte[] dec = new byte[c2.Length];
+                    using (var gcm = new AesGcm(key, 16))
+                        gcm.Decrypt(n2, c2, t2, dec);
+                    return Encoding.UTF8.GetString(dec) == "ILLVM-Phase4-AesGcm-Asn1";
+                }
+
+                public static int Main()
+                {
+                    bool rx = TestRegex();
+                    bool xml = TestXmlLinq();
+                    bool imm = TestImmutable();
+                    bool ch = TestChannelsAsync().GetAwaiter().GetResult();
+                    bool pipe = TestPipelinesAsync().GetAwaiter().GetResult();
+                    bool crypto = TestAsn1AndCrypto();
+                    bool allOk = rx && xml && imm && ch && pipe && crypto;
+                    Console.WriteLine($"RX={rx} XML={xml} IMM={imm} CH={ch} PIPE={pipe} CRYPTO={crypto}");
+                    Console.WriteLine($"PHASE4_OK={allOk}");
+                    return allOk ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("Phase4 DeepMultiNamespaceBclParity", "Phase4DeepBclTest", code, "PHASE4_OK=True");
+    }
+
 }

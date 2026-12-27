@@ -2379,7 +2379,7 @@ public sealed class MethodCompiler
                     _funcs.AppendLine($"  call void @illvm_arc_release(ptr {newVal})");
             }
             else if (!declLayout.IsValueType && _ownership != null &&
-                     (_ownership.IsGroupRcType(declLayout.SpecType) || _ownership.IsGroupRcType(fieldInfo.ConcreteFieldType)))
+                     _ownership.ShouldUseCwsoStoreEdge(declLayout.SpecType, fieldInfo.ConcreteFieldType))
             {
                 // CWSO Layer 3: SCC 群组外部引用计数（O(1) Union-by-Size 归组，同组免计数）
                 EnsureOwned(newVal, newSlot);
@@ -3354,8 +3354,7 @@ public sealed class MethodCompiler
             var setterDeclLayout = _types.GetOrCreateLayout(specCallee.Context.Substitute(setterFieldRef!.DeclaringType));
             bool skipSetterInline = fieldInfo.IsArcManaged && _ownership != null &&
                 (_ownership.IsNonOwningField(setterDeclLayout.SpecType, fieldInfo.Field) ||
-                 _ownership.IsGroupRcType(setterDeclLayout.SpecType) ||
-                 _ownership.IsGroupRcType(fieldInfo.ConcreteFieldType));
+                 _ownership.ShouldUseCwsoStoreEdge(setterDeclLayout.SpecType, fieldInfo.ConcreteFieldType));
             if (!skipSetterInline && (!LlvmTypeMapper.IsAggregate(fieldInfo.LlvmType) || !HasStructArcFields(fieldInfo.ConcreteFieldType)))
             {
                 var declLayout = _types.GetOrCreateLayout(specCallee.Context.Substitute(setterFieldRef!.DeclaringType));
