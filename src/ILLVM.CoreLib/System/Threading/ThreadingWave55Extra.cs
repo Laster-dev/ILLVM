@@ -27,19 +27,90 @@ namespace System.Threading
 
         public ValueTask<bool> WaitForNextTickAsync(CancellationToken cancellationToken = default)
         {
-            if (_timeProvider is not null)
+            if (Volatile.Read(ref _disposed) != 0)
+                return new ValueTask<bool>(false);
+
+            if (cancellationToken.IsCancellationRequested)
+                return ValueTask.FromCanceled<bool>(cancellationToken);
+
+            if (Interlocked.CompareExchange(ref _waiting, 1, 0) != 0)
+                throw new InvalidOperationException("PeriodicTimer only supports one active waiter at a time.");
+
+            long periodMs = Volatile.Read(ref _periodTicks) / TimeSpan.TicksPerMillisecond;
+            if (periodMs < 1) periodMs = 1;
+            long targetMs = _lastTickMs + periodMs;
+            long now = Environment.TickCount64;
+            long remainingMs = targetMs - now;
+
+            if (remainingMs <= 0)
             {
-                return WaitForNextTickCoreAsync(cancellationToken);
+                try
+                {
+                    if (Volatile.Read(ref _disposed) != 0)
+                        return new ValueTask<bool>(false);
+                    if (cancellationToken.IsCancellationRequested)
+                        return ValueTask.FromCanceled<bool>(cancellationToken);
+                    _lastTickMs = (now - targetMs >= periodMs) ? now : targetMs;
+                    return new ValueTask<bool>(true);
+                }
+                finally
+                {
+                    Volatile.Write(ref _waiting, 0);
+                }
             }
 
-            throw new PlatformNotSupportedException();
-        }
+            int delayMs = remainingMs > int.MaxValue ? int.MaxValue : (int)remainingMs;
+            var tcs = new TaskCompletionSource<bool>();
+            ITimer? timer = null;
+            CancellationTokenRegistration ctr = default;
+            int finished = 0;
 
-        private async ValueTask<bool> WaitForNextTickCoreAsync(CancellationToken cancellationToken)
-        {
-            await Task.Yield();
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new PlatformNotSupportedException();
+            void Finish(bool result, bool canceled)
+            {
+                if (Interlocked.Exchange(ref finished, 1) != 0)
+                    return;
+
+                timer?.Dispose();
+                ctr.Dispose();
+                Volatile.Write(ref _waiting, 0);
+                if (canceled)
+                    tcs.TrySetCanceled(cancellationToken);
+                else
+                    tcs.TrySetResult(result);
+            }
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                ctr = cancellationToken.Register(() => Finish(result: false, canceled: true));
+            }
+
+            Action onTick = () =>
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    Finish(result: false, canceled: false);
+                    return;
+                }
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    Finish(result: false, canceled: true);
+                    return;
+                }
+                long firedNow = Environment.TickCount64;
+                _lastTickMs = (firedNow - targetMs >= periodMs) ? firedNow : targetMs;
+                Finish(result: true, canceled: false);
+            };
+
+            if (_timeProvider is not null)
+            {
+                timer = _timeProvider.CreateTimer(_ => onTick(), null, TimeSpan.FromMilliseconds(delayMs), Timeout.InfiniteTimeSpan);
+            }
+            else
+            {
+                AsyncRuntimeNative.ScheduleTimer(delayMs, onTick);
+            }
+
+            return new ValueTask<bool>(tcs.Task);
         }
     }
 
@@ -73,13 +144,13 @@ namespace System.Threading
         public static SafeWaitHandle GetSafeWaitHandle(this WaitHandle waitHandle)
         {
             ArgumentNullException.ThrowIfNull(waitHandle);
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("WaitHandle does not yet have SafeWaitHandle backing storage.");
         }
 
         public static void SetSafeWaitHandle(this WaitHandle waitHandle, SafeWaitHandle? value)
         {
             ArgumentNullException.ThrowIfNull(waitHandle);
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("WaitHandle does not yet have SafeWaitHandle backing storage.");
         }
     }
 }
@@ -96,10 +167,62 @@ namespace System.Threading.Tasks
 
         private static IEnumerable<T> ToBlockingEnumerableCore<T>(IAsyncEnumerable<T> source, CancellationToken cancellationToken)
         {
-            throw new PlatformNotSupportedException();
-#pragma warning disable CS0162
-            yield break;
-#pragma warning restore CS0162
+            IAsyncEnumerator<T> enumerator = source.GetAsyncEnumerator(cancellationToken);
+            try
+            {
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ValueTask<bool> moveNext = enumerator.MoveNextAsync();
+                    ValueTaskAwaiter<bool> moveNextAwaiter = moveNext.GetAwaiter();
+                    bool hasNext;
+                    if (moveNextAwaiter.IsCompleted)
+                    {
+                        hasNext = moveNextAwaiter.GetResult();
+                    }
+                    else
+                    {
+                        var tcs = new TaskCompletionSource<bool>();
+                        moveNextAwaiter.OnCompleted(() =>
+                        {
+                            try { tcs.TrySetResult(moveNextAwaiter.GetResult()); }
+                            catch (OperationCanceledException) { tcs.TrySetCanceled(cancellationToken); }
+                            catch (Exception ex) { tcs.TrySetException(ex); }
+                        });
+                        tcs.Task.Wait(cancellationToken);
+                        hasNext = tcs.Task.Result;
+                    }
+                    if (!hasNext)
+                    {
+                        yield break;
+                    }
+                    yield return enumerator.Current;
+                }
+            }
+            finally
+            {
+                ValueTask disposeTask = enumerator.DisposeAsync();
+                ValueTaskAwaiter disposeAwaiter = disposeTask.GetAwaiter();
+                if (disposeAwaiter.IsCompleted)
+                {
+                    disposeAwaiter.GetResult();
+                }
+                else
+                {
+                    var tcs = new TaskCompletionSource();
+                    disposeAwaiter.OnCompleted(() =>
+                    {
+                        try
+                        {
+                            disposeAwaiter.GetResult();
+                            tcs.TrySetResult();
+                        }
+                        catch (OperationCanceledException) { tcs.TrySetCanceled(); }
+                        catch (Exception ex) { tcs.TrySetException(ex); }
+                    });
+                    tcs.Task.Wait();
+                }
+            }
         }
 
         public static ConfiguredAsyncDisposable ConfigureAwait(this IAsyncDisposable source, bool continueOnCapturedContext)
@@ -176,7 +299,7 @@ namespace System.Threading.Tasks
 
         public static TaskScheduler FromCurrentSynchronizationContext()
         {
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("TaskScheduler does not yet have a virtual QueueTask/SynchronizationContext dispatch pipeline.");
         }
     }
 
@@ -225,14 +348,14 @@ namespace System.Runtime.ExceptionServices
         public static Exception SetCurrentStackTrace(Exception source)
         {
             ArgumentNullException.ThrowIfNull(source);
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("Runtime stack trace capture/mutation on Exception is not supported.");
         }
 
         public static Exception SetRemoteStackTrace(Exception source, string stackTrace)
         {
             ArgumentNullException.ThrowIfNull(source);
             ArgumentNullException.ThrowIfNull(stackTrace);
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("Remote stack trace storage on Exception is not supported.");
         }
     }
 
@@ -263,7 +386,7 @@ namespace System.Runtime
         public static void Run(Action action, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(action);
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("Asynchronous thread abort/interruption is not supported in the ARC runtime.");
         }
     }
 
@@ -272,7 +395,7 @@ namespace System.Runtime
         public MemoryFailPoint(int sizeInMegabytes)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sizeInMegabytes);
-            throw new PlatformNotSupportedException();
+            throw new PlatformNotSupportedException("OS virtual memory reservation/commit-charge query API is not yet exposed in PAL.");
         }
 
         ~MemoryFailPoint()
