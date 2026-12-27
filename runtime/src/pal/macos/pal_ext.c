@@ -822,3 +822,4 @@ int32_t illvm_ws_query_close_status(void* handle, int32_t* outStatus, IllvmStrin
     return 0;
 }
 void illvm_ws_dispose(void* handle) { (void)handle; }
+uint64_t illvm_pal_cpu_features(void) { return 0ULL; }

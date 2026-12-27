@@ -75,12 +75,81 @@ public sealed class IrModuleContext
     private bool _emittedGetTypeById;
     private bool _emittedTypeImplementsInterface;
     private readonly StringBuilder _helperFuncs = new();
+    private readonly Dictionary<string, int> _targetFeatureAttrGroups = new(StringComparer.Ordinal);
+    private readonly List<string> _orderedTargetFeatureAttrGroups = new();
 
     public bool EmitTypeNames { get; set; }
+    public bool IsX86_64 { get; set; } = true;
     public OwnershipAnalysisResult? Ownership { get; set; }
     public List<(string Name, byte[] Data)> EmbeddedResources { get; set; } = new();
     private bool _emittedEmbeddedResources;
     public StringBuilder HelperFuncs => _helperFuncs;
+
+    public int GetOrCreateTargetFeatureAttrGroup(IEnumerable<string> features)
+    {
+        var expanded = new HashSet<string>(StringComparer.Ordinal);
+        void AddWithDeps(string f)
+        {
+            if (!expanded.Add(f)) return;
+            switch (f)
+            {
+                case "+avx2":
+                    AddWithDeps("+avx");
+                    break;
+                case "+fma":
+                    AddWithDeps("+avx");
+                    break;
+                case "+avx":
+                    AddWithDeps("+sse4.2");
+                    break;
+                case "+sse4.2":
+                    AddWithDeps("+crc32");
+                    AddWithDeps("+sse4.1");
+                    break;
+                case "+sse4.1":
+                    AddWithDeps("+ssse3");
+                    break;
+                case "+ssse3":
+                    AddWithDeps("+sse3");
+                    break;
+                case "+sse3":
+                    AddWithDeps("+sse2");
+                    break;
+                case "+aes":
+                    AddWithDeps("+sse2");
+                    break;
+                case "+sse2":
+                    AddWithDeps("+sse");
+                    break;
+            }
+        }
+        foreach (var f in features)
+            AddWithDeps(f);
+        var sorted = expanded.OrderBy(f => f, StringComparer.Ordinal).ToArray();
+        string key = string.Join(",", sorted);
+        if (_targetFeatureAttrGroups.TryGetValue(key, out int id))
+            return id;
+        id = _orderedTargetFeatureAttrGroups.Count;
+        _targetFeatureAttrGroups[key] = id;
+        _orderedTargetFeatureAttrGroups.Add(key);
+        return id;
+    }
+
+    public void EmitAttributeGroups(StringBuilder sb)
+    {
+        if (_orderedTargetFeatureAttrGroups.Count == 0)
+            return;
+        sb.AppendLine();
+        sb.AppendLine("; === Per-Function Target Feature Attribute Groups ===");
+        for (int i = 0; i < _orderedTargetFeatureAttrGroups.Count; i++)
+        {
+            sb.Append("attributes #");
+            sb.Append(i);
+            sb.Append(" = { \"target-features\"=\"");
+            sb.Append(_orderedTargetFeatureAttrGroups[i]);
+            sb.AppendLine("\" }");
+        }
+    }
 
     public IrModuleContext(bool emitDebugInfo)
     {

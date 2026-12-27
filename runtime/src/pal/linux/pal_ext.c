@@ -562,6 +562,52 @@ IllvmString* illvm_stacktrace_capture(int32_t skipFrames, int32_t maxFrames, int
 
 /* ======================== Windows 专有 CNG/Schannel/WinHTTP/crypt32 静态链接兼容桩 ======================== */
 
+uint64_t illvm_pal_cpu_features(void) {
+#if defined(__x86_64__)
+    uint32_t max_leaf = 0, b = 0, c = 0, d = 0;
+    __asm__ __volatile__("cpuid" : "=a"(max_leaf), "=b"(b), "=c"(c), "=d"(d) : "a"(0u), "c"(0u));
+    uint64_t mask = 0;
+    if (max_leaf >= 1u) {
+        uint32_t a1 = 0, b1 = 0, c1 = 0, d1 = 0;
+        __asm__ __volatile__("cpuid" : "=a"(a1), "=b"(b1), "=c"(c1), "=d"(d1) : "a"(1u), "c"(0u));
+        if (d1 & (1u << 25)) mask |= (1ULL << 0);
+        if (d1 & (1u << 26)) mask |= (1ULL << 1);
+        if (c1 & (1u << 0))  mask |= (1ULL << 2);
+        if (c1 & (1u << 1))  mask |= (1ULL << 13);
+        if (c1 & (1u << 9))  mask |= (1ULL << 3);
+        if (c1 & (1u << 19)) mask |= (1ULL << 4);
+        if (c1 & (1u << 20)) mask |= (1ULL << 5);
+        if (c1 & (1u << 23)) mask |= (1ULL << 6);
+        if (c1 & (1u << 25)) mask |= (1ULL << 7);
+        if (((c1 & (1u << 27)) != 0u) && ((c1 & (1u << 28)) != 0u)) {
+            uint32_t xa = 0, xd = 0;
+            __asm__ __volatile__("xgetbv" : "=a"(xa), "=d"(xd) : "c"(0u));
+            if (((((uint64_t)xd << 32) | xa) & 0x6ULL) == 0x6ULL) {
+                mask |= (1ULL << 8);
+                if (c1 & (1u << 12)) mask |= (1ULL << 10);
+            }
+        }
+    }
+    if (max_leaf >= 7u) {
+        uint32_t a7 = 0, b7 = 0, c7 = 0, d7 = 0;
+        __asm__ __volatile__("cpuid" : "=a"(a7), "=b"(b7), "=c"(c7), "=d"(d7) : "a"(7u), "c"(0u));
+        if ((mask & (1ULL << 8)) && (b7 & (1u << 5))) mask |= (1ULL << 9);
+        if (b7 & (1u << 3)) mask |= (1ULL << 11);
+        if (b7 & (1u << 8)) mask |= (1ULL << 12);
+    }
+    uint32_t max_ext = 0;
+    __asm__ __volatile__("cpuid" : "=a"(max_ext), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u), "c"(0u));
+    if (max_ext >= 0x80000001u) {
+        uint32_t ae = 0, be = 0, ce = 0, de = 0;
+        __asm__ __volatile__("cpuid" : "=a"(ae), "=b"(be), "=c"(ce), "=d"(de) : "a"(0x80000001u), "c"(0u));
+        if (ce & (1u << 5)) mask |= (1ULL << 14);
+    }
+    return mask;
+#else
+    return 0ULL;
+#endif
+}
+
 int64_t illvm_x509_create_context(IllvmArray* derBytes) { (void)derBytes; return 0; }
 void    illvm_x509_free_context(int64_t ctx) { (void)ctx; }
 IllvmString* illvm_x509_get_name(int64_t ctx, int32_t isIssuer) { (void)ctx; (void)isIssuer; return illvm_string_alloc(0); }

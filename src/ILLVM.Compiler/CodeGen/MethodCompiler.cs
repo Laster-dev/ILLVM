@@ -60,6 +60,7 @@ public sealed class MethodCompiler
     private bool[] _borrowedArgs = [];
     private bool[] _argHasAlloca = [];
     private bool[] _addressTakenLocals = [];
+    private readonly HashSet<string> _usedTargetFeatures = new(StringComparer.Ordinal);
 
     private bool ConsumeVolatile() { var v = _isVolatile; _isVolatile = false; return v; }
     private int? ConsumeUnaligned() { var a = _unalignedAlign; _unalignedAlign = null; return a; }
@@ -92,6 +93,7 @@ public sealed class MethodCompiler
         _constrainedType = null;
         _isVolatile = false;
         _unalignedAlign = null;
+        _usedTargetFeatures.Clear();
         var def = method.Definition;
         var ctx = method.Context;
         var fnName = LlvmTypeMapper.MangleMethodName(method);
@@ -197,7 +199,9 @@ public sealed class MethodCompiler
             "-Os" => " optsize nounwind",
             _ => " nounwind"
         };
-        _funcs.AppendLine($"define {linkage}{retType} @{fnName}({string.Join(", ", paramDefs)}){unnamedAddr}{fnAttrs}{dbgHeader} {{");
+        _funcs.Append($"define {linkage}{retType} @{fnName}({string.Join(", ", paramDefs)}){unnamedAddr}{fnAttrs}");
+        int fnAttrGroupInsertPos = _funcs.Length;
+        _funcs.AppendLine($"{dbgHeader} {{");
         _funcs.AppendLine("entry:");
         if (isExported)
         {
@@ -412,6 +416,12 @@ public sealed class MethodCompiler
 
         _funcs.AppendLine("}");
         _funcs.AppendLine();
+
+        if (_usedTargetFeatures.Count > 0)
+        {
+            int attrGroupId = _mod.GetOrCreateTargetFeatureAttrGroup(_usedTargetFeatures);
+            _funcs.Insert(fnAttrGroupInsertPos, $" #{attrGroupId}");
+        }
 
         // 函数级 ARC 窥孔优化：消除冗余配对 retain/release 及永生全局常量/null 的无效 ARC 调用
         var rawFnIr = _funcs.ToString();
@@ -3147,7 +3157,19 @@ public sealed class MethodCompiler
         }
         if (constrainedType != null)
         {
-            if (IsValueTypeReference(constrainedType))
+            if (resolved.IsStatic && resolved.DeclaringType.IsInterface)
+            {
+                var staticImpl = InterfaceDispatchResolver.FindStaticInterfaceImpl(constrainedType, methodRef, resolved, ctx);
+                if (staticImpl != null)
+                {
+                    resolved = staticImpl.Definition;
+                    concreteDecl = constrainedType;
+                    typeArgs = staticImpl.TypeArgs;
+                    methodArgs = staticImpl.MethodArgs;
+                    isVirtualCall = false;
+                }
+            }
+            else if (IsValueTypeReference(constrainedType))
             {
                 // RyuJIT 风格零装箱 Enum.HasFlag 降级：(lhs & rhs) == rhs
                 if (resolved.Name == "HasFlag" && resolved.DeclaringType.FullName == "System.Enum")
@@ -3654,6 +3676,14 @@ public sealed class MethodCompiler
         }
 
         // 零开销泛型内建方法展开
+        if (_mod.IsX86_64 &&
+            resolved.IsStatic &&
+            resolved.DeclaringType.FullName.StartsWith("System.Runtime.Intrinsics.X86.", StringComparison.Ordinal) &&
+            TryEmitX86Intrinsic(resolved, methodRef, ctx, stack))
+        {
+            return false;
+        }
+
         if (resolved.DeclaringType.FullName == "System.Runtime.CompilerServices.CompilerIntrinsics")
         {
             if (resolved.Name == "MemberwiseClone" && resolved.Parameters.Count == 1)
@@ -5945,5 +5975,552 @@ public sealed class MethodCompiler
                 throw new NotSupportedException(
                     $"IL opcode '{instr.OpCode.Name}' at IL_{instr.Offset:X4} in '{method.Key}' is not implemented yet.");
         }
+    }
+
+    // ==================== X86 SIMD & Bit Manipulation LLVM Intrinsics ====================
+
+    private string UnpackVector128ToLlvmVec(string structVal, string structLlvmType, string llvmVecType)
+    {
+        var lo = NextTemp();
+        var hi = NextTemp();
+        var v0 = NextTemp();
+        var v1 = NextTemp();
+        _funcs.AppendLine($"  {lo} = extractvalue {structLlvmType} {structVal}, 0");
+        _funcs.AppendLine($"  {hi} = extractvalue {structLlvmType} {structVal}, 1");
+        _funcs.AppendLine($"  {v0} = insertelement <2 x i64> undef, i64 {lo}, i32 0");
+        _funcs.AppendLine($"  {v1} = insertelement <2 x i64> {v0}, i64 {hi}, i32 1");
+        if (llvmVecType == "<2 x i64>") return v1;
+        var cast = NextTemp();
+        _funcs.AppendLine($"  {cast} = bitcast <2 x i64> {v1} to {llvmVecType}");
+        return cast;
+    }
+
+    private string PackLlvmVecToVector128(string vecVal, string llvmVecType, string structLlvmType)
+    {
+        string v2i64 = vecVal;
+        if (llvmVecType != "<2 x i64>")
+        {
+            v2i64 = NextTemp();
+            _funcs.AppendLine($"  {v2i64} = bitcast {llvmVecType} {vecVal} to <2 x i64>");
+        }
+        var lo = NextTemp();
+        var hi = NextTemp();
+        var r0 = NextTemp();
+        var r1 = NextTemp();
+        _funcs.AppendLine($"  {lo} = extractelement <2 x i64> {v2i64}, i32 0");
+        _funcs.AppendLine($"  {hi} = extractelement <2 x i64> {v2i64}, i32 1");
+        _funcs.AppendLine($"  {r0} = insertvalue {structLlvmType} undef, i64 {lo}, 0");
+        _funcs.AppendLine($"  {r1} = insertvalue {structLlvmType} {r0}, i64 {hi}, 1");
+        return r1;
+    }
+
+    private string UnpackVector256ToLlvmVec(string structVal, string struct256Type, string struct128Type, string llvmVecType)
+    {
+        var lo128 = NextTemp();
+        var hi128 = NextTemp();
+        var e0 = NextTemp();
+        var e1 = NextTemp();
+        var e2 = NextTemp();
+        var e3 = NextTemp();
+        var v0 = NextTemp();
+        var v1 = NextTemp();
+        var v2 = NextTemp();
+        var v3 = NextTemp();
+        _funcs.AppendLine($"  {lo128} = extractvalue {struct256Type} {structVal}, 0");
+        _funcs.AppendLine($"  {hi128} = extractvalue {struct256Type} {structVal}, 1");
+        _funcs.AppendLine($"  {e0} = extractvalue {struct128Type} {lo128}, 0");
+        _funcs.AppendLine($"  {e1} = extractvalue {struct128Type} {lo128}, 1");
+        _funcs.AppendLine($"  {e2} = extractvalue {struct128Type} {hi128}, 0");
+        _funcs.AppendLine($"  {e3} = extractvalue {struct128Type} {hi128}, 1");
+        _funcs.AppendLine($"  {v0} = insertelement <4 x i64> undef, i64 {e0}, i32 0");
+        _funcs.AppendLine($"  {v1} = insertelement <4 x i64> {v0}, i64 {e1}, i32 1");
+        _funcs.AppendLine($"  {v2} = insertelement <4 x i64> {v1}, i64 {e2}, i32 2");
+        _funcs.AppendLine($"  {v3} = insertelement <4 x i64> {v2}, i64 {e3}, i32 3");
+        if (llvmVecType == "<4 x i64>") return v3;
+        var cast = NextTemp();
+        _funcs.AppendLine($"  {cast} = bitcast <4 x i64> {v3} to {llvmVecType}");
+        return cast;
+    }
+
+    private string PackLlvmVecToVector256(string vecVal, string llvmVecType, string struct256Type, string struct128Type)
+    {
+        string v4i64 = vecVal;
+        if (llvmVecType != "<4 x i64>")
+        {
+            v4i64 = NextTemp();
+            _funcs.AppendLine($"  {v4i64} = bitcast {llvmVecType} {vecVal} to <4 x i64>");
+        }
+        var e0 = NextTemp();
+        var e1 = NextTemp();
+        var e2 = NextTemp();
+        var e3 = NextTemp();
+        var lo0 = NextTemp();
+        var lo1 = NextTemp();
+        var hi0 = NextTemp();
+        var hi1 = NextTemp();
+        var r0 = NextTemp();
+        var r1 = NextTemp();
+        _funcs.AppendLine($"  {e0} = extractelement <4 x i64> {v4i64}, i32 0");
+        _funcs.AppendLine($"  {e1} = extractelement <4 x i64> {v4i64}, i32 1");
+        _funcs.AppendLine($"  {e2} = extractelement <4 x i64> {v4i64}, i32 2");
+        _funcs.AppendLine($"  {e3} = extractelement <4 x i64> {v4i64}, i32 3");
+        _funcs.AppendLine($"  {lo0} = insertvalue {struct128Type} undef, i64 {e0}, 0");
+        _funcs.AppendLine($"  {lo1} = insertvalue {struct128Type} {lo0}, i64 {e1}, 1");
+        _funcs.AppendLine($"  {hi0} = insertvalue {struct128Type} undef, i64 {e2}, 0");
+        _funcs.AppendLine($"  {hi1} = insertvalue {struct128Type} {hi0}, i64 {e3}, 1");
+        _funcs.AppendLine($"  {r0} = insertvalue {struct256Type} undef, {struct128Type} {lo1}, 0");
+        _funcs.AppendLine($"  {r1} = insertvalue {struct256Type} {r0}, {struct128Type} {hi1}, 1");
+        return r1;
+    }
+
+    private string GetVector256Element128LlvmType(TypeReference vec256Type)
+    {
+        var layout = _types.GetOrCreateLayout(vec256Type);
+        return layout.InstanceFields[0].LlvmType;
+    }
+
+    private bool TryEmitX86Intrinsic(MethodDefinition resolved, MethodReference methodRef, GenericContext ctx, List<StackSlot> stack)
+    {
+        string decl = resolved.DeclaringType.FullName;
+        string name = resolved.Name;
+        int paramCount = resolved.Parameters.Count;
+        var retTypeRef = ctx.Substitute(methodRef.ReturnType);
+        string retLlvm = _types.MapType(retTypeRef);
+
+        // 1. 标量位操作内建：Popcnt / Lzcnt / Bmi1 / Bmi2 / Sse42.Crc32
+        if ((decl == "System.Runtime.Intrinsics.X86.Popcnt" || decl == "System.Runtime.Intrinsics.X86.Popcnt/X64") &&
+            name == "PopCount" && paramCount == 1)
+        {
+            bool is64 = retLlvm == "i64";
+            string ty = is64 ? "i64" : "i32";
+            string fn = is64 ? "llvm.ctpop.i64" : "llvm.ctpop.i32";
+            _mod.DeclareRaw(fn, $"declare {ty} @{fn}({ty})");
+            _usedTargetFeatures.Add("+popcnt");
+            var (v, s) = Pop(stack);
+            string arg = CoerceValue(v, s.LlvmType, ty, unsigned: true);
+            var res = NextTemp();
+            _funcs.AppendLine($"  {res} = call {ty} @{fn}({ty} {arg})");
+            Push(stack, new StackSlot(ty, false), res);
+            return true;
+        }
+
+        if ((decl == "System.Runtime.Intrinsics.X86.Lzcnt" || decl == "System.Runtime.Intrinsics.X86.Lzcnt/X64") &&
+            name == "LeadingZeroCount" && paramCount == 1)
+        {
+            bool is64 = retLlvm == "i64";
+            string ty = is64 ? "i64" : "i32";
+            string fn = is64 ? "llvm.ctlz.i64" : "llvm.ctlz.i32";
+            _mod.DeclareRaw(fn, $"declare {ty} @{fn}({ty}, i1)");
+            _usedTargetFeatures.Add("+lzcnt");
+            var (v, s) = Pop(stack);
+            string arg = CoerceValue(v, s.LlvmType, ty, unsigned: true);
+            var res = NextTemp();
+            _funcs.AppendLine($"  {res} = call {ty} @{fn}({ty} {arg}, i1 false)");
+            Push(stack, new StackSlot(ty, false), res);
+            return true;
+        }
+
+        if ((decl == "System.Runtime.Intrinsics.X86.Bmi1" || decl == "System.Runtime.Intrinsics.X86.Bmi1/X64") &&
+            name == "TrailingZeroCount" && paramCount == 1)
+        {
+            bool is64 = retLlvm == "i64";
+            string ty = is64 ? "i64" : "i32";
+            string fn = is64 ? "llvm.cttz.i64" : "llvm.cttz.i32";
+            _mod.DeclareRaw(fn, $"declare {ty} @{fn}({ty}, i1)");
+            _usedTargetFeatures.Add("+bmi");
+            var (v, s) = Pop(stack);
+            string arg = CoerceValue(v, s.LlvmType, ty, unsigned: true);
+            var res = NextTemp();
+            _funcs.AppendLine($"  {res} = call {ty} @{fn}({ty} {arg}, i1 false)");
+            Push(stack, new StackSlot(ty, false), res);
+            return true;
+        }
+
+        if ((decl == "System.Runtime.Intrinsics.X86.Bmi2" || decl == "System.Runtime.Intrinsics.X86.Bmi2/X64") &&
+            (name == "ParallelBitDeposit" || name == "ParallelBitExtract") && paramCount == 2)
+        {
+            bool is64 = retLlvm == "i64";
+            string ty = is64 ? "i64" : "i32";
+            string op = name == "ParallelBitDeposit" ? "pdep" : "pext";
+            string fn = is64 ? $"llvm.x86.bmi.{op}.64" : $"llvm.x86.bmi.{op}.32";
+            _mod.DeclareRaw(fn, $"declare {ty} @{fn}({ty}, {ty})");
+            _usedTargetFeatures.Add("+bmi2");
+            var (maskV, maskS) = Pop(stack);
+            var (valV, valS) = Pop(stack);
+            string a0 = CoerceValue(valV, valS.LlvmType, ty, unsigned: true);
+            string a1 = CoerceValue(maskV, maskS.LlvmType, ty, unsigned: true);
+            var res = NextTemp();
+            _funcs.AppendLine($"  {res} = call {ty} @{fn}({ty} {a0}, {ty} {a1})");
+            Push(stack, new StackSlot(ty, false), res);
+            return true;
+        }
+
+        if ((decl == "System.Runtime.Intrinsics.X86.Sse42" || decl == "System.Runtime.Intrinsics.X86.Sse42/X64") &&
+            name == "Crc32" && paramCount == 2)
+        {
+            var p1Type = resolved.Parameters[1].ParameterType.MetadataType;
+            if (p1Type == MetadataType.Byte)
+            {
+                const string fn = "llvm.x86.sse42.crc32.32.8";
+                _mod.DeclareRaw(fn, $"declare i32 @{fn}(i32, i8)");
+                _usedTargetFeatures.Add("+sse4.2");
+                var (dV, dS) = Pop(stack);
+                var (cV, cS) = Pop(stack);
+                string cArg = CoerceValue(cV, cS.LlvmType, "i32", unsigned: true);
+                string dArg = CoerceValue(dV, dS.LlvmType, "i8", unsigned: true);
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call i32 @{fn}(i32 {cArg}, i8 {dArg})");
+                Push(stack, new StackSlot("i32", false), res);
+                return true;
+            }
+            if (p1Type == MetadataType.UInt32)
+            {
+                const string fn = "llvm.x86.sse42.crc32.32.32";
+                _mod.DeclareRaw(fn, $"declare i32 @{fn}(i32, i32)");
+                _usedTargetFeatures.Add("+sse4.2");
+                var (dV, dS) = Pop(stack);
+                var (cV, cS) = Pop(stack);
+                string cArg = CoerceValue(cV, cS.LlvmType, "i32", unsigned: true);
+                string dArg = CoerceValue(dV, dS.LlvmType, "i32", unsigned: true);
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call i32 @{fn}(i32 {cArg}, i32 {dArg})");
+                Push(stack, new StackSlot("i32", false), res);
+                return true;
+            }
+            if (p1Type == MetadataType.UInt64)
+            {
+                const string fn = "llvm.x86.sse42.crc32.64.64";
+                _mod.DeclareRaw(fn, $"declare i64 @{fn}(i64, i64)");
+                _usedTargetFeatures.Add("+sse4.2");
+                var (dV, dS) = Pop(stack);
+                var (cV, cS) = Pop(stack);
+                string cArg = CoerceValue(cV, cS.LlvmType, "i64", unsigned: true);
+                string dArg = CoerceValue(dV, dS.LlvmType, "i64", unsigned: true);
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call i64 @{fn}(i64 {cArg}, i64 {dArg})");
+                Push(stack, new StackSlot("i64", false), res);
+                return true;
+            }
+        }
+
+        // 2. SSE (<4 x float>)
+        if (decl == "System.Runtime.Intrinsics.X86.Sse")
+        {
+            if (paramCount == 2 && name is "Add" or "Subtract" or "Multiply" or "Divide" or "Min" or "Max")
+            {
+                var (rV, rS) = Pop(stack);
+                var (lV, lS) = Pop(stack);
+                string lv = UnpackVector128ToLlvmVec(lV, lS.LlvmType, "<4 x float>");
+                string rv = UnpackVector128ToLlvmVec(rV, rS.LlvmType, "<4 x float>");
+                var res = NextTemp();
+                if (name is "Min" or "Max")
+                {
+                    string fn = name == "Min" ? "llvm.minnum.v4f32" : "llvm.maxnum.v4f32";
+                    _mod.DeclareRaw(fn, $"declare <4 x float> @{fn}(<4 x float>, <4 x float>)");
+                    _funcs.AppendLine($"  {res} = call <4 x float> @{fn}(<4 x float> {lv}, <4 x float> {rv})");
+                }
+                else
+                {
+                    string op = name switch { "Add" => "fadd", "Subtract" => "fsub", "Multiply" => "fmul", _ => "fdiv" };
+                    _funcs.AppendLine($"  {res} = {op} <4 x float> {lv}, {rv}");
+                }
+                string packed = PackLlvmVecToVector128(res, "<4 x float>", retLlvm);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+            if (paramCount == 1 && name == "Sqrt")
+            {
+                const string fn = "llvm.sqrt.v4f32";
+                _mod.DeclareRaw(fn, $"declare <4 x float> @{fn}(<4 x float>)");
+                var (v, s) = Pop(stack);
+                string vec = UnpackVector128ToLlvmVec(v, s.LlvmType, "<4 x float>");
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call <4 x float> @{fn}(<4 x float> {vec})");
+                string packed = PackLlvmVecToVector128(res, "<4 x float>", retLlvm);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+        }
+
+        // 3. SSE2 (<2 x double>, <4 x i32>, <16 x i8>, <2 x i64>)
+        if (decl == "System.Runtime.Intrinsics.X86.Sse2")
+        {
+            if (paramCount == 2 && name is "And" or "Or" or "Xor")
+            {
+                var (rV, rS) = Pop(stack);
+                var (lV, lS) = Pop(stack);
+                string lv = UnpackVector128ToLlvmVec(lV, lS.LlvmType, "<2 x i64>");
+                string rv = UnpackVector128ToLlvmVec(rV, rS.LlvmType, "<2 x i64>");
+                string op = name.ToLowerInvariant();
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = {op} <2 x i64> {lv}, {rv}");
+                string packed = PackLlvmVecToVector128(res, "<2 x i64>", retLlvm);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+            if (paramCount == 2 && name is "Add" or "Subtract" or "Multiply" or "Divide" &&
+                resolved.Parameters[0].ParameterType is GenericInstanceType git0 && git0.GenericArguments.Count == 1)
+            {
+                var elemMeta = git0.GenericArguments[0].MetadataType;
+                if (elemMeta == MetadataType.Double)
+                {
+                    var (rV, rS) = Pop(stack);
+                    var (lV, lS) = Pop(stack);
+                    string lv = UnpackVector128ToLlvmVec(lV, lS.LlvmType, "<2 x double>");
+                    string rv = UnpackVector128ToLlvmVec(rV, rS.LlvmType, "<2 x double>");
+                    string op = name switch { "Add" => "fadd", "Subtract" => "fsub", "Multiply" => "fmul", _ => "fdiv" };
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {res} = {op} <2 x double> {lv}, {rv}");
+                    string packed = PackLlvmVecToVector128(res, "<2 x double>", retLlvm);
+                    Push(stack, new StackSlot(retLlvm, false), packed);
+                    return true;
+                }
+                if (elemMeta == MetadataType.Int32 && name is "Add" or "Subtract")
+                {
+                    var (rV, rS) = Pop(stack);
+                    var (lV, lS) = Pop(stack);
+                    string lv = UnpackVector128ToLlvmVec(lV, lS.LlvmType, "<4 x i32>");
+                    string rv = UnpackVector128ToLlvmVec(rV, rS.LlvmType, "<4 x i32>");
+                    string op = name == "Add" ? "add" : "sub";
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {res} = {op} <4 x i32> {lv}, {rv}");
+                    string packed = PackLlvmVecToVector128(res, "<4 x i32>", retLlvm);
+                    Push(stack, new StackSlot(retLlvm, false), packed);
+                    return true;
+                }
+            }
+            if (paramCount == 1 && name == "MoveMask")
+            {
+                const string fn = "llvm.x86.sse2.pmovmskb.128";
+                _mod.DeclareRaw(fn, $"declare i32 @{fn}(<16 x i8>)");
+                var (v, s) = Pop(stack);
+                string vec = UnpackVector128ToLlvmVec(v, s.LlvmType, "<16 x i8>");
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call i32 @{fn}(<16 x i8> {vec})");
+                Push(stack, new StackSlot("i32", false), res);
+                return true;
+            }
+            if (paramCount == 2 && name == "CompareEqual")
+            {
+                var (rV, rS) = Pop(stack);
+                var (lV, lS) = Pop(stack);
+                string lv = UnpackVector128ToLlvmVec(lV, lS.LlvmType, "<16 x i8>");
+                string rv = UnpackVector128ToLlvmVec(rV, rS.LlvmType, "<16 x i8>");
+                var cmp = NextTemp();
+                var res = NextTemp();
+                _funcs.AppendLine($"  {cmp} = icmp eq <16 x i8> {lv}, {rv}");
+                _funcs.AppendLine($"  {res} = sext <16 x i1> {cmp} to <16 x i8>");
+                string packed = PackLlvmVecToVector128(res, "<16 x i8>", retLlvm);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+        }
+
+        // 4. SSSE3
+        if (decl == "System.Runtime.Intrinsics.X86.Ssse3" && name == "Shuffle" && paramCount == 2)
+        {
+            const string fn = "llvm.x86.ssse3.pshuf.b.128";
+            _mod.DeclareRaw(fn, $"declare <16 x i8> @{fn}(<16 x i8>, <16 x i8>)");
+            _usedTargetFeatures.Add("+ssse3");
+            var (mV, mS) = Pop(stack);
+            var (vV, vS) = Pop(stack);
+            string vv = UnpackVector128ToLlvmVec(vV, vS.LlvmType, "<16 x i8>");
+            string mv = UnpackVector128ToLlvmVec(mV, mS.LlvmType, "<16 x i8>");
+            var res = NextTemp();
+            _funcs.AppendLine($"  {res} = call <16 x i8> @{fn}(<16 x i8> {vv}, <16 x i8> {mv})");
+            string packed = PackLlvmVecToVector128(res, "<16 x i8>", retLlvm);
+            Push(stack, new StackSlot(retLlvm, false), packed);
+            return true;
+        }
+
+        // 5. SSE4.1
+        if (decl == "System.Runtime.Intrinsics.X86.Sse41" && paramCount == 2 && name is "MultiplyLow" or "Min" or "Max")
+        {
+            _usedTargetFeatures.Add("+sse4.1");
+            var (rV, rS) = Pop(stack);
+            var (lV, lS) = Pop(stack);
+            string lv = UnpackVector128ToLlvmVec(lV, lS.LlvmType, "<4 x i32>");
+            string rv = UnpackVector128ToLlvmVec(rV, rS.LlvmType, "<4 x i32>");
+            var res = NextTemp();
+            if (name == "MultiplyLow")
+            {
+                _funcs.AppendLine($"  {res} = mul <4 x i32> {lv}, {rv}");
+            }
+            else
+            {
+                string fn = name == "Min" ? "llvm.smin.v4i32" : "llvm.smax.v4i32";
+                _mod.DeclareRaw(fn, $"declare <4 x i32> @{fn}(<4 x i32>, <4 x i32>)");
+                _funcs.AppendLine($"  {res} = call <4 x i32> @{fn}(<4 x i32> {lv}, <4 x i32> {rv})");
+            }
+            string packed = PackLlvmVecToVector128(res, "<4 x i32>", retLlvm);
+            Push(stack, new StackSlot(retLlvm, false), packed);
+            return true;
+        }
+
+        // 6. AVX (<8 x float>, <4 x double>)
+        if (decl == "System.Runtime.Intrinsics.X86.Avx" && paramCount == 2 &&
+            name is "Add" or "Subtract" or "Multiply" or "Divide" &&
+            resolved.Parameters[0].ParameterType is GenericInstanceType avxGit && avxGit.GenericArguments.Count == 1)
+        {
+            var elemMeta = avxGit.GenericArguments[0].MetadataType;
+            string? llvmVec = elemMeta switch
+            {
+                MetadataType.Single => "<8 x float>",
+                MetadataType.Double => "<4 x double>",
+                _ => null
+            };
+            if (llvmVec != null)
+            {
+                _usedTargetFeatures.Add("+avx");
+                string t128 = GetVector256Element128LlvmType(retTypeRef);
+                var (rV, rS) = Pop(stack);
+                var (lV, lS) = Pop(stack);
+                string lv = UnpackVector256ToLlvmVec(lV, lS.LlvmType, t128, llvmVec);
+                string rv = UnpackVector256ToLlvmVec(rV, rS.LlvmType, t128, llvmVec);
+                string op = name switch { "Add" => "fadd", "Subtract" => "fsub", "Multiply" => "fmul", _ => "fdiv" };
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = {op} {llvmVec} {lv}, {rv}");
+                string packed = PackLlvmVecToVector256(res, llvmVec, retLlvm, t128);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+        }
+
+        // 7. AVX2 (<8 x i32>, <4 x i64>, MoveMask <32 x i8>)
+        if (decl == "System.Runtime.Intrinsics.X86.Avx2")
+        {
+            if (paramCount == 2 && name is "Add" or "Subtract")
+            {
+                _usedTargetFeatures.Add("+avx2");
+                string t128 = GetVector256Element128LlvmType(retTypeRef);
+                var (rV, rS) = Pop(stack);
+                var (lV, lS) = Pop(stack);
+                string lv = UnpackVector256ToLlvmVec(lV, lS.LlvmType, t128, "<8 x i32>");
+                string rv = UnpackVector256ToLlvmVec(rV, rS.LlvmType, t128, "<8 x i32>");
+                string op = name == "Add" ? "add" : "sub";
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = {op} <8 x i32> {lv}, {rv}");
+                string packed = PackLlvmVecToVector256(res, "<8 x i32>", retLlvm, t128);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+            if (paramCount == 2 && name == "Xor")
+            {
+                _usedTargetFeatures.Add("+avx2");
+                string t128 = GetVector256Element128LlvmType(retTypeRef);
+                var (rV, rS) = Pop(stack);
+                var (lV, lS) = Pop(stack);
+                string lv = UnpackVector256ToLlvmVec(lV, lS.LlvmType, t128, "<4 x i64>");
+                string rv = UnpackVector256ToLlvmVec(rV, rS.LlvmType, t128, "<4 x i64>");
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = xor <4 x i64> {lv}, {rv}");
+                string packed = PackLlvmVecToVector256(res, "<4 x i64>", retLlvm, t128);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+            if (paramCount == 1 && name == "MoveMask")
+            {
+                const string fn = "llvm.x86.avx2.pmovmskb";
+                _mod.DeclareRaw(fn, $"declare i32 @{fn}(<32 x i8>)");
+                _usedTargetFeatures.Add("+avx2");
+                var p0Type = ctx.Substitute(methodRef.Parameters[0].ParameterType);
+                string t128 = GetVector256Element128LlvmType(p0Type);
+                var (v, s) = Pop(stack);
+                string vec = UnpackVector256ToLlvmVec(v, s.LlvmType, t128, "<32 x i8>");
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call i32 @{fn}(<32 x i8> {vec})");
+                Push(stack, new StackSlot("i32", false), res);
+                return true;
+            }
+        }
+
+        // 8. FMA
+        if (decl == "System.Runtime.Intrinsics.X86.Fma" && name == "MultiplyAdd" && paramCount == 3 &&
+            resolved.Parameters[0].ParameterType is GenericInstanceType fmaGit && fmaGit.GenericArguments.Count == 1)
+        {
+            bool is256 = fmaGit.ElementType.Name == "Vector256`1";
+            var elemMeta = fmaGit.GenericArguments[0].MetadataType;
+            if (!is256 && elemMeta is MetadataType.Single or MetadataType.Double)
+            {
+                string llvmVec = elemMeta == MetadataType.Single ? "<4 x float>" : "<2 x double>";
+                string fn = elemMeta == MetadataType.Single ? "llvm.fma.v4f32" : "llvm.fma.v2f64";
+                _mod.DeclareRaw(fn, $"declare {llvmVec} @{fn}({llvmVec}, {llvmVec}, {llvmVec})");
+                _usedTargetFeatures.Add("+fma");
+                var (cV, cS) = Pop(stack);
+                var (bV, bS) = Pop(stack);
+                var (aV, aS) = Pop(stack);
+                string av = UnpackVector128ToLlvmVec(aV, aS.LlvmType, llvmVec);
+                string bv = UnpackVector128ToLlvmVec(bV, bS.LlvmType, llvmVec);
+                string cv = UnpackVector128ToLlvmVec(cV, cS.LlvmType, llvmVec);
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call {llvmVec} @{fn}({llvmVec} {av}, {llvmVec} {bv}, {llvmVec} {cv})");
+                string packed = PackLlvmVecToVector128(res, llvmVec, retLlvm);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+            if (is256 && elemMeta == MetadataType.Single)
+            {
+                const string fn = "llvm.fma.v8f32";
+                _mod.DeclareRaw(fn, $"declare <8 x float> @{fn}(<8 x float>, <8 x float>, <8 x float>)");
+                _usedTargetFeatures.Add("+avx");
+                _usedTargetFeatures.Add("+fma");
+                string t128 = GetVector256Element128LlvmType(retTypeRef);
+                var (cV, cS) = Pop(stack);
+                var (bV, bS) = Pop(stack);
+                var (aV, aS) = Pop(stack);
+                string av = UnpackVector256ToLlvmVec(aV, aS.LlvmType, t128, "<8 x float>");
+                string bv = UnpackVector256ToLlvmVec(bV, bS.LlvmType, t128, "<8 x float>");
+                string cv = UnpackVector256ToLlvmVec(cV, cS.LlvmType, t128, "<8 x float>");
+                var res = NextTemp();
+                _funcs.AppendLine($"  {res} = call <8 x float> @{fn}(<8 x float> {av}, <8 x float> {bv}, <8 x float> {cv})");
+                string packed = PackLlvmVecToVector256(res, "<8 x float>", retLlvm, t128);
+                Push(stack, new StackSlot(retLlvm, false), packed);
+                return true;
+            }
+        }
+
+        // 9. AES-NI
+        if (decl == "System.Runtime.Intrinsics.X86.Aes")
+        {
+            string? fn = (name, paramCount) switch
+            {
+                ("Encrypt", 2) => "llvm.x86.aesni.aesenc",
+                ("EncryptLast", 2) => "llvm.x86.aesni.aesenclast",
+                ("Decrypt", 2) => "llvm.x86.aesni.aesdec",
+                ("DecryptLast", 2) => "llvm.x86.aesni.aesdeclast",
+                ("InverseMixColumns", 1) => "llvm.x86.aesni.aesimc",
+                _ => null
+            };
+            if (fn != null)
+            {
+                _usedTargetFeatures.Add("+aes");
+                if (paramCount == 2)
+                {
+                    _mod.DeclareRaw(fn, $"declare <2 x i64> @{fn}(<2 x i64>, <2 x i64>)");
+                    var (kV, kS) = Pop(stack);
+                    var (vV, vS) = Pop(stack);
+                    string vv = UnpackVector128ToLlvmVec(vV, vS.LlvmType, "<2 x i64>");
+                    string kv = UnpackVector128ToLlvmVec(kV, kS.LlvmType, "<2 x i64>");
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {res} = call <2 x i64> @{fn}(<2 x i64> {vv}, <2 x i64> {kv})");
+                    string packed = PackLlvmVecToVector128(res, "<2 x i64>", retLlvm);
+                    Push(stack, new StackSlot(retLlvm, false), packed);
+                    return true;
+                }
+                else
+                {
+                    _mod.DeclareRaw(fn, $"declare <2 x i64> @{fn}(<2 x i64>)");
+                    var (vV, vS) = Pop(stack);
+                    string vv = UnpackVector128ToLlvmVec(vV, vS.LlvmType, "<2 x i64>");
+                    var res = NextTemp();
+                    _funcs.AppendLine($"  {res} = call <2 x i64> @{fn}(<2 x i64> {vv})");
+                    string packed = PackLlvmVecToVector128(res, "<2 x i64>", retLlvm);
+                    Push(stack, new StackSlot(retLlvm, false), packed);
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System
 {
     /// <summary>表示单精度 IEEE-754 浮点数（100% 对齐 .NET 11 System.Single，纯零 CRT 数学实现）。</summary>
-    public struct Single : IComparable<float>, IEquatable<float>
+    public partial struct Single : IComparable<float>, IEquatable<float>
     {
         public const float MinValue = -3.40282347E+38f;
         public const float MaxValue = 3.40282347E+38f;

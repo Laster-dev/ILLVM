@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System
 {
     /// <summary>表示双精度 IEEE-754 浮点数（100% 对齐 .NET 11 System.Double，纯零 CRT 数学实现）。</summary>
-    public struct Double : IComparable<double>, IEquatable<double>
+    public partial struct Double : IComparable<double>, IEquatable<double>
     {
         public const double MinValue = -1.7976931348623157E+308;
         public const double MaxValue = 1.7976931348623157E+308;

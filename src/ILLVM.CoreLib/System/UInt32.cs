@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System
 {
     /// <summary>表示 32 位无符号整数（100% 对齐 .NET 11 System.UInt32，零装箱）。</summary>
-    public struct UInt32 : IComparable<uint>, IEquatable<uint>
+    public partial struct UInt32 : IComparable<uint>, IEquatable<uint>
     {
         public const uint MinValue = 0u;
         public const uint MaxValue = 4294967295u;

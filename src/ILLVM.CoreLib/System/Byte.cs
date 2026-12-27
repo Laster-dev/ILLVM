@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System
 {
     /// <summary>表示 8 位无符号整数（100% 对齐 .NET 11 System.Byte，零装箱）。</summary>
-    public struct Byte : IComparable<byte>, IEquatable<byte>
+    public partial struct Byte : IComparable<byte>, IEquatable<byte>
     {
         public const byte MinValue = 0;
         public const byte MaxValue = 255;

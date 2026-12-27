@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System
 {
     /// <summary>表示 64 位有符号整数（100% 对齐 .NET 11 System.Int64，零装箱）。</summary>
-    public struct Int64 : IComparable<long>, IEquatable<long>
+    public partial struct Int64 : IComparable<long>, IEquatable<long>
     {
         public const long MinValue = -9223372036854775808L;
         public const long MaxValue = 9223372036854775807L;

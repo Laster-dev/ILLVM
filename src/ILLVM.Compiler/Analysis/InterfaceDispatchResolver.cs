@@ -372,6 +372,113 @@ public static class InterfaceDispatchResolver
         return null;
     }
 
+    /// <summary>
+    /// 解析 C# 11 静态抽象/静态虚接口成员调用（constrained. &lt;T&gt; call &lt;IInterface.StaticMethod&gt;）。
+    /// 优先级：显式静态接口实现（Overrides）→ 隐式公共静态实现 → 接口 static virtual 默认实现。
+    /// </summary>
+    public static SpecializedMethod? FindStaticInterfaceImpl(
+        TypeReference constrainedType,
+        MethodReference interfaceMethodRef,
+        MethodDefinition interfaceMethodDef,
+        GenericContext callSiteCtx)
+    {
+        if (!interfaceMethodDef.IsStatic || !interfaceMethodDef.DeclaringType.IsInterface)
+            return null;
+
+        var concreteDef = constrainedType.Resolve();
+        if (concreteDef == null)
+            return null;
+
+        var concreteIfaceDecl = callSiteCtx.Substitute(interfaceMethodRef.DeclaringType);
+        var ifaceTypeArgs = GenericContext.ExtractTypeArgs(concreteIfaceDecl);
+        TypeReference[] methodArgs = interfaceMethodRef is GenericInstanceMethod gim
+            ? gim.GenericArguments.Select(callSiteCtx.Substitute).ToArray()
+            : [];
+
+        var ifaceCtx = new GenericContext(ifaceTypeArgs, methodArgs);
+        string expectedIfaceFullName = interfaceMethodDef.DeclaringType.FullName;
+        string expectedSigKey = FormatStaticParamSignature(interfaceMethodDef, ifaceCtx);
+
+        // 1. 优先匹配显式静态接口实现（Overrides），沿继承链向上查找
+        var curType = constrainedType;
+        while (curType != null)
+        {
+            var curDef = curType.Resolve();
+            if (curDef == null || curDef.FullName == "System.Object") break;
+            var curTypeArgs = GenericContext.ExtractTypeArgs(curType);
+            var curCtx = new GenericContext(curTypeArgs, methodArgs);
+
+            foreach (var m in curDef.Methods)
+            {
+                if (!m.IsStatic || !m.HasBody || !m.HasOverrides) continue;
+                if (m.Parameters.Count != interfaceMethodDef.Parameters.Count ||
+                    m.GenericParameters.Count != interfaceMethodDef.GenericParameters.Count)
+                    continue;
+
+                foreach (var ov in m.Overrides)
+                {
+                    if (ov.Name != interfaceMethodDef.Name) continue;
+                    var ovDecl = ov.DeclaringType.Resolve();
+                    if (ovDecl == null || ovDecl.FullName != expectedIfaceFullName) continue;
+
+                    var ovResolved = ov.Resolve();
+                    if (ovResolved == null || ovResolved.Parameters.Count != interfaceMethodDef.Parameters.Count) continue;
+
+                    var ovSubstDecl = curCtx.Substitute(ov.DeclaringType);
+                    var ovCtx = new GenericContext(GenericContext.ExtractTypeArgs(ovSubstDecl), methodArgs);
+                    if (FormatStaticParamSignature(ovResolved, ovCtx) == expectedSigKey)
+                        return new SpecializedMethod(m, curTypeArgs, methodArgs);
+                }
+            }
+
+            if (curDef.IsValueType) break;
+            curType = curDef.BaseType != null ? curCtx.Substitute(curDef.BaseType) : null;
+        }
+
+        // 2. 隐式公共静态实现（按名称 + 泛型元数 + 替换后参数签名精确匹配）
+        curType = constrainedType;
+        while (curType != null)
+        {
+            var curDef = curType.Resolve();
+            if (curDef == null || curDef.FullName == "System.Object") break;
+            var curTypeArgs = GenericContext.ExtractTypeArgs(curType);
+            var curCtx = new GenericContext(curTypeArgs, methodArgs);
+
+            foreach (var m in curDef.Methods)
+            {
+                if (!m.IsStatic || !m.IsPublic || !m.HasBody) continue;
+                if (m.Name != interfaceMethodDef.Name ||
+                    m.Parameters.Count != interfaceMethodDef.Parameters.Count ||
+                    m.GenericParameters.Count != interfaceMethodDef.GenericParameters.Count)
+                    continue;
+
+                if (FormatStaticParamSignature(m, curCtx) == expectedSigKey)
+                    return new SpecializedMethod(m, curTypeArgs, methodArgs);
+            }
+
+            if (curDef.IsValueType) break;
+            curType = curDef.BaseType != null ? curCtx.Substitute(curDef.BaseType) : null;
+        }
+
+        // 3. 回退到接口 static virtual 默认实现
+        if (interfaceMethodDef.HasBody && !interfaceMethodDef.IsAbstract)
+            return new SpecializedMethod(interfaceMethodDef, ifaceTypeArgs, methodArgs);
+
+        return null;
+    }
+
+    private static string FormatStaticParamSignature(MethodDefinition method, GenericContext ctx)
+    {
+        if (method.Parameters.Count == 0) return string.Empty;
+        var parts = new string[method.Parameters.Count];
+        for (int i = 0; i < method.Parameters.Count; i++)
+        {
+            var pt = ctx.Substitute(method.Parameters[i].ParameterType);
+            parts[i] = pt.FullName;
+        }
+        return string.Join(",", parts);
+    }
+
     /// <summary>解析 constrained. &lt;ValueType&gt; callvirt &lt;Interface/Object.Method&gt; 的具体值类型实现方法。</summary>
     public static MethodDefinition? FindConstrainedImpl(TypeDefinition valueTypeDef, MethodDefinition targetMethod)
     {

@@ -5,7 +5,7 @@ using System.Text;
 namespace System
 {
     /// <summary>表示 32 位有符号整数（100% 对齐 .NET 11 System.Int32，零装箱、零 CRT）。</summary>
-    public struct Int32 : IComparable<int>, IEquatable<int>
+    public partial struct Int32 : IComparable<int>, IEquatable<int>
     {
         public const int MinValue = -2147483648;
         public const int MaxValue = 2147483647;

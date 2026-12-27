@@ -424,6 +424,16 @@ public static class ReachabilityAnalyzer
                             ? gim.GenericArguments.Select(ctx.Substitute).ToArray()
                             : [];
 
+                        if (activeConstrained != null && resolved.IsStatic && resolved.DeclaringType.IsInterface)
+                        {
+                            var staticImpl = InterfaceDispatchResolver.FindStaticInterfaceImpl(activeConstrained, methodRef, resolved, ctx);
+                            if (staticImpl != null)
+                            {
+                                EnqueueMethod(staticImpl);
+                                continue;
+                            }
+                        }
+
                         if (activeConstrained != null && activeConstrained.IsValueType)
                         {
                             var vtDef = activeConstrained.Resolve();

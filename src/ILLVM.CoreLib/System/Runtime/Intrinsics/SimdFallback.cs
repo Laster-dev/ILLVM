@@ -190,11 +190,40 @@ namespace System.Runtime.Intrinsics
 
 namespace System.Runtime.Intrinsics.X86
 {
-    public static class X86Base { public static bool IsSupported => true; }
+    internal static class X86CpuFeatures
+    {
+        [System.Runtime.InteropServices.DllImport("illvm_runtime")]
+        private static extern ulong illvm_pal_cpu_features();
+
+        internal const ulong Sse       = 1UL << 0;
+        internal const ulong Sse2      = 1UL << 1;
+        internal const ulong Sse3      = 1UL << 2;
+        internal const ulong Ssse3     = 1UL << 3;
+        internal const ulong Sse41     = 1UL << 4;
+        internal const ulong Sse42     = 1UL << 5;
+        internal const ulong Popcnt    = 1UL << 6;
+        internal const ulong Aes       = 1UL << 7;
+        internal const ulong Avx       = 1UL << 8;
+        internal const ulong Avx2      = 1UL << 9;
+        internal const ulong Fma       = 1UL << 10;
+        internal const ulong Bmi1      = 1UL << 11;
+        internal const ulong Bmi2      = 1UL << 12;
+        internal const ulong Pclmulqdq = 1UL << 13;
+        internal const ulong Lzcnt     = 1UL << 14;
+
+        internal static bool Has(ulong bit) => (illvm_pal_cpu_features() & bit) != 0UL;
+    }
+
+    public static class X86Base
+    {
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Sse2);
+        public static class X64 { public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Sse2); }
+    }
 
     public static class Sse
     {
-        public static bool IsSupported => true;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Sse);
+        public static class X64 { public static bool IsSupported => Sse.IsSupported; }
         public static Vector128<float> Add(Vector128<float> left, Vector128<float> right) => Vector128.Add(left, right);
         public static Vector128<float> Subtract(Vector128<float> left, Vector128<float> right)
             => Vector128.Create(
@@ -209,21 +238,46 @@ namespace System.Runtime.Intrinsics.X86
                 left.GetElement(1) / right.GetElement(1),
                 left.GetElement(2) / right.GetElement(2),
                 left.GetElement(3) / right.GetElement(3));
+        public static Vector128<float> Sqrt(Vector128<float> value)
+            => Vector128.Create(
+                MathF.Sqrt(value.GetElement(0)),
+                MathF.Sqrt(value.GetElement(1)),
+                MathF.Sqrt(value.GetElement(2)),
+                MathF.Sqrt(value.GetElement(3)));
+        public static Vector128<float> Min(Vector128<float> left, Vector128<float> right)
+            => Vector128.Create(
+                MathF.Min(left.GetElement(0), right.GetElement(0)),
+                MathF.Min(left.GetElement(1), right.GetElement(1)),
+                MathF.Min(left.GetElement(2), right.GetElement(2)),
+                MathF.Min(left.GetElement(3), right.GetElement(3)));
+        public static Vector128<float> Max(Vector128<float> left, Vector128<float> right)
+            => Vector128.Create(
+                MathF.Max(left.GetElement(0), right.GetElement(0)),
+                MathF.Max(left.GetElement(1), right.GetElement(1)),
+                MathF.Max(left.GetElement(2), right.GetElement(2)),
+                MathF.Max(left.GetElement(3), right.GetElement(3)));
     }
 
     public static unsafe class Sse2
     {
-        public static bool IsSupported => true;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Sse2);
+        public static class X64 { public static bool IsSupported => Sse2.IsSupported; }
         public static Vector128<byte> LoadVector128(byte* address) => new Vector128<byte>(*(ulong*)address, *(ulong*)(address + 8));
         public static Vector128<short> LoadVector128(short* address) => new Vector128<short>(*(ulong*)address, *(ulong*)(address + 4));
         public static Vector128<int> LoadVector128(int* address) => new Vector128<int>(*(ulong*)address, *(ulong*)(address + 2));
         public static Vector128<uint> LoadVector128(uint* address) => new Vector128<uint>(*(ulong*)address, *(ulong*)(address + 2));
+        public static Vector128<float> LoadVector128(float* address) => new Vector128<float>(*(ulong*)address, *(ulong*)(address + 2));
+        public static Vector128<double> LoadVector128(double* address) => new Vector128<double>(*(ulong*)address, *(ulong*)(address + 1));
         public static void Store(byte* address, Vector128<byte> source) { *(ulong*)address = source._e0; *(ulong*)(address + 8) = source._e1; }
         public static void Store(short* address, Vector128<short> source) { *(ulong*)address = source._e0; *(ulong*)(address + 4) = source._e1; }
         public static void Store(int* address, Vector128<int> source) { *(ulong*)address = source._e0; *(ulong*)(address + 2) = source._e1; }
         public static void Store(uint* address, Vector128<uint> source) { *(ulong*)address = source._e0; *(ulong*)(address + 2) = source._e1; }
+        public static void Store(float* address, Vector128<float> source) { *(ulong*)address = source._e0; *(ulong*)(address + 2) = source._e1; }
+        public static void Store(double* address, Vector128<double> source) { *(ulong*)address = source._e0; *(ulong*)(address + 1) = source._e1; }
         public static Vector128<byte> Or(Vector128<byte> left, Vector128<byte> right) => new Vector128<byte>(left._e0 | right._e0, left._e1 | right._e1);
         public static Vector128<byte> And(Vector128<byte> left, Vector128<byte> right) => new Vector128<byte>(left._e0 & right._e0, left._e1 & right._e1);
+        public static Vector128<byte> Xor(Vector128<byte> left, Vector128<byte> right) => new Vector128<byte>(left._e0 ^ right._e0, left._e1 ^ right._e1);
+        public static Vector128<int> Xor(Vector128<int> left, Vector128<int> right) => new Vector128<int>(left._e0 ^ right._e0, left._e1 ^ right._e1);
         public static Vector128<int> Add(Vector128<int> left, Vector128<int> right) => Vector128.Add(left, right);
         public static Vector128<int> Subtract(Vector128<int> left, Vector128<int> right)
             => Vector128.Create(
@@ -233,8 +287,26 @@ namespace System.Runtime.Intrinsics.X86
                 left.GetElement(3) - right.GetElement(3));
         public static Vector128<double> Add(Vector128<double> left, Vector128<double> right)
             => Vector128.Create(left.GetElement(0) + right.GetElement(0), left.GetElement(1) + right.GetElement(1));
+        public static Vector128<double> Subtract(Vector128<double> left, Vector128<double> right)
+            => Vector128.Create(left.GetElement(0) - right.GetElement(0), left.GetElement(1) - right.GetElement(1));
         public static Vector128<double> Multiply(Vector128<double> left, Vector128<double> right)
             => Vector128.Create(left.GetElement(0) * right.GetElement(0), left.GetElement(1) * right.GetElement(1));
+        public static Vector128<double> Divide(Vector128<double> left, Vector128<double> right)
+            => Vector128.Create(left.GetElement(0) / right.GetElement(0), left.GetElement(1) / right.GetElement(1));
+        public static int MoveMask(Vector128<byte> value)
+        {
+            int mask = 0;
+            for (int i = 0; i < 16; i++)
+                if ((value.GetElement(i) & 0x80) != 0) mask |= (1 << i);
+            return mask;
+        }
+        public static Vector128<byte> CompareEqual(Vector128<byte> left, Vector128<byte> right)
+        {
+            ulong lo = 0, hi = 0;
+            for (int i = 0; i < 8; i++) if (left.GetElement(i) == right.GetElement(i)) lo |= 0xFFUL << (i * 8);
+            for (int i = 0; i < 8; i++) if (left.GetElement(i + 8) == right.GetElement(i + 8)) hi |= 0xFFUL << (i * 8);
+            return new Vector128<byte>(lo, hi);
+        }
         public static Vector128<byte> UnpackLow(Vector128<byte> left, Vector128<byte> right)
         {
             ulong lo = 0, hi = 0;
@@ -279,11 +351,16 @@ namespace System.Runtime.Intrinsics.X86
         }
     }
 
-    public static class Sse3 { public static bool IsSupported => false; }
+    public static class Sse3
+    {
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Sse3);
+        public static class X64 { public static bool IsSupported => Sse3.IsSupported; }
+    }
 
     public static class Ssse3
     {
-        public static bool IsSupported => false;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Ssse3);
+        public static class X64 { public static bool IsSupported => Ssse3.IsSupported; }
         public static Vector128<byte> Shuffle(Vector128<byte> value, Vector128<byte> mask)
         {
             ulong lo = 0, hi = 0;
@@ -303,52 +380,191 @@ namespace System.Runtime.Intrinsics.X86
         }
     }
 
-    public static class Sse41 { public static bool IsSupported => false; }
-    public static class Sse42 { public static bool IsSupported => false; }
+    public static class Sse41
+    {
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Sse41);
+        public static class X64 { public static bool IsSupported => Sse41.IsSupported; }
+        public static Vector128<int> MultiplyLow(Vector128<int> left, Vector128<int> right)
+            => Vector128.Create(
+                unchecked(left.GetElement(0) * right.GetElement(0)),
+                unchecked(left.GetElement(1) * right.GetElement(1)),
+                unchecked(left.GetElement(2) * right.GetElement(2)),
+                unchecked(left.GetElement(3) * right.GetElement(3)));
+        public static Vector128<int> Min(Vector128<int> left, Vector128<int> right)
+            => Vector128.Create(
+                Math.Min(left.GetElement(0), right.GetElement(0)),
+                Math.Min(left.GetElement(1), right.GetElement(1)),
+                Math.Min(left.GetElement(2), right.GetElement(2)),
+                Math.Min(left.GetElement(3), right.GetElement(3)));
+        public static Vector128<int> Max(Vector128<int> left, Vector128<int> right)
+            => Vector128.Create(
+                Math.Max(left.GetElement(0), right.GetElement(0)),
+                Math.Max(left.GetElement(1), right.GetElement(1)),
+                Math.Max(left.GetElement(2), right.GetElement(2)),
+                Math.Max(left.GetElement(3), right.GetElement(3)));
+    }
+
+    public static class Sse42
+    {
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Sse42);
+        public static class X64
+        {
+            public static bool IsSupported => Sse42.IsSupported;
+            public static ulong Crc32(ulong crc, ulong data)
+            {
+                uint c = (uint)crc;
+                for (int i = 0; i < 8; i++)
+                    c = Sse42.Crc32(c, (byte)(data >> (i * 8)));
+                return c;
+            }
+        }
+        public static uint Crc32(uint crc, byte data)
+        {
+            crc ^= data;
+            for (int i = 0; i < 8; i++)
+                crc = (crc & 1u) != 0 ? (crc >> 1) ^ 0x82F63B78u : (crc >> 1);
+            return crc;
+        }
+        public static uint Crc32(uint crc, uint data)
+        {
+            crc = Crc32(crc, (byte)data);
+            crc = Crc32(crc, (byte)(data >> 8));
+            crc = Crc32(crc, (byte)(data >> 16));
+            return Crc32(crc, (byte)(data >> 24));
+        }
+    }
 
     public static class Avx
     {
-        public static bool IsSupported => false;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Avx);
+        public static class X64 { public static bool IsSupported => Avx.IsSupported; }
         public static Vector256<float> Add(Vector256<float> left, Vector256<float> right) => Vector256.Add(left, right);
+        public static Vector256<float> Subtract(Vector256<float> left, Vector256<float> right)
+            => Vector256.Create(Sse.Subtract(left._lower, right._lower), Sse.Subtract(left._upper, right._upper));
         public static Vector256<float> Multiply(Vector256<float> left, Vector256<float> right) => Vector256.Multiply(left, right);
+        public static Vector256<float> Divide(Vector256<float> left, Vector256<float> right)
+            => Vector256.Create(Sse.Divide(left._lower, right._lower), Sse.Divide(left._upper, right._upper));
+        public static Vector256<double> Add(Vector256<double> left, Vector256<double> right)
+            => Vector256.Create(Sse2.Add(left._lower, right._lower), Sse2.Add(left._upper, right._upper));
+        public static Vector256<double> Multiply(Vector256<double> left, Vector256<double> right)
+            => Vector256.Create(Sse2.Multiply(left._lower, right._lower), Sse2.Multiply(left._upper, right._upper));
     }
 
     public static class Avx2
     {
-        public static bool IsSupported => false;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Avx2);
+        public static class X64 { public static bool IsSupported => Avx2.IsSupported; }
         public static Vector256<int> Add(Vector256<int> left, Vector256<int> right)
             => Vector256.Create(Vector128.Add(left._lower, right._lower), Vector128.Add(left._upper, right._upper));
+        public static Vector256<int> Subtract(Vector256<int> left, Vector256<int> right)
+            => Vector256.Create(Sse2.Subtract(left._lower, right._lower), Sse2.Subtract(left._upper, right._upper));
+        public static Vector256<byte> Xor(Vector256<byte> left, Vector256<byte> right)
+            => Vector256.Create(Sse2.Xor(left._lower, right._lower), Sse2.Xor(left._upper, right._upper));
+        public static int MoveMask(Vector256<byte> value)
+            => Sse2.MoveMask(value._lower) | (Sse2.MoveMask(value._upper) << 16);
     }
 
     public static class Fma
     {
-        public static bool IsSupported => false;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Fma);
+        public static class X64 { public static bool IsSupported => Fma.IsSupported; }
         public static Vector128<float> MultiplyAdd(Vector128<float> a, Vector128<float> b, Vector128<float> c)
             => Vector128.Add(Vector128.Multiply(a, b), c);
+        public static Vector128<double> MultiplyAdd(Vector128<double> a, Vector128<double> b, Vector128<double> c)
+            => Sse2.Add(Sse2.Multiply(a, b), c);
+        public static Vector256<float> MultiplyAdd(Vector256<float> a, Vector256<float> b, Vector256<float> c)
+            => Vector256.Add(Vector256.Multiply(a, b), c);
     }
 
     public static class Popcnt
     {
-        public static bool IsSupported => true;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Popcnt);
+        public static class X64
+        {
+            public static bool IsSupported => Popcnt.IsSupported;
+            public static ulong PopCount(ulong value) => (ulong)BitOperations.PopCount(value);
+        }
         public static uint PopCount(uint value) => (uint)BitOperations.PopCount(value);
         public static ulong PopCount(ulong value) => (ulong)BitOperations.PopCount(value);
     }
 
     public static class Lzcnt
     {
-        public static bool IsSupported => true;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Lzcnt);
+        public static class X64
+        {
+            public static bool IsSupported => Lzcnt.IsSupported;
+            public static ulong LeadingZeroCount(ulong value) => (ulong)BitOperations.LeadingZeroCount(value);
+        }
         public static uint LeadingZeroCount(uint value) => (uint)BitOperations.LeadingZeroCount(value);
         public static ulong LeadingZeroCount(ulong value) => (ulong)BitOperations.LeadingZeroCount(value);
     }
 
     public static class Bmi1
     {
-        public static bool IsSupported => true;
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Bmi1);
+        public static class X64
+        {
+            public static bool IsSupported => Bmi1.IsSupported;
+            public static ulong TrailingZeroCount(ulong value) => (ulong)BitOperations.TrailingZeroCount(value);
+            public static ulong ResetLowestSetBit(ulong value) => value & (value - 1UL);
+        }
         public static uint TrailingZeroCount(uint value) => (uint)BitOperations.TrailingZeroCount(value);
         public static uint ResetLowestSetBit(uint value) => value & (value - 1u);
     }
 
-    public static class Bmi2 { public static bool IsSupported => false; }
+    public static class Bmi2
+    {
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Bmi2);
+        public static class X64
+        {
+            public static bool IsSupported => Bmi2.IsSupported;
+            public static ulong ParallelBitDeposit(ulong value, ulong mask)
+            {
+                ulong res = 0;
+                for (ulong bb = 1; mask != 0; bb += bb)
+                {
+                    if ((value & bb) != 0) res |= mask & (0UL - mask);
+                    mask &= mask - 1;
+                }
+                return res;
+            }
+            public static ulong ParallelBitExtract(ulong value, ulong mask)
+            {
+                ulong res = 0;
+                for (ulong bb = 1; mask != 0; bb += bb)
+                {
+                    if ((value & (mask & (0UL - mask))) != 0) res |= bb;
+                    mask &= mask - 1;
+                }
+                return res;
+            }
+        }
+        public static uint ParallelBitDeposit(uint value, uint mask) => (uint)X64.ParallelBitDeposit(value, mask);
+        public static uint ParallelBitExtract(uint value, uint mask) => (uint)X64.ParallelBitExtract(value, mask);
+    }
+
+    public static class Aes
+    {
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Aes);
+        public static class X64 { public static bool IsSupported => Aes.IsSupported; }
+        public static Vector128<byte> Encrypt(Vector128<byte> value, Vector128<byte> roundKey)
+            => Sse2.Xor(value, roundKey); // Hardware-lowered to @llvm.x86.aesni.aesenc when Aes.IsSupported
+        public static Vector128<byte> EncryptLast(Vector128<byte> value, Vector128<byte> roundKey)
+            => Sse2.Xor(value, roundKey); // Hardware-lowered to @llvm.x86.aesni.aesenclast when Aes.IsSupported
+        public static Vector128<byte> Decrypt(Vector128<byte> value, Vector128<byte> roundKey)
+            => Sse2.Xor(value, roundKey); // Hardware-lowered to @llvm.x86.aesni.aesdec when Aes.IsSupported
+        public static Vector128<byte> DecryptLast(Vector128<byte> value, Vector128<byte> roundKey)
+            => Sse2.Xor(value, roundKey); // Hardware-lowered to @llvm.x86.aesni.aesdeclast when Aes.IsSupported
+        public static Vector128<byte> InverseMixColumns(Vector128<byte> value)
+            => value; // Hardware-lowered to @llvm.x86.aesni.aesimc when Aes.IsSupported
+    }
+
+    public static class Pclmulqdq
+    {
+        public static bool IsSupported => X86CpuFeatures.Has(X86CpuFeatures.Pclmulqdq);
+        public static class X64 { public static bool IsSupported => Pclmulqdq.IsSupported; }
+    }
 }
 
 namespace System.Runtime.Intrinsics.Arm

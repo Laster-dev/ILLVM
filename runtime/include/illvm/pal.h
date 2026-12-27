@@ -124,6 +124,9 @@ void*   illvm_pal_dir_find_first(const uint16_t* pattern, uint16_t* name_buf, ui
 int32_t illvm_pal_dir_find_next(void* find_handle, uint16_t* name_buf, uint32_t cap, int32_t* is_dir);
 void    illvm_pal_dir_find_close(void* find_handle);
 
+/* 运行期 CPU 硬件指令集特性探测（位掩码，零 CRT） */
+uint64_t illvm_pal_cpu_features(void);
+
 /* 进程、环境与命令行（原生 UTF-16，对齐 Windows W-API） */
 #ifndef _WIN32
 void            illvm_pal_posix_init_args(int32_t argc, char** argv, char** envp);

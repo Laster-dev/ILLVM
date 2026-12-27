@@ -129,7 +129,7 @@ namespace System.Numerics
     /// <summary>
     /// 任意精度有符号大整数（对齐 System.Numerics.BigInteger 核心算术、位运算、ModPow、GCD 与十进制/字节序列化，纯 C# 零 CRT）。
     /// </summary>
-    public readonly struct BigInteger : IComparable<BigInteger>, IEquatable<BigInteger>
+    public readonly partial struct BigInteger : IComparable<BigInteger>, IEquatable<BigInteger>
     {
         private readonly int _sign; // -1, 0, +1
         private readonly uint[] _bits; // little-endian base 2^32 limbs

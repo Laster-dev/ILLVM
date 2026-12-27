@@ -39,6 +39,14 @@ internal static class Program
             return _failed == 0 ? 0 : 1;
         }
 
+        if (args.Length > 0 && args[0] == "--only-stage-a")
+        {
+            TestGenericMathAndX86Simd();
+            Console.WriteLine();
+            Console.WriteLine($"=== Summary: {_passed} passed, {_failed} failed ===");
+            return _failed == 0 ? 0 : 1;
+        }
+
         if (args.Length > 0 && args[0] == "--only-pnse-wave")
         {
             string which = args.Length > 1 ? args[1] : "all";
@@ -102,6 +110,7 @@ internal static class Program
         TestPnseWaveCryptoAsn1X509();
         TestPnseWaveX25519AndSlhDsaKat();
         TestPnseWaveMLKemMLDsaCompositeAndX509Pqc();
+        TestGenericMathAndX86Simd();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -9138,6 +9147,156 @@ internal static class Program
             Assert("PnseWaveMLKemMLDsaCompositeAndX509Pqc native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
             Assert("PnseWaveMLKemMLDsaCompositeAndX509Pqc zero ARC & CWSO leaks", !rErr.Contains("MEMORY LEAK") && !rErr.Contains("GROUP LEAK"), $"STDERR:\n{rErr}");
             Assert("PnseWaveMLKemMLDsaCompositeAndX509Pqc all checks pass", rOut.Contains("PNSE_WAVE4_OK=True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestGenericMathAndX86Simd()
+    {
+        Console.WriteLine("\n[Test] Stage A: Generic Math (static abstract/virtual) & NativeAOT X86 SIMD Intrinsics");
+        const string code = """
+            using System;
+            using System.Numerics;
+            using System.Runtime.Intrinsics;
+            using System.Runtime.Intrinsics.X86;
+
+            public static class Program
+            {
+                private static T Sum<T>(ReadOnlySpan<T> values) where T : INumber<T>
+                {
+                    T acc = T.Zero;
+                    for (int i = 0; i < values.Length; i++)
+                        acc += values[i];
+                    return acc;
+                }
+
+                private static (T Q, T R, T Pop, bool Pow2) IntegerOps<T>(T a, T b) where T : IBinaryInteger<T>
+                {
+                    var (q, r) = T.DivRem(a, b);
+                    return (q, r, T.PopCount(a), T.IsPow2(b));
+                }
+
+                private static (T Min, T Max) Bounds<T>() where T : IMinMaxValue<T>
+                    => (T.MinValue, T.MaxValue);
+
+                private static T ConvertAddOne<T, U>(U v) where T : INumberBase<T> where U : INumberBase<U>
+                    => T.CreateChecked(v) + T.One;
+
+                private static T FloatHypot<T>(T a, T b) where T : IBinaryFloatingPointIeee754<T>
+                    => T.Sqrt(a * a + b * b);
+
+                public static int Main()
+                {
+                    // 1. Generic Math monomorphization
+                    int intSum = Sum<int>(new int[] { 10, 20, 30, 40 });
+                    long longSum = Sum<long>(new long[] { 10000000000L, 20000000000L });
+                    double dblSum = Sum<double>(new double[] { 1.5, 2.5, 3.0 });
+                    decimal decSum = Sum<decimal>(new decimal[] { 1.25m, 2.75m, 6.00m });
+                    BigInteger biSum = Sum<BigInteger>(new BigInteger[] { new BigInteger(100), new BigInteger(250) });
+
+                    var (q, r, pop, pow2) = IntegerOps<int>(37, 8);
+                    var (uMin, uMax) = Bounds<ushort>();
+                    int conv = ConvertAddOne<int, double>(41.0);
+                    double hyp = FloatHypot<double>(3.0, 4.0);
+
+                    bool mathOk = intSum == 100
+                        && longSum == 30000000000L
+                        && Math.Abs(dblSum - 7.0) < 1e-9
+                        && decSum == 10.00m
+                        && biSum == new BigInteger(350)
+                        && q == 4 && r == 5 && pop == 3 && pow2
+                        && uMin == 0 && uMax == 65535
+                        && conv == 42
+                        && Math.Abs(hyp - 5.0) < 1e-9;
+
+                    // 2. X86 SIMD & CPUID runtime gating + LLVM hardware lowering
+                    bool cpuidOk = X86Base.IsSupported && Sse.IsSupported && Sse2.IsSupported;
+
+                    var f1 = Vector128.Create(1.0f, 4.0f, 9.0f, 16.0f);
+                    var f2 = Vector128.Create(3.0f, 5.0f, 7.0f, 9.0f);
+                    var fAdd = Sse.Add(f1, f2);
+                    var fSqrt = Sse.Sqrt(f1);
+                    bool sseOk = MathF.Abs(fAdd.GetElement(0) - 4.0f) < 1e-5f
+                        && MathF.Abs(fAdd.GetElement(3) - 25.0f) < 1e-5f
+                        && MathF.Abs(fSqrt.GetElement(2) - 3.0f) < 1e-5f
+                        && MathF.Abs(fSqrt.GetElement(3) - 4.0f) < 1e-5f;
+
+                    var i1 = Vector128.Create(10, 20, 30, 40);
+                    var i2 = Vector128.Create(1, 2, 3, 4);
+                    var iAdd = Sse2.Add(i1, i2);
+                    var eq = Sse2.CompareEqual(Vector128.Create((byte)7), Vector128.Create((byte)7));
+                    int mask16 = Sse2.MoveMask(eq);
+                    bool sse2Ok = iAdd.GetElement(0) == 11 && iAdd.GetElement(3) == 44 && mask16 == 0xFFFF;
+
+                    bool crcOk = true;
+                    if (Sse42.IsSupported)
+                    {
+                        uint c1 = Sse42.Crc32(0u, (byte)0x41);
+                        uint c2 = Sse42.Crc32(0u, 0x12345678u);
+                        crcOk = c1 != 0u && c2 != 0u;
+                    }
+
+                    bool bitOk = true;
+                    if (Popcnt.IsSupported) bitOk &= Popcnt.PopCount(0xF0F0F0F0u) == 16u;
+                    if (Lzcnt.IsSupported) bitOk &= Lzcnt.LeadingZeroCount(0x00010000u) == 15u;
+                    if (Bmi1.IsSupported) bitOk &= Bmi1.TrailingZeroCount(0x00010000u) == 16u;
+                    if (Bmi2.IsSupported)
+                    {
+                        uint dep = Bmi2.ParallelBitDeposit(0b1011u, 0b10101100u);
+                        uint ext = Bmi2.ParallelBitExtract(dep, 0b10101100u);
+                        bitOk &= ext == 0b1011u;
+                    }
+
+                    bool avxFmaOk = true;
+                    if (Avx2.IsSupported)
+                    {
+                        var a256 = Vector256.Create(Vector128.Create(1, 2, 3, 4), Vector128.Create(5, 6, 7, 8));
+                        var b256 = Vector256.Create(Vector128.Create(10, 20, 30, 40), Vector128.Create(50, 60, 70, 80));
+                        var c256 = Avx2.Add(a256, b256);
+                        avxFmaOk &= c256.GetElement(0) == 11 && c256.GetElement(7) == 88;
+                    }
+                    if (Fma.IsSupported)
+                    {
+                        var fa = Vector128.Create(2.0f, 3.0f, 4.0f, 5.0f);
+                        var fb = Vector128.Create(10.0f, 10.0f, 10.0f, 10.0f);
+                        var fc = Vector128.Create(1.0f, 2.0f, 3.0f, 4.0f);
+                        var fr = Fma.MultiplyAdd(fa, fb, fc);
+                        avxFmaOk &= MathF.Abs(fr.GetElement(0) - 21.0f) < 1e-5f && MathF.Abs(fr.GetElement(3) - 54.0f) < 1e-5f;
+                    }
+
+                    bool aesOk = true;
+                    if (Aes.IsSupported)
+                    {
+                        var st = Vector128.Create((byte)0x32);
+                        var rk = Vector128.Create((byte)0x2b);
+                        var enc = Aes.Encrypt(st, rk);
+                        aesOk = enc.GetElement(0) != st.GetElement(0) || enc.GetElement(1) != st.GetElement(1);
+                    }
+
+                    bool allOk = mathOk && cpuidOk && sseOk && sse2Ok && crcOk && bitOk && avxFmaOk && aesOk;
+                    Console.WriteLine($"MATH={mathOk} CPUID={cpuidOk} SSE={sseOk} SSE2={sse2Ok} CRC={crcOk} BIT={bitOk} AVX_FMA={avxFmaOk} AES={aesOk}");
+                    Console.WriteLine($"STAGE_A_OK={allOk}");
+                    return allOk ? 0 : 1;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_StageATest_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(dir, "StageATest", code);
+            var exe = Path.Combine(dir, "StageATest.exe");
+            var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("StageA GenericMath & X86Simd compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+            if (cCode != 0) return;
+
+            var (rCode, rOut, rErr) = RunProcess(exe, "", workingDir: dir);
+            Assert("StageA GenericMath & X86Simd native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+            Assert("StageA GenericMath & X86Simd zero ARC & CWSO leaks", !rErr.Contains("MEMORY LEAK") && !rErr.Contains("GROUP LEAK"), $"STDERR:\n{rErr}");
+            Assert("StageA GenericMath & X86Simd all checks pass", rOut.Contains("STAGE_A_OK=True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
         }
         finally
         {

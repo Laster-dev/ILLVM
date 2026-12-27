@@ -6,7 +6,7 @@ namespace System
     /// <summary>
     /// 128 位十进制浮点数（与原版 .NET 11 Decimal 布局一致：flags/hi/lo/mid，100% 对齐 System.Decimal）。
     /// </summary>
-    public readonly struct Decimal : IComparable<decimal>, IEquatable<decimal>
+    public readonly partial struct Decimal : IComparable<decimal>, IEquatable<decimal>
     {
         private readonly int _flags;
         private readonly int _hi;

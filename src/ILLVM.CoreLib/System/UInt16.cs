@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace System
 {
     /// <summary>表示 16 位无符号整数（100% 对齐 .NET 11 System.UInt16，零装箱）。</summary>
-    public struct UInt16 : IComparable<ushort>, IEquatable<ushort>
+    public partial struct UInt16 : IComparable<ushort>, IEquatable<ushort>
     {
         public const ushort MinValue = 0;
         public const ushort MaxValue = 65535;

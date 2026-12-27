@@ -114,6 +114,7 @@ public sealed class LlvmIrEmitter
         var mod = new IrModuleContext(_emitDebugInfo)
         {
             EmitTypeNames = reachability.NeedsTypeNames,
+            IsX86_64 = _target.LlvmTriple.StartsWith("x86_64", StringComparison.OrdinalIgnoreCase),
             EmbeddedResources = reachability.EmbeddedResources,
             ReachableMethodKeys = reachability.ReachableMethodKeys,
             DelegateTargetSymbols = delegateTargets,
@@ -216,6 +217,7 @@ public sealed class LlvmIrEmitter
             sb.Append(helpersIr);
         }
 
+        mod.EmitAttributeGroups(sb);
         mod.DebugInfo.EmitModuleFooter(sb);
         return sb.ToString();
     }
@@ -364,6 +366,7 @@ public sealed class LlvmIrEmitter
                 }
             }
 
+            mod.EmitAttributeGroups(fsb);
             funcShards[i] = new LlvmIrShard(shardName, fsb.ToString());
         });
 

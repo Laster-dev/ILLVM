@@ -4,7 +4,7 @@ using System.Text;
 namespace System
 {
     /// <summary>表示 64 位无符号整数（100% 对齐 .NET 11 System.UInt64，零装箱）。</summary>
-    public struct UInt64 : IComparable<ulong>, IEquatable<ulong>
+    public partial struct UInt64 : IComparable<ulong>, IEquatable<ulong>
     {
         public const ulong MinValue = 0UL;
         public const ulong MaxValue = 18446744073709551615UL;
