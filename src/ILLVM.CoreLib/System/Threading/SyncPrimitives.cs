@@ -599,22 +599,50 @@ namespace System.Threading
         }
     }
 
-    /// <summary>轻量级信号量（支持 CurrentCount、Wait 超时与 Release）。</summary>
+    /// <summary>轻量级信号量（纯异步 TaskCompletionSource 等待队列，零线程池线程占用，支持超时与取消）。</summary>
     public sealed class SemaphoreSlim : IDisposable
     {
-        private readonly Semaphore _sem;
+        private sealed class AsyncWaiter
+        {
+            public readonly System.Threading.Tasks.TaskCompletionSource<bool> Tcs = new System.Threading.Tasks.TaskCompletionSource<bool>();
+            public int Claimed;
+        }
+
+        private readonly Lock _sync = new Lock();
+        private readonly int _maxCount;
         private int _count;
+        private ManualResetEvent _availableEvent;
+        private System.Collections.Generic.Queue<AsyncWaiter> _waiters;
+        private bool _disposed;
 
         public SemaphoreSlim(int initialCount) : this(initialCount, int.MaxValue) { }
 
         public SemaphoreSlim(int initialCount, int maxCount)
         {
-            _sem = new Semaphore(initialCount, maxCount);
+            if (initialCount < 0 || initialCount > maxCount)
+                throw new ArgumentOutOfRangeException("initialCount");
+            if (maxCount <= 0)
+                throw new ArgumentOutOfRangeException("maxCount");
             _count = initialCount;
+            _maxCount = maxCount;
         }
 
         public int CurrentCount => Volatile.Read(ref _count);
-        public WaitHandle AvailableWaitHandle => _sem;
+
+        public WaitHandle AvailableWaitHandle
+        {
+            get
+            {
+                _sync.Enter();
+                try
+                {
+                    if (_disposed) throw new ObjectDisposedException("SemaphoreSlim");
+                    if (_availableEvent == null) _availableEvent = new ManualResetEvent(_count > 0);
+                    return _availableEvent;
+                }
+                finally { _sync.Exit(); }
+            }
+        }
 
         public void Wait() => Wait(-1, CancellationToken.None);
         public void Wait(CancellationToken cancellationToken) => Wait(-1, cancellationToken);
@@ -624,10 +652,7 @@ namespace System.Threading
 
         public bool Wait(int millisecondsTimeout, CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!_sem.WaitOne(millisecondsTimeout)) return false;
-            Interlocked.Decrement(ref _count);
-            return true;
+            return WaitAsync(millisecondsTimeout, cancellationToken).GetAwaiter().GetResult();
         }
 
         public System.Threading.Tasks.Task WaitAsync() => WaitAsync(-1, CancellationToken.None);
@@ -635,37 +660,139 @@ namespace System.Threading
         public System.Threading.Tasks.Task<bool> WaitAsync(TimeSpan timeout) => WaitAsync((int)timeout.TotalMilliseconds, CancellationToken.None);
         public System.Threading.Tasks.Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken) => WaitAsync((int)timeout.TotalMilliseconds, cancellationToken);
         public System.Threading.Tasks.Task<bool> WaitAsync(int millisecondsTimeout) => WaitAsync(millisecondsTimeout, CancellationToken.None);
+
         public System.Threading.Tasks.Task<bool> WaitAsync(int millisecondsTimeout, CancellationToken cancellationToken)
         {
+            if (millisecondsTimeout < -1)
+                throw new ArgumentOutOfRangeException("millisecondsTimeout");
             if (cancellationToken.IsCancellationRequested)
                 return System.Threading.Tasks.Task.FromCanceled<bool>(cancellationToken);
-            if (Wait(0))
-                return System.Threading.Tasks.Task.FromResult(true);
-            return System.Threading.Tasks.Task.Run(() => Wait(millisecondsTimeout, cancellationToken), cancellationToken);
+
+            AsyncWaiter waiter = null;
+            _sync.Enter();
+            try
+            {
+                if (_disposed) throw new ObjectDisposedException("SemaphoreSlim");
+                if (_count > 0)
+                {
+                    _count--;
+                    if (_count == 0 && _availableEvent != null) _availableEvent.Reset();
+                    return System.Threading.Tasks.Task.FromResult(true);
+                }
+                if (millisecondsTimeout == 0)
+                    return System.Threading.Tasks.Task.FromResult(false);
+
+                waiter = new AsyncWaiter();
+                if (_waiters == null) _waiters = new System.Collections.Generic.Queue<AsyncWaiter>();
+                _waiters.Enqueue(waiter);
+            }
+            finally { _sync.Exit(); }
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                var weakW = new WeakReference<AsyncWaiter>(waiter);
+                CancellationTokenRegistration reg = cancellationToken.Register(() =>
+                {
+                    if (weakW.TryGetTarget(out AsyncWaiter w) && Interlocked.CompareExchange(ref w.Claimed, 1, 0) == 0)
+                        w.Tcs.TrySetCanceled();
+                });
+                waiter.Tcs.Task.AddContinuation(() => reg.Dispose());
+            }
+
+            if (millisecondsTimeout > 0)
+            {
+                var weakW = new WeakReference<AsyncWaiter>(waiter);
+                System.Threading.Tasks.AsyncRuntimeNative.ScheduleTimer(millisecondsTimeout, () =>
+                {
+                    if (weakW.TryGetTarget(out AsyncWaiter w) && Interlocked.CompareExchange(ref w.Claimed, 1, 0) == 0)
+                        w.Tcs.TrySetResult(false);
+                });
+            }
+
+            return waiter.Tcs.Task;
         }
 
         public int Release() => Release(1);
 
         public int Release(int releaseCount)
         {
-            int prev = _sem.Release(releaseCount);
-            Interlocked.Add(ref _count, releaseCount);
+            if (releaseCount < 1)
+                throw new ArgumentOutOfRangeException("releaseCount");
+
+            System.Collections.Generic.List<AsyncWaiter> toWake = null;
+            int prev;
+            _sync.Enter();
+            try
+            {
+                if (_disposed) throw new ObjectDisposedException("SemaphoreSlim");
+                prev = _count;
+                if (_maxCount - prev < releaseCount)
+                    throw new SemaphoreFullException();
+
+                int remaining = releaseCount;
+                if (_waiters != null)
+                {
+                    while (remaining > 0 && _waiters.Count > 0)
+                    {
+                        AsyncWaiter w = _waiters.Dequeue();
+                        if (Interlocked.CompareExchange(ref w.Claimed, 1, 0) == 0)
+                        {
+                            if (toWake == null) toWake = new System.Collections.Generic.List<AsyncWaiter>();
+                            toWake.Add(w);
+                            remaining--;
+                        }
+                    }
+                }
+                _count += remaining;
+                if (_count > 0 && _availableEvent != null) _availableEvent.Set();
+            }
+            finally { _sync.Exit(); }
+
+            if (toWake != null)
+            {
+                for (int i = 0; i < toWake.Count; i++)
+                    toWake[i].Tcs.TrySetResult(true);
+            }
             return prev;
         }
 
-        public void Dispose() => _sem.Dispose();
+        public void Dispose()
+        {
+            ManualResetEvent ev = null;
+            _sync.Enter();
+            try
+            {
+                if (_disposed) return;
+                _disposed = true;
+                ev = _availableEvent;
+                _availableEvent = null;
+                _waiters = null;
+            }
+            finally { _sync.Exit(); }
+            if (ev != null) ev.Dispose();
+        }
     }
 
-    /// <summary>表示向 CancellationToken 注册的回调句柄。</summary>
+    /// <summary>表示向 CancellationToken 注册的回调句柄（支持确定性注销，杜绝长生命周期 CTS 回调泄漏）。</summary>
     public readonly partial struct CancellationTokenRegistration : IDisposable, IEquatable<CancellationTokenRegistration>
     {
         private readonly CancellationTokenSource _source;
-        internal CancellationTokenRegistration(CancellationTokenSource source) { _source = source; }
+        private readonly long _id;
+
+        internal CancellationTokenRegistration(CancellationTokenSource source, long id)
+        {
+            _source = source;
+            _id = id;
+        }
+
         public CancellationToken Token => _source != null ? _source.Token : CancellationToken.None;
-        public bool Unregister() => false;
-        public void Dispose() { }
-        public bool Equals(CancellationTokenRegistration other) => _source == other._source;
-        public override int GetHashCode() => 0;
+
+        public bool Unregister() => _source != null && _id != 0 && _source.UnregisterCallback(_id);
+
+        public void Dispose() => Unregister();
+
+        public bool Equals(CancellationTokenRegistration other) => _source == other._source && _id == other._id;
+        public override int GetHashCode() => (int)(_id ^ (_id >> 32));
         public static bool operator ==(CancellationTokenRegistration left, CancellationTokenRegistration right) => left.Equals(right);
         public static bool operator !=(CancellationTokenRegistration left, CancellationTokenRegistration right) => !left.Equals(right);
     }
@@ -698,9 +825,17 @@ namespace System.Threading
         public CancellationTokenRegistration Register(Action callback, bool useSynchronizationContext)
         {
             if (callback == null) throw new ArgumentNullException("callback");
-            if (IsCancellationRequested) callback();
-            else if (_source != null) _source.RegisterCallback(callback);
-            return new CancellationTokenRegistration(_source);
+            if (IsCancellationRequested)
+            {
+                callback();
+                return default;
+            }
+            if (_source != null)
+            {
+                long id = _source.RegisterCallbackWithId(callback);
+                return id != 0 ? new CancellationTokenRegistration(_source, id) : default;
+            }
+            return default;
         }
 
         public void ThrowIfCancellationRequested()
@@ -715,11 +850,20 @@ namespace System.Threading
         public static bool operator !=(CancellationToken left, CancellationToken right) => !left.Equals(right);
     }
 
-    /// <summary>向 CancellationToken 发出应取消的通知（支持线程安全 Cancel、CancelAfter 与回调注册）。</summary>
+    /// <summary>向 CancellationToken 发出应取消的通知（支持线程安全 Cancel、CancelAfter、多回调注册/注销与链接令牌）。</summary>
     public sealed partial class CancellationTokenSource : IDisposable
     {
+        private sealed class CallbackEntry
+        {
+            public long Id;
+            public Action Callback;
+        }
+
+        private readonly Lock _sync = new Lock();
         private int _canceled;
-        private Action _callback;
+        private long _nextId;
+        private System.Collections.Generic.List<CallbackEntry> _callbacks;
+        private System.Collections.Generic.List<CancellationTokenRegistration> _linkedRegistrations;
         private ManualResetEvent _waitHandle;
 
         public CancellationTokenSource() { }
@@ -734,7 +878,15 @@ namespace System.Threading
         {
             get
             {
-                if (_waitHandle == null) _waitHandle = new ManualResetEvent(IsCancellationRequested);
+                if (_waitHandle == null)
+                {
+                    _sync.Enter();
+                    try
+                    {
+                        if (_waitHandle == null) _waitHandle = new ManualResetEvent(IsCancellationRequested);
+                    }
+                    finally { _sync.Exit(); }
+                }
                 return _waitHandle;
             }
         }
@@ -743,11 +895,38 @@ namespace System.Threading
 
         public void Cancel(bool throwOnFirstException)
         {
-            if (Interlocked.Exchange(ref _canceled, 1) == 0)
+            if (Interlocked.Exchange(ref _canceled, 1) != 0) return;
+
+            System.Collections.Generic.List<CallbackEntry> toRun = null;
+            ManualResetEvent wh = null;
+            _sync.Enter();
+            try
             {
-                _waitHandle?.Set();
-                var cb = _callback;
-                if (cb != null) cb();
+                wh = _waitHandle;
+                toRun = _callbacks;
+                _callbacks = null;
+            }
+            finally { _sync.Exit(); }
+
+            if (wh != null) wh.Set();
+
+            if (toRun != null)
+            {
+                Exception firstEx = null;
+                // 按 .NET 标准以 LIFO 顺序触发取消回调
+                for (int i = toRun.Count - 1; i >= 0; i--)
+                {
+                    Action cb = toRun[i].Callback;
+                    toRun[i].Callback = null;
+                    if (cb == null) continue;
+                    try { cb(); }
+                    catch (Exception ex)
+                    {
+                        if (throwOnFirstException) throw;
+                        if (firstEx == null) firstEx = ex;
+                    }
+                }
+                if (firstEx != null) throw new AggregateException(firstEx);
             }
         }
 
@@ -771,8 +950,14 @@ namespace System.Threading
         public bool TryReset()
         {
             if (IsCancellationRequested) return false;
-            _callback = null;
-            return true;
+            _sync.Enter();
+            try
+            {
+                if (Volatile.Read(ref _canceled) != 0) return false;
+                if (_callbacks != null) _callbacks.Clear();
+                return true;
+            }
+            finally { _sync.Exit(); }
         }
 
         public static CancellationTokenSource CreateLinkedTokenSource(CancellationToken token)
@@ -789,26 +974,100 @@ namespace System.Threading
             var linked = new CancellationTokenSource();
             for (int i = 0; i < tokens.Length; i++)
             {
-                if (tokens[i].IsCancellationRequested) { linked.Cancel(); break; }
+                if (tokens[i].IsCancellationRequested) { linked.Cancel(); return linked; }
+            }
+            var weakLinked = new WeakReference<CancellationTokenSource>(linked);
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                if (!tokens[i].CanBeCanceled) continue;
+                var reg = tokens[i].Register(() =>
+                {
+                    if (weakLinked.TryGetTarget(out CancellationTokenSource target))
+                        target.Cancel();
+                });
+                if (linked._linkedRegistrations == null)
+                    linked._linkedRegistrations = new System.Collections.Generic.List<CancellationTokenRegistration>();
+                linked._linkedRegistrations.Add(reg);
             }
             return linked;
         }
 
-        public void RegisterCallback(Action callback)
+        internal long RegisterCallbackWithId(Action callback)
         {
-            if (callback == null) return;
-            if (IsCancellationRequested) callback();
-            else _callback = callback;
+            if (callback == null) return 0;
+            bool runNow = false;
+            long id = 0;
+            _sync.Enter();
+            try
+            {
+                if (Volatile.Read(ref _canceled) != 0)
+                {
+                    runNow = true;
+                }
+                else
+                {
+                    id = ++_nextId;
+                    if (_callbacks == null) _callbacks = new System.Collections.Generic.List<CallbackEntry>();
+                    _callbacks.Add(new CallbackEntry { Id = id, Callback = callback });
+                }
+            }
+            finally { _sync.Exit(); }
+
+            if (runNow)
+            {
+                callback();
+                return 0;
+            }
+            return id;
         }
+
+        internal bool UnregisterCallback(long id)
+        {
+            if (id == 0) return false;
+            _sync.Enter();
+            try
+            {
+                if (_callbacks == null) return false;
+                for (int i = _callbacks.Count - 1; i >= 0; i--)
+                {
+                    if (_callbacks[i].Id == id)
+                    {
+                        _callbacks[i].Callback = null;
+                        _callbacks.RemoveAt(i);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            finally { _sync.Exit(); }
+        }
+
+        public void RegisterCallback(Action callback) => RegisterCallbackWithId(callback);
 
         public void Dispose()
         {
-            _callback = null;
-            if (_waitHandle != null)
+            System.Collections.Generic.List<CancellationTokenRegistration> linkedRegs = null;
+            ManualResetEvent wh = null;
+            _sync.Enter();
+            try
             {
-                _waitHandle.Dispose();
+                if (_callbacks != null)
+                {
+                    for (int i = 0; i < _callbacks.Count; i++) _callbacks[i].Callback = null;
+                    _callbacks = null;
+                }
+                linkedRegs = _linkedRegistrations;
+                _linkedRegistrations = null;
+                wh = _waitHandle;
                 _waitHandle = null;
             }
+            finally { _sync.Exit(); }
+
+            if (linkedRegs != null)
+            {
+                for (int i = 0; i < linkedRegs.Count; i++) linkedRegs[i].Dispose();
+            }
+            if (wh != null) wh.Dispose();
         }
     }
 }

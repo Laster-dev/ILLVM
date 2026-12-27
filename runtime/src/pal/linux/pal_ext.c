@@ -560,6 +560,16 @@ IllvmString* illvm_stacktrace_capture(int32_t skipFrames, int32_t maxFrames, int
     return illvm_string_alloc(0);
 }
 
+int32_t illvm_pal_process_wait_async(void* handle, void* on_exit_action) {
+    (void)handle; (void)on_exit_action;
+    return 0;
+}
+
+int32_t illvm_pal_sock_get_local_v4(int64_t sock, uint32_t* out_ip_net, int32_t* out_port) {
+    (void)sock; (void)out_ip_net; (void)out_port;
+    return 0;
+}
+
 /* ======================== Windows 专有 CNG/Schannel/WinHTTP/crypt32 静态链接兼容桩 ======================== */
 
 uint64_t illvm_pal_cpu_features(void) {

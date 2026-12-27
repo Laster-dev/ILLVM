@@ -1302,13 +1302,17 @@ public partial class Task<TResult>
         if (timeoutMs == 0) return FromException<TResult>(new TimeoutException());
 
         var tcs = new TaskCompletionSource<TResult>();
+        var weakSelf = new WeakReference<Task<TResult>>(this);
         CancellationTokenRegistration ctr = default;
 
         AddContinuation(() =>
         {
-            if (IsFaulted) tcs.TrySetException(RawException ?? Exception!);
-            else if (IsCanceled) tcs.TrySetCanceled();
-            else tcs.TrySetResult(GetResultCore());
+            if (weakSelf.TryGetTarget(out Task<TResult>? self))
+            {
+                if (self.IsFaulted) tcs.TrySetException(self.RawException ?? self.Exception!);
+                else if (self.IsCanceled) tcs.TrySetCanceled();
+                else tcs.TrySetResult(self.GetResultCore());
+            }
             ctr.Dispose();
         });
 

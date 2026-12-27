@@ -12,6 +12,9 @@ namespace System.IO
     public class FileStream : Stream
     {
         private IntPtr _handle;
+        private long _asyncHandle;
+        private long _asyncPosition;
+        private readonly bool _isAsync;
         private readonly string _path;
         private readonly bool _canRead;
         private readonly bool _canWrite;
@@ -65,9 +68,21 @@ namespace System.IO
             _path = path;
             _canRead = (access & FileAccess.Read) != 0;
             _canWrite = (access & FileAccess.Write) != 0;
-            _handle = NativeOpen(path, (int)mode, (int)access, (int)share);
-            if ((nint)_handle == (nint)0)
-                throw new IOException("Could not open file: " + path);
+            _isAsync = (options & FileOptions.Asynchronous) != 0;
+            if (_isAsync)
+            {
+                _asyncHandle = AsyncRuntimeNative.FileOpenAsync(path, (int)mode, (int)access, (int)share);
+                if (_asyncHandle == 0)
+                    throw new IOException("Could not open file for async I/O: " + path);
+                if (mode == FileMode.Append)
+                    _asyncPosition = NativeLength((IntPtr)_asyncHandle);
+            }
+            else
+            {
+                _handle = NativeOpen(path, (int)mode, (int)access, (int)share);
+                if ((nint)_handle == (nint)0)
+                    throw new IOException("Could not open file: " + path);
+            }
         }
 
         public FileStream(string path, FileStreamOptions options)
@@ -96,17 +111,17 @@ namespace System.IO
         }
 
         public string Name => _path;
-        public virtual IntPtr Handle => _handle;
-        public virtual SafeFileHandle SafeFileHandle => new SafeFileHandle(_handle, ownsHandle: false);
-        public virtual bool IsAsync => false;
+        public virtual IntPtr Handle => _isAsync ? (IntPtr)_asyncHandle : _handle;
+        public virtual SafeFileHandle SafeFileHandle => new SafeFileHandle(Handle, ownsHandle: false);
+        public virtual bool IsAsync => _isAsync;
         public override bool CanRead => !_disposed && _canRead;
         public override bool CanSeek => !_disposed;
         public override bool CanWrite => !_disposed && _canWrite;
-        public override long Length => _disposed ? throw new InvalidOperationException("Stream is closed.") : NativeLength(_handle);
+        public override long Length => _disposed ? throw new InvalidOperationException("Stream is closed.") : NativeLength(Handle);
 
         public override long Position
         {
-            get => _disposed ? throw new InvalidOperationException("Stream is closed.") : NativeSeek(_handle, 0, (int)SeekOrigin.Current);
+            get => _disposed ? throw new InvalidOperationException("Stream is closed.") : (_isAsync ? _asyncPosition : NativeSeek(_handle, 0, (int)SeekOrigin.Current));
             set => Seek(value, SeekOrigin.Begin);
         }
 
@@ -115,6 +130,7 @@ namespace System.IO
             if (_disposed) throw new InvalidOperationException("Stream is closed.");
             if (buffer == null) throw new ArgumentNullException("buffer");
             if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException("count");
+            if (_isAsync) return ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
             return NativeRead(_handle, buffer, offset, count);
         }
 
@@ -123,6 +139,7 @@ namespace System.IO
             if (_disposed) throw new InvalidOperationException("Stream is closed.");
             if (buffer == null) throw new ArgumentNullException("buffer");
             if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException("count");
+            if (_isAsync) { WriteAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult(); return; }
             int written = NativeWrite(_handle, buffer, offset, count);
             if (written < 0) throw new IOException("Failed to write to file: " + _path);
         }
@@ -130,6 +147,15 @@ namespace System.IO
         public override long Seek(long offset, SeekOrigin origin)
         {
             if (_disposed) throw new InvalidOperationException("Stream is closed.");
+            if (_isAsync)
+            {
+                long next = origin == SeekOrigin.Begin ? offset
+                    : origin == SeekOrigin.Current ? _asyncPosition + offset
+                    : NativeLength((IntPtr)_asyncHandle) + offset;
+                if (next < 0) throw new IOException("Seek failed.");
+                _asyncPosition = next;
+                return _asyncPosition;
+            }
             long pos = NativeSeek(_handle, offset, (int)origin);
             if (pos < 0) throw new IOException("Seek failed.");
             return pos;
@@ -138,7 +164,8 @@ namespace System.IO
         public override void SetLength(long value)
         {
             if (_disposed) throw new InvalidOperationException("Stream is closed.");
-            if (!NativeSetLength(_handle, value)) throw new IOException("SetLength failed.");
+            if (!NativeSetLength(Handle, value)) throw new IOException("SetLength failed.");
+            if (_isAsync && _asyncPosition > value) _asyncPosition = value;
         }
 
         public override int Read(Span<byte> buffer) => base.Read(buffer);
@@ -149,7 +176,7 @@ namespace System.IO
 
         public override void Flush()
         {
-            if (!_disposed && _canWrite) NativeFlush(_handle);
+            if (!_disposed && _canWrite) NativeFlush(Handle);
         }
 
         public virtual void Flush(bool flushToDisk) => Flush();
@@ -157,16 +184,93 @@ namespace System.IO
         public virtual void Unlock(long position, long length) { }
 
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-            => base.ReadAsync(buffer, offset, count, cancellationToken);
+        {
+            if (_disposed) throw new InvalidOperationException("Stream is closed.");
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException("count");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
+            if (count == 0) return Task.FromResult(0);
+            if (!_isAsync) return base.ReadAsync(buffer, offset, count, cancellationToken);
+
+            var tcs = new TaskCompletionSource<int>();
+            long pos = _asyncPosition;
+            int ok = AsyncRuntimeNative.FileReadAsync(_asyncHandle, pos, buffer, offset, count, (nbytes, err) =>
+            {
+                if (err != 0) tcs.TrySetException(new IOException("Async file read failed: " + err.ToString()));
+                else
+                {
+                    if (nbytes > 0) _asyncPosition = pos + nbytes;
+                    tcs.TrySetResult(nbytes);
+                }
+            });
+            if (ok == 0) tcs.TrySetException(new IOException("Failed to submit async file read."));
+            return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+        }
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-            => base.ReadAsync(buffer, cancellationToken);
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            if (!_isAsync) return base.ReadAsync(buffer, cancellationToken);
+            if (MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)buffer, out ArraySegment<byte> seg))
+                return new ValueTask<int>(ReadAsync(seg.Array, seg.Offset, seg.Count, cancellationToken));
+            return ReadMemoryCopyAsync(buffer, cancellationToken);
+        }
+
+        private async ValueTask<int> ReadMemoryCopyAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            byte[] tmp = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                int n = await ReadAsync(tmp, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
+                if (n > 0) tmp.AsSpan(0, n).CopyTo(buffer.Span);
+                return n;
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(tmp); }
+        }
 
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-            => base.WriteAsync(buffer, offset, count, cancellationToken);
+        {
+            if (_disposed) throw new InvalidOperationException("Stream is closed.");
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException("count");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            if (count == 0) return Task.CompletedTask;
+            if (!_isAsync) return base.WriteAsync(buffer, offset, count, cancellationToken);
+
+            var tcs = new TaskCompletionSource();
+            long pos = _asyncPosition;
+            int ok = AsyncRuntimeNative.FileWriteAsync(_asyncHandle, pos, buffer, offset, count, (nbytes, err) =>
+            {
+                if (err != 0) tcs.TrySetException(new IOException("Async file write failed: " + err.ToString()));
+                else
+                {
+                    if (nbytes > 0) _asyncPosition = pos + nbytes;
+                    tcs.TrySetResult();
+                }
+            });
+            if (ok == 0) tcs.TrySetException(new IOException("Failed to submit async file write."));
+            return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+        }
 
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-            => base.WriteAsync(buffer, cancellationToken);
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+            if (!_isAsync) return base.WriteAsync(buffer, cancellationToken);
+            if (MemoryMarshal.TryGetArray(buffer, out ArraySegment<byte> seg))
+                return new ValueTask(WriteAsync(seg.Array, seg.Offset, seg.Count, cancellationToken));
+            return WriteMemoryCopyAsync(buffer, cancellationToken);
+        }
+
+        private async ValueTask WriteMemoryCopyAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+        {
+            byte[] tmp = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                buffer.Span.CopyTo(tmp);
+                await WriteAsync(tmp, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(tmp); }
+        }
 
         public override Task FlushAsync(CancellationToken cancellationToken)
             => base.FlushAsync(cancellationToken);
@@ -185,6 +289,11 @@ namespace System.IO
             if (!_disposed)
             {
                 _disposed = true;
+                if (_asyncHandle != 0)
+                {
+                    AsyncRuntimeNative.FileCloseAsync(_asyncHandle);
+                    _asyncHandle = 0;
+                }
                 if ((nint)_handle != (nint)0)
                 {
                     NativeClose(_handle);

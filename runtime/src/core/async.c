@@ -134,7 +134,8 @@ typedef struct TimerEntry {
     void*   action;
 } TimerEntry;
 
-#define ILLVM_MAX_WORKERS 8
+#define ILLVM_MAX_WORKERS 64
+#define ILLVM_INIT_WORKERS_CAP 16
 
 static int32_t         g_pool_inited = 0;
 static int32_t         g_pool_shutdown = 0;
@@ -145,6 +146,8 @@ static void*           g_work_sem = (void*)0;
 static WorkNode*       g_work_head = (WorkNode*)0;
 static void*           g_workers[ILLVM_MAX_WORKERS];
 static int32_t         g_worker_count = 0;
+static int32_t         g_active_workers = 0;
+static int32_t         g_pending_work = 0;
 
 static void*           g_timer_lock = (void*)0;
 static void*           g_timer_event = (void*)0;
@@ -166,15 +169,18 @@ static void worker_loop(void* arg) {
         WorkNode* node = g_work_head;
         if (node) {
             g_work_head = node->next;
+            if (g_pending_work > 0) g_pending_work--;
         }
         int32_t stop = __atomic_load_n(&g_pool_shutdown, __ATOMIC_ACQUIRE);
         illvm_pal_lock_exit(g_work_lock);
 
         if (node) {
+            __atomic_fetch_add(&g_active_workers, 1, __ATOMIC_ACQ_REL);
             void* act = node->action;
             illvm_pal_free(node);
             invoke_action(act);
             illvm_arc_release(act);
+            __atomic_fetch_sub(&g_active_workers, 1, __ATOMIC_ACQ_REL);
         } else if (stop) {
             break;
         }
@@ -271,7 +277,7 @@ static void ensure_pool(void) {
 
         int32_t cpus = illvm_pal_processor_count();
         if (cpus < 2) cpus = 2;
-        if (cpus > ILLVM_MAX_WORKERS) cpus = ILLVM_MAX_WORKERS;
+        if (cpus > ILLVM_INIT_WORKERS_CAP) cpus = ILLVM_INIT_WORKERS_CAP;
         g_worker_count = cpus;
         for (int32_t i = 0; i < g_worker_count; i++) {
             g_workers[i] = illvm_pal_thread_create(worker_loop, (void*)0);
@@ -297,6 +303,16 @@ void illvm_async_post_work(void* action_delegate) {
     illvm_pal_lock_enter(g_work_lock);
     node->next = g_work_head;
     g_work_head = node;
+    g_pending_work++;
+    int32_t active = __atomic_load_n(&g_active_workers, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&g_pool_shutdown, __ATOMIC_ACQUIRE) &&
+        g_worker_count < ILLVM_MAX_WORKERS &&
+        (active + g_pending_work) > g_worker_count) {
+        void* extra = illvm_pal_thread_create(worker_loop, (void*)0);
+        if (extra) {
+            g_workers[g_worker_count++] = extra;
+        }
+    }
     illvm_pal_lock_exit(g_work_lock);
 
     illvm_pal_semaphore_release(g_work_sem, 1);
@@ -435,14 +451,18 @@ void illvm_async_shutdown(void) {
             illvm_pal_thread_join(g_timer_thread);
             g_timer_thread = (void*)0;
         }
-        if (g_worker_count > 0) {
-            illvm_pal_semaphore_release(g_work_sem, g_worker_count);
-            for (int32_t i = 0; i < g_worker_count; i++) {
+        illvm_pal_lock_enter(g_work_lock);
+        int32_t total_workers = g_worker_count;
+        illvm_pal_lock_exit(g_work_lock);
+        if (total_workers > 0) {
+            illvm_pal_semaphore_release(g_work_sem, total_workers);
+            for (int32_t i = 0; i < total_workers; i++) {
                 if (g_workers[i]) {
                     illvm_pal_thread_join(g_workers[i]);
                     g_workers[i] = (void*)0;
                 }
             }
+            g_worker_count = 0;
         }
         /* 释放队列中未执行的残留委托，确保 0 ARC 泄漏 */
         while (g_work_head) {

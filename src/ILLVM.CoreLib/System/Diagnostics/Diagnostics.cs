@@ -929,12 +929,29 @@ namespace System.Diagnostics
             return WaitForExit((int)totalMs);
         }
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_process_wait_async")]
+        private static extern int NativeWaitProcessAsync(IntPtr handle, Action onExit);
+
         public Task WaitForExitAsync(CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled(cancellationToken);
             if (_hasExited || (nint)_handle == (nint)0)
                 return Task.CompletedTask;
+
+            // 优先使用 Win32 RegisterWaitForSingleObject（零线程池线程占用）
+            var tcs = new TaskCompletionSource();
+            var weakSelf = new WeakReference<Process>(this);
+            if (NativeWaitProcessAsync(_handle, () =>
+            {
+                if (weakSelf.TryGetTarget(out Process self))
+                    self.WaitForExit(0);
+                tcs.TrySetResult();
+            }) != 0)
+            {
+                return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+            }
+
             return Task.Run(() =>
             {
                 while (!_hasExited && (nint)_handle != (nint)0)

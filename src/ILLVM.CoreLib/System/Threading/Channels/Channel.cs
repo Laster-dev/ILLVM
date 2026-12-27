@@ -58,14 +58,27 @@ namespace System.Threading.Channels
     {
         public readonly Lock Sync = new Lock();
         public readonly Queue<T> Queue = new Queue<T>();
+        public readonly Queue<TaskCompletionSource<bool>> ReadWaiters = new Queue<TaskCompletionSource<bool>>();
+        public readonly Queue<TaskCompletionSource<bool>> WriteWaiters = new Queue<TaskCompletionSource<bool>>();
+        public readonly TaskCompletionSource CompletionTcs = new TaskCompletionSource();
         public readonly int Capacity; // 0 = unbounded
         public readonly BoundedChannelFullMode FullMode;
         public bool Completed;
+        public Exception CompletionError;
 
         public ChannelState(int capacity, BoundedChannelFullMode fullMode)
         {
             Capacity = capacity;
             FullMode = fullMode;
+        }
+
+        public void TrySignalCompletionLocked()
+        {
+            if (Completed && Queue.Count == 0)
+            {
+                if (CompletionError != null) CompletionTcs.TrySetException(CompletionError);
+                else CompletionTcs.TrySetResult();
+            }
         }
     }
 
@@ -137,6 +150,8 @@ namespace System.Threading.Channels
         private readonly ChannelState<T> _state;
         public DefaultChannelReader(ChannelState<T> state) { _state = state; }
 
+        public override Task Completion => _state.CompletionTcs.Task;
+
         public override int Count
         {
             get { _state.Sync.Enter(); try { return _state.Queue.Count; } finally { _state.Sync.Exit(); } }
@@ -144,14 +159,32 @@ namespace System.Threading.Channels
 
         public override bool TryRead(out T item)
         {
+            TaskCompletionSource<bool> writerToWake = null;
+            bool gotItem = false;
+            item = default(T);
             _state.Sync.Enter();
             try
             {
-                if (_state.Queue.Count > 0) { item = _state.Queue.Dequeue(); return true; }
-                item = default(T);
-                return false;
+                if (_state.Queue.Count > 0)
+                {
+                    item = _state.Queue.Dequeue();
+                    gotItem = true;
+                    while (_state.WriteWaiters.Count > 0)
+                    {
+                        var candidate = _state.WriteWaiters.Dequeue();
+                        if (!candidate.Task.IsCompleted)
+                        {
+                            writerToWake = candidate;
+                            break;
+                        }
+                    }
+                    _state.TrySignalCompletionLocked();
+                }
             }
             finally { _state.Sync.Exit(); }
+
+            if (writerToWake != null) writerToWake.TrySetResult(true);
+            return gotItem;
         }
 
         public override bool TryPeek(out T item)
@@ -166,21 +199,44 @@ namespace System.Threading.Channels
             finally { _state.Sync.Exit(); }
         }
 
-        public override bool WaitToRead(CancellationToken cancellationToken = default)
+        public override ValueTask<bool> WaitToReadAsync(CancellationToken cancellationToken = default)
         {
-            while (true)
+            if (cancellationToken.IsCancellationRequested)
+                return ValueTask.FromCanceled<bool>(cancellationToken);
+
+            TaskCompletionSource<bool> tcs = null;
+            _state.Sync.Enter();
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                _state.Sync.Enter();
-                try
+                if (_state.Queue.Count > 0)
+                    return new ValueTask<bool>(true);
+                if (_state.Completed)
                 {
-                    if (_state.Queue.Count > 0) return true;
-                    if (_state.Completed) return false;
+                    if (_state.CompletionError != null)
+                        return new ValueTask<bool>(Task.FromException<bool>(_state.CompletionError));
+                    return new ValueTask<bool>(false);
                 }
-                finally { _state.Sync.Exit(); }
-                Thread.Yield();
+                tcs = new TaskCompletionSource<bool>();
+                _state.ReadWaiters.Enqueue(tcs);
             }
+            finally { _state.Sync.Exit(); }
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                var weakTcs = new WeakReference<TaskCompletionSource<bool>>(tcs);
+                CancellationTokenRegistration reg = cancellationToken.Register(() =>
+                {
+                    if (weakTcs.TryGetTarget(out TaskCompletionSource<bool> target))
+                        target.TrySetCanceled();
+                });
+                tcs.Task.AddContinuation(() => reg.Dispose());
+            }
+
+            return new ValueTask<bool>(tcs.Task);
         }
+
+        public override bool WaitToRead(CancellationToken cancellationToken = default)
+            => WaitToReadAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
 
         public override T Read(CancellationToken cancellationToken = default)
         {
@@ -199,6 +255,8 @@ namespace System.Threading.Channels
 
         public override bool TryWrite(T item)
         {
+            TaskCompletionSource<bool> readerToWake = null;
+            bool wrote = false;
             _state.Sync.Enter();
             try
             {
@@ -211,39 +269,76 @@ namespace System.Threading.Channels
                     {
                         _state.Queue.Dequeue();
                         _state.Queue.Enqueue(item);
-                        return true;
+                        wrote = true;
                     }
-                    if (_state.FullMode == BoundedChannelFullMode.DropNewest)
+                    else if (_state.FullMode == BoundedChannelFullMode.DropNewest)
                     {
                         T[] arr = _state.Queue.ToArray();
                         _state.Queue.Clear();
                         for (int i = 0; i < arr.Length - 1; i++) _state.Queue.Enqueue(arr[i]);
                         _state.Queue.Enqueue(item);
-                        return true;
+                        wrote = true;
                     }
                 }
-                _state.Queue.Enqueue(item);
-                return true;
+                else
+                {
+                    _state.Queue.Enqueue(item);
+                    wrote = true;
+                }
+
+                if (wrote)
+                {
+                    while (_state.ReadWaiters.Count > 0)
+                    {
+                        var candidate = _state.ReadWaiters.Dequeue();
+                        if (!candidate.Task.IsCompleted)
+                        {
+                            readerToWake = candidate;
+                            break;
+                        }
+                    }
+                }
             }
             finally { _state.Sync.Exit(); }
+
+            if (readerToWake != null) readerToWake.TrySetResult(true);
+            return wrote;
+        }
+
+        public override ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return ValueTask.FromCanceled<bool>(cancellationToken);
+
+            TaskCompletionSource<bool> tcs = null;
+            _state.Sync.Enter();
+            try
+            {
+                if (_state.Completed)
+                    return new ValueTask<bool>(false);
+                if (_state.Capacity == 0 || _state.Queue.Count < _state.Capacity || _state.FullMode != BoundedChannelFullMode.Wait)
+                    return new ValueTask<bool>(true);
+                tcs = new TaskCompletionSource<bool>();
+                _state.WriteWaiters.Enqueue(tcs);
+            }
+            finally { _state.Sync.Exit(); }
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                var weakTcs = new WeakReference<TaskCompletionSource<bool>>(tcs);
+                CancellationTokenRegistration reg = cancellationToken.Register(() =>
+                {
+                    if (weakTcs.TryGetTarget(out TaskCompletionSource<bool> target))
+                        target.TrySetCanceled();
+                });
+                tcs.Task.AddContinuation(() => reg.Dispose());
+            }
+
+            return new ValueTask<bool>(tcs.Task);
         }
 
         public override bool WaitToWrite(CancellationToken cancellationToken = default)
-        {
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _state.Sync.Enter();
-                try
-                {
-                    if (_state.Completed) return false;
-                    if (_state.Capacity == 0 || _state.Queue.Count < _state.Capacity || _state.FullMode != BoundedChannelFullMode.Wait)
-                        return true;
-                }
-                finally { _state.Sync.Exit(); }
-                Thread.Yield();
-            }
-        }
+            => WaitToWriteAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
 
         public override void Write(T item, CancellationToken cancellationToken = default)
         {
@@ -254,16 +349,46 @@ namespace System.Threading.Channels
             throw new ChannelClosedException();
         }
 
-        public override bool TryComplete()
+        public override bool TryComplete() => TryComplete(null);
+
+        public override bool TryComplete(Exception error)
         {
+            List<TaskCompletionSource<bool>> readers = null;
+            List<TaskCompletionSource<bool>> writers = null;
             _state.Sync.Enter();
             try
             {
                 if (_state.Completed) return false;
                 _state.Completed = true;
-                return true;
+                _state.CompletionError = error;
+                if (_state.ReadWaiters.Count > 0)
+                {
+                    readers = new List<TaskCompletionSource<bool>>(_state.ReadWaiters.Count);
+                    while (_state.ReadWaiters.Count > 0) readers.Add(_state.ReadWaiters.Dequeue());
+                }
+                if (_state.WriteWaiters.Count > 0)
+                {
+                    writers = new List<TaskCompletionSource<bool>>(_state.WriteWaiters.Count);
+                    while (_state.WriteWaiters.Count > 0) writers.Add(_state.WriteWaiters.Dequeue());
+                }
+                _state.TrySignalCompletionLocked();
             }
             finally { _state.Sync.Exit(); }
+
+            if (readers != null)
+            {
+                for (int i = 0; i < readers.Count; i++)
+                {
+                    if (error != null) readers[i].TrySetException(error);
+                    else readers[i].TrySetResult(false);
+                }
+            }
+            if (writers != null)
+            {
+                for (int i = 0; i < writers.Count; i++)
+                    writers[i].TrySetResult(false);
+            }
+            return true;
         }
     }
 

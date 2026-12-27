@@ -493,4 +493,213 @@ public static class ThreadingAndAsyncTests
             rOut.Contains("ASYNC_P1P2=True,True,True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
     }
 
+    [IllvmTest("threading", Name = "WindowsRuntimeHardeningNoStarvation", Order = 260)]
+    public static void RunWindowsRuntimeHardeningNoStarvationTest()
+    {
+        Console.WriteLine("\n[Test] Windows Runtime Hardening: CTS Unregister, Task.WaitAsync, Dynamic ThreadPool (>8), Pure Async Channel/SemaphoreSlim, IOCP FileStream/Socket, RWLock/Barrier/Timer, Process.WaitForExitAsync");
+
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.Diagnostics;
+            using System.IO;
+            using System.Net;
+            using System.Net.Sockets;
+            using System.Text;
+            using System.Threading;
+            using System.Threading.Channels;
+            using System.Threading.Tasks;
+
+            public static class Program
+            {
+                private static bool TestCtsUnregisterAndLinked()
+                {
+                    using var cts = new CancellationTokenSource();
+                    int fired = 0;
+                    for (int i = 0; i < 200; i++)
+                    {
+                        using var reg = cts.Token.Register(() => Interlocked.Increment(ref fired));
+                    }
+                    var keep = cts.Token.Register(() => Interlocked.Increment(ref fired));
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                    bool linkedFired = false;
+                    using var lreg = linked.Token.Register(() => linkedFired = true);
+                    cts.Cancel();
+                    keep.Dispose();
+                    return fired == 1 && linked.IsCancellationRequested && linkedFired;
+                }
+
+                private static async Task<bool> TestTaskWaitAsync()
+                {
+                    bool timedOut = false;
+                    try
+                    {
+                        await Task.Delay(5000).WaitAsync(TimeSpan.FromMilliseconds(25));
+                    }
+                    catch (TimeoutException)
+                    {
+                        timedOut = true;
+                    }
+
+                    bool canceled = false;
+                    using var cts = new CancellationTokenSource(25);
+                    try
+                    {
+                        await Task.Delay(5000).WaitAsync(cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        canceled = true;
+                    }
+
+                    var tcs = new TaskCompletionSource<int>();
+                    _ = Task.Run(() => { Thread.Sleep(15); tcs.TrySetResult(99); });
+                    int val = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                    return timedOut && canceled && val == 99;
+                }
+
+                private static async Task<bool> TestNoStarvationChannelAndSemaphore()
+                {
+                    // 24 idle channels + 24 semaphore waiters simultaneously (48 waiters > 8 threads!)
+                    var channels = new Channel<int>[24];
+                    var chTasks = new Task<int>[24];
+                    for (int i = 0; i < 24; i++)
+                    {
+                        channels[i] = Channel.CreateUnbounded<int>();
+                        var reader = channels[i].Reader;
+                        chTasks[i] = Task.Run(async () => await reader.ReadAsync());
+                    }
+
+                    using var sem = new SemaphoreSlim(0, 24);
+                    var semTasks = new Task<bool>[24];
+                    for (int i = 0; i < 24; i++)
+                        semTasks[i] = sem.WaitAsync(TimeSpan.FromSeconds(5));
+
+                    await Task.Delay(20);
+                    for (int i = 0; i < 24; i++)
+                    {
+                        channels[i].Writer.TryWrite(i + 1);
+                        channels[i].Writer.Complete();
+                    }
+                    sem.Release(24);
+
+                    int chSum = 0;
+                    for (int i = 0; i < 24; i++) chSum += await chTasks[i];
+                    bool allSem = true;
+                    for (int i = 0; i < 24; i++) if (!await semTasks[i]) allSem = false;
+                    return chSum == 300 && allSem;
+                }
+
+                private static async Task<bool> TestDynamicThreadPoolAndBarrier()
+                {
+                    // 12 concurrent tasks meeting at a Barrier(12): impossible on fixed 8-thread pool!
+                    using var barrier = new Barrier(12);
+                    int done = 0;
+                    var tasks = new Task[12];
+                    for (int i = 0; i < 12; i++)
+                    {
+                        tasks[i] = Task.Run(() =>
+                        {
+                            barrier.SignalAndWait(TimeSpan.FromSeconds(5));
+                            Interlocked.Increment(ref done);
+                        });
+                    }
+                    await Task.WhenAll(tasks);
+                    return done == 12;
+                }
+
+                private static async Task<bool> TestIocpFileStreamAndSocket()
+                {
+                    string path = Path.Combine(Path.GetTempPath(), "illvm_hardening_fs_" + Environment.ProcessId + ".bin");
+                    byte[] payload = Encoding.UTF8.GetBytes("ILLVM-IOCP-FileStream-Parity-1234567890");
+                    try
+                    {
+                        using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+                        {
+                            if (!fs.IsAsync) return false;
+                            await fs.WriteAsync((ReadOnlyMemory<byte>)payload);
+                        }
+                        byte[] readBuf = new byte[payload.Length];
+                        int total = 0;
+                        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true))
+                        {
+                            if (!fs.IsAsync) return false;
+                            while (total < readBuf.Length)
+                            {
+                                int n = await fs.ReadAsync(readBuf.AsMemory(total));
+                                if (n <= 0) break;
+                                total += n;
+                            }
+                        }
+                        if (total != payload.Length || Encoding.UTF8.GetString(readBuf) != Encoding.UTF8.GetString(payload))
+                            return false;
+                    }
+                    finally
+                    {
+                        if (File.Exists(path)) File.Delete(path);
+                    }
+
+                    using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                    listener.Listen(4);
+                    var ep = (IPEndPoint)listener.LocalEndPoint;
+
+                    var acceptTask = listener.AcceptAsync();
+                    using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    await client.ConnectAsync(ep);
+                    using var server = await acceptTask;
+
+                    byte[] msg = Encoding.UTF8.GetBytes("PING_IOCP");
+                    int sent = await client.SendAsync((ReadOnlyMemory<byte>)msg, SocketFlags.None);
+                    byte[] rbuf = new byte[32];
+                    int recvd = await server.ReceiveAsync(rbuf.AsMemory(), SocketFlags.None);
+                    return sent == msg.Length && recvd == msg.Length && Encoding.UTF8.GetString(rbuf, 0, recvd) == "PING_IOCP";
+                }
+
+                private static async Task<bool> TestRwLockTimerAndProcessAsync()
+                {
+                    using var rw = new ReaderWriterLockSlim();
+                    int shared = 0;
+                    rw.EnterWriteLock();
+                    shared = 42;
+                    rw.ExitWriteLock();
+                    rw.EnterReadLock();
+                    int v = shared;
+                    rw.ExitReadLock();
+
+                    int timerTicks = 0;
+                    using var tmr = new Timer(_ => Interlocked.Increment(ref timerTicks), null, 15, Timeout.Infinite);
+                    using var pt = new PeriodicTimer(TimeSpan.FromMilliseconds(15));
+                    bool ptOk = await pt.WaitForNextTickAsync();
+                    await Task.Delay(30);
+
+                    using var proc = new Process();
+                    proc.StartInfo.FileName = "cmd.exe";
+                    proc.StartInfo.Arguments = "/c exit 0";
+                    proc.StartInfo.UseShellExecute = false;
+                    proc.StartInfo.CreateNoWindow = true;
+                    proc.Start();
+                    await proc.WaitForExitAsync();
+                    return v == 42 && ptOk && timerTicks >= 1 && proc.ExitCode == 0;
+                }
+
+                public static int Main()
+                {
+                    bool cts = TestCtsUnregisterAndLinked();
+                    bool wa = TestTaskWaitAsync().GetAwaiter().GetResult();
+                    bool ns = TestNoStarvationChannelAndSemaphore().GetAwaiter().GetResult();
+                    bool tp = TestDynamicThreadPoolAndBarrier().GetAwaiter().GetResult();
+                    bool io = TestIocpFileStreamAndSocket().GetAwaiter().GetResult();
+                    bool rw = TestRwLockTimerAndProcessAsync().GetAwaiter().GetResult();
+                    bool all = cts && wa && ns && tp && io && rw;
+                    Console.WriteLine($"CTS={cts} WAITASYNC={wa} NOSTARVE={ns} DYNPOOL={tp} IOCP={io} RWPROC={rw}");
+                    Console.WriteLine($"HARDENING_OK={all}");
+                    return all ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("WindowsRuntimeHardening", "WinHardeningTest", code, "HARDENING_OK=True");
+    }
+
 }

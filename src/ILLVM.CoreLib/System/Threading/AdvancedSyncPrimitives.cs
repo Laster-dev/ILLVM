@@ -9,10 +9,11 @@ namespace System.Threading
         SupportsRecursion = 1
     }
 
-    /// <summary>读写锁（对齐 System.Threading.ReaderWriterLockSlim，支持多读、可升级读与单写并发，零 GC、全 ARC 托管）。</summary>
+    /// <summary>读写锁（对齐 System.Threading.ReaderWriterLockSlim，事件唤醒零自旋，零 GC、全 ARC 托管）。</summary>
     public class ReaderWriterLockSlim : IDisposable
     {
         private readonly Lock _stateLock = new Lock();
+        private readonly ManualResetEventSlim _stateChanged = new ManualResetEventSlim(false);
         private readonly LockRecursionPolicy _policy;
         private int _readers;
         private int _upgradeableThreadId;
@@ -54,10 +55,20 @@ namespace System.Threading
                         _readers++;
                         return true;
                     }
+                    _stateChanged.Reset();
                 }
                 finally { _stateLock.Exit(); }
-                if (Environment.TickCount64 >= deadline) return false;
-                Thread.Yield();
+                if (millisecondsTimeout == 0) return false;
+                if (millisecondsTimeout < 0)
+                {
+                    _stateChanged.Wait();
+                }
+                else
+                {
+                    long rem = deadline - Environment.TickCount64;
+                    if (rem <= 0) return false;
+                    _stateChanged.Wait((int)(rem > int.MaxValue ? int.MaxValue : rem));
+                }
             }
         }
 
@@ -65,13 +76,16 @@ namespace System.Threading
 
         public void ExitReadLock()
         {
+            bool notify = false;
             _stateLock.Enter();
             try
             {
                 if (_readers <= 0) throw new InvalidOperationException("Read lock is not held.");
                 _readers--;
+                notify = (_readers == 0);
             }
             finally { _stateLock.Exit(); }
+            if (notify) _stateChanged.Set();
         }
 
         public void EnterUpgradeableReadLock() => TryEnterUpgradeableReadLock(-1);
@@ -111,10 +125,20 @@ namespace System.Threading
                         _upgradeableRecursion = 1;
                         return true;
                     }
+                    _stateChanged.Reset();
                 }
                 finally { _stateLock.Exit(); }
-                if (Environment.TickCount64 >= deadline) return false;
-                Thread.Yield();
+                if (millisecondsTimeout == 0) return false;
+                if (millisecondsTimeout < 0)
+                {
+                    _stateChanged.Wait();
+                }
+                else
+                {
+                    long rem = deadline - Environment.TickCount64;
+                    if (rem <= 0) return false;
+                    _stateChanged.Wait((int)(rem > int.MaxValue ? int.MaxValue : rem));
+                }
             }
         }
 
@@ -123,6 +147,7 @@ namespace System.Threading
         public void ExitUpgradeableReadLock()
         {
             int tid = Thread.CurrentThreadId;
+            bool notify = false;
             _stateLock.Enter();
             try
             {
@@ -130,9 +155,14 @@ namespace System.Threading
                 if (_writerThreadId == tid && _upgradeableRecursion == 1)
                     throw new InvalidOperationException("Cannot exit upgradeable read lock while write lock is held.");
                 _upgradeableRecursion--;
-                if (_upgradeableRecursion == 0) _upgradeableThreadId = 0;
+                if (_upgradeableRecursion == 0)
+                {
+                    _upgradeableThreadId = 0;
+                    notify = true;
+                }
             }
             finally { _stateLock.Exit(); }
+            if (notify) _stateChanged.Set();
         }
 
         public void EnterWriteLock() => TryEnterWriteLock(-1);
@@ -161,10 +191,20 @@ namespace System.Threading
                         _writerRecursion = 1;
                         return true;
                     }
+                    _stateChanged.Reset();
                 }
                 finally { _stateLock.Exit(); }
-                if (Environment.TickCount64 >= deadline) return false;
-                Thread.Yield();
+                if (millisecondsTimeout == 0) return false;
+                if (millisecondsTimeout < 0)
+                {
+                    _stateChanged.Wait();
+                }
+                else
+                {
+                    long rem = deadline - Environment.TickCount64;
+                    if (rem <= 0) return false;
+                    _stateChanged.Wait((int)(rem > int.MaxValue ? int.MaxValue : rem));
+                }
             }
         }
 
@@ -172,17 +212,28 @@ namespace System.Threading
 
         public void ExitWriteLock()
         {
+            bool notify = false;
             _stateLock.Enter();
             try
             {
                 if (_writerThreadId != Thread.CurrentThreadId) throw new InvalidOperationException("Write lock is not held by current thread.");
                 _writerRecursion--;
-                if (_writerRecursion == 0) _writerThreadId = 0;
+                if (_writerRecursion == 0)
+                {
+                    _writerThreadId = 0;
+                    notify = true;
+                }
             }
             finally { _stateLock.Exit(); }
+            if (notify) _stateChanged.Set();
         }
 
-        public void Dispose() { _disposed = true; }
+        public void Dispose()
+        {
+            _disposed = true;
+            _stateChanged.Set();
+            _stateChanged.Dispose();
+        }
     }
 
     /// <summary>倒计时同步事件（对齐 System.Threading.CountdownEvent，零 GC、全 ARC 托管）。</summary>
@@ -330,18 +381,21 @@ namespace System.Threading
         public bool SignalAndWait(TimeSpan timeout, CancellationToken cancellationToken) => SignalAndWait((int)timeout.TotalMilliseconds, cancellationToken);
         public bool SignalAndWait(int millisecondsTimeout) => SignalAndWait(millisecondsTimeout, CancellationToken.None);
 
+        private System.Threading.Tasks.TaskCompletionSource _phaseTcs = new System.Threading.Tasks.TaskCompletionSource();
+
         public bool SignalAndWait(int millisecondsTimeout, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            long deadline = millisecondsTimeout < 0 ? long.MaxValue : (Environment.TickCount64 + millisecondsTimeout);
-            long myPhase;
+            if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException("millisecondsTimeout");
+            System.Threading.Tasks.TaskCompletionSource toComplete = null;
+            System.Threading.Tasks.Task waitTask = null;
             bool isLast = false;
             _lock.Enter();
             try
             {
                 if (_disposed) throw new ObjectDisposedException("Barrier");
                 if (_participantCount == 0) throw new InvalidOperationException("The barrier has no registered participants.");
-                myPhase = _currentPhase;
+                waitTask = _phaseTcs.Task;
                 _remaining--;
                 if (_remaining == 0)
                 {
@@ -351,20 +405,24 @@ namespace System.Threading
                     finally { _inPostPhaseAction = false; }
                     _remaining = _participantCount;
                     _currentPhase++;
+                    toComplete = _phaseTcs;
+                    _phaseTcs = new System.Threading.Tasks.TaskCompletionSource();
                 }
             }
             finally { _lock.Exit(); }
 
-            if (!isLast)
+            if (isLast)
             {
-                while (Volatile.Read(ref _currentPhase) == myPhase)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (Environment.TickCount64 >= deadline) return false;
-                    Thread.Yield();
-                }
+                toComplete.TrySetResult();
+                return true;
             }
-            return true;
+
+            if (millisecondsTimeout < 0 && !cancellationToken.CanBeCanceled)
+            {
+                waitTask.Wait();
+                return true;
+            }
+            return waitTask.Wait(millisecondsTimeout, cancellationToken);
         }
 
         public void Dispose()
@@ -423,8 +481,6 @@ namespace System.Threading
         private long _periodMs;
         private int _changeVersion;
         private int _disposed;
-        private bool _workerRunning;
-        private Thread _worker;
 
         public Timer(TimerCallback callback, int dueTime, int period)
             : this(callback, null, (long)dueTime, (long)period) { }
@@ -434,81 +490,55 @@ namespace System.Threading
 
         private void StartWorkerIfNeededLocked()
         {
-            if (_disposed != 0 || _workerRunning || _dueTimeMs < 0)
+            if (_disposed != 0 || _dueTimeMs < 0)
                 return;
-            _worker = new Thread(RunLoop);
-            _worker.IsBackground = true;
-            _workerRunning = true;
-            _worker.Start();
+            int expectedVer = _changeVersion;
+            int delayMs = _dueTimeMs > int.MaxValue ? int.MaxValue : (int)_dueTimeMs;
+            ScheduleTick(delayMs, expectedVer);
         }
 
-        private void RunLoop()
+        private void ScheduleTick(int delayMs, int expectedVer)
         {
-            while (Volatile.Read(ref _disposed) == 0)
+            var weakSelf = new WeakReference<Timer>(this);
+            System.Threading.Tasks.AsyncRuntimeNative.ScheduleTimer(delayMs, () =>
             {
-                long due;
-                int ver;
-                _sync.Enter();
-                try
-                {
-                    if (_disposed != 0)
-                    {
-                        _workerRunning = false;
-                        break;
-                    }
-                    due = _dueTimeMs;
-                    ver = _changeVersion;
-                    if (due < 0)
-                    {
-                        _workerRunning = false;
-                        break;
-                    }
-                }
-                finally { _sync.Exit(); }
-
-                if (due > 0 && !SleepInterruptible(due, ver))
-                    continue;
-
-                if (Volatile.Read(ref _disposed) != 0)
-                    break;
-
-                TimerCallback cb = _callback;
-                object st = _state;
-                if (cb != null) cb(st);
-
-                long period;
-                _sync.Enter();
-                try
-                {
-                    if (_disposed != 0)
-                    {
-                        _workerRunning = false;
-                        break;
-                    }
-                    if (_changeVersion != ver) continue;
-                    period = _periodMs;
-                    if (period < 0)
-                    {
-                        _dueTimeMs = -1;
-                        _workerRunning = false;
-                        break;
-                    }
-                    _dueTimeMs = period;
-                }
-                finally { _sync.Exit(); }
-            }
+                if (weakSelf.TryGetTarget(out Timer self))
+                    self.OnTimerFired(expectedVer);
+            });
         }
 
-        private bool SleepInterruptible(long ms, int expectedVersion)
+        private void OnTimerFired(int expectedVer)
         {
-            long end = Environment.TickCount64 + ms;
-            while (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _changeVersion) == expectedVersion)
+            TimerCallback cb;
+            object st;
+            _sync.Enter();
+            try
             {
-                long rem = end - Environment.TickCount64;
-                if (rem <= 0) return true;
-                Thread.Sleep(rem > 10 ? 10 : (int)rem);
+                if (_disposed != 0 || _changeVersion != expectedVer) return;
+                cb = _callback;
+                st = _state;
             }
-            return false;
+            finally { _sync.Exit(); }
+
+            if (cb != null) cb(st);
+
+            int nextDelay = -1;
+            _sync.Enter();
+            try
+            {
+                if (_disposed != 0 || _changeVersion != expectedVer) return;
+                if (_periodMs < 0)
+                {
+                    _dueTimeMs = -1;
+                    return;
+                }
+                _dueTimeMs = _periodMs;
+                nextDelay = _periodMs > int.MaxValue ? int.MaxValue : (int)_periodMs;
+            }
+            finally { _sync.Exit(); }
+
+            if (nextDelay >= 0)
+                ScheduleTick(nextDelay, expectedVer);
         }
 
         public bool Change(int dueTime, int period)
@@ -516,31 +546,18 @@ namespace System.Threading
 
         private bool DisposeCore()
         {
-            Thread worker;
             _sync.Enter();
             try
             {
                 if (_disposed != 0) return false;
                 _disposed = 1;
                 _changeVersion++;
-                _workerRunning = false;
-                worker = _worker;
-                _worker = null;
-            }
-            finally { _sync.Exit(); }
-
-            Interlocked.Decrement(ref s_activeCount);
-            if (worker != null && worker.ManagedThreadId != Thread.CurrentThreadId)
-            {
-                worker.Join();
-            }
-            _sync.Enter();
-            try
-            {
                 _callback = null;
                 _state = null;
             }
             finally { _sync.Exit(); }
+
+            Interlocked.Decrement(ref s_activeCount);
             return true;
         }
 
@@ -582,42 +599,7 @@ namespace System.Threading
         }
 
         public bool WaitForNextTick(CancellationToken cancellationToken = default)
-        {
-            if (Volatile.Read(ref _disposed) != 0) return false;
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (Interlocked.CompareExchange(ref _waiting, 1, 0) != 0)
-                throw new InvalidOperationException("PeriodicTimer only supports one active waiter at a time.");
-
-            try
-            {
-                while (true)
-                {
-                    if (Volatile.Read(ref _disposed) != 0) return false;
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    long periodMs = Volatile.Read(ref _periodTicks) / TimeSpan.TicksPerMillisecond;
-                    if (periodMs < 1) periodMs = 1;
-                    long targetMs = _lastTickMs + periodMs;
-                    long now = Environment.TickCount64;
-                    long rem = targetMs - now;
-
-                    if (rem <= 0)
-                    {
-                        if (Volatile.Read(ref _disposed) != 0) return false;
-                        cancellationToken.ThrowIfCancellationRequested();
-                        _lastTickMs = (now - targetMs >= periodMs) ? now : targetMs;
-                        return true;
-                    }
-
-                    Thread.Sleep(rem > 10 ? 10 : (int)rem);
-                }
-            }
-            finally
-            {
-                Volatile.Write(ref _waiting, 0);
-            }
-        }
+            => WaitForNextTickAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
 
         public void Dispose()
         {

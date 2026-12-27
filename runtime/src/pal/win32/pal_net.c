@@ -138,6 +138,19 @@ int64_t illvm_pal_sock_create(int32_t af, int32_t type, int32_t protocol) {
     return s == INVALID_SOCKET ? -1 : (int64_t)s;
 }
 
+__declspec(dllimport) int __stdcall getsockname(SOCKET s, void* name, int* namelen);
+
+int32_t illvm_pal_sock_get_local_v4(int64_t sock, uint32_t* out_ip_net, int32_t* out_port) {
+    if (sock < 0) return 0;
+    Win32SockAddrIn addr;
+    int addrlen = (int)sizeof(addr);
+    memset(&addr, 0, sizeof(addr));
+    if (getsockname((SOCKET)sock, &addr, &addrlen) != 0) return 0;
+    if (out_ip_net) *out_ip_net = addr.sin_addr;
+    if (out_port) *out_port = (int32_t)ntohs(addr.sin_port);
+    return 1;
+}
+
 int32_t illvm_pal_sock_bind_v4(int64_t sock, uint32_t ip_net, int32_t port) {
     if (sock < 0) return -1;
     Win32SockAddrIn addr;

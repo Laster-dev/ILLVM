@@ -185,6 +185,53 @@ int32_t illvm_pal_process_wait(void* handle, int32_t timeout_ms, int32_t* out_ex
     return 1;
 }
 
+typedef void (__stdcall *ILLVM_WAITORTIMERCALLBACK)(void*, uint8_t);
+__declspec(dllimport) int __stdcall RegisterWaitForSingleObject(
+    void** phNewWaitObject, HANDLE hObject, ILLVM_WAITORTIMERCALLBACK Callback,
+    void* Context, DWORD dwMilliseconds, DWORD dwFlags);
+__declspec(dllimport) int __stdcall UnregisterWaitEx(HANDLE WaitHandle, HANDLE CompletionEvent);
+extern void illvm_arc_retain(void* obj);
+extern void illvm_arc_release(void* obj);
+extern void illvm_async_post_work(void* action_delegate);
+
+typedef struct IllvmProcWaitCtx {
+    void*  action;
+    HANDLE wait_handle;
+} IllvmProcWaitCtx;
+
+static void __stdcall proc_wait_callback(void* ctx_ptr, uint8_t timed_out) {
+    (void)timed_out;
+    IllvmProcWaitCtx* ctx = (IllvmProcWaitCtx*)ctx_ptr;
+    if (!ctx) return;
+    void* act = ctx->action;
+    HANDLE wh = ctx->wait_handle;
+    ctx->action = (void*)0;
+    ctx->wait_handle = (HANDLE)0;
+    if (act) {
+        illvm_async_post_work(act);
+        illvm_arc_release(act);
+    }
+    if (wh) {
+        UnregisterWaitEx(wh, (HANDLE)0);
+    }
+    illvm_pal_free(ctx);
+}
+
+int32_t illvm_pal_process_wait_async(void* handle, void* on_exit_action) {
+    if (!handle || !on_exit_action) return 0;
+    IllvmProcWaitCtx* ctx = (IllvmProcWaitCtx*)illvm_pal_alloc_zero(sizeof(IllvmProcWaitCtx));
+    if (!ctx) return 0;
+    illvm_arc_retain(on_exit_action);
+    ctx->action = on_exit_action;
+    /* WT_EXECUTEONLYONCE (0x08) | WT_EXECUTEINWAITTHREAD (0x04) */
+    if (!RegisterWaitForSingleObject(&ctx->wait_handle, (HANDLE)handle, proc_wait_callback, ctx, INFINITE, 0x0000000Cu)) {
+        illvm_arc_release(on_exit_action);
+        illvm_pal_free(ctx);
+        return 0;
+    }
+    return 1;
+}
+
 int32_t illvm_pal_process_kill(void* handle) {
     if (!handle) return 0;
     return TerminateProcess((HANDLE)handle, 1) ? 1 : 0;

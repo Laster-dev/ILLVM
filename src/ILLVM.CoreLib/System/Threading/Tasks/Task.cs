@@ -866,9 +866,61 @@ namespace System.Threading.Tasks
             return next;
         }
 
-        public Task WaitAsync(CancellationToken cancellationToken) => this;
-        public Task WaitAsync(TimeSpan timeout) => this;
-        public Task WaitAsync(TimeSpan timeout, CancellationToken cancellationToken) => this;
+        public Task WaitAsync(CancellationToken cancellationToken)
+            => WaitAsync(Timeout.InfiniteTimeSpan, cancellationToken);
+
+        public Task WaitAsync(TimeSpan timeout)
+            => WaitAsync(timeout, CancellationToken.None);
+
+        public Task WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            long totalMs = (long)timeout.TotalMilliseconds;
+            if (totalMs < -1 || totalMs > int.MaxValue)
+                throw new ArgumentOutOfRangeException("timeout");
+            int timeoutMs = (int)totalMs;
+
+            if (IsCompleted) return this;
+            if (cancellationToken.IsCancellationRequested) return FromCanceled(cancellationToken);
+            if (timeoutMs == 0) return FromException(new TimeoutException());
+            if (timeoutMs == -1 && !cancellationToken.CanBeCanceled) return this;
+
+            var tcs = new TaskCompletionSource();
+            var weakSelf = new WeakReference<Task>(this);
+            CancellationTokenRegistration ctr = default;
+
+            AddContinuation(() =>
+            {
+                if (weakSelf.TryGetTarget(out Task self))
+                {
+                    if (self.IsFaulted) tcs.TrySetException(self.RawException ?? self.Exception);
+                    else if (self.IsCanceled) tcs.TrySetCanceled();
+                    else tcs.TrySetResult();
+                }
+                ctr.Dispose();
+            });
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                ctr = cancellationToken.Register(() =>
+                {
+                    tcs.TrySetCanceled();
+                    ctr.Dispose();
+                });
+                if (tcs.Task.IsCompleted) ctr.Dispose();
+            }
+
+            if (timeoutMs > 0)
+            {
+                var weakTcs = new WeakReference<TaskCompletionSource>(tcs);
+                AsyncRuntimeNative.ScheduleTimer(timeoutMs, () =>
+                {
+                    if (weakTcs.TryGetTarget(out TaskCompletionSource target))
+                        target.TrySetException(new TimeoutException());
+                });
+            }
+
+            return tcs.Task;
+        }
 
         public Task ContinueWith(Action<Task> continuationAction, TaskScheduler scheduler)
             => ContinueWith(continuationAction);
@@ -984,7 +1036,8 @@ namespace System.Threading.Tasks
         public new TaskAwaiter<TResult> GetAwaiter() => new TaskAwaiter<TResult>(this);
         public new ConfiguredTaskAwaitable<TResult> ConfigureAwait(bool continueOnCapturedContext)
             => new ConfiguredTaskAwaitable<TResult>(this, continueOnCapturedContext ? ConfigureAwaitOptions.ContinueOnCapturedContext : ConfigureAwaitOptions.None);
-        public new Task<TResult> WaitAsync(CancellationToken cancellationToken) => this;
+        public new Task<TResult> WaitAsync(CancellationToken cancellationToken)
+            => WaitAsync(Timeout.InfiniteTimeSpan, cancellationToken);
         public Task ContinueWith(Action<Task<TResult>> continuationAction)
         {
             if (continuationAction == null) throw new ArgumentNullException("continuationAction");

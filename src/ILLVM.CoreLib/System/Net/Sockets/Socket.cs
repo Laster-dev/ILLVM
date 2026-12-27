@@ -27,6 +27,7 @@ namespace System.Net.Sockets
 
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_create")]      private static extern long NativeCreate(int af, int type, int proto);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_bind_v4")]     private static extern bool NativeBindV4(long sock, uint ipNet, int port);
+        [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_get_local_v4")] private static extern bool NativeGetLocalV4(long sock, out uint ipNet, out int port);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_listen")]      private static extern bool NativeListen(long sock, int backlog);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_accept")]      private static extern long NativeAccept(long sock, out uint ipNet, out int port);
         [DllImport("illvm_runtime", EntryPoint = "illvm_pal_sock_connect_v4")]  private static extern bool NativeConnectV4(long sock, uint ipNet, int port);
@@ -418,7 +419,10 @@ namespace System.Net.Sockets
             if (ep == null) throw new ArgumentException("Only IPEndPoint is supported.");
             if (!NativeBindV4(_handle, ep.Address.RawAddress, ep.Port))
                 throw new SocketException(NativeLastError());
-            _localEndPoint = ep;
+            if (ep.Port == 0 && NativeGetLocalV4(_handle, out uint boundIp, out int boundPort))
+                _localEndPoint = new IPEndPoint(new IPAddress(boundIp), boundPort);
+            else
+                _localEndPoint = ep;
             _isBound = true;
         }
 
@@ -759,14 +763,42 @@ namespace System.Net.Sockets
         public Task<int> ReceiveAsync(ArraySegment<byte> buffer, SocketFlags socketFlags)
             => ReceiveAsync(buffer.Array, buffer.Offset, buffer.Count);
         public Task<int> ReceiveAsync(IList<ArraySegment<byte>> buffers) => ReceiveAsync(buffers, SocketFlags.None);
-        public Task<int> ReceiveAsync(IList<ArraySegment<byte>> buffers, SocketFlags socketFlags)
-            => Task.Run(() => Receive(buffers, socketFlags));
+        public async Task<int> ReceiveAsync(IList<ArraySegment<byte>> buffers, SocketFlags socketFlags)
+        {
+            if (buffers == null) throw new ArgumentNullException("buffers");
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                ArraySegment<byte> seg = buffers[i];
+                if (seg.Count > 0)
+                    return await ReceiveAsync(seg.Array, seg.Offset, seg.Count).ConfigureAwait(false);
+            }
+            return 0;
+        }
         public ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
             => ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
         public ValueTask<int> ReceiveAsync(Memory<byte> buffer, SocketFlags socketFlags, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
-            return new ValueTask<int>(Task.Run(() => Receive(buffer.Span, socketFlags)));
+            if (buffer.Length == 0) return new ValueTask<int>(0);
+            if (MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)buffer, out ArraySegment<byte> seg))
+            {
+                Task<int> t = ReceiveAsync(seg.Array, seg.Offset, seg.Count);
+                return new ValueTask<int>(cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t);
+            }
+            return ReceiveMemoryCopyAsync(buffer, cancellationToken);
+        }
+
+        private async ValueTask<int> ReceiveMemoryCopyAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            byte[] tmp = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                Task<int> t = ReceiveAsync(tmp, 0, buffer.Length);
+                int n = await (cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t).ConfigureAwait(false);
+                if (n > 0) tmp.AsSpan(0, n).CopyTo(buffer.Span);
+                return n;
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(tmp); }
         }
 
         public Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, EndPoint remoteEndPoint)
@@ -841,14 +873,46 @@ namespace System.Net.Sockets
         public Task<int> SendAsync(ArraySegment<byte> buffer, SocketFlags socketFlags)
             => SendAsync(buffer.Array, buffer.Offset, buffer.Count);
         public Task<int> SendAsync(IList<ArraySegment<byte>> buffers) => SendAsync(buffers, SocketFlags.None);
-        public Task<int> SendAsync(IList<ArraySegment<byte>> buffers, SocketFlags socketFlags)
-            => Task.Run(() => Send(buffers, socketFlags));
+        public async Task<int> SendAsync(IList<ArraySegment<byte>> buffers, SocketFlags socketFlags)
+        {
+            if (buffers == null) throw new ArgumentNullException("buffers");
+            int total = 0;
+            for (int i = 0; i < buffers.Count; i++)
+            {
+                ArraySegment<byte> seg = buffers[i];
+                if (seg.Count > 0)
+                {
+                    int n = await SendAsync(seg.Array, seg.Offset, seg.Count).ConfigureAwait(false);
+                    total += n;
+                    if (n < seg.Count) break;
+                }
+            }
+            return total;
+        }
         public ValueTask<int> SendAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
             => SendAsync(buffer, SocketFlags.None, cancellationToken);
         public ValueTask<int> SendAsync(ReadOnlyMemory<byte> buffer, SocketFlags socketFlags, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
-            return new ValueTask<int>(Task.Run(() => Send(buffer.Span, socketFlags)));
+            if (buffer.Length == 0) return new ValueTask<int>(0);
+            if (MemoryMarshal.TryGetArray(buffer, out ArraySegment<byte> seg))
+            {
+                Task<int> t = SendAsync(seg.Array, seg.Offset, seg.Count);
+                return new ValueTask<int>(cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t);
+            }
+            return SendMemoryCopyAsync(buffer, cancellationToken);
+        }
+
+        private async ValueTask<int> SendMemoryCopyAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+        {
+            byte[] tmp = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                buffer.Span.CopyTo(tmp);
+                Task<int> t = SendAsync(tmp, 0, buffer.Length);
+                return await (cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t).ConfigureAwait(false);
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(tmp); }
         }
 
         public Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP)
