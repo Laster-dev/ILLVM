@@ -7,11 +7,10 @@ namespace System.Security.Cryptography
 {
     public sealed partial class AesManaged : Aes
     {
-        private readonly Aes _inner;
+        private readonly Aes _inner = Create() ?? throw new CryptographicException("Failed to create Aes implementation.");
 
         public AesManaged()
         {
-            _inner = Create() ?? throw new CryptographicException("Failed to create Aes implementation.");
         }
 
         public override int KeySize
@@ -73,11 +72,10 @@ namespace System.Security.Cryptography
 
     public sealed partial class AesCryptoServiceProvider : Aes
     {
-        private readonly Aes _inner;
+        private readonly Aes _inner = Create() ?? throw new CryptographicException("Failed to create Aes implementation.");
 
         public AesCryptoServiceProvider()
         {
-            _inner = Create() ?? throw new CryptographicException("Failed to create Aes implementation.");
         }
 
         public override int KeySize
@@ -139,11 +137,10 @@ namespace System.Security.Cryptography
 
     public sealed partial class AesCng : Aes
     {
-        private readonly Aes _inner;
+        private readonly Aes _inner = Create() ?? throw new CryptographicException("Failed to create Aes implementation.");
 
         public AesCng()
         {
-            _inner = Create() ?? throw new CryptographicException("Failed to create Aes implementation.");
         }
 
         public override int KeySize

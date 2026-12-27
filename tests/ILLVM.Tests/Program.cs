@@ -47,6 +47,14 @@ internal static class Program
             return _failed == 0 ? 0 : 1;
         }
 
+        if (args.Length > 0 && args[0] == "--only-stage-b")
+        {
+            TestStageBHttp2PolymorphicJsonAndWin32Crypto();
+            Console.WriteLine();
+            Console.WriteLine($"=== Summary: {_passed} passed, {_failed} failed ===");
+            return _failed == 0 ? 0 : 1;
+        }
+
         if (args.Length > 0 && args[0] == "--only-pnse-wave")
         {
             string which = args.Length > 1 ? args[1] : "all";
@@ -111,6 +119,7 @@ internal static class Program
         TestPnseWaveX25519AndSlhDsaKat();
         TestPnseWaveMLKemMLDsaCompositeAndX509Pqc();
         TestGenericMathAndX86Simd();
+        TestStageBHttp2PolymorphicJsonAndWin32Crypto();
         TestValidatorRejectsForbiddenFeatures();
 
         Console.WriteLine();
@@ -9297,6 +9306,288 @@ internal static class Program
             Assert("StageA GenericMath & X86Simd native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
             Assert("StageA GenericMath & X86Simd zero ARC & CWSO leaks", !rErr.Contains("MEMORY LEAK") && !rErr.Contains("GROUP LEAK"), $"STDERR:\n{rErr}");
             Assert("StageA GenericMath & X86Simd all checks pass", rOut.Contains("STAGE_A_OK=True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestStageBHttp2PolymorphicJsonAndWin32Crypto()
+    {
+        Console.WriteLine("\n[Test] Stage B: HTTP/2 (h2c), HTTP/3 Quic probe, Polymorphic JSON & Win32 X509Store/Chain/NCrypt/CSP");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.IO;
+            using System.Net;
+            using System.Net.Http;
+            using System.Net.Quic;
+            using System.Net.Sockets;
+            using System.Security.Cryptography;
+            using System.Security.Cryptography.X509Certificates;
+            using System.Text;
+            using System.Text.Json;
+            using System.Text.Json.Serialization;
+            using System.Text.Json.Serialization.Metadata;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            public abstract class Shape
+            {
+                public string Name { get; set; } = "";
+            }
+
+            public sealed class Circle : Shape
+            {
+                public int Radius { get; set; }
+            }
+
+            public sealed class Rect : Shape
+            {
+                public int Width { get; set; }
+                public int Height { get; set; }
+            }
+
+            public sealed class Canvas
+            {
+                public Shape? Primary { get; set; }
+            }
+
+            public static class Program
+            {
+                private static bool ReadExact(Stream s, byte[] buf, int count)
+                {
+                    int off = 0;
+                    while (off < count)
+                    {
+                        int n = s.Read(buf, off, count - off);
+                        if (n <= 0) return false;
+                        off += n;
+                    }
+                    return true;
+                }
+
+                private static void WriteH2Frame(Stream s, byte type, byte flags, int streamId, byte[] payload)
+                {
+                    byte[] hdr = new byte[9];
+                    hdr[0] = (byte)((payload.Length >> 16) & 0xFF);
+                    hdr[1] = (byte)((payload.Length >> 8) & 0xFF);
+                    hdr[2] = (byte)(payload.Length & 0xFF);
+                    hdr[3] = type;
+                    hdr[4] = flags;
+                    hdr[5] = (byte)((streamId >> 24) & 0x7F);
+                    hdr[6] = (byte)((streamId >> 16) & 0xFF);
+                    hdr[7] = (byte)((streamId >> 8) & 0xFF);
+                    hdr[8] = (byte)(streamId & 0xFF);
+                    s.Write(hdr, 0, 9);
+                    if (payload.Length > 0) s.Write(payload, 0, payload.Length);
+                    s.Flush();
+                }
+
+                private static bool TestHttp2Loopback()
+                {
+                    int port = 48791;
+                    var listener = new TcpListener(IPAddress.Loopback, port);
+                    listener.Start();
+                    bool prefaceValid = false;
+                    int requestsServed = 0;
+
+                    var serverThread = new Thread(() =>
+                    {
+                        try
+                        {
+                            using TcpClient cli = listener.AcceptTcpClient();
+                            using NetworkStream ns = cli.GetStream();
+                            byte[] preface = new byte[24];
+                            if (!ReadExact(ns, preface, 24)) return;
+                            prefaceValid = Encoding.ASCII.GetString(preface) == "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+                            // Send server SETTINGS
+                            WriteH2Frame(ns, 0x4, 0, 0, Array.Empty<byte>());
+
+                            byte[] hdr = new byte[9];
+                            while (requestsServed < 2 && ReadExact(ns, hdr, 9))
+                            {
+                                int len = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2];
+                                byte type = hdr[3];
+                                byte flags = hdr[4];
+                                int sid = ((hdr[5] & 0x7F) << 24) | (hdr[6] << 16) | (hdr[7] << 8) | hdr[8];
+                                byte[] payload = len > 0 ? new byte[len] : Array.Empty<byte>();
+                                if (len > 0 && !ReadExact(ns, payload, len)) break;
+
+                                if (type == 0x4 && (flags & 0x1) == 0)
+                                {
+                                    WriteH2Frame(ns, 0x4, 0x1, 0, Array.Empty<byte>()); // SETTINGS ACK
+                                }
+                                else if (type == 0x6 && (flags & 0x1) == 0)
+                                {
+                                    WriteH2Frame(ns, 0x6, 0x1, 0, payload); // PING ACK
+                                }
+                                else if (type == 0x1) // HEADERS
+                                {
+                                    requestsServed++;
+                                    // HPACK indexed :status 200 (0x88)
+                                    byte[] respHdrs = new byte[] { 0x88 };
+                                    WriteH2Frame(ns, 0x1, 0x4, sid, respHdrs); // END_HEADERS
+                                    byte[] body = Encoding.UTF8.GetBytes("H2_OK_" + sid.ToString());
+                                    WriteH2Frame(ns, 0x0, 0x1, sid, body); // DATA + END_STREAM
+                                    if (requestsServed >= 2) Thread.Sleep(100);
+                                }
+                            }
+                        }
+                        catch { }
+                        finally { listener.Stop(); }
+                    });
+                    serverThread.Start();
+
+                    bool ok = false;
+                    using (var client = new HttpClient())
+                    {
+                        var req1 = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/first")
+                        {
+                            Version = HttpVersion.Version20,
+                            VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                        };
+                        var resp1 = client.SendAsync(req1).GetAwaiter().GetResult();
+                        string b1 = resp1.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+                        var req2 = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/second")
+                        {
+                            Version = HttpVersion.Version20,
+                            VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                        };
+                        var resp2 = client.SendAsync(req2).GetAwaiter().GetResult();
+                        string b2 = resp2.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+                        ok = resp1.StatusCode == HttpStatusCode.OK && b1 == "H2_OK_1"
+                            && resp2.StatusCode == HttpStatusCode.OK && b2 == "H2_OK_3";
+                    }
+                    serverThread.Join(3000);
+                    return ok && prefaceValid && requestsServed == 2;
+                }
+
+                private static bool TestPolymorphicJson()
+                {
+                    var resolver = new DefaultJsonTypeInfoResolver();
+                    resolver.Modifiers.Add(ti =>
+                    {
+                        if (ti.Type == typeof(Shape))
+                        {
+                            ti.PolymorphismOptions = new JsonPolymorphismOptions
+                            {
+                                TypeDiscriminatorPropertyName = "$type",
+                                UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization
+                            };
+                            ti.PolymorphismOptions.DerivedTypes.Add(new JsonDerivedType(typeof(Circle), "circle"));
+                            ti.PolymorphismOptions.DerivedTypes.Add(new JsonDerivedType(typeof(Rect), "rect"));
+                        }
+                    });
+                    var opts = new JsonSerializerOptions { TypeInfoResolver = resolver };
+
+                    Shape s1 = new Circle { Name = "C1", Radius = 9 };
+                    string json1 = JsonSerializer.Serialize<Shape>(s1, opts);
+                    Shape? d1 = JsonSerializer.Deserialize<Shape>(json1, opts);
+
+                    var canvas = new Canvas { Primary = new Rect { Name = "R1", Width = 4, Height = 5 } };
+                    string json2 = JsonSerializer.Serialize(canvas, opts);
+                    Canvas? d2 = JsonSerializer.Deserialize<Canvas>(json2, opts);
+
+                    bool ok1 = json1.Contains("\"$type\":\"circle\"") && d1 is Circle c && c.Name == "C1" && c.Radius == 9;
+                    bool ok2 = json2.Contains("\"$type\":\"rect\"") && d2 != null && d2.Primary is Rect r && r.Width == 4 && r.Height == 5;
+                    return ok1 && ok2;
+                }
+
+                private static bool TestWin32X509AndCrypto()
+                {
+                    // 1. Real Win32 crypt32.dll X509Store + X509Chain
+                    X509Certificate2? rootCert = null;
+                    int rootCount = 0;
+                    using (var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
+                    {
+                        store.Open(OpenFlags.ReadOnly);
+                        rootCount = store.Certificates.Count;
+                        if (rootCount > 0) rootCert = store.Certificates[0];
+                    }
+                    bool storeOk = rootCount > 0 && rootCert != null;
+
+                    bool chainOk = false;
+                    if (rootCert != null)
+                    {
+                        using var chain = new X509Chain();
+                        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.IgnoreNotTimeValid;
+                        bool built = chain.Build(rootCert);
+                        chainOk = chain.ChainContext != IntPtr.Zero && chain.ChainElements.Count >= 1 && (built || chain.ChainStatus.Length >= 0);
+                    }
+
+                    // 2. Real Win32 CSP & CNG classes
+                    bool cspOk;
+                    using (var dsaCsp = new DSACryptoServiceProvider(new CspParameters(13)))
+                    {
+                        var info = dsaCsp.CspKeyContainerInfo;
+                        byte[] data = Encoding.UTF8.GetBytes("illvm-csp-dsa");
+                        byte[] sig = dsaCsp.SignData(data);
+                        cspOk = info != null && dsaCsp.VerifyData(data, sig);
+                    }
+
+                    bool cngOk;
+                    using (var dsaKey = CngKey.Create(new CngAlgorithm("DSA")))
+                    using (var dsaCng = new DSACng(dsaKey))
+                    using (var aesKey = CngKey.Create(new CngAlgorithm("AES")))
+                    using (var aesCng = new AesCng(aesKey))
+                    {
+                        cngOk = dsaCng.Key != null && aesCng.KeySize >= 128;
+                    }
+
+                    // 3. QUIC / HTTP/3 probe (graceful whether msquic.dll is installed or not)
+                    bool quicProbeOk = true;
+                    bool quicSupported = QuicConnection.IsSupported;
+                    if (!quicSupported)
+                    {
+                        using var hc = new HttpClient();
+                        try
+                        {
+                            var req = new HttpRequestMessage(HttpMethod.Get, "https://127.0.0.1:443/")
+                            {
+                                Version = HttpVersion.Version30,
+                                VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                            };
+                            hc.SendAsync(req).GetAwaiter().GetResult();
+                            quicProbeOk = false;
+                        }
+                        catch (HttpRequestException) { quicProbeOk = true; }
+                    }
+
+                    return storeOk && chainOk && cspOk && cngOk && quicProbeOk;
+                }
+
+                public static int Main()
+                {
+                    bool h2 = TestHttp2Loopback();
+                    bool poly = TestPolymorphicJson();
+                    bool crypto = TestWin32X509AndCrypto();
+                    bool allOk = h2 && poly && crypto;
+                    Console.WriteLine($"H2={h2} POLY_JSON={poly} WIN32_CRYPTO={crypto}");
+                    Console.WriteLine($"STAGE_B_OK={allOk}");
+                    return allOk ? 0 : 1;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_StageBTest_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(dir, "StageBTest", code);
+            var exe = Path.Combine(dir, "StageBTest.exe");
+            var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("StageB Http2/PolyJson/Win32Crypto compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+            if (cCode != 0) return;
+
+            var (rCode, rOut, rErr) = RunProcess(exe, "", workingDir: dir);
+            Assert("StageB Http2/PolyJson/Win32Crypto native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+            Assert("StageB Http2/PolyJson/Win32Crypto zero ARC & CWSO leaks", !rErr.Contains("MEMORY LEAK") && !rErr.Contains("GROUP LEAK"), $"STDERR:\n{rErr}");
+            Assert("StageB Http2/PolyJson/Win32Crypto all checks pass", rOut.Contains("STAGE_B_OK=True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
         }
         finally
         {

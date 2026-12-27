@@ -852,22 +852,35 @@ public static class ReachabilityAnalyzer
                              || (damMask & (0x0200 | 0x0400)) != 0
                              || (refl.HasDynamicProperties && (isExplicitType || !isSystemType));
                 refl.PropertyNamesByType.TryGetValue(typeKey, out var literalNames);
-                foreach (var prop in def.Properties)
+                var curDef = def;
+                var curCtx = spec.Context;
+                var curTypeArgs = spec.TypeArgs;
+                while (curDef != null && curDef.FullName != "System.Object")
                 {
-                    if (prop.HasParameters) continue;
-                    bool keep = allProps
-                        || (literalNames != null && literalNames.Contains(prop.Name))
-                        || refl.DynamicPropertyNames.Contains(prop.Name);
-                    if (!keep) continue;
-                    string key = $"P:{typeKey}::{prop.Name}";
-                    if (!retainedReflMemberKeys.Add(key)) continue;
-                    var propType = spec.Context.Substitute(prop.PropertyType);
-                    registerType(propType);
-                    if (prop.GetMethod != null && !prop.GetMethod.IsAbstract)
-                        enqueueMethod(new SpecializedMethod(prop.GetMethod, spec.TypeArgs, []));
-                    if (prop.SetMethod != null && !prop.SetMethod.IsAbstract)
-                        enqueueMethod(new SpecializedMethod(prop.SetMethod, spec.TypeArgs, []));
-                    refl.RetainedProperties.Add((spec, prop, propType));
+                    foreach (var prop in curDef.Properties)
+                    {
+                        if (prop.HasParameters) continue;
+                        if (curDef != def && (prop.GetMethod?.IsStatic == true || prop.SetMethod?.IsStatic == true)) continue;
+                        bool keep = allProps
+                            || (literalNames != null && literalNames.Contains(prop.Name))
+                            || refl.DynamicPropertyNames.Contains(prop.Name);
+                        if (!keep) continue;
+                        string key = $"P:{typeKey}::{prop.Name}";
+                        if (!retainedReflMemberKeys.Add(key)) continue;
+                        var propType = curCtx.Substitute(prop.PropertyType);
+                        registerType(propType);
+                        if (prop.GetMethod != null && !prop.GetMethod.IsAbstract)
+                            enqueueMethod(new SpecializedMethod(prop.GetMethod, curTypeArgs, []));
+                        if (prop.SetMethod != null && !prop.SetMethod.IsAbstract)
+                            enqueueMethod(new SpecializedMethod(prop.SetMethod, curTypeArgs, []));
+                        refl.RetainedProperties.Add((spec, prop, propType));
+                    }
+                    if (curDef.BaseType == null || curDef.BaseType.FullName == "System.Object")
+                        break;
+                    var baseRef = curCtx.Substitute(curDef.BaseType);
+                    curDef = baseRef.Resolve();
+                    curTypeArgs = GenericContext.ExtractTypeArgs(baseRef);
+                    curCtx = new GenericContext(curTypeArgs, []);
                 }
             }
 

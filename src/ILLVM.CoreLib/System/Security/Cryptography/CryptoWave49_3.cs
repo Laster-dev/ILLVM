@@ -379,9 +379,26 @@ namespace System.Security.Cryptography
         {
         }
 
+        private CngKey? _cngKey;
+
         public TripleDESCng(string keyName, CngProvider provider, CngKeyOpenOptions openOptions)
         {
-            throw new PlatformNotSupportedException("Named CNG key loading requires native NCrypt interop.");
+            if (string.IsNullOrEmpty(keyName)) throw new ArgumentNullException(nameof(keyName));
+            if (provider == null) throw new ArgumentNullException(nameof(provider));
+            long hProv = NCryptWin32Native.illvm_ncrypt_open_provider(provider.Provider);
+            if (hProv == 0) throw new CryptographicException("Unable to open CNG storage provider '" + provider.Provider + "'.");
+            long hKey = NCryptWin32Native.illvm_ncrypt_open_key(hProv, keyName, (int)openOptions);
+            if (hKey == 0)
+            {
+                NCryptWin32Native.illvm_ncrypt_free_object(hProv);
+                throw new CryptographicException("Key '" + keyName + "' does not exist in CNG provider '" + provider.Provider + "'.");
+            }
+            var kh = new Microsoft.Win32.SafeHandles.SafeNCryptKeyHandle();
+            kh.SetNativeHandleInternal(new IntPtr(hKey));
+            var ph = new Microsoft.Win32.SafeHandles.SafeNCryptProviderHandle();
+            ph.SetNativeHandleInternal(new IntPtr(hProv));
+            _cngKey = CngKey.Create(new CngAlgorithm("3DES"), keyName);
+            _cngKey.SetNativeHandlesInternal(kh, ph);
         }
 
         public override ICryptoTransform CreateDecryptor()

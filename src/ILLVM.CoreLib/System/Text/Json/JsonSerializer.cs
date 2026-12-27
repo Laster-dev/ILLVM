@@ -381,32 +381,105 @@ namespace System.Text.Json
             }
             if (jsonTypeInfo.Kind == JsonTypeInfoKind.Object)
             {
-                jsonTypeInfo.OnSerializing?.Invoke(value);
-                bool ignoreNull = jsonTypeInfo.Options != null &&
-                    (jsonTypeInfo.Options.DefaultIgnoreCondition == JsonIgnoreCondition.WhenWritingNull || jsonTypeInfo.Options.IgnoreNullValues);
-                writer.WriteStartObject();
-                for (int i = 0; i < jsonTypeInfo.Properties.Count; i++)
+                JsonTypeInfo effectiveInfo = jsonTypeInfo;
+                object discriminator = null;
+                string discriminatorPropName = null;
+
+                JsonPolymorphismOptions poly = jsonTypeInfo.PolymorphismOptions;
+                if (poly != null && poly.DerivedTypes != null && poly.DerivedTypes.Count > 0)
                 {
-                    JsonPropertyInfo prop = jsonTypeInfo.Properties[i];
+                    Type runtimeType = value.GetType();
+                    bool matched = false;
+                    for (int i = 0; i < poly.DerivedTypes.Count; i++)
+                    {
+                        JsonDerivedType dt = poly.DerivedTypes[i];
+                        if (dt.DerivedType == runtimeType)
+                        {
+                            matched = true;
+                            discriminator = dt.TypeDiscriminator;
+                            discriminatorPropName = string.IsNullOrEmpty(poly.TypeDiscriminatorPropertyName) ? "$type" : poly.TypeDiscriminatorPropertyName;
+                            if (runtimeType != jsonTypeInfo.Type)
+                            {
+                                JsonSerializerOptions opt = jsonTypeInfo.Options ?? JsonSerializerOptions.Default;
+                                if (opt.TryGetTypeInfo(runtimeType, out JsonTypeInfo derivedInfo) && derivedInfo.Kind == JsonTypeInfoKind.Object)
+                                    effectiveInfo = derivedInfo;
+                            }
+                            break;
+                        }
+                    }
+
+                    if (!matched && runtimeType != jsonTypeInfo.Type)
+                    {
+                        if (poly.UnknownDerivedTypeHandling == JsonUnknownDerivedTypeHandling.FailSerialization)
+                            throw new NotSupportedException("Runtime type '" + runtimeType.FullName + "' is not supported by polymorphic type '" + jsonTypeInfo.Type.FullName + "'.");
+
+                        if (poly.UnknownDerivedTypeHandling == JsonUnknownDerivedTypeHandling.FallBackToNearestAncestor)
+                        {
+                            Type cur = runtimeType.BaseType;
+                            while (cur != null && cur != typeof(object))
+                            {
+                                for (int i = 0; i < poly.DerivedTypes.Count; i++)
+                                {
+                                    JsonDerivedType dt = poly.DerivedTypes[i];
+                                    if (dt.DerivedType == cur)
+                                    {
+                                        discriminator = dt.TypeDiscriminator;
+                                        discriminatorPropName = string.IsNullOrEmpty(poly.TypeDiscriminatorPropertyName) ? "$type" : poly.TypeDiscriminatorPropertyName;
+                                        JsonSerializerOptions opt = jsonTypeInfo.Options ?? JsonSerializerOptions.Default;
+                                        if (opt.TryGetTypeInfo(cur, out JsonTypeInfo ancInfo) && ancInfo.Kind == JsonTypeInfoKind.Object)
+                                            effectiveInfo = ancInfo;
+                                        matched = true;
+                                        break;
+                                    }
+                                }
+                                if (matched) break;
+                                cur = cur.BaseType;
+                            }
+                        }
+                    }
+                }
+
+                effectiveInfo.OnSerializing?.Invoke(value);
+                bool ignoreNull = effectiveInfo.Options != null &&
+                    (effectiveInfo.Options.DefaultIgnoreCondition == JsonIgnoreCondition.WhenWritingNull || effectiveInfo.Options.IgnoreNullValues);
+                writer.WriteStartObject();
+                if (discriminator != null && discriminatorPropName != null)
+                {
+                    if (discriminator is string sDisc)
+                        writer.WriteString(discriminatorPropName, sDisc);
+                    else if (discriminator is int iDisc)
+                        writer.WriteNumber(discriminatorPropName, iDisc);
+                    else
+                        writer.WriteString(discriminatorPropName, discriminator.ToString());
+                }
+                for (int i = 0; i < effectiveInfo.Properties.Count; i++)
+                {
+                    JsonPropertyInfo prop = effectiveInfo.Properties[i];
                     if (prop.Get == null) continue;
                     object propVal = prop.Get(value);
                     if (propVal == null && ignoreNull) continue;
                     if (prop.ShouldSerialize != null && !prop.ShouldSerialize(value, propVal)) continue;
                     writer.WritePropertyName(prop.Name);
-                    WritePropertyValue(writer, propVal, jsonTypeInfo.Options);
+                    WritePropertyValue(writer, propVal, effectiveInfo.Options, prop.PropertyType);
                 }
                 writer.WriteEndObject();
-                jsonTypeInfo.OnSerialized?.Invoke(value);
+                effectiveInfo.OnSerialized?.Invoke(value);
                 return;
             }
             WriteValueCore(writer, value, jsonTypeInfo.Options);
         }
 
-        internal static void WritePropertyValue(Utf8JsonWriter writer, object propVal, JsonSerializerOptions options)
+        internal static void WritePropertyValue(Utf8JsonWriter writer, object propVal, JsonSerializerOptions options, Type declaredType = null)
         {
             if (propVal == null) { writer.WriteNullValue(); return; }
             if (TryWriteKnownValue(writer, propVal, options)) return;
             JsonSerializerOptions effective = options ?? JsonSerializerOptions.Default;
+            if (declaredType != null && effective.TryGetTypeInfo(declaredType, out JsonTypeInfo declaredInfo) &&
+                declaredInfo.Kind == JsonTypeInfoKind.Object && declaredInfo.PolymorphismOptions != null)
+            {
+                WriteWithTypeInfoObject(writer, propVal, declaredInfo);
+                return;
+            }
             JsonTypeInfo nested;
             if (effective.TryGetTypeInfo(propVal.GetType(), out nested) && nested.Kind == JsonTypeInfoKind.Object)
             {
@@ -616,6 +689,47 @@ namespace System.Text.Json
             if (root.ValueKind != JsonValueKind.Object)
                 throw new JsonException("The JSON value could not be converted to " + jsonTypeInfo.Type.Name + ".");
 
+            JsonPolymorphismOptions poly = jsonTypeInfo.PolymorphismOptions;
+            if (poly != null && poly.DerivedTypes != null && poly.DerivedTypes.Count > 0)
+            {
+                string discPropName = string.IsNullOrEmpty(poly.TypeDiscriminatorPropertyName) ? "$type" : poly.TypeDiscriminatorPropertyName;
+                if (root.TryGetProperty(discPropName, out JsonElement discEl))
+                {
+                    Type matchedDerived = null;
+                    for (int i = 0; i < poly.DerivedTypes.Count; i++)
+                    {
+                        JsonDerivedType dt = poly.DerivedTypes[i];
+                        if (dt.TypeDiscriminator is string sDisc && discEl.ValueKind == JsonValueKind.String &&
+                            string.Equals(discEl.GetString(), sDisc, StringComparison.Ordinal))
+                        {
+                            matchedDerived = dt.DerivedType;
+                            break;
+                        }
+                        if (dt.TypeDiscriminator is int iDisc && discEl.ValueKind == JsonValueKind.Number &&
+                            discEl.TryGetInt32(out int parsedDisc) && parsedDisc == iDisc)
+                        {
+                            matchedDerived = dt.DerivedType;
+                            break;
+                        }
+                    }
+
+                    if (matchedDerived != null)
+                    {
+                        if (matchedDerived != jsonTypeInfo.Type)
+                        {
+                            JsonSerializerOptions opt = jsonTypeInfo.Options ?? JsonSerializerOptions.Default;
+                            if (!opt.TryGetTypeInfo(matchedDerived, out JsonTypeInfo derivedInfo) || derivedInfo.Kind != JsonTypeInfoKind.Object)
+                                throw new NotSupportedException("Derived type '" + matchedDerived.FullName + "' has no object JsonTypeInfo.");
+                            return ReadObjectFromElement(root, derivedInfo);
+                        }
+                    }
+                    else if (!poly.IgnoreUnrecognizedTypeDiscriminators)
+                    {
+                        throw new JsonException("Unrecognized type discriminator for polymorphic type '" + jsonTypeInfo.Type.Name + "'.");
+                    }
+                }
+            }
+
             IList<JsonPropertyInfo> props = jsonTypeInfo.Properties;
             ParameterInfo[] ctorParams = jsonTypeInfo.ConstructorParameters ?? Array.Empty<ParameterInfo>();
             bool[] boundByCtor = new bool[props.Count];
@@ -790,7 +904,7 @@ namespace System.Text.Json
                 return ConvertElementToDictionary<JsonElement>(elem, options);
             if (targetType == typeof(Dictionary<string, object>) || targetType == typeof(IDictionary<string, object>) || targetType == typeof(IReadOnlyDictionary<string, object>))
                 return ConvertElementToDictionary<object>(elem, options);
-            if (targetType.IsClass && !targetType.IsAbstract && elem.ValueKind == JsonValueKind.Object)
+            if ((targetType.IsClass || targetType.IsInterface) && elem.ValueKind == JsonValueKind.Object)
             {
                 JsonSerializerOptions effective = options ?? JsonSerializerOptions.Default;
                 if (effective.TryGetTypeInfo(targetType, out JsonTypeInfo nestedInfo) && nestedInfo.Kind == JsonTypeInfoKind.Object)

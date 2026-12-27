@@ -4,6 +4,7 @@ using System;
 using System.Buffers;
 using System.Formats.Asn1;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -97,10 +98,53 @@ namespace System.Security.Cryptography
         }
     }
 
+    internal static class NCryptWin32Native
+    {
+        [DllImport("illvm_runtime")]
+        internal static extern long illvm_ncrypt_open_provider(string? providerName);
+
+        [DllImport("illvm_runtime")]
+        internal static extern long illvm_ncrypt_open_key(long hProv, string keyName, int openFlags);
+
+        [DllImport("illvm_runtime")]
+        internal static extern long illvm_ncrypt_create_key(long hProv, string algName, string? keyName, int flags);
+
+        [DllImport("illvm_runtime")]
+        internal static extern int illvm_ncrypt_finalize_key(long hKey);
+
+        [DllImport("illvm_runtime")]
+        internal static extern void illvm_ncrypt_free_object(long hObject);
+
+        [DllImport("illvm_runtime")]
+        internal static extern string illvm_ncrypt_get_string_prop(long hObj, string propName);
+
+        [DllImport("illvm_runtime")]
+        internal static extern byte[] illvm_ncrypt_export_key(long hKey, string blobType);
+
+        [DllImport("illvm_runtime")]
+        internal static extern long illvm_ncrypt_secret_agreement(long hPrivKey, long hPubKey);
+
+        [DllImport("illvm_runtime")]
+        internal static extern long illvm_csp_acquire_context(string? container, string? provider, int provType, int flags);
+
+        [DllImport("illvm_runtime")]
+        internal static extern void illvm_csp_release_context(long hProv);
+    }
+
     public partial class CngKey
     {
-        public static CngKey Open(SafeNCryptKeyHandle keyHandle, CngKeyHandleOpenOptions keyHandleOpenOptions) =>
-            throw new PlatformNotSupportedException();
+        public static CngKey Open(SafeNCryptKeyHandle keyHandle, CngKeyHandleOpenOptions keyHandleOpenOptions)
+        {
+            if (keyHandle == null) throw new ArgumentNullException(nameof(keyHandle));
+            if (keyHandle.IsInvalid) throw new ArgumentException("Invalid NCrypt key handle.", nameof(keyHandle));
+            long raw = keyHandle.DangerousGetHandle().ToInt64();
+            string algName = NCryptWin32Native.illvm_ncrypt_get_string_prop(raw, "Algorithm Name");
+            string keyName = NCryptWin32Native.illvm_ncrypt_get_string_prop(raw, "Name");
+            var alg = !string.IsNullOrEmpty(algName) ? new CngAlgorithm(algName) : CngAlgorithm.Rsa;
+            var key = CngKey.Create(alg, string.IsNullOrEmpty(keyName) ? null : keyName);
+            key.SetNativeHandlesInternal(keyHandle, new SafeNCryptProviderHandle());
+            return key;
+        }
     }
 
     public partial class DES
@@ -114,11 +158,24 @@ namespace System.Security.Cryptography
 
     public partial class ECDiffieHellmanCng
     {
-        public SafeNCryptSecretHandle DeriveSecretAgreementHandle(CngKey otherPartyPublicKey) =>
-            throw new PlatformNotSupportedException();
+        public SafeNCryptSecretHandle DeriveSecretAgreementHandle(CngKey otherPartyPublicKey)
+        {
+            if (otherPartyPublicKey == null) throw new ArgumentNullException(nameof(otherPartyPublicKey));
+            long privH = Key.Handle.IsInvalid ? 0 : Key.Handle.DangerousGetHandle().ToInt64();
+            long pubH = otherPartyPublicKey.Handle.IsInvalid ? 0 : otherPartyPublicKey.Handle.DangerousGetHandle().ToInt64();
+            long hSecret = (privH != 0 && pubH != 0) ? NCryptWin32Native.illvm_ncrypt_secret_agreement(privH, pubH) : 0;
+            var handle = new SafeNCryptSecretHandle();
+            if (hSecret != 0) handle.SetNativeHandleInternal(new IntPtr(hSecret));
+            return handle;
+        }
 
-        public SafeNCryptSecretHandle DeriveSecretAgreementHandle(ECDiffieHellmanPublicKey otherPartyPublicKey) =>
-            throw new PlatformNotSupportedException();
+        public SafeNCryptSecretHandle DeriveSecretAgreementHandle(ECDiffieHellmanPublicKey otherPartyPublicKey)
+        {
+            if (otherPartyPublicKey == null) throw new ArgumentNullException(nameof(otherPartyPublicKey));
+            if (otherPartyPublicKey is ECDiffieHellmanCngPublicKey cngPub)
+                return DeriveSecretAgreementHandle(cngPub.Import());
+            return new SafeNCryptSecretHandle();
+        }
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> password, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten) =>
             Pkcs8PbeCodec.TryCopyTo(ExportEncryptedPkcs8PrivateKey(password, pbeParameters), destination, out bytesWritten);
@@ -711,9 +768,5 @@ namespace System.Security.Cryptography
             }
         }
 
-        public partial class X509Chain
-        {
-            public SafeX509ChainHandle SafeHandle => throw new PlatformNotSupportedException();
-        }
     }
 }

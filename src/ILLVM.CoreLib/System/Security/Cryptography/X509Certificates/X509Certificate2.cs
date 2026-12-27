@@ -1015,7 +1015,7 @@ namespace System.Security.Cryptography.X509Certificates
 
             while (i < n)
             {
-                while (i < n && (dn[i] == ' ' || dn[i] == ',' || dn[i] == ';')) i++;
+                while (i < n && (dn[i] == ' ' || dn[i] == ',' || dn[i] == ';' || dn[i] == '+')) i++;
                 if (i >= n) break;
 
                 int eq = dn.IndexOf('=', i);
@@ -1049,12 +1049,12 @@ namespace System.Security.Cryptography.X509Certificates
                         }
                     }
                     val = sb.ToString();
-                    while (i < n && dn[i] != ',' && dn[i] != ';') i++;
+                    while (i < n && dn[i] != ',' && dn[i] != ';' && dn[i] != '+') i++;
                 }
                 else
                 {
                     var sb = new StringBuilder();
-                    while (i < n && dn[i] != ',' && dn[i] != ';')
+                    while (i < n && dn[i] != ',' && dn[i] != ';' && dn[i] != '+')
                     {
                         if (dn[i] == '\\' && i + 1 < n)
                         {

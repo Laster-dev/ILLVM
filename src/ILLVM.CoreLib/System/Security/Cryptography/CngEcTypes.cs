@@ -29,6 +29,12 @@ namespace System.Security.Cryptography
             _provider = CngProvider.MicrosoftSoftwareKeyStorageProvider;
         }
 
+        internal void SetNativeHandlesInternal(SafeNCryptKeyHandle keyHandle, SafeNCryptProviderHandle providerHandle)
+        {
+            _keyHandle = keyHandle;
+            _providerHandle = providerHandle;
+        }
+
         public SafeNCryptKeyHandle Handle
         {
             get

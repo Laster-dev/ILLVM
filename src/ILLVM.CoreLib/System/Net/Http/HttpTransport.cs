@@ -35,6 +35,8 @@ namespace System.Net.Http
         {
             public Stream Stream = null!;
             public Socket? Socket;
+            public Http2Connection? Http2;
+            public bool IsHttp2;
             public DateTime CreatedUtc;
             public DateTime LastUsedUtc;
             public long Id;
@@ -49,6 +51,25 @@ namespace System.Net.Http
         private readonly object _poolLock = new object();
         private long _nextConnectionId;
         private readonly Dictionary<string, int> _connectionCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        private static List<(string Name, string Value)> ParseRawHeaderLines(string? headersRaw)
+        {
+            var list = new List<(string, string)>();
+            if (string.IsNullOrEmpty(headersRaw)) return list;
+            string raw = headersRaw!;
+            int pos = 0;
+            while (pos < raw.Length)
+            {
+                int nl = raw.IndexOf('\n', pos);
+                int end = nl >= 0 ? nl : raw.Length;
+                string line = raw.Substring(pos, end - pos).Trim('\r', ' ');
+                pos = nl >= 0 ? nl + 1 : raw.Length;
+                int colon = line.IndexOf(':');
+                if (colon > 0)
+                    list.Add((line.Substring(0, colon).Trim(), line.Substring(colon + 1).Trim()));
+            }
+            return list;
+        }
 
         internal bool SendTransport(
             HttpRequestMessage request,
@@ -66,6 +87,20 @@ namespace System.Net.Http
             if (timeoutMs <= 0) timeoutMs = 100000;
 
             bool isHttps = string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase);
+            if (isHttps && request.Version != null && request.Version.Major >= 3)
+            {
+                if (Http3Connection.IsSupported)
+                {
+                    var h3Headers = ParseRawHeaderLines(headersRaw);
+                    using var h3 = Http3Connection.Connect(uri, cancellationToken);
+                    h3.SendRequest(method, uri, h3Headers, body, out statusCode, out respHeadersRaw, out respBody);
+                    return true;
+                }
+                if (request.VersionPolicy == HttpVersionPolicy.RequestVersionExact)
+                {
+                    throw new HttpRequestException("HTTP/3 was explicitly requested (RequestVersionExact), but msquic.dll is not available on this machine.");
+                }
+            }
             IWebProxy? proxy = null;
             Uri? proxyUri = null;
             if (UseProxy)
@@ -129,7 +164,41 @@ namespace System.Net.Http
                             {
                                 connection.Stream = AuthenticateTls(request, connection.Stream, uri, cancellationToken);
                             }
+                            if (connection.Stream is SslStream sslConn &&
+                                sslConn.NegotiatedApplicationProtocol.Equals(SslApplicationProtocol.Http2))
+                            {
+                                connection.IsHttp2 = true;
+                                connection.Http2 = new Http2Connection(connection.Stream);
+                            }
+                            else if (!isHttps && request.Version != null && request.Version.Major == 2 &&
+                                     request.VersionPolicy == HttpVersionPolicy.RequestVersionExact)
+                            {
+                                connection.IsHttp2 = true;
+                                connection.Http2 = new Http2Connection(connection.Stream);
+                            }
                             connection.SetupPending = false;
+                        }
+
+                        if (connection.IsHttp2 && connection.Http2 != null)
+                        {
+                            var h2Headers = ParseRawHeaderLines(headersRaw);
+                            if (!string.IsNullOrEmpty(authHeader))
+                                h2Headers.Add(("authorization", authHeader!));
+                            if (KeepAlivePingDelay > TimeSpan.Zero && connection.LastUsedUtc != default)
+                            {
+                                connection.Http2.SendPingAndWaitAck();
+                            }
+                            connection.Http2.SendRequest(method, uri, h2Headers, body, out statusCode, out respHeadersRaw, out respBody);
+                            if (!connection.Http2.IsClosed)
+                            {
+                                connection.LastUsedUtc = DateTime.UtcNow;
+                                ReturnConnection(connection);
+                            }
+                            else
+                            {
+                                DisposeConnection(connection);
+                            }
+                            return true;
                         }
 
                         string target;
@@ -407,7 +476,9 @@ namespace System.Net.Http
                                             now - c.LastUsedUtc > PooledConnectionIdleTimeout) ||
                                            (PooledConnectionLifetime > TimeSpan.Zero &&
                                             now - c.CreatedUtc > PooledConnectionLifetime);
-                            bool socketClosed = !IsPooledConnectionHealthy(c, now);
+                            bool socketClosed = c.IsHttp2
+                                ? (c.Http2 == null || c.Http2.IsClosed)
+                                : !IsPooledConnectionHealthy(c, now);
                             if (expired || socketClosed)
                             {
                                 list.RemoveAt(i);
@@ -549,7 +620,22 @@ namespace System.Net.Http
                 };
             }
             var ssl = new SslStream(inner, leaveInnerStreamOpen: false, validation);
-            ssl.AuthenticateAsClient(uri.DnsSafeHost, ClientCertificates, SslProtocols, CheckCertificateRevocationList);
+            if (request.Version != null && request.Version.Major >= 2)
+            {
+                var sslOpts = new SslClientAuthenticationOptions
+                {
+                    TargetHost = uri.DnsSafeHost,
+                    ClientCertificates = ClientCertificates,
+                    EnabledSslProtocols = SslProtocols,
+                    CertificateRevocationCheckMode = CheckCertificateRevocationList ? X509RevocationMode.Online : X509RevocationMode.NoCheck,
+                    ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http2, SslApplicationProtocol.Http11 }
+                };
+                ssl.AuthenticateAsClient(sslOpts);
+            }
+            else
+            {
+                ssl.AuthenticateAsClient(uri.DnsSafeHost, ClientCertificates, SslProtocols, CheckCertificateRevocationList);
+            }
             return ssl;
         }
 

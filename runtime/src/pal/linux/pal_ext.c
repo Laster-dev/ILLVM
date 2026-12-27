@@ -717,3 +717,30 @@ int32_t illvm_ws_query_close_status(void* handle, int32_t* outStatus, IllvmStrin
     return 0;
 }
 void illvm_ws_dispose(void* handle) { (void)handle; }
+
+/* Stage B cross-platform stubs (Win32 crypt32/ncrypt/schannel ALPN/msquic parity) */
+int64_t illvm_x509_store_open(void* storeName, int32_t location, int32_t openFlags) { (void)storeName; (void)location; (void)openFlags; return 0; }
+void illvm_x509_store_close(int64_t hStore) { (void)hStore; }
+int64_t illvm_x509_store_enum_next(int64_t hStore, int64_t prevCertCtx) { (void)hStore; (void)prevCertCtx; return 0; }
+void* illvm_x509_cert_get_raw_der(int64_t certCtx) { (void)certCtx; return illvm_array_alloc(0, 1, 0); }
+int32_t illvm_x509_store_add(int64_t hStore, void* derBytes) { (void)hStore; (void)derBytes; return 0; }
+int32_t illvm_x509_store_remove(int64_t hStore, void* derBytes) { (void)hStore; (void)derBytes; return 0; }
+int64_t illvm_x509_chain_build(void* leafDer, int32_t useMachine, int32_t revMode, int32_t revFlag, int64_t verifyTimeTicks, int32_t* outErrorStatus) { (void)leafDer; (void)useMachine; (void)revMode; (void)revFlag; (void)verifyTimeTicks; if (outErrorStatus) *outErrorStatus = 0; return 0; }
+int32_t illvm_x509_chain_get_element_count(int64_t hChain) { (void)hChain; return 0; }
+void* illvm_x509_chain_get_element_der(int64_t hChain, int32_t index, int32_t* outErrorStatus) { (void)hChain; (void)index; if (outErrorStatus) *outErrorStatus = 0; return illvm_array_alloc(0, 1, 0); }
+void illvm_x509_chain_free(int64_t hChain) { (void)hChain; }
+int64_t illvm_ncrypt_open_provider(void* providerName) { (void)providerName; return 0; }
+int64_t illvm_ncrypt_open_key(int64_t hProv, void* keyName, int32_t openFlags) { (void)hProv; (void)keyName; (void)openFlags; return 0; }
+int64_t illvm_ncrypt_create_key(int64_t hProv, void* algName, void* keyName, int32_t flags) { (void)hProv; (void)algName; (void)keyName; (void)flags; return 0; }
+int32_t illvm_ncrypt_finalize_key(int64_t hKey) { (void)hKey; return 0; }
+void illvm_ncrypt_free_object(int64_t hObject) { (void)hObject; }
+void* illvm_ncrypt_get_string_prop(int64_t hObj, void* propName) { (void)hObj; (void)propName; return illvm_string_alloc(0); }
+void* illvm_ncrypt_export_key(int64_t hKey, void* blobType) { (void)hKey; (void)blobType; return illvm_array_alloc(0, 1, 0); }
+int64_t illvm_ncrypt_secret_agreement(int64_t hPrivKey, int64_t hPubKey) { (void)hPrivKey; (void)hPubKey; return 0; }
+int64_t illvm_csp_acquire_context(void* container, void* provider, int32_t provType, int32_t flags) { (void)container; (void)provider; (void)provType; (void)flags; return 0; }
+void illvm_csp_release_context(int64_t hProv) { (void)hProv; }
+int32_t illvm_tls_set_alpn(int64_t ctx, void* alpnWireList) { (void)ctx; (void)alpnWireList; return 0; }
+void* illvm_tls_get_alpn(int64_t ctx) { (void)ctx; return illvm_string_alloc(0); }
+int32_t illvm_quic_is_supported(void) { return 0; }
+int64_t illvm_quic_open_api(void) { return 0; }
+void illvm_quic_close_api(int64_t apiHandle) { (void)apiHandle; }

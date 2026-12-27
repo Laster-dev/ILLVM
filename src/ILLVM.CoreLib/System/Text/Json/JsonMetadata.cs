@@ -48,7 +48,7 @@ namespace System.Text.Json.Serialization.Metadata
                 || type == typeof(JsonDocument) || type == typeof(JsonElement)
                 || type == typeof(JsonNode) || type == typeof(JsonObject)
                 || type == typeof(JsonArray) || type == typeof(JsonValue)) return false;
-            if (type.IsPrimitive || type.IsEnum || type.IsValueType || type.IsArray || type.IsAbstract || type.IsInterface) return false;
+            if (type.IsPrimitive || type.IsEnum || type.IsValueType || type.IsArray) return false;
             string ns = type.Namespace;
             if (ns != null && (ns == "System.Collections" || ns.StartsWith("System.Collections.", StringComparison.Ordinal) || ns == "System.Linq"))
                 return false;
@@ -58,12 +58,20 @@ namespace System.Text.Json.Serialization.Metadata
 
         private static void PopulateObjectMetadata(JsonTypeInfo info, Type type, JsonSerializerOptions options)
         {
-            PropertyInfo[] allProps = type.GetProperties();
-            for (int i = 0; i < allProps.Length; i++)
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
+            var hierarchy = new List<Type>();
+            for (Type cur = type; cur != null && cur != typeof(object); cur = cur.BaseType)
+                hierarchy.Add(cur);
+            for (int h = hierarchy.Count - 1; h >= 0; h--)
             {
-                PropertyInfo p = allProps[i];
-                if (p is RuntimePropertyInfo rp && rp.IsStatic) continue;
-                AddPropertyMetadata(info, p, options);
+                PropertyInfo[] allProps = hierarchy[h].GetProperties();
+                for (int i = 0; i < allProps.Length; i++)
+                {
+                    PropertyInfo p = allProps[i];
+                    if (p is RuntimePropertyInfo rp && rp.IsStatic) continue;
+                    if (seenNames.Add(p.Name))
+                        AddPropertyMetadata(info, p, options);
+                }
             }
 
             ConstructorInfo[] ctors = type.GetConstructors();

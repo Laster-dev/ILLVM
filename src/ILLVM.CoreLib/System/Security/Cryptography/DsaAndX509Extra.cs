@@ -342,8 +342,12 @@ namespace System.Security.Cryptography
 
     public sealed partial class DSACng
     {
+        private CngKey? _key;
+
         public DSACng(CngKey key)
-            => throw new PlatformNotSupportedException("DSACng(CngKey) requires native NCrypt interop.");
+        {
+            _key = key ?? throw new ArgumentNullException(nameof(key));
+        }
 
         public override bool TryExportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, PbeParameters pbeParameters, Span<byte> destination, out int bytesWritten)
             => base.TryExportEncryptedPkcs8PrivateKey(passwordBytes, pbeParameters, destination, out bytesWritten);
@@ -380,7 +384,7 @@ namespace System.Security.Cryptography
             }
         }
 
-        public CngKey Key => throw new PlatformNotSupportedException("DSACng Key property requires native NCrypt interop.");
+        public CngKey Key => _key ??= CngKey.Create(new CngAlgorithm("DSA"));
 
         public override KeySizes[] LegalKeySizes => new[] { new KeySizes(512, 1024, 64), new KeySizes(2048, 3072, 1024) };
 
@@ -395,11 +399,26 @@ namespace System.Security.Cryptography
     {
         private static volatile bool s_useMachineKeyStore;
 
+        private CspParameters? _cspParameters;
+        private long _cspHandle;
+
         public DSACryptoServiceProvider(CspParameters parameters)
-            => throw new PlatformNotSupportedException("CSP parameter-based DSA key containers require native CryptoAPI interop.");
+            : this(1024, parameters)
+        {
+        }
 
         public DSACryptoServiceProvider(int dwKeySize, CspParameters parameters)
-            => throw new PlatformNotSupportedException("CSP parameter-based DSA key containers require native CryptoAPI interop.");
+            : this(dwKeySize)
+        {
+            _cspParameters = parameters ?? new CspParameters(13);
+            const int CRYPT_VERIFYCONTEXT = unchecked((int)0xF0000000);
+            int provType = _cspParameters.ProviderType != 0 ? _cspParameters.ProviderType : 13; // PROV_DSS_DH
+            _cspHandle = NCryptWin32Native.illvm_csp_acquire_context(
+                _cspParameters.KeyContainerName,
+                _cspParameters.ProviderName,
+                provType,
+                string.IsNullOrEmpty(_cspParameters.KeyContainerName) ? CRYPT_VERIFYCONTEXT : 0);
+        }
 
         public bool VerifyData(byte[] buffer, byte[] signature)
             => VerifyData(buffer, signature, HashAlgorithmName.SHA1);
@@ -468,7 +487,7 @@ namespace System.Security.Cryptography
         public byte[] SignData(byte[] buffer, int offset, int count)
             => SignData(buffer, offset, count, HashAlgorithmName.SHA1);
 
-        public CspKeyContainerInfo CspKeyContainerInfo => throw new PlatformNotSupportedException("Legacy CryptoAPI DSA CSP container info is not supported.");
+        public CspKeyContainerInfo CspKeyContainerInfo => new CspKeyContainerInfo(_cspParameters ?? new CspParameters(13));
 
         public override KeySizes[] LegalKeySizes => new[] { new KeySizes(512, 1024, 64) };
 

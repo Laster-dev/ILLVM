@@ -6,15 +6,49 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace System.Security.Cryptography
 {
     public sealed partial class AesCng
     {
-        public AesCng(CngKey key) => throw new PlatformNotSupportedException();
-        public AesCng(string keyName) => throw new PlatformNotSupportedException();
-        public AesCng(string keyName, CngProvider provider) => throw new PlatformNotSupportedException();
-        public AesCng(string keyName, CngProvider provider, CngKeyOpenOptions openOptions) => throw new PlatformNotSupportedException();
+        private CngKey? _cngKey;
+
+        public AesCng(CngKey key) : this()
+        {
+            _cngKey = key ?? throw new ArgumentNullException(nameof(key));
+            if (key.KeySize is 128 or 192 or 256) KeySize = key.KeySize;
+        }
+
+        public AesCng(string keyName)
+            : this(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.None)
+        {
+        }
+
+        public AesCng(string keyName, CngProvider provider)
+            : this(keyName, provider, CngKeyOpenOptions.None)
+        {
+        }
+
+        public AesCng(string keyName, CngProvider provider, CngKeyOpenOptions openOptions) : this()
+        {
+            if (string.IsNullOrEmpty(keyName)) throw new ArgumentNullException(nameof(keyName));
+            if (provider == null) throw new ArgumentNullException(nameof(provider));
+            long hProv = NCryptWin32Native.illvm_ncrypt_open_provider(provider.Provider);
+            if (hProv == 0) throw new CryptographicException("Unable to open CNG storage provider '" + provider.Provider + "'.");
+            long hKey = NCryptWin32Native.illvm_ncrypt_open_key(hProv, keyName, (int)openOptions);
+            if (hKey == 0)
+            {
+                NCryptWin32Native.illvm_ncrypt_free_object(hProv);
+                throw new CryptographicException("Key '" + keyName + "' does not exist in CNG provider '" + provider.Provider + "'.");
+            }
+            var kh = new SafeNCryptKeyHandle();
+            kh.SetNativeHandleInternal(new IntPtr(hKey));
+            var ph = new SafeNCryptProviderHandle();
+            ph.SetNativeHandleInternal(new IntPtr(hProv));
+            _cngKey = CngKey.Create(new CngAlgorithm("AES"), keyName);
+            _cngKey.SetNativeHandlesInternal(kh, ph);
+        }
     }
 
     public sealed partial class CngAlgorithm

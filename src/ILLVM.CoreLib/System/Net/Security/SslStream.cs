@@ -89,6 +89,12 @@ namespace System.Net.Security
         [DllImport("illvm_runtime", EntryPoint = "illvm_tls_client_create_ex")]
         private static extern long NativeClientCreateEx(int ignoreCertErrors, uint enabledSslProtocols, int checkRevocation, long[] clientCertHandles);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_tls_set_alpn")]
+        private static extern int NativeSetAlpn(long ctx, byte[] alpnWireList);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_tls_get_alpn")]
+        private static extern string NativeGetAlpn(long ctx);
+
         [DllImport("illvm_runtime", EntryPoint = "illvm_tls_server_create_ex")]
         private static extern long NativeServerCreateEx(long certContextHandle, int requireClientCert, uint enabledSslProtocols, int checkRevocation);
 
@@ -602,6 +608,22 @@ namespace System.Net.Security
 
                 byte[] handshakeOut = new byte[HandshakeOutBufSize];
 
+                if (appProtocols != null && appProtocols.Count > 0)
+                {
+                    using var alpnMs = new MemoryStream(32);
+                    for (int i = 0; i < appProtocols.Count; i++)
+                    {
+                        var protoSpan = appProtocols[i].Protocol.Span;
+                        if (protoSpan.Length > 0 && protoSpan.Length <= 255)
+                        {
+                            alpnMs.WriteByte((byte)protoSpan.Length);
+                            for (int j = 0; j < protoSpan.Length; j++) alpnMs.WriteByte(protoSpan[j]);
+                        }
+                    }
+                    byte[] wire = alpnMs.ToArray();
+                    if (wire.Length > 0) NativeSetAlpn(ctx, wire);
+                }
+
                 int status = NativeHandshakeStep(
                     ctx,
                     targetHost,
@@ -669,6 +691,11 @@ namespace System.Net.Security
                 }
 
                 CaptureRemoteCertificate(ctx);
+                string negotiatedAlpn = NativeGetAlpn(ctx);
+                if (!string.IsNullOrEmpty(negotiatedAlpn))
+                {
+                    _negotiatedApplicationProtocol = new SslApplicationProtocol(negotiatedAlpn);
+                }
                 int protoBits = NativeGetProtocol(ctx);
                 _sslProtocol = MapProtocol(protoBits);
                 _targetHostName = targetHost;

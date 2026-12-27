@@ -611,9 +611,19 @@ namespace Microsoft.Win32.SafeHandles
             SetHandle(handle);
         }
 
+        private bool _isNativeNCryptHandle;
+
         protected override bool ReleaseHandle()
         {
             return ReleaseNativeHandle();
+        }
+
+        internal bool IsNativeNCryptHandle => _isNativeNCryptHandle;
+
+        internal void SetNativeHandleInternal(IntPtr value)
+        {
+            _isNativeNCryptHandle = value != IntPtr.Zero && value != new IntPtr(-1);
+            SetHandle(value);
         }
 
         protected abstract bool ReleaseNativeHandle();
@@ -631,7 +641,12 @@ namespace Microsoft.Win32.SafeHandles
             ArgumentNullException.ThrowIfNull(parentHandle);
         }
 
-        protected override bool ReleaseNativeHandle() => true;
+        protected override bool ReleaseNativeHandle()
+        {
+            if (IsNativeNCryptHandle && handle != IntPtr.Zero && handle != new IntPtr(-1))
+                NCryptWin32Native.illvm_ncrypt_free_object(handle.ToInt64());
+            return true;
+        }
     }
 
     public sealed class SafeNCryptProviderHandle : SafeNCryptHandle
@@ -640,7 +655,12 @@ namespace Microsoft.Win32.SafeHandles
         {
         }
 
-        protected override bool ReleaseNativeHandle() => true;
+        protected override bool ReleaseNativeHandle()
+        {
+            if (IsNativeNCryptHandle && handle != IntPtr.Zero && handle != new IntPtr(-1))
+                NCryptWin32Native.illvm_ncrypt_free_object(handle.ToInt64());
+            return true;
+        }
     }
 
     public sealed class SafeNCryptSecretHandle : SafeNCryptHandle
@@ -649,7 +669,12 @@ namespace Microsoft.Win32.SafeHandles
         {
         }
 
-        protected override bool ReleaseNativeHandle() => true;
+        protected override bool ReleaseNativeHandle()
+        {
+            if (IsNativeNCryptHandle && handle != IntPtr.Zero && handle != new IntPtr(-1))
+                NCryptWin32Native.illvm_ncrypt_free_object(handle.ToInt64());
+            return true;
+        }
     }
 
     public sealed partial class SafeX509ChainHandle : SafeHandleZeroOrMinusOneIsInvalid
@@ -667,6 +692,11 @@ namespace Microsoft.Win32.SafeHandles
             SetHandle(handle);
         }
 
-        protected override bool ReleaseHandle() => true;
+        protected override bool ReleaseHandle()
+        {
+            if (handle != IntPtr.Zero && handle != new IntPtr(-1))
+                X509Win32Native.illvm_x509_chain_free(handle.ToInt64());
+            return true;
+        }
     }
 }

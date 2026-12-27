@@ -55,10 +55,14 @@ typedef void*        HMODULE;
 #define SECBUFFER_EXTRA                         5u
 #define SECBUFFER_STREAM_TRAILER                6u
 #define SECBUFFER_STREAM_HEADER                 7u
+#define SECBUFFER_APPLICATION_PROTOCOLS         18u
 
 #define SECPKG_ATTR_STREAM_SIZES                4u
+#define SECPKG_ATTR_APPLICATION_PROTOCOL        35u
 #define SECPKG_ATTR_CONNECTION_INFO             0x5Au
 #define SCHANNEL_SHUTDOWN                       1u
+#define SEC_ALPN_EXT_ALPN                       2u
+#define SEC_ALPN_STATUS_SUCCESS                 1u
 
 #define SEC_E_OK                                ((SECURITY_STATUS)0x00000000)
 #define SEC_I_CONTINUE_NEEDED                   ((SECURITY_STATUS)0x00090312)
@@ -229,6 +233,8 @@ typedef struct IllvmTlsContext {
     int32_t            ignoreCertErrors;
     BYTE*              decryptScratch;
     size_t             decryptScratchCap;
+    BYTE*              alpnBuf;
+    uint32_t           alpnBufLen;
 } IllvmTlsContext;
 
 static SecSchannelApi   g_sec;
@@ -472,6 +478,14 @@ int32_t illvm_tls_client_handshake_step(
 
         inDesc.ulVersion = SECBUFFER_VERSION;
         inDesc.cBuffers  = 2u;
+        inDesc.pBuffers  = inBuffers;
+        pInDesc = &inDesc;
+    } else if (c->alpnBuf && c->alpnBufLen > 0u) {
+        inBuffers[0].cbBuffer   = (ULONG)c->alpnBufLen;
+        inBuffers[0].BufferType = SECBUFFER_APPLICATION_PROTOCOLS;
+        inBuffers[0].pvBuffer   = (void*)c->alpnBuf;
+        inDesc.ulVersion = SECBUFFER_VERSION;
+        inDesc.cBuffers  = 1u;
         inDesc.pBuffers  = inBuffers;
         pInDesc = &inDesc;
     }
@@ -814,7 +828,51 @@ void illvm_tls_destroy(int64_t ctx) {
         c->decryptScratch = (BYTE*)0;
         c->decryptScratchCap = 0u;
     }
+    if (c->alpnBuf) {
+        illvm_pal_free(c->alpnBuf);
+        c->alpnBuf = (BYTE*)0;
+        c->alpnBufLen = 0u;
+    }
     illvm_pal_free(c);
+}
+
+int32_t illvm_tls_set_alpn(int64_t ctx, IllvmArray* alpnWireList) {
+    if (ctx == 0 || !alpnWireList || alpnWireList->length <= 0) return 0;
+    IllvmTlsContext* c = (IllvmTlsContext*)(uintptr_t)ctx;
+    uint32_t listLen = (uint32_t)alpnWireList->length;
+    uint32_t entrySize = 4u + 2u + listLen;
+    uint32_t totalSize = 4u + entrySize;
+    BYTE* buf = (BYTE*)illvm_pal_alloc((size_t)totalSize);
+    if (!buf) return 0;
+    *(uint32_t*)(buf + 0) = entrySize;
+    *(uint32_t*)(buf + 4) = SEC_ALPN_EXT_ALPN;
+    *(uint16_t*)(buf + 8) = (uint16_t)listLen;
+    tls_copy_mem(buf + 10, (const BYTE*)(alpnWireList + 1), (size_t)listLen);
+    if (c->alpnBuf) illvm_pal_free(c->alpnBuf);
+    c->alpnBuf = buf;
+    c->alpnBufLen = totalSize;
+    return 1;
+}
+
+IllvmString* illvm_tls_get_alpn(int64_t ctx) {
+    if (ctx == 0 || !tls_ensure_init()) return illvm_string_alloc(0);
+    IllvmTlsContext* c = (IllvmTlsContext*)(uintptr_t)ctx;
+    if (!c->hasContext) return illvm_string_alloc(0);
+    typedef struct _ILLVM_SEC_ALPN_RESULT {
+        uint32_t ProtoNegoStatus;
+        uint32_t ProtoNegoExt;
+        uint8_t  ProtocolIdSize;
+        uint8_t  ProtocolId[255];
+    } ILLVM_SEC_ALPN_RESULT;
+    ILLVM_SEC_ALPN_RESULT res;
+    tls_zero_mem(&res, sizeof(res));
+    SECURITY_STATUS st = g_sec.QueryContextAttributesW(&c->hCtx, SECPKG_ATTR_APPLICATION_PROTOCOL, &res);
+    if (st != SEC_E_OK || res.ProtoNegoStatus != SEC_ALPN_STATUS_SUCCESS || res.ProtocolIdSize == 0u) {
+        return illvm_string_alloc(0);
+    }
+    WCHAR wbuf[256];
+    for (uint32_t i = 0; i < res.ProtocolIdSize; i++) wbuf[i] = (WCHAR)res.ProtocolId[i];
+    return illvm_string_from_utf16(wbuf, (int32_t)res.ProtocolIdSize);
 }
 
 #define ASC_REQ_SEQUENCE_DETECT   0x00000008u
