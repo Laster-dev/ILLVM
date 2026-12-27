@@ -75,9 +75,92 @@ namespace System.Net.Http
             }
             stream.CompleteWrites();
 
-            statusCode = 200;
-            respHeadersRaw = string.Empty;
-            respBody = Array.Empty<byte>();
+            // Read RFC 9114 response frames (HEADERS=0x01, DATA=0x00)
+            statusCode = 0;
+            var hdrSb = new StringBuilder();
+            using var bodyMs = new MemoryStream();
+            while (TryReadVarInt(stream, out long frameType) && TryReadVarInt(stream, out long frameLen))
+            {
+                byte[] payload = frameLen > 0 ? new byte[frameLen] : Array.Empty<byte>();
+                if (frameLen > 0 && !ReadExact(stream, payload, (int)frameLen)) break;
+                if (frameType == 0x01 && payload.Length >= 2)
+                {
+                    DecodeQpackResponseHeaders(payload, ref statusCode, hdrSb);
+                }
+                else if (frameType == 0x00 && payload.Length > 0)
+                {
+                    bodyMs.Write(payload, 0, payload.Length);
+                }
+            }
+            respHeadersRaw = hdrSb.ToString();
+            respBody = bodyMs.ToArray();
+        }
+
+        private static bool TryReadVarInt(Stream s, out long value)
+        {
+            int b0 = s.ReadByte();
+            if (b0 < 0) { value = 0; return false; }
+            int prefix = b0 >> 6;
+            int len = 1 << prefix;
+            long v = b0 & 0x3F;
+            for (int i = 1; i < len; i++)
+            {
+                int bi = s.ReadByte();
+                if (bi < 0) { value = 0; return false; }
+                v = (v << 8) | (uint)bi;
+            }
+            value = v;
+            return true;
+        }
+
+        private static bool ReadExact(Stream s, byte[] buf, int count)
+        {
+            int off = 0;
+            while (off < count)
+            {
+                int n = s.Read(buf, off, count - off);
+                if (n <= 0) return false;
+                off += n;
+            }
+            return true;
+        }
+
+        private static void DecodeQpackResponseHeaders(byte[] payload, ref int statusCode, StringBuilder hdrSb)
+        {
+            int pos = 2; // skip Required Insert Count & Delta Base
+            while (pos < payload.Length)
+            {
+                byte b = payload[pos];
+                if ((b & 0xC0) == 0xC0) // Indexed Static Table Field Line
+                {
+                    int idx = b & 0x3F;
+                    pos++;
+                    if (idx == 25) statusCode = 200;
+                    else if (idx == 24) statusCode = 103;
+                    else if (idx == 26) statusCode = 304;
+                    else if (idx == 27) statusCode = 404;
+                    else if (idx == 28) statusCode = 503;
+                }
+                else if ((b & 0xE0) == 0x20) // Literal Field Line With Literal Name
+                {
+                    int nLen = b & 0x07;
+                    pos++;
+                    if (pos + nLen > payload.Length) break;
+                    string name = Encoding.UTF8.GetString(payload, pos, nLen);
+                    pos += nLen;
+                    if (pos >= payload.Length) break;
+                    int vLen = payload[pos++] & 0x7F;
+                    if (pos + vLen > payload.Length) break;
+                    string val = Encoding.UTF8.GetString(payload, pos, vLen);
+                    pos += vLen;
+                    if (name == ":status") int.TryParse(val, out statusCode);
+                    else if (!name.StartsWith(':')) hdrSb.Append(name).Append(": ").Append(val).Append("\r\n");
+                }
+                else
+                {
+                    pos++;
+                }
+            }
         }
 
         private static byte[] EncodeQpackRequestHeaders(string method, Uri uri, IList<(string Name, string Value)> headers)

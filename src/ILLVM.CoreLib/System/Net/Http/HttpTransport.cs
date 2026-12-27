@@ -48,6 +48,7 @@ namespace System.Net.Http
         }
 
         private readonly Dictionary<string, List<PooledConnection>> _connectionPool = new Dictionary<string, List<PooledConnection>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, PooledConnection> _sharedHttp2Connections = new Dictionary<string, PooledConnection>(StringComparer.Ordinal);
         private readonly object _poolLock = new object();
         private long _nextConnectionId;
         private readonly Dictionary<string, int> _connectionCounts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -181,6 +182,10 @@ namespace System.Net.Http
 
                         if (connection.IsHttp2 && connection.Http2 != null)
                         {
+                            lock (_poolLock)
+                            {
+                                _sharedHttp2Connections[connection.Key] = connection;
+                            }
                             var h2Headers = ParseRawHeaderLines(headersRaw);
                             if (!string.IsNullOrEmpty(authHeader))
                                 h2Headers.Add(("authorization", authHeader!));
@@ -189,13 +194,14 @@ namespace System.Net.Http
                                 connection.Http2.SendPingAndWaitAck();
                             }
                             connection.Http2.SendRequest(method, uri, h2Headers, body, out statusCode, out respHeadersRaw, out respBody);
-                            if (!connection.Http2.IsClosed)
+                            connection.LastUsedUtc = DateTime.UtcNow;
+                            if (connection.Http2.IsClosed)
                             {
-                                connection.LastUsedUtc = DateTime.UtcNow;
-                                ReturnConnection(connection);
-                            }
-                            else
-                            {
+                                lock (_poolLock)
+                                {
+                                    if (_sharedHttp2Connections.TryGetValue(connection.Key, out var cur) && ReferenceEquals(cur, connection))
+                                        _sharedHttp2Connections.Remove(connection.Key);
+                                }
                                 DisposeConnection(connection);
                             }
                             return true;
@@ -463,6 +469,15 @@ namespace System.Net.Http
 
             lock (_poolLock)
             {
+                if (request.Version != null && request.Version.Major >= 2 &&
+                    _sharedHttp2Connections.TryGetValue(key, out PooledConnection? h2Shared))
+                {
+                    if (h2Shared.Http2 != null && !h2Shared.Http2.IsClosed)
+                        return h2Shared;
+                    _sharedHttp2Connections.Remove(key);
+                    DisposeConnection(h2Shared);
+                }
+
                 while (true)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -1018,7 +1033,17 @@ namespace System.Net.Http
 
         private void DisposeConnection(PooledConnection connection)
         {
+            var h2 = connection.Http2;
+            connection.Http2 = null;
+            if (h2 != null)
+            {
+                try { h2.Dispose(); } catch { }
+            }
             try { connection.Stream?.Dispose(); } catch { }
+            if (h2 != null)
+            {
+                try { h2.WaitReaderExit(500); } catch { }
+            }
             connection.Stream = null!;
             connection.Socket = null;
             if (connection.SlotHeld)
@@ -1053,17 +1078,21 @@ namespace System.Net.Http
 
         private void ClearConnectionPool()
         {
+            var toDispose = new List<PooledConnection>();
             lock (_poolLock)
             {
                 foreach (var kv in _connectionPool)
                 {
                     for (int i = 0; i < kv.Value.Count; i++)
-                    {
-                        DisposeConnection(kv.Value[i]);
-                    }
+                        toDispose.Add(kv.Value[i]);
                 }
                 _connectionPool.Clear();
+                foreach (var kv in _sharedHttp2Connections)
+                    toDispose.Add(kv.Value);
+                _sharedHttp2Connections.Clear();
             }
+            for (int i = 0; i < toDispose.Count; i++)
+                DisposeConnection(toDispose[i]);
         }
     }
 }

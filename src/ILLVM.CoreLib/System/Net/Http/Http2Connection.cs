@@ -384,9 +384,11 @@ namespace System.Net.Http
         private readonly object _writeLock = new object();
         private readonly object _stateLock = new object();
         private readonly Dictionary<int, StreamResponseState> _activeStreams = new Dictionary<int, StreamResponseState>();
+        private readonly ManualResetEventSlim _pingAckEvent = new ManualResetEventSlim(false);
+        private Thread? _readerThread;
         private int _nextStreamId = 1;
         private bool _prefaceSent;
-        private bool _closed;
+        private volatile bool _closed;
         private long _lastPingAckTicks;
 
         private sealed class StreamResponseState
@@ -424,6 +426,23 @@ namespace System.Net.Http
                 WriteFrameLocked(FrameSettings, 0, 0, settings, 0, settings.Length);
                 _stream.Flush();
                 _prefaceSent = true;
+                _readerThread = new Thread(ReadLoop) { IsBackground = true };
+                _readerThread.Start();
+            }
+        }
+
+        private void ReadLoop()
+        {
+            try
+            {
+                while (!_closed)
+                {
+                    ReadAndDispatchOneFrame();
+                }
+            }
+            catch (Exception ex)
+            {
+                FailAll(ex);
             }
         }
 
@@ -431,13 +450,13 @@ namespace System.Net.Http
         {
             EnsurePreface();
             byte[] payload = new byte[8] { 0x49, 0x4C, 0x4C, 0x56, 0x4D, 0x48, 0x32, 0x50 };
-            long before = Interlocked.Read(ref _lastPingAckTicks);
+            _pingAckEvent.Reset();
             lock (_writeLock)
             {
                 WriteFrameLocked(FramePing, 0, 0, payload, 0, 8);
                 _stream.Flush();
             }
-            PumpUntil(() => Interlocked.Read(ref _lastPingAckTicks) != before);
+            _pingAckEvent.Wait(10000);
             return !_closed;
         }
 
@@ -485,7 +504,7 @@ namespace System.Net.Http
                     _stream.Flush();
                 }
 
-                PumpUntil(() => state.Complete);
+                state.Done.Wait();
 
                 if (state.Error != null) throw state.Error;
                 statusCode = state.StatusCode;
@@ -498,14 +517,6 @@ namespace System.Net.Http
                 state.Done.Dispose();
                 state.Body.Dispose();
                 state.HeaderBlock.Dispose();
-            }
-        }
-
-        private void PumpUntil(Func<bool> predicate)
-        {
-            while (!predicate() && !_closed)
-            {
-                ReadAndDispatchOneFrame();
             }
         }
 
@@ -554,6 +565,7 @@ namespace System.Net.Http
                     else
                     {
                         Interlocked.Exchange(ref _lastPingAckTicks, DateTime.UtcNow.Ticks);
+                        _pingAckEvent.Set();
                     }
                     break;
 
@@ -659,6 +671,7 @@ namespace System.Net.Http
         private void FailAll(Exception ex)
         {
             _closed = true;
+            _pingAckEvent.Set();
             lock (_stateLock)
             {
                 foreach (var kv in _activeStreams)
@@ -701,9 +714,20 @@ namespace System.Net.Http
             return true;
         }
 
+        public void WaitReaderExit(int timeoutMs)
+        {
+            var t = _readerThread;
+            _readerThread = null;
+            if (t != null)
+            {
+                try { t.Join(timeoutMs); } catch { }
+            }
+        }
+
         public void Dispose()
         {
             _closed = true;
+            _pingAckEvent.Set();
         }
     }
 }

@@ -20,6 +20,24 @@ namespace System.Net.Quic
 
         [DllImport("illvm_runtime")]
         internal static extern void illvm_quic_close_api(long apiHandle);
+
+        [DllImport("illvm_runtime")]
+        internal static extern long illvm_quic_connect(string host, int port, string alpn, int ignoreCertErrors, int timeoutMs);
+
+        [DllImport("illvm_runtime")]
+        internal static extern void illvm_quic_close_conn(long hConn, long errorCode);
+
+        [DllImport("illvm_runtime")]
+        internal static extern long illvm_quic_stream_open(long hConn, int isUnidirectional);
+
+        [DllImport("illvm_runtime")]
+        internal static extern int illvm_quic_stream_send(long hStream, byte[] data, int offset, int count, int fin);
+
+        [DllImport("illvm_runtime")]
+        internal static extern int illvm_quic_stream_recv(long hStream, byte[] buffer, int offset, int count);
+
+        [DllImport("illvm_runtime")]
+        internal static extern void illvm_quic_stream_close(long hStream);
     }
 
     public enum QuicError
@@ -108,35 +126,62 @@ namespace System.Net.Quic
 
     public sealed class QuicStream : Stream
     {
-        private readonly MemoryStream _buffer = new MemoryStream();
+        private long _nativeStream;
         private bool _disposed;
 
-        internal QuicStream(long id, QuicStreamType type)
+        internal QuicStream(long id, QuicStreamType type, long nativeStream)
         {
             Id = id;
             Type = type;
+            _nativeStream = nativeStream;
         }
 
         public long Id { get; }
         public QuicStreamType Type { get; }
-        public override bool CanRead => !_disposed;
+        public override bool CanRead => !_disposed && Type == QuicStreamType.Bidirectional;
         public override bool CanSeek => false;
         public override bool CanWrite => !_disposed;
-        public override long Length => _buffer.Length;
-        public override long Position { get => _buffer.Position; set => throw new NotSupportedException(); }
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
-        public void CompleteWrites() { }
-        public void Abort(QuicAbortDirection abortDirection, long errorCode) { }
-        public override void Flush() => _buffer.Flush();
-        public override int Read(byte[] buffer, int offset, int count) => _buffer.Read(buffer, offset, count);
-        public override void Write(byte[] buffer, int offset, int count) => _buffer.Write(buffer, offset, count);
+        public void CompleteWrites()
+        {
+            if (!_disposed && _nativeStream != 0)
+                QuicNative.illvm_quic_stream_send(_nativeStream, Array.Empty<byte>(), 0, 0, fin: 1);
+        }
+
+        public void Abort(QuicAbortDirection abortDirection, long errorCode) => Dispose();
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(QuicStream));
+            if (_nativeStream == 0) return 0;
+            return QuicNative.illvm_quic_stream_recv(_nativeStream, buffer, offset, count);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(QuicStream));
+            if (_nativeStream == 0) return;
+            if (QuicNative.illvm_quic_stream_send(_nativeStream, buffer, offset, count, fin: 0) < 0)
+                throw new QuicException(QuicError.StreamAborted, null, "QUIC stream send failed.");
+        }
+
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
 
         protected override void Dispose(bool disposing)
         {
-            _disposed = true;
-            if (disposing) _buffer.Dispose();
+            if (!_disposed)
+            {
+                _disposed = true;
+                if (_nativeStream != 0)
+                {
+                    QuicNative.illvm_quic_stream_close(_nativeStream);
+                    _nativeStream = 0;
+                }
+            }
             base.Dispose(disposing);
         }
 
@@ -149,15 +194,15 @@ namespace System.Net.Quic
 
     public sealed class QuicConnection : IAsyncDisposable
     {
-        private long _apiHandle;
+        private long _nativeConn;
         private long _nextStreamId;
         private bool _disposed;
 
         public static bool IsSupported => QuicNative.illvm_quic_is_supported() != 0;
 
-        private QuicConnection(long apiHandle, IPEndPoint remoteEndPoint, SslApplicationProtocol negotiatedProtocol)
+        private QuicConnection(long nativeConn, IPEndPoint remoteEndPoint, SslApplicationProtocol negotiatedProtocol)
         {
-            _apiHandle = apiHandle;
+            _nativeConn = nativeConn;
             RemoteEndPoint = remoteEndPoint;
             LocalEndPoint = new IPEndPoint(IPAddress.Any, 0);
             NegotiatedApplicationProtocol = negotiatedProtocol;
@@ -174,40 +219,49 @@ namespace System.Net.Quic
             if (!IsSupported)
                 throw new PlatformNotSupportedException("QUIC is not supported on this machine because msquic.dll could not be loaded.");
 
-            long api = QuicNative.illvm_quic_open_api();
-            if (api == 0)
-                throw new QuicException(QuicError.InternalError, null, "Failed to initialize MsQuic API v2.");
-
             var remoteEp = options.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.Loopback, 443);
+            string host = !string.IsNullOrEmpty(options.ClientAuthenticationOptions?.TargetHost)
+                ? options.ClientAuthenticationOptions!.TargetHost!
+                : remoteEp.Address.ToString();
             var alpn = options.ClientAuthenticationOptions?.ApplicationProtocols != null &&
                        options.ClientAuthenticationOptions.ApplicationProtocols.Count > 0
                 ? options.ClientAuthenticationOptions.ApplicationProtocols[0]
                 : SslApplicationProtocol.Http3;
-            return new ValueTask<QuicConnection>(new QuicConnection(api, remoteEp, alpn));
+            string alpnStr = System.Text.Encoding.ASCII.GetString(alpn.Protocol.ToArray());
+            int timeoutMs = options.HandshakeTimeout > TimeSpan.Zero ? (int)options.HandshakeTimeout.TotalMilliseconds : 10000;
+
+            long hConn = QuicNative.illvm_quic_connect(host, remoteEp.Port, alpnStr, ignoreCertErrors: 0, timeoutMs);
+            if (hConn == 0)
+                throw new QuicException(QuicError.ConnectionRefused, null, $"QUIC connection to {host}:{remoteEp.Port} failed.");
+
+            return new ValueTask<QuicConnection>(new QuicConnection(hConn, remoteEp, alpn));
         }
 
         public ValueTask<QuicStream> OpenOutboundStreamAsync(QuicStreamType type, CancellationToken cancellationToken = default)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(QuicConnection));
             cancellationToken.ThrowIfCancellationRequested();
+            long hStream = QuicNative.illvm_quic_stream_open(_nativeConn, type == QuicStreamType.Unidirectional ? 1 : 0);
+            if (hStream == 0)
+                throw new QuicException(QuicError.StreamAborted, null, "Failed to open outbound QUIC stream.");
             long id = Interlocked.Add(ref _nextStreamId, 4) - 4;
-            return new ValueTask<QuicStream>(new QuicStream(id, type));
+            return new ValueTask<QuicStream>(new QuicStream(id, type, hStream));
         }
 
         public ValueTask CloseAsync(long errorCode, CancellationToken cancellationToken = default)
         {
-            DisposeCore();
+            DisposeCore(errorCode);
             return ValueTask.CompletedTask;
         }
 
-        private void DisposeCore()
+        private void DisposeCore(long errorCode = 0)
         {
             if (_disposed) return;
             _disposed = true;
-            if (_apiHandle != 0)
+            if (_nativeConn != 0)
             {
-                QuicNative.illvm_quic_close_api(_apiHandle);
-                _apiHandle = 0;
+                QuicNative.illvm_quic_close_conn(_nativeConn, errorCode);
+                _nativeConn = 0;
             }
         }
 

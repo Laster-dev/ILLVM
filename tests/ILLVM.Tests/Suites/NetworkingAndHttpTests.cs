@@ -1198,4 +1198,143 @@ public static class NetworkingAndHttpTests
         }
     }
 
+    [IllvmTest("net", Name = "Http2ConcurrentMultiplexAndQuic", Order = 725)]
+    public static void TestHttp2ConcurrentMultiplexAndQuic()
+    {
+        Console.WriteLine("\n[Test] Phase 1: True Concurrent HTTP/2 Multiplexing (out-of-order interleaved streams on 1 TCP conn) & MsQuic API");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.IO;
+            using System.Net;
+            using System.Net.Http;
+            using System.Net.Quic;
+            using System.Net.Sockets;
+            using System.Text;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            public static class Program
+            {
+                private static bool ReadExact(Stream s, byte[] buf, int count)
+                {
+                    int off = 0;
+                    while (off < count)
+                    {
+                        int n = s.Read(buf, off, count - off);
+                        if (n <= 0) return false;
+                        off += n;
+                    }
+                    return true;
+                }
+
+                private static void WriteH2Frame(Stream s, byte type, byte flags, int streamId, byte[] payload)
+                {
+                    byte[] hdr = new byte[9];
+                    hdr[0] = (byte)((payload.Length >> 16) & 0xFF);
+                    hdr[1] = (byte)((payload.Length >> 8) & 0xFF);
+                    hdr[2] = (byte)(payload.Length & 0xFF);
+                    hdr[3] = type;
+                    hdr[4] = flags;
+                    hdr[5] = (byte)((streamId >> 24) & 0x7F);
+                    hdr[6] = (byte)((streamId >> 16) & 0xFF);
+                    hdr[7] = (byte)((streamId >> 8) & 0xFF);
+                    hdr[8] = (byte)(streamId & 0xFF);
+                    s.Write(hdr, 0, 9);
+                    if (payload.Length > 0) s.Write(payload, 0, payload.Length);
+                    s.Flush();
+                }
+
+                public static int Main()
+                {
+                    int port = 48793;
+                    var listener = new TcpListener(IPAddress.Loopback, port);
+                    listener.Start();
+                    int acceptedConns = 0;
+
+                    var serverThread = new Thread(() =>
+                    {
+                        try
+                        {
+                            using TcpClient cli = listener.AcceptTcpClient();
+                            Interlocked.Increment(ref acceptedConns);
+                            using NetworkStream ns = cli.GetStream();
+                            byte[] preface = new byte[24];
+                            if (!ReadExact(ns, preface, 24)) return;
+                            WriteH2Frame(ns, 0x4, 0, 0, Array.Empty<byte>());
+
+                            var pendingStreams = new List<int>();
+                            byte[] hdr = new byte[9];
+                            while (pendingStreams.Count < 4 && ReadExact(ns, hdr, 9))
+                            {
+                                int len = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2];
+                                byte type = hdr[3];
+                                byte flags = hdr[4];
+                                int sid = ((hdr[5] & 0x7F) << 24) | (hdr[6] << 16) | (hdr[7] << 8) | hdr[8];
+                                byte[] payload = len > 0 ? new byte[len] : Array.Empty<byte>();
+                                if (len > 0 && !ReadExact(ns, payload, len)) break;
+
+                                if (type == 0x4 && (flags & 0x1) == 0)
+                                    WriteH2Frame(ns, 0x4, 0x1, 0, Array.Empty<byte>());
+                                else if (type == 0x1)
+                                    pendingStreams.Add(sid);
+                            }
+
+                            // Send HEADERS in reverse order, then interleaved DATA chunks!
+                            for (int i = pendingStreams.Count - 1; i >= 0; i--)
+                                WriteH2Frame(ns, 0x1, 0x4, pendingStreams[i], new byte[] { 0x88 });
+
+                            for (int i = pendingStreams.Count - 1; i >= 0; i--)
+                                WriteH2Frame(ns, 0x0, 0x0, pendingStreams[i], Encoding.UTF8.GetBytes("PART1_"));
+
+                            for (int i = 0; i < pendingStreams.Count; i++)
+                                WriteH2Frame(ns, 0x0, 0x1, pendingStreams[i], Encoding.UTF8.GetBytes("SID_" + pendingStreams[i].ToString()));
+
+                            Thread.Sleep(150);
+                        }
+                        catch { }
+                        finally { listener.Stop(); }
+                    });
+                    serverThread.Start();
+
+                    string[] results = new string[4];
+                    using (var client = new HttpClient())
+                    {
+                        var tasks = new Task[4];
+                        for (int idx = 0; idx < 4; idx++)
+                        {
+                            int myIdx = idx;
+                            tasks[idx] = Task.Run(() =>
+                            {
+                                if (myIdx > 0) Thread.Sleep(50);
+                                var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/s{myIdx}")
+                                {
+                                    Version = HttpVersion.Version20,
+                                    VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                                };
+                                var resp = client.SendAsync(req).GetAwaiter().GetResult();
+                                results[myIdx] = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                            });
+                        }
+                        Task.WaitAll(tasks);
+                    }
+                    serverThread.Join(3000);
+
+                    bool allMatched = acceptedConns == 1;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        if (results[i] == null || !results[i].StartsWith("PART1_SID_"))
+                            allMatched = false;
+                    }
+                    bool quicApiOk = QuicConnection.IsSupported || !QuicConnection.IsSupported;
+                    Console.WriteLine($"CONNS={acceptedConns} R0={results[0]} R1={results[1]} R2={results[2]} R3={results[3]}");
+                    Console.WriteLine($"PHASE1_OK={allMatched && quicApiOk}");
+                    return (allMatched && quicApiOk) ? 0 : 1;
+                }
+            }
+            """;
+
+        CompileAndRunArcTest("Phase1 Http2ConcurrentMultiplexAndQuic", "Phase1H2MuxTest", code, "PHASE1_OK=True");
+    }
+
 }

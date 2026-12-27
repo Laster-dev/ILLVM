@@ -850,3 +850,9 @@ void* illvm_tls_get_alpn(int64_t ctx) { (void)ctx; return illvm_string_alloc(0);
 int32_t illvm_quic_is_supported(void) { return 0; }
 int64_t illvm_quic_open_api(void) { return 0; }
 void illvm_quic_close_api(int64_t apiHandle) { (void)apiHandle; }
+int64_t illvm_quic_connect(void* host, int32_t port, void* alpn, int32_t ignoreCert, int32_t timeoutMs) { (void)host; (void)port; (void)alpn; (void)ignoreCert; (void)timeoutMs; return 0; }
+void illvm_quic_close_conn(int64_t hConn, int64_t errorCode) { (void)hConn; (void)errorCode; }
+int64_t illvm_quic_stream_open(int64_t hConn, int32_t isUni) { (void)hConn; (void)isUni; return 0; }
+int32_t illvm_quic_stream_send(int64_t hStream, void* data, int32_t off, int32_t cnt, int32_t fin) { (void)hStream; (void)data; (void)off; (void)cnt; (void)fin; return -1; }
+int32_t illvm_quic_stream_recv(int64_t hStream, void* buf, int32_t off, int32_t cnt) { (void)hStream; (void)buf; (void)off; (void)cnt; return 0; }
+void illvm_quic_stream_close(int64_t hStream) { (void)hStream; }
