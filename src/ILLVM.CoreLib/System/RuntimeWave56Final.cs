@@ -213,11 +213,46 @@ namespace System.Runtime.InteropServices
 
     public partial class SafeHandle
     {
+        private int _refCount = 1;
+
         public void DangerousAddRef(ref bool success)
-            => throw new PlatformNotSupportedException();
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref _refCount);
+                if (current <= 0 || _disposed)
+                    throw new ObjectDisposedException(GetType().Name);
+
+                if (Interlocked.CompareExchange(ref _refCount, current + 1, current) == current)
+                {
+                    success = true;
+                    return;
+                }
+            }
+        }
 
         public void DangerousRelease()
-            => throw new PlatformNotSupportedException();
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref _refCount);
+                if (current <= 0)
+                    throw new ObjectDisposedException(GetType().Name);
+
+                int next = current - 1;
+                if (Interlocked.CompareExchange(ref _refCount, next, current) == current)
+                {
+                    if (next == 0 && !_disposed)
+                    {
+                        _disposed = true;
+                        if (_ownsHandle && !IsInvalid)
+                            ReleaseHandle();
+                        GC.SuppressFinalize(this);
+                    }
+                    return;
+                }
+            }
+        }
     }
 }
 
