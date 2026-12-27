@@ -129,20 +129,87 @@ $suites = @(
         Flags = @("--fix-unsafe")
         Files = "PlaneTests.cs,QuaternionTests.cs,MathHelper.cs"
         Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\GenericMathTestMemberData.cs"
+    },
+    @{
+        Name = "matrix4x4"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Numerics.Vectors\tests"
+        Flags = @("--fix-unsafe")
+        Files = "Matrix4x4Tests.cs,MathHelper.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\GenericMathTestMemberData.cs"
+    },
+    @{
+        Name = "structural_comparisons"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Collections\tests"
+        Flags = @()
+        Files = "StructuralComparisonsTests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "collection_extensions"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Collections\tests\Generic"
+        Flags = @()
+        Files = "CollectionExtensionsTests.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\Collections\CollectionAsserts.cs"
+    },
+    @{
+        Name = "zlib_options"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.IO.Compression\tests"
+        Flags = @()
+        Files = "ZLibCompressionOptionsUnitTests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "zstd_codecs"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.IO.Compression\tests\Zstandard"
+        Flags = @()
+        Files = "ZstandardEncoderDecoderTests.cs,ZstandardTestUtils.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\EncoderDecoderTestBase.cs"
+    },
+    @{
+        Name = "deflate_stream"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.IO.Compression\tests"
+        Flags = @("--strip-apm")
+        Files = "CompressionStreamUnitTests.Deflate.cs,Utilities\ClampedReadStream.cs,Utilities\StripHeaderAndFooter.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CompressionStreamUnitTestBase.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CompressionStreamTestBase.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\StreamHelpers.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\LocalMemoryStream.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\FileData.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CRC.cs"
+        CompressionFixtures = $true
+    },
+    @{
+        Name = "zlib_stream"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.IO.Compression\tests"
+        Flags = @("--strip-apm")
+        Files = "CompressionStreamUnitTests.ZLib.cs,Utilities\ClampedReadStream.cs,Utilities\StripHeaderAndFooter.cs"
+        Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CompressionStreamUnitTestBase.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CompressionStreamTestBase.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\StreamHelpers.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\LocalMemoryStream.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\FileData.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CRC.cs"
+        CompressionFixtures = $true
     }
 )
 
+$runnerProjAbs = Join-Path $root $runnerProj
 $results = @()
 foreach ($s in $suites) {
     if ($s.Name -notlike $Filter) { continue }
-    $outDir = Join-Path $tmpBase $s.Name
-    Write-Host "=== Running suite: $($s.Name) ===" -ForegroundColor Cyan
-    $cliArgs = @("run", "--project", $runnerProj, "-c", "Release", "--no-build", "--")
-    $cliArgs += $s.Flags
-    $cliArgs += @("--suite-dir", $s.SuiteDir, "--out-dir", $outDir, "--files", $s.Files)
-    if ($s.Extra) { $cliArgs += @("--extra-files", $s.Extra) }
+    $outDir = Join-Path $root (Join-Path $tmpBase $s.Name)
+    $suiteDirAbs = Join-Path $root $s.SuiteDir
+    $extraAbs = if ($s.Extra) {
+        (($s.Extra -split ',') | ForEach-Object { Join-Path $root $_ }) -join ','
+    } else { "" }
 
-    $output = & dotnet @cliArgs 2>&1
+    Write-Host "=== Running suite: $($s.Name) ===" -ForegroundColor Cyan
+    if ($s.CompressionFixtures) {
+        New-Item -ItemType Directory -Force $outDir | Out-Null
+        & pwsh -File (Join-Path $root "tools\generate_compression_fixtures.ps1") -OutDir $outDir | Out-Null
+    }
+
+    $cliArgs = @("run", "--project", $runnerProjAbs, "-c", "Release", "--no-build", "--")
+    $cliArgs += $s.Flags
+    $cliArgs += @("--suite-dir", $suiteDirAbs, "--out-dir", $outDir, "--files", $s.Files)
+    if ($extraAbs) { $cliArgs += @("--extra-files", $extraAbs) }
+
+    if ($s.CompressionFixtures) { Push-Location $outDir }
+    try {
+        $output = & dotnet @cliArgs 2>&1
+    } finally {
+        if ($s.CompressionFixtures) { Pop-Location }
+    }
     $summary = ($output | Select-String -Pattern "OFFICIAL_SUMMARY:" | Select-Object -Last 1)
     $summaryText = if ($summary) { $summary.Line } else { "NO_SUMMARY (exit=$LASTEXITCODE)" }
     Write-Host "  $summaryText" -ForegroundColor $(if ($summaryText -match "failed=0") { "Green" } else { "Yellow" })

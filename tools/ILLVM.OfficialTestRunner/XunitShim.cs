@@ -187,6 +187,7 @@ public static class PlatformDetection
     public static bool IsNotBuiltWithAggressiveTrimming => true;
     public static bool IsWasm => false;
     public static bool IsCoreCLR => true;
+    public static bool IsInvariantGlobalization => false;
     public static bool IsNotBrowserOnCI => true;
 }
 
