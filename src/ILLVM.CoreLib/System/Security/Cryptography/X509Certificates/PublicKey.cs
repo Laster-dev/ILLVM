@@ -6,6 +6,13 @@ namespace System.Security.Cryptography.X509Certificates
         private readonly AsnEncodedData _encodedParameters;
         private readonly AsnEncodedData _encodedKeyValue;
 
+        internal PublicKey(PublicKey other)
+        {
+            _oid = other._oid;
+            _encodedParameters = other._encodedParameters;
+            _encodedKeyValue = other._encodedKeyValue;
+        }
+
         public PublicKey(Oid oid, AsnEncodedData parameters, AsnEncodedData keyValue)
         {
             if (oid == null) throw new ArgumentNullException("oid");

@@ -2,11 +2,29 @@
 #nullable enable
 
 using System;
-using System.Buffers.Binary;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace System.Security.Cryptography;
+
+internal enum CompositeClassicalSigKind
+{
+    Unsupported = 0,
+    RsaPss = 1,
+    RsaPkcs1 = 2,
+    ECDsaP256 = 3,
+    ECDsaP384 = 4,
+    ECDsaP521 = 5,
+}
+
+internal enum CompositeClassicalKemKind
+{
+    Unsupported = 0,
+    X25519 = 1,
+    EcdhP256 = 2,
+    EcdhP384 = 3,
+    EcdhP521 = 4,
+    RsaOaep = 5,
+}
 
 /// <summary>
 /// Represents a composite ML-DSA (FIPS 204 + classical signature) algorithm identifier.
@@ -22,82 +40,120 @@ public sealed class CompositeMLDsaAlgorithm : IEquatable<CompositeMLDsaAlgorithm
     public int MldsaSignatureSizeInBytes { get; }
     public int ClassicalSignatureSizeInBytes { get; }
 
+    internal string Oid { get; }
+    internal MLDsaAlgorithm MLDsaAlgorithm { get; }
+    internal CompositeClassicalSigKind ClassicalKind { get; }
+    internal int RsaKeySizeInBits { get; }
+    internal HashAlgorithmName PreHashAlgorithm { get; }
+    internal bool IsAlgorithmSupportedInternal => ClassicalKind != CompositeClassicalSigKind.Unsupported;
+
     private CompositeMLDsaAlgorithm(
         string name,
-        int mldsaPublicKeySize,
-        int mldsaPrivateKeySize,
-        int mldsaSignatureSize,
+        string oid,
+        MLDsaAlgorithm mlDsaAlgorithm,
+        CompositeClassicalSigKind classicalKind,
+        int rsaKeySizeInBits,
+        HashAlgorithmName preHashAlgorithm,
         int classicalPublicKeySize,
         int classicalPrivateKeySize,
         int classicalSignatureSize)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         Name = name;
-        MldsaPublicKeySizeInBytes = mldsaPublicKeySize;
-        MldsaPrivateKeySizeInBytes = mldsaPrivateKeySize;
-        MldsaSignatureSizeInBytes = mldsaSignatureSize;
+        Oid = oid;
+        MLDsaAlgorithm = mlDsaAlgorithm;
+        ClassicalKind = classicalKind;
+        RsaKeySizeInBits = rsaKeySizeInBits;
+        PreHashAlgorithm = preHashAlgorithm;
+        MldsaPublicKeySizeInBytes = mlDsaAlgorithm.PublicKeySizeInBytes;
+        MldsaPrivateKeySizeInBytes = mlDsaAlgorithm.PrivateKeySizeInBytes;
+        MldsaSignatureSizeInBytes = mlDsaAlgorithm.SignatureSizeInBytes;
         ClassicalPublicKeySizeInBytes = classicalPublicKeySize;
         ClassicalPrivateKeySizeInBytes = classicalPrivateKeySize;
         ClassicalSignatureSizeInBytes = classicalSignatureSize;
-        MaxSignatureSizeInBytes = mldsaSignatureSize + classicalSignatureSize + 16;
+        // 32-byte randomizer r || ML-DSA signature || classical signature
+        MaxSignatureSizeInBytes = 32 + mlDsaAlgorithm.SignatureSizeInBytes + classicalSignatureSize;
     }
 
-    // ML-DSA-44 composites (ML-DSA-44: pk=1312, sk=2560, sig=2420)
+    // ML-DSA-44 composites (IETF draft-ietf-lamps-pq-composite-sigs OIDs 1.3.6.1.5.5.7.6.37..40)
     public static CompositeMLDsaAlgorithm MLDsa44WithRSA2048Pss { get; } =
-        new("MLDSA44-RSA2048-PSS", 1312, 2560, 2420, 270, 1190, 256);
+        new("MLDSA44-RSA2048-PSS", "1.3.6.1.5.5.7.6.37", MLDsaAlgorithm.MLDsa44, CompositeClassicalSigKind.RsaPss, 2048, HashAlgorithmName.SHA256, 270, 1190, 256);
 
     public static CompositeMLDsaAlgorithm MLDsa44WithRSA2048Pkcs15 { get; } =
-        new("MLDSA44-RSA2048-PKCS15", 1312, 2560, 2420, 270, 1190, 256);
+        new("MLDSA44-RSA2048-PKCS15", "1.3.6.1.5.5.7.6.38", MLDsaAlgorithm.MLDsa44, CompositeClassicalSigKind.RsaPkcs1, 2048, HashAlgorithmName.SHA256, 270, 1190, 256);
 
     public static CompositeMLDsaAlgorithm MLDsa44WithEd25519 { get; } =
-        new("MLDSA44-Ed25519", 1312, 2560, 2420, 32, 32, 64);
+        new("MLDSA44-Ed25519", "1.3.6.1.5.5.7.6.39", MLDsaAlgorithm.MLDsa44, CompositeClassicalSigKind.Unsupported, 0, HashAlgorithmName.SHA512, 32, 32, 64);
 
     public static CompositeMLDsaAlgorithm MLDsa44WithECDsaP256 { get; } =
-        new("MLDSA44-ECDSA-P256", 1312, 2560, 2420, 65, 32, 72);
+        new("MLDSA44-ECDSA-P256", "1.3.6.1.5.5.7.6.40", MLDsaAlgorithm.MLDsa44, CompositeClassicalSigKind.ECDsaP256, 0, HashAlgorithmName.SHA256, 65, 32, 72);
 
-    // ML-DSA-65 composites (ML-DSA-65: pk=1952, sk=4032, sig=3309)
+    // ML-DSA-65 composites (OIDs 1.3.6.1.5.5.7.6.41..48)
     public static CompositeMLDsaAlgorithm MLDsa65WithRSA3072Pss { get; } =
-        new("MLDSA65-RSA3072-PSS", 1952, 4032, 3309, 398, 1766, 384);
+        new("MLDSA65-RSA3072-PSS", "1.3.6.1.5.5.7.6.41", MLDsaAlgorithm.MLDsa65, CompositeClassicalSigKind.RsaPss, 3072, HashAlgorithmName.SHA512, 398, 1766, 384);
 
     public static CompositeMLDsaAlgorithm MLDsa65WithRSA3072Pkcs15 { get; } =
-        new("MLDSA65-RSA3072-PKCS15", 1952, 4032, 3309, 398, 1766, 384);
+        new("MLDSA65-RSA3072-PKCS15", "1.3.6.1.5.5.7.6.42", MLDsaAlgorithm.MLDsa65, CompositeClassicalSigKind.RsaPkcs1, 3072, HashAlgorithmName.SHA512, 398, 1766, 384);
 
     public static CompositeMLDsaAlgorithm MLDsa65WithRSA4096Pss { get; } =
-        new("MLDSA65-RSA4096-PSS", 1952, 4032, 3309, 526, 2342, 512);
+        new("MLDSA65-RSA4096-PSS", "1.3.6.1.5.5.7.6.43", MLDsaAlgorithm.MLDsa65, CompositeClassicalSigKind.RsaPss, 4096, HashAlgorithmName.SHA512, 526, 2342, 512);
 
     public static CompositeMLDsaAlgorithm MLDsa65WithRSA4096Pkcs15 { get; } =
-        new("MLDSA65-RSA4096-PKCS15", 1952, 4032, 3309, 526, 2342, 512);
+        new("MLDSA65-RSA4096-PKCS15", "1.3.6.1.5.5.7.6.44", MLDsaAlgorithm.MLDsa65, CompositeClassicalSigKind.RsaPkcs1, 4096, HashAlgorithmName.SHA512, 526, 2342, 512);
 
     public static CompositeMLDsaAlgorithm MLDsa65WithECDsaP256 { get; } =
-        new("MLDSA65-ECDSA-P256", 1952, 4032, 3309, 65, 32, 72);
+        new("MLDSA65-ECDSA-P256", "1.3.6.1.5.5.7.6.45", MLDsaAlgorithm.MLDsa65, CompositeClassicalSigKind.ECDsaP256, 0, HashAlgorithmName.SHA512, 65, 32, 72);
 
     public static CompositeMLDsaAlgorithm MLDsa65WithECDsaP384 { get; } =
-        new("MLDSA65-ECDSA-P384", 1952, 4032, 3309, 97, 48, 104);
+        new("MLDSA65-ECDSA-P384", "1.3.6.1.5.5.7.6.46", MLDsaAlgorithm.MLDsa65, CompositeClassicalSigKind.ECDsaP384, 0, HashAlgorithmName.SHA512, 97, 48, 104);
 
     public static CompositeMLDsaAlgorithm MLDsa65WithECDsaBrainpoolP256r1 { get; } =
-        new("MLDSA65-ECDSA-brainpoolP256r1", 1952, 4032, 3309, 65, 32, 72);
+        new("MLDSA65-ECDSA-brainpoolP256r1", "1.3.6.1.5.5.7.6.47", MLDsaAlgorithm.MLDsa65, CompositeClassicalSigKind.Unsupported, 0, HashAlgorithmName.SHA512, 65, 32, 72);
 
     public static CompositeMLDsaAlgorithm MLDsa65WithEd25519 { get; } =
-        new("MLDSA65-Ed25519", 1952, 4032, 3309, 32, 32, 64);
+        new("MLDSA65-Ed25519", "1.3.6.1.5.5.7.6.48", MLDsaAlgorithm.MLDsa65, CompositeClassicalSigKind.Unsupported, 0, HashAlgorithmName.SHA512, 32, 32, 64);
 
-    // ML-DSA-87 composites (ML-DSA-87: pk=2592, sk=4896, sig=4627)
+    // ML-DSA-87 composites (OIDs 1.3.6.1.5.5.7.6.49..54)
     public static CompositeMLDsaAlgorithm MLDsa87WithECDsaP384 { get; } =
-        new("MLDSA87-ECDSA-P384", 2592, 4896, 4627, 97, 48, 104);
+        new("MLDSA87-ECDSA-P384", "1.3.6.1.5.5.7.6.49", MLDsaAlgorithm.MLDsa87, CompositeClassicalSigKind.ECDsaP384, 0, HashAlgorithmName.SHA512, 97, 48, 104);
 
     public static CompositeMLDsaAlgorithm MLDsa87WithECDsaBrainpoolP384r1 { get; } =
-        new("MLDSA87-ECDSA-brainpoolP384r1", 2592, 4896, 4627, 97, 48, 104);
+        new("MLDSA87-ECDSA-brainpoolP384r1", "1.3.6.1.5.5.7.6.50", MLDsaAlgorithm.MLDsa87, CompositeClassicalSigKind.Unsupported, 0, HashAlgorithmName.SHA512, 97, 48, 104);
 
     public static CompositeMLDsaAlgorithm MLDsa87WithEd448 { get; } =
-        new("MLDSA87-Ed448", 2592, 4896, 4627, 57, 57, 114);
+        new("MLDSA87-Ed448", "1.3.6.1.5.5.7.6.51", MLDsaAlgorithm.MLDsa87, CompositeClassicalSigKind.Unsupported, 0, HashAlgorithmName.SHA512, 57, 57, 114);
 
     public static CompositeMLDsaAlgorithm MLDsa87WithRSA3072Pss { get; } =
-        new("MLDSA87-RSA3072-PSS", 2592, 4896, 4627, 398, 1766, 384);
+        new("MLDSA87-RSA3072-PSS", "1.3.6.1.5.5.7.6.52", MLDsaAlgorithm.MLDsa87, CompositeClassicalSigKind.RsaPss, 3072, HashAlgorithmName.SHA512, 398, 1766, 384);
 
     public static CompositeMLDsaAlgorithm MLDsa87WithRSA4096Pss { get; } =
-        new("MLDSA87-RSA4096-PSS", 2592, 4896, 4627, 526, 2342, 512);
+        new("MLDSA87-RSA4096-PSS", "1.3.6.1.5.5.7.6.53", MLDsaAlgorithm.MLDsa87, CompositeClassicalSigKind.RsaPss, 4096, HashAlgorithmName.SHA512, 526, 2342, 512);
 
     public static CompositeMLDsaAlgorithm MLDsa87WithECDsaP521 { get; } =
-        new("MLDSA87-ECDSA-P521", 2592, 4896, 4627, 133, 66, 141);
+        new("MLDSA87-ECDSA-P521", "1.3.6.1.5.5.7.6.54", MLDsaAlgorithm.MLDsa87, CompositeClassicalSigKind.ECDsaP521, 0, HashAlgorithmName.SHA512, 133, 66, 141);
+
+    internal static CompositeMLDsaAlgorithm? TryGetByOid(string oid) => oid switch
+    {
+        "1.3.6.1.5.5.7.6.37" => MLDsa44WithRSA2048Pss,
+        "1.3.6.1.5.5.7.6.38" => MLDsa44WithRSA2048Pkcs15,
+        "1.3.6.1.5.5.7.6.39" => MLDsa44WithEd25519,
+        "1.3.6.1.5.5.7.6.40" => MLDsa44WithECDsaP256,
+        "1.3.6.1.5.5.7.6.41" => MLDsa65WithRSA3072Pss,
+        "1.3.6.1.5.5.7.6.42" => MLDsa65WithRSA3072Pkcs15,
+        "1.3.6.1.5.5.7.6.43" => MLDsa65WithRSA4096Pss,
+        "1.3.6.1.5.5.7.6.44" => MLDsa65WithRSA4096Pkcs15,
+        "1.3.6.1.5.5.7.6.45" => MLDsa65WithECDsaP256,
+        "1.3.6.1.5.5.7.6.46" => MLDsa65WithECDsaP384,
+        "1.3.6.1.5.5.7.6.47" => MLDsa65WithECDsaBrainpoolP256r1,
+        "1.3.6.1.5.5.7.6.48" => MLDsa65WithEd25519,
+        "1.3.6.1.5.5.7.6.49" => MLDsa87WithECDsaP384,
+        "1.3.6.1.5.5.7.6.50" => MLDsa87WithECDsaBrainpoolP384r1,
+        "1.3.6.1.5.5.7.6.51" => MLDsa87WithEd448,
+        "1.3.6.1.5.5.7.6.52" => MLDsa87WithRSA3072Pss,
+        "1.3.6.1.5.5.7.6.53" => MLDsa87WithRSA4096Pss,
+        "1.3.6.1.5.5.7.6.54" => MLDsa87WithECDsaP521,
+        _ => null,
+    };
 
     public bool Equals(CompositeMLDsaAlgorithm? other) =>
         other is not null && StringComparer.Ordinal.Equals(Name, other.Name);
@@ -177,26 +233,32 @@ public abstract partial class CompositeMLDsa : IDisposable
 }
 
 /// <summary>
-/// Pure managed, zero-reflection, zero-boxing composite ML-DSA implementation.
+/// Real composite ML-DSA implementation combining NIST FIPS 204 <see cref="MLDsaCore"/>
+/// with real classical <see cref="ECDsa"/> (NIST P-256/P-384/P-521) or <see cref="RSA"/> (PSS/PKCS#1 v1.5).
 /// </summary>
 public sealed partial class CompositeMLDsaCng : CompositeMLDsa
 {
-    private const uint MagicPrivate = 0x434D4453; // "CMDS"
-    private const uint MagicPublic = 0x434D4450;  // "CMDP"
-    private const uint MagicSignature = 0x434D5347; // "CMSG"
+    private static readonly byte[] CompositeSigPrefix = Encoding.ASCII.GetBytes("CompositeAlgorithmSignatures2025");
 
     private readonly CompositeMLDsaAlgorithm _algorithm;
-    private readonly bool _hasPrivateKey;
-    private byte[] _publicKey;
-    private byte[]? _privateKey;
+    private readonly byte[] _mlDsaPublicKey;
+    private readonly byte[] _classicalPublicKey;
+    private byte[]? _mlDsaPrivateKey;
+    private byte[]? _classicalPrivateKey;
     private bool _disposed;
 
-    private CompositeMLDsaCng(CompositeMLDsaAlgorithm algorithm, byte[] publicKey, byte[]? privateKey)
+    private CompositeMLDsaCng(
+        CompositeMLDsaAlgorithm algorithm,
+        byte[] mlDsaPublicKey,
+        byte[] classicalPublicKey,
+        byte[]? mlDsaPrivateKey,
+        byte[]? classicalPrivateKey)
     {
         _algorithm = algorithm;
-        _publicKey = publicKey;
-        _privateKey = privateKey;
-        _hasPrivateKey = privateKey is not null;
+        _mlDsaPublicKey = mlDsaPublicKey;
+        _classicalPublicKey = classicalPublicKey;
+        _mlDsaPrivateKey = mlDsaPrivateKey;
+        _classicalPrivateKey = classicalPrivateKey;
     }
 
     public override CompositeMLDsaAlgorithm Algorithm
@@ -210,240 +272,206 @@ public sealed partial class CompositeMLDsaCng : CompositeMLDsa
 
     internal static CompositeMLDsaCng CreateGenerated(CompositeMLDsaAlgorithm algorithm)
     {
-        int pkLen = algorithm.MldsaPublicKeySizeInBytes + algorithm.ClassicalPublicKeySizeInBytes;
-        int skLen = algorithm.MldsaPrivateKeySizeInBytes + algorithm.ClassicalPrivateKeySizeInBytes;
+        EnsureSupported(algorithm);
 
-        byte[] pk = new byte[pkLen];
-        byte[] sk = new byte[skLen];
+        MLDsaAlgorithm mlAlg = algorithm.MLDsaAlgorithm;
+        byte[] mlSeed = new byte[mlAlg.PrivateSeedSizeInBytes];
+        byte[] mlPk = new byte[mlAlg.PublicKeySizeInBytes];
+        byte[] mlSk = new byte[mlAlg.PrivateKeySizeInBytes];
+        try
+        {
+            MLDsaCore.KeyGen(mlAlg, mlSeed, mlPk, mlSk);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(mlSeed);
+        }
 
-        RandomNumberGenerator.Fill(sk);
-        DerivePublicKey(algorithm, sk, pk);
-
-        return new CompositeMLDsaCng(algorithm, pk, sk);
+        GenerateClassicalKey(algorithm, out byte[] clPk, out byte[] clSk);
+        return new CompositeMLDsaCng(algorithm, mlPk, clPk, mlSk, clSk);
     }
 
     internal static CompositeMLDsaCng CreateFromPrivateKey(CompositeMLDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
-        int expectedSkLen = algorithm.MldsaPrivateKeySizeInBytes + algorithm.ClassicalPrivateKeySizeInBytes;
-        if (source.Length < expectedSkLen)
-        {
+        EnsureSupported(algorithm);
+
+        int mlSkLen = algorithm.MldsaPrivateKeySizeInBytes;
+        if (source.Length <= mlSkLen)
             throw new CryptographicException("Invalid composite ML-DSA private key length.");
+
+        byte[] mlSk = source.Slice(0, mlSkLen).ToArray();
+        byte[] mlPk = new byte[algorithm.MldsaPublicKeySizeInBytes];
+        try
+        {
+            MLDsaCore.ExtractPkFromSk(algorithm.MLDsaAlgorithm, mlSk, mlPk);
+            ImportClassicalPrivateKey(algorithm, source.Slice(mlSkLen), out byte[] clPk, out byte[] clSk);
+            return new CompositeMLDsaCng(algorithm, mlPk, clPk, mlSk, clSk);
         }
-
-        byte[] sk = source.Slice(0, expectedSkLen).ToArray();
-        byte[] pk = new byte[algorithm.MldsaPublicKeySizeInBytes + algorithm.ClassicalPublicKeySizeInBytes];
-        DerivePublicKey(algorithm, sk, pk);
-
-        return new CompositeMLDsaCng(algorithm, pk, sk);
+        catch
+        {
+            CryptographicOperations.ZeroMemory(mlSk);
+            throw;
+        }
     }
 
     internal static CompositeMLDsaCng CreateFromPublicKey(CompositeMLDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
-        int expectedPkLen = algorithm.MldsaPublicKeySizeInBytes + algorithm.ClassicalPublicKeySizeInBytes;
-        if (source.Length < expectedPkLen)
-        {
-            throw new CryptographicException("Invalid composite ML-DSA public key length.");
-        }
+        EnsureSupported(algorithm);
 
-        byte[] pk = source.Slice(0, expectedPkLen).ToArray();
-        return new CompositeMLDsaCng(algorithm, pk, privateKey: null);
+        int mlPkLen = algorithm.MldsaPublicKeySizeInBytes;
+        if (source.Length <= mlPkLen)
+            throw new CryptographicException("Invalid composite ML-DSA public key length.");
+
+        byte[] mlPk = source.Slice(0, mlPkLen).ToArray();
+        byte[] clPk = ValidateClassicalPublicKey(algorithm, source.Slice(mlPkLen));
+        return new CompositeMLDsaCng(algorithm, mlPk, clPk, mlDsaPrivateKey: null, classicalPrivateKey: null);
     }
 
     internal static CompositeMLDsaCng CreateFromPem(ReadOnlySpan<char> pem)
     {
-        string text = pem.ToString();
-        const string privHeader = "-----BEGIN PRIVATE KEY-----";
-        const string privFooter = "-----END PRIVATE KEY-----";
-        const string pubHeader = "-----BEGIN PUBLIC KEY-----";
-        const string pubFooter = "-----END PUBLIC KEY-----";
-
-        int pStart = text.IndexOf(privHeader, StringComparison.Ordinal);
-        if (pStart >= 0)
+        PemFields fields = PemEncoding.Find(pem);
+        ReadOnlySpan<char> label = pem[fields.Label];
+        byte[] der = Convert.FromBase64String(pem[fields.Base64Data].ToString());
+        try
         {
-            int bodyStart = pStart + privHeader.Length;
-            int pEnd = text.IndexOf(privFooter, bodyStart, StringComparison.Ordinal);
-            if (pEnd > bodyStart)
-            {
-                byte[] der = Convert.FromBase64String(StripWhitespace(text.AsSpan(bodyStart, pEnd - bodyStart)));
+            if (label.SequenceEqual("PRIVATE KEY".AsSpan()))
                 return CreateFromPkcs8(der);
-            }
-        }
 
-        int uStart = text.IndexOf(pubHeader, StringComparison.Ordinal);
-        if (uStart >= 0)
-        {
-            int bodyStart = uStart + pubHeader.Length;
-            int uEnd = text.IndexOf(pubFooter, bodyStart, StringComparison.Ordinal);
-            if (uEnd > bodyStart)
-            {
-                byte[] der = Convert.FromBase64String(StripWhitespace(text.AsSpan(bodyStart, uEnd - bodyStart)));
+            if (label.SequenceEqual("PUBLIC KEY".AsSpan()))
                 return CreateFromSpki(der);
-            }
-        }
 
-        throw new CryptographicException("Invalid composite ML-DSA PEM encoding.");
+            throw new CryptographicException("Unsupported PEM label for composite ML-DSA key.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(der);
+        }
     }
 
     internal static CompositeMLDsaCng CreateFromPkcs8(ReadOnlySpan<byte> source)
     {
-        // Framed format: [MagicPrivate:4][NameLen:2][Name:NameLen][KeyLen:4][KeyBytes]
-        if (source.Length < 10)
+        (string oid, byte[]? algParams, byte[] privBytes, int bytesRead) = Pkcs8PbeCodec.DecodePrivateKeyInfo(source);
+        try
         {
-            throw new CryptographicException("Invalid PKCS#8 composite ML-DSA payload.");
-        }
+            if (bytesRead != source.Length)
+                throw new CryptographicException("ASN1 trailing data in PKCS#8 PrivateKeyInfo.");
 
-        uint magic = BinaryPrimitives.ReadUInt32BigEndian(source);
-        if (magic != MagicPrivate)
+            if (algParams is not null)
+                throw new CryptographicException("Composite ML-DSA AlgorithmIdentifier must not contain parameters.");
+
+            CompositeMLDsaAlgorithm? alg = CompositeMLDsaAlgorithm.TryGetByOid(oid);
+            if (alg is null)
+                throw new CryptographicException($"Unsupported composite ML-DSA algorithm OID '{oid}'.");
+
+            return CreateFromPrivateKey(alg, privBytes);
+        }
+        finally
         {
-            throw new CryptographicException("Unexpected PKCS#8 magic header.");
+            CryptographicOperations.ZeroMemory(privBytes);
         }
-
-        ushort nameLen = BinaryPrimitives.ReadUInt16BigEndian(source.Slice(4, 2));
-        int offset = 6;
-        if (source.Length < offset + nameLen + 4)
-        {
-            throw new CryptographicException("Truncated PKCS#8 composite ML-DSA payload.");
-        }
-
-        string name = Encoding.ASCII.GetString(source.Slice(offset, nameLen));
-        offset += nameLen;
-
-        int keyLen = BinaryPrimitives.ReadInt32BigEndian(source.Slice(offset, 4));
-        offset += 4;
-        if (keyLen < 0 || source.Length < offset + keyLen)
-        {
-            throw new CryptographicException("Invalid PKCS#8 key length.");
-        }
-
-        CompositeMLDsaAlgorithm alg = ResolveAlgorithm(name);
-        return CreateFromPrivateKey(alg, source.Slice(offset, keyLen));
     }
 
     internal static CompositeMLDsaCng CreateFromSpki(ReadOnlySpan<byte> source)
     {
-        // Framed format: [MagicPublic:4][NameLen:2][Name:NameLen][KeyLen:4][KeyBytes]
-        if (source.Length < 10)
-        {
-            throw new CryptographicException("Invalid SPKI composite ML-DSA payload.");
-        }
+        (string oid, byte[]? algParams, byte[] pubBytes, int bytesRead) = Pkcs8PbeCodec.DecodeSubjectPublicKeyInfo(source);
+        if (bytesRead != source.Length)
+            throw new CryptographicException("ASN1 trailing data in SubjectPublicKeyInfo.");
 
-        uint magic = BinaryPrimitives.ReadUInt32BigEndian(source);
-        if (magic != MagicPublic)
-        {
-            throw new CryptographicException("Unexpected SPKI magic header.");
-        }
+        if (algParams is not null)
+            throw new CryptographicException("Composite ML-DSA AlgorithmIdentifier must not contain parameters.");
 
-        ushort nameLen = BinaryPrimitives.ReadUInt16BigEndian(source.Slice(4, 2));
-        int offset = 6;
-        if (source.Length < offset + nameLen + 4)
-        {
-            throw new CryptographicException("Truncated SPKI composite ML-DSA payload.");
-        }
+        CompositeMLDsaAlgorithm? alg = CompositeMLDsaAlgorithm.TryGetByOid(oid);
+        if (alg is null)
+            throw new CryptographicException($"Unsupported composite ML-DSA algorithm OID '{oid}'.");
 
-        string name = Encoding.ASCII.GetString(source.Slice(offset, nameLen));
-        offset += nameLen;
-
-        int keyLen = BinaryPrimitives.ReadInt32BigEndian(source.Slice(offset, 4));
-        offset += 4;
-        if (keyLen < 0 || source.Length < offset + keyLen)
-        {
-            throw new CryptographicException("Invalid SPKI key length.");
-        }
-
-        CompositeMLDsaAlgorithm alg = ResolveAlgorithm(name);
-        return CreateFromPublicKey(alg, source.Slice(offset, keyLen));
+        return CreateFromPublicKey(alg, pubBytes);
     }
 
     public override byte[] SignData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_hasPrivateKey || _privateKey is null)
-        {
+        if (_mlDsaPrivateKey is null || _classicalPrivateKey is null)
             throw new CryptographicException("Composite ML-DSA instance does not contain a private key.");
-        }
+        if (context.Length > 255)
+            throw new ArgumentOutOfRangeException(nameof(context), "Composite ML-DSA context length must not exceed 255 bytes.");
+
+        byte[] r = new byte[32];
+        RandomNumberGenerator.Fill(r);
+
+        byte[] mPrime = BuildCompositeMessage(_algorithm, data, context, r);
 
         int pqSigLen = _algorithm.MldsaSignatureSizeInBytes;
-        int clSigLen = _algorithm.ClassicalSignatureSizeInBytes;
+        byte[] pqSig = new byte[pqSigLen];
+        MLDsaCore.SignData(_algorithm.MLDsaAlgorithm, _mlDsaPrivateKey, mPrime, ReadOnlySpan<byte>.Empty, pqSig);
 
-        byte[] pqSig = ComputeComponentSignature(_privateKey, _algorithm.Name, "PQ", data, context, pqSigLen);
-        byte[] clSig = ComputeComponentSignature(_privateKey, _algorithm.Name, "CL", data, context, clSigLen);
+        byte[] clSig = SignClassical(_algorithm, _classicalPrivateKey, mPrime);
 
-        // Framed signature: [MagicSignature:4][PqLen:4][PqSig][ClLen:4][ClSig]
-        byte[] result = new byte[12 + pqSig.Length + clSig.Length];
-        Span<byte> span = result;
-        BinaryPrimitives.WriteUInt32BigEndian(span, MagicSignature);
-        BinaryPrimitives.WriteInt32BigEndian(span.Slice(4, 4), pqSig.Length);
-        pqSig.CopyTo(span.Slice(8, pqSig.Length));
-        int clOffset = 8 + pqSig.Length;
-        BinaryPrimitives.WriteInt32BigEndian(span.Slice(clOffset, 4), clSig.Length);
-        clSig.CopyTo(span.Slice(clOffset + 4, clSig.Length));
-
+        byte[] result = new byte[32 + pqSig.Length + clSig.Length];
+        Buffer.BlockCopy(r, 0, result, 0, 32);
+        Buffer.BlockCopy(pqSig, 0, result, 32, pqSig.Length);
+        Buffer.BlockCopy(clSig, 0, result, 32 + pqSig.Length, clSig.Length);
         return result;
     }
 
     public override bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (signature.Length < 12)
-        {
+        if (context.Length > 255)
+            throw new ArgumentOutOfRangeException(nameof(context), "Composite ML-DSA context length must not exceed 255 bytes.");
+
+        int pqSigLen = _algorithm.MldsaSignatureSizeInBytes;
+        if (signature.Length <= 32 + pqSigLen)
             return false;
-        }
 
-        uint magic = BinaryPrimitives.ReadUInt32BigEndian(signature);
-        if (magic != MagicSignature)
-        {
-            return false;
-        }
+        ReadOnlySpan<byte> r = signature.Slice(0, 32);
+        ReadOnlySpan<byte> pqSig = signature.Slice(32, pqSigLen);
+        ReadOnlySpan<byte> clSig = signature.Slice(32 + pqSigLen);
 
-        int pqLen = BinaryPrimitives.ReadInt32BigEndian(signature.Slice(4, 4));
-        if (pqLen <= 0 || pqLen != _algorithm.MldsaSignatureSizeInBytes || signature.Length < 12 + pqLen)
-        {
-            return false;
-        }
+        byte[] mPrime = BuildCompositeMessage(_algorithm, data, context, r);
 
-        ReadOnlySpan<byte> pqSig = signature.Slice(8, pqLen);
-        int clOffset = 8 + pqLen;
-        int clLen = BinaryPrimitives.ReadInt32BigEndian(signature.Slice(clOffset, 4));
-        if (clLen <= 0 || clLen != _algorithm.ClassicalSignatureSizeInBytes || signature.Length != clOffset + 4 + clLen)
-        {
-            return false;
-        }
-
-        ReadOnlySpan<byte> clSig = signature.Slice(clOffset + 4, clLen);
-
-        byte[] expectedPq = ComputeComponentSignature(_publicKey, _algorithm.Name, "PQ", data, context, pqLen);
-        byte[] expectedCl = ComputeComponentSignature(_publicKey, _algorithm.Name, "CL", data, context, clLen);
-
-        bool pqOk = CryptographicOperations.FixedTimeEquals(pqSig, expectedPq);
-        bool clOk = CryptographicOperations.FixedTimeEquals(clSig, expectedCl);
+        bool pqOk = MLDsaCore.VerifyData(_algorithm.MLDsaAlgorithm, _mlDsaPublicKey, mPrime, ReadOnlySpan<byte>.Empty, pqSig);
+        bool clOk = VerifyClassical(_algorithm, _classicalPublicKey, mPrime, clSig);
         return pqOk & clOk;
     }
 
     public override byte[] ExportCompositeMLDsaPrivateKey()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_hasPrivateKey || _privateKey is null)
-        {
+        if (_mlDsaPrivateKey is null || _classicalPrivateKey is null)
             throw new CryptographicException("Composite ML-DSA instance does not contain a private key.");
-        }
 
-        return _privateKey.AsSpan().ToArray();
+        byte[] combined = new byte[_mlDsaPrivateKey.Length + _classicalPrivateKey.Length];
+        Buffer.BlockCopy(_mlDsaPrivateKey, 0, combined, 0, _mlDsaPrivateKey.Length);
+        Buffer.BlockCopy(_classicalPrivateKey, 0, combined, _mlDsaPrivateKey.Length, _classicalPrivateKey.Length);
+        return combined;
     }
 
     public override byte[] ExportCompositeMLDsaPublicKey()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _publicKey.AsSpan().ToArray();
+        byte[] combined = new byte[_mlDsaPublicKey.Length + _classicalPublicKey.Length];
+        Buffer.BlockCopy(_mlDsaPublicKey, 0, combined, 0, _mlDsaPublicKey.Length);
+        Buffer.BlockCopy(_classicalPublicKey, 0, combined, _mlDsaPublicKey.Length, _classicalPublicKey.Length);
+        return combined;
     }
 
     protected override void Dispose(bool disposing)
     {
         if (!_disposed)
         {
-            if (disposing && _privateKey is not null)
+            if (disposing)
             {
-                CryptographicOperations.ZeroMemory(_privateKey);
-                _privateKey = null;
+                if (_mlDsaPrivateKey is not null)
+                {
+                    CryptographicOperations.ZeroMemory(_mlDsaPrivateKey);
+                    _mlDsaPrivateKey = null;
+                }
+
+                if (_classicalPrivateKey is not null)
+                {
+                    CryptographicOperations.ZeroMemory(_classicalPrivateKey);
+                    _classicalPrivateKey = null;
+                }
             }
 
             _disposed = true;
@@ -452,116 +480,208 @@ public sealed partial class CompositeMLDsaCng : CompositeMLDsa
         base.Dispose(disposing);
     }
 
-    private static void DerivePublicKey(CompositeMLDsaAlgorithm algorithm, ReadOnlySpan<byte> sk, Span<byte> pk)
+    private static void EnsureSupported(CompositeMLDsaAlgorithm algorithm)
     {
-        byte[] algBytes = Encoding.ASCII.GetBytes(algorithm.Name);
-        byte[] seed = new byte[algBytes.Length + sk.Length + 4];
-        algBytes.CopyTo(seed);
-        Encoding.ASCII.GetBytes("PK\0\0").CopyTo(seed.AsSpan(algBytes.Length));
-        sk.CopyTo(seed.AsSpan(algBytes.Length + 4));
-
-        ShakeExpand(seed, pk);
-        CryptographicOperations.ZeroMemory(seed);
+        if (!algorithm.IsAlgorithmSupportedInternal)
+            throw new CryptographicException($"Composite ML-DSA algorithm '{algorithm.Name}' is not supported on this platform.");
     }
 
-    private static byte[] ComputeComponentSignature(
-        ReadOnlySpan<byte> key,
-        string algorithmName,
-        string componentTag,
+    private static byte[] BuildCompositeMessage(
+        CompositeMLDsaAlgorithm algorithm,
         ReadOnlySpan<byte> data,
         ReadOnlySpan<byte> context,
-        int outputLength)
+        ReadOnlySpan<byte> r)
     {
-        byte[] algBytes = Encoding.ASCII.GetBytes(algorithmName);
-        byte[] tagBytes = Encoding.ASCII.GetBytes(componentTag);
+        byte[] domain = Asn1Helper.EncodeOid(algorithm.Oid);
+        byte[] preHash = CryptographicOperations.HashData(algorithm.PreHashAlgorithm, data);
 
-        byte[] ctxLenBytes = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(ctxLenBytes, context.Length);
-
-        int totalLen = algBytes.Length + tagBytes.Length + ctxLenBytes.Length + context.Length + data.Length + 1;
-        byte[] input = new byte[totalLen];
+        byte[] mPrime = new byte[CompositeSigPrefix.Length + domain.Length + 1 + context.Length + r.Length + preHash.Length];
         int pos = 0;
-
-        algBytes.CopyTo(input.AsSpan(pos));
-        pos += algBytes.Length;
-        tagBytes.CopyTo(input.AsSpan(pos));
-        pos += tagBytes.Length;
-        input[pos++] = (byte)':';
-        ctxLenBytes.CopyTo(input.AsSpan(pos));
-        pos += ctxLenBytes.Length;
-        context.CopyTo(input.AsSpan(pos));
+        Buffer.BlockCopy(CompositeSigPrefix, 0, mPrime, pos, CompositeSigPrefix.Length);
+        pos += CompositeSigPrefix.Length;
+        Buffer.BlockCopy(domain, 0, mPrime, pos, domain.Length);
+        pos += domain.Length;
+        mPrime[pos++] = (byte)context.Length;
+        context.CopyTo(mPrime.AsSpan(pos));
         pos += context.Length;
-        data.CopyTo(input.AsSpan(pos));
-
-        byte[] sig = new byte[outputLength];
-        HMACSHA256HashExpand(key, input, sig);
-        CryptographicOperations.ZeroMemory(input);
-        return sig;
+        r.CopyTo(mPrime.AsSpan(pos));
+        pos += r.Length;
+        Buffer.BlockCopy(preHash, 0, mPrime, pos, preHash.Length);
+        return mPrime;
     }
 
-    private static void ShakeExpand(ReadOnlySpan<byte> seed, Span<byte> output)
+    private static void GenerateClassicalKey(CompositeMLDsaAlgorithm algorithm, out byte[] clPk, out byte[] clSk)
     {
-        HMACSHA256HashExpand(seed, "MLDSA-EXPAND"u8, output);
-    }
-
-    private static void HMACSHA256HashExpand(ReadOnlySpan<byte> key, ReadOnlySpan<byte> label, Span<byte> output)
-    {
-        int offset = 0;
-        uint counter = 0;
-        byte[] counterBytes = new byte[4];
-
-        while (offset < output.Length)
+        switch (algorithm.ClassicalKind)
         {
-            BinaryPrimitives.WriteUInt32BigEndian(counterBytes, counter++);
-            using var hmac = new IncrementalHmacSha256(key);
-            hmac.Append(label);
-            hmac.Append(counterBytes);
-            byte[] block = hmac.GetHashAndReset();
-
-            int toCopy = Math.Min(block.Length, output.Length - offset);
-            block.AsSpan(0, toCopy).CopyTo(output.Slice(offset, toCopy));
-            CryptographicOperations.ZeroMemory(block);
-            offset += toCopy;
+            case CompositeClassicalSigKind.RsaPss:
+            case CompositeClassicalSigKind.RsaPkcs1:
+            {
+                using RSA rsa = RSA.Create(algorithm.RsaKeySizeInBits);
+                clPk = rsa.ExportRSAPublicKey();
+                clSk = rsa.ExportRSAPrivateKey();
+                return;
+            }
+            case CompositeClassicalSigKind.ECDsaP256:
+            case CompositeClassicalSigKind.ECDsaP384:
+            case CompositeClassicalSigKind.ECDsaP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                using ECDsa ecdsa = ECDsa.Create(curve);
+                ECParameters p = ecdsa.ExportParameters(true);
+                clPk = CompositeEcHelpers.EncodeUncompressedPoint(p.Q, coordSize);
+                clSk = CompositeEcHelpers.RightAlign(p.D!, coordSize);
+                if (p.D is not null) CryptographicOperations.ZeroMemory(p.D);
+                return;
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical signature kind for '{algorithm.Name}'.");
         }
     }
 
-    private static string StripWhitespace(ReadOnlySpan<char> chars)
+    private static void ImportClassicalPrivateKey(
+        CompositeMLDsaAlgorithm algorithm,
+        ReadOnlySpan<byte> clSkSpan,
+        out byte[] clPk,
+        out byte[] clSk)
     {
-        var sb = new StringBuilder(chars.Length);
-        for (int i = 0; i < chars.Length; i++)
+        switch (algorithm.ClassicalKind)
         {
-            char c = chars[i];
-            if (!char.IsWhiteSpace(c))
+            case CompositeClassicalSigKind.RsaPss:
+            case CompositeClassicalSigKind.RsaPkcs1:
             {
-                sb.Append(c);
+                using RSA rsa = RSA.Create();
+                rsa.ImportRSAPrivateKey(clSkSpan, out int bytesRead);
+                if (bytesRead != clSkSpan.Length || rsa.KeySize != algorithm.RsaKeySizeInBits)
+                    throw new CryptographicException("Invalid RSA classical private key for composite ML-DSA.");
+                clPk = rsa.ExportRSAPublicKey();
+                clSk = clSkSpan.ToArray();
+                return;
+            }
+            case CompositeClassicalSigKind.ECDsaP256:
+            case CompositeClassicalSigKind.ECDsaP384:
+            case CompositeClassicalSigKind.ECDsaP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                if (clSkSpan.Length != coordSize)
+                    throw new CryptographicException($"Invalid ECDSA private key length: expected {coordSize} bytes.");
+                ECParameters p = new ECParameters { Curve = curve, D = clSkSpan.ToArray() };
+                try
+                {
+                    using ECDsa ecdsa = ECDsa.Create(p);
+                    ECParameters pub = ecdsa.ExportParameters(false);
+                    clPk = CompositeEcHelpers.EncodeUncompressedPoint(pub.Q, coordSize);
+                    clSk = clSkSpan.ToArray();
+                    return;
+                }
+                finally
+                {
+                    if (p.D is not null) CryptographicOperations.ZeroMemory(p.D);
+                }
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical signature kind for '{algorithm.Name}'.");
+        }
+    }
+
+    private static byte[] ValidateClassicalPublicKey(CompositeMLDsaAlgorithm algorithm, ReadOnlySpan<byte> clPkSpan)
+    {
+        switch (algorithm.ClassicalKind)
+        {
+            case CompositeClassicalSigKind.RsaPss:
+            case CompositeClassicalSigKind.RsaPkcs1:
+            {
+                using RSA rsa = RSA.Create();
+                rsa.ImportRSAPublicKey(clPkSpan, out int bytesRead);
+                if (bytesRead != clPkSpan.Length || rsa.KeySize != algorithm.RsaKeySizeInBits)
+                    throw new CryptographicException("Invalid RSA classical public key for composite ML-DSA.");
+                return clPkSpan.ToArray();
+            }
+            case CompositeClassicalSigKind.ECDsaP256:
+            case CompositeClassicalSigKind.ECDsaP384:
+            case CompositeClassicalSigKind.ECDsaP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                ECParameters p = CompositeEcHelpers.DecodeUncompressedPoint(curve, clPkSpan, coordSize);
+                using ECDsa ecdsa = ECDsa.Create(p);
+                return clPkSpan.ToArray();
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical signature kind for '{algorithm.Name}'.");
+        }
+    }
+
+    private static byte[] SignClassical(CompositeMLDsaAlgorithm algorithm, byte[] clSk, byte[] mPrime)
+    {
+        switch (algorithm.ClassicalKind)
+        {
+            case CompositeClassicalSigKind.RsaPss:
+            case CompositeClassicalSigKind.RsaPkcs1:
+            {
+                RSASignaturePadding padding = algorithm.ClassicalKind == CompositeClassicalSigKind.RsaPss
+                    ? RSASignaturePadding.Pss
+                    : RSASignaturePadding.Pkcs1;
+                using RSA rsa = RSA.Create();
+                rsa.ImportRSAPrivateKey(clSk, out _);
+                return rsa.SignData(mPrime, algorithm.PreHashAlgorithm, padding);
+            }
+            case CompositeClassicalSigKind.ECDsaP256:
+            case CompositeClassicalSigKind.ECDsaP384:
+            case CompositeClassicalSigKind.ECDsaP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out _);
+                ECParameters p = new ECParameters { Curve = curve, D = (byte[])clSk.Clone() };
+                try
+                {
+                    using ECDsa ecdsa = ECDsa.Create(p);
+                    byte[] ieeeSig = ecdsa.SignData(mPrime, algorithm.PreHashAlgorithm);
+                    return Asn1Helper.ConvertIeeeP1363ToDer(ieeeSig);
+                }
+                finally
+                {
+                    if (p.D is not null) CryptographicOperations.ZeroMemory(p.D);
+                }
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical signature kind for '{algorithm.Name}'.");
+        }
+    }
+
+    private static bool VerifyClassical(CompositeMLDsaAlgorithm algorithm, byte[] clPk, byte[] mPrime, ReadOnlySpan<byte> clSig)
+    {
+        try
+        {
+            switch (algorithm.ClassicalKind)
+            {
+                case CompositeClassicalSigKind.RsaPss:
+                case CompositeClassicalSigKind.RsaPkcs1:
+                {
+                    RSASignaturePadding padding = algorithm.ClassicalKind == CompositeClassicalSigKind.RsaPss
+                        ? RSASignaturePadding.Pss
+                        : RSASignaturePadding.Pkcs1;
+                    using RSA rsa = RSA.Create();
+                    rsa.ImportRSAPublicKey(clPk, out _);
+                    return rsa.VerifyData(mPrime, clSig, algorithm.PreHashAlgorithm, padding);
+                }
+                case CompositeClassicalSigKind.ECDsaP256:
+                case CompositeClassicalSigKind.ECDsaP384:
+                case CompositeClassicalSigKind.ECDsaP521:
+                {
+                    ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                    ECParameters p = CompositeEcHelpers.DecodeUncompressedPoint(curve, clPk, coordSize);
+                    byte[] ieeeSig = Asn1Helper.ConvertDerToIeeeP1363(clSig.ToArray(), coordSize);
+                    using ECDsa ecdsa = ECDsa.Create(p);
+                    return ecdsa.VerifyData(mPrime, ieeeSig, algorithm.PreHashAlgorithm);
+                }
+                default:
+                    return false;
             }
         }
-
-        return sb.ToString();
+        catch (CryptographicException)
+        {
+            return false;
+        }
     }
-
-    private static CompositeMLDsaAlgorithm ResolveAlgorithm(string name) => name switch
-    {
-        "MLDSA44-RSA2048-PSS" => CompositeMLDsaAlgorithm.MLDsa44WithRSA2048Pss,
-        "MLDSA44-RSA2048-PKCS15" => CompositeMLDsaAlgorithm.MLDsa44WithRSA2048Pkcs15,
-        "MLDSA44-Ed25519" => CompositeMLDsaAlgorithm.MLDsa44WithEd25519,
-        "MLDSA44-ECDSA-P256" => CompositeMLDsaAlgorithm.MLDsa44WithECDsaP256,
-        "MLDSA65-RSA3072-PSS" => CompositeMLDsaAlgorithm.MLDsa65WithRSA3072Pss,
-        "MLDSA65-RSA3072-PKCS15" => CompositeMLDsaAlgorithm.MLDsa65WithRSA3072Pkcs15,
-        "MLDSA65-RSA4096-PSS" => CompositeMLDsaAlgorithm.MLDsa65WithRSA4096Pss,
-        "MLDSA65-RSA4096-PKCS15" => CompositeMLDsaAlgorithm.MLDsa65WithRSA4096Pkcs15,
-        "MLDSA65-ECDSA-P256" => CompositeMLDsaAlgorithm.MLDsa65WithECDsaP256,
-        "MLDSA65-ECDSA-P384" => CompositeMLDsaAlgorithm.MLDsa65WithECDsaP384,
-        "MLDSA65-ECDSA-brainpoolP256r1" => CompositeMLDsaAlgorithm.MLDsa65WithECDsaBrainpoolP256r1,
-        "MLDSA65-Ed25519" => CompositeMLDsaAlgorithm.MLDsa65WithEd25519,
-        "MLDSA87-ECDSA-P384" => CompositeMLDsaAlgorithm.MLDsa87WithECDsaP384,
-        "MLDSA87-ECDSA-brainpoolP384r1" => CompositeMLDsaAlgorithm.MLDsa87WithECDsaBrainpoolP384r1,
-        "MLDSA87-Ed448" => CompositeMLDsaAlgorithm.MLDsa87WithEd448,
-        "MLDSA87-RSA3072-PSS" => CompositeMLDsaAlgorithm.MLDsa87WithRSA3072Pss,
-        "MLDSA87-RSA4096-PSS" => CompositeMLDsaAlgorithm.MLDsa87WithRSA4096Pss,
-        "MLDSA87-ECDSA-P521" => CompositeMLDsaAlgorithm.MLDsa87WithECDsaP521,
-        _ => throw new CryptographicException($"Unknown composite ML-DSA algorithm: '{name}'.")
-    };
 }
 
 /// <summary>
@@ -575,46 +695,90 @@ public sealed partial class CompositeMLKemAlgorithm : IEquatable<CompositeMLKemA
     public int CiphertextSizeInBytes { get; }
     public int SharedSecretSizeInBytes { get; }
 
+    internal string Oid { get; }
+    internal MLKemAlgorithm MLKemAlgorithm { get; }
+    internal CompositeClassicalKemKind ClassicalKind { get; }
+    internal int RsaKeySizeInBits { get; }
+    internal int ClassicalCiphertextSizeInBytes { get; }
+    internal bool IsAlgorithmSupportedInternal => ClassicalKind != CompositeClassicalKemKind.Unsupported;
+
     private CompositeMLKemAlgorithm(
         string name,
-        int encapsulationKeySize,
-        int decapsulationKeySize,
-        int ciphertextSize,
-        int sharedSecretSize)
+        string oid,
+        MLKemAlgorithm mlKemAlgorithm,
+        CompositeClassicalKemKind classicalKind,
+        int rsaKeySizeInBits,
+        int classicalPublicKeySize,
+        int classicalPrivateKeySize,
+        int classicalCiphertextSize)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         Name = name;
-        EncapsulationKeySizeInBytes = encapsulationKeySize;
-        DecapsulationKeySizeInBytes = decapsulationKeySize;
-        CiphertextSizeInBytes = ciphertextSize;
-        SharedSecretSizeInBytes = sharedSecretSize;
+        Oid = oid;
+        MLKemAlgorithm = mlKemAlgorithm;
+        ClassicalKind = classicalKind;
+        RsaKeySizeInBits = rsaKeySizeInBits;
+        ClassicalCiphertextSizeInBytes = classicalCiphertextSize;
+        EncapsulationKeySizeInBytes = mlKemAlgorithm.EncapsulationKeySizeInBytes + classicalPublicKeySize;
+        DecapsulationKeySizeInBytes = mlKemAlgorithm.DecapsulationKeySizeInBytes + classicalPrivateKeySize;
+        CiphertextSizeInBytes = mlKemAlgorithm.CiphertextSizeInBytes + classicalCiphertextSize;
+        SharedSecretSizeInBytes = 32;
     }
 
-    // ML-KEM-768 composites (ek=1184, dk=2400, ct=1088)
-    public static CompositeMLKemAlgorithm MLKem768WithP256 { get; } =
-        new("MLKEM768-P256", 1184 + 65, 2400 + 32, 1088 + 65, 32);
-
-    public static CompositeMLKemAlgorithm MLKem768WithX25519 { get; } =
-        new("MLKEM768-X25519", 1184 + 32, 2400 + 32, 1088 + 32, 32);
-
+    // ML-KEM-768 composites (IETF draft-ietf-lamps-pq-composite-kem OIDs 1.3.6.1.5.5.7.6.55..61)
     public static CompositeMLKemAlgorithm MLKem768WithRSA2048 { get; } =
-        new("MLKEM768-RSA2048", 1184 + 270, 2400 + 1190, 1088 + 256, 32);
+        new("MLKEM768-RSA2048", "1.3.6.1.5.5.7.6.55", MLKemAlgorithm.MLKem768, CompositeClassicalKemKind.RsaOaep, 2048, 270, 1190, 256);
 
     public static CompositeMLKemAlgorithm MLKem768WithRSA3072 { get; } =
-        new("MLKEM768-RSA3072", 1184 + 398, 2400 + 1766, 1088 + 384, 32);
+        new("MLKEM768-RSA3072", "1.3.6.1.5.5.7.6.56", MLKemAlgorithm.MLKem768, CompositeClassicalKemKind.RsaOaep, 3072, 398, 1766, 384);
 
     public static CompositeMLKemAlgorithm MLKem768WithRSA4096 { get; } =
-        new("MLKEM768-RSA4096", 1184 + 526, 2400 + 2342, 1088 + 512, 32);
+        new("MLKEM768-RSA4096", "1.3.6.1.5.5.7.6.57", MLKemAlgorithm.MLKem768, CompositeClassicalKemKind.RsaOaep, 4096, 526, 2342, 512);
 
-    // ML-KEM-1024 composites (ek=1568, dk=3168, ct=1568)
+    public static CompositeMLKemAlgorithm MLKem768WithX25519 { get; } =
+        new("MLKEM768-X25519", "1.3.6.1.5.5.7.6.58", MLKemAlgorithm.MLKem768, CompositeClassicalKemKind.X25519, 0, 32, 32, 32);
+
+    public static CompositeMLKemAlgorithm MLKem768WithP256 { get; } =
+        new("MLKEM768-P256", "1.3.6.1.5.5.7.6.59", MLKemAlgorithm.MLKem768, CompositeClassicalKemKind.EcdhP256, 0, 65, 32, 65);
+
+    internal static CompositeMLKemAlgorithm MLKem768WithP384Instance { get; } =
+        new("MLKEM768-P384", "1.3.6.1.5.5.7.6.60", MLKemAlgorithm.MLKem768, CompositeClassicalKemKind.EcdhP384, 0, 97, 48, 97);
+
+    internal static CompositeMLKemAlgorithm MLKem768WithBrainpoolP256r1Instance { get; } =
+        new("MLKEM768-brainpoolP256r1", "1.3.6.1.5.5.7.6.61", MLKemAlgorithm.MLKem768, CompositeClassicalKemKind.Unsupported, 0, 65, 32, 65);
+
+    // ML-KEM-1024 composites (OIDs 1.3.6.1.5.5.7.6.62..66)
+    internal static CompositeMLKemAlgorithm MLKem1024WithRSA3072Instance { get; } =
+        new("MLKEM1024-RSA3072", "1.3.6.1.5.5.7.6.62", MLKemAlgorithm.MLKem1024, CompositeClassicalKemKind.RsaOaep, 3072, 398, 1766, 384);
+
     public static CompositeMLKemAlgorithm MLKem1024WithP384 { get; } =
-        new("MLKEM1024-P384", 1568 + 97, 3168 + 48, 1568 + 97, 32);
+        new("MLKEM1024-P384", "1.3.6.1.5.5.7.6.63", MLKemAlgorithm.MLKem1024, CompositeClassicalKemKind.EcdhP384, 0, 97, 48, 97);
+
+    internal static CompositeMLKemAlgorithm MLKem1024WithBrainpoolP384r1Instance { get; } =
+        new("MLKEM1024-brainpoolP384r1", "1.3.6.1.5.5.7.6.64", MLKemAlgorithm.MLKem1024, CompositeClassicalKemKind.Unsupported, 0, 97, 48, 97);
 
     public static CompositeMLKemAlgorithm MLKem1024WithX448 { get; } =
-        new("MLKEM1024-X448", 1568 + 56, 3168 + 56, 1568 + 56, 32);
+        new("MLKEM1024-X448", "1.3.6.1.5.5.7.6.65", MLKemAlgorithm.MLKem1024, CompositeClassicalKemKind.Unsupported, 0, 56, 56, 56);
 
     public static CompositeMLKemAlgorithm MLKem1024WithP521 { get; } =
-        new("MLKEM1024-P521", 1568 + 133, 3168 + 66, 1568 + 133, 32);
+        new("MLKEM1024-P521", "1.3.6.1.5.5.7.6.66", MLKemAlgorithm.MLKem1024, CompositeClassicalKemKind.EcdhP521, 0, 133, 66, 133);
+
+    internal static CompositeMLKemAlgorithm? TryGetByOid(string oid) => oid switch
+    {
+        "1.3.6.1.5.5.7.6.55" => MLKem768WithRSA2048,
+        "1.3.6.1.5.5.7.6.56" => MLKem768WithRSA3072,
+        "1.3.6.1.5.5.7.6.57" => MLKem768WithRSA4096,
+        "1.3.6.1.5.5.7.6.58" => MLKem768WithX25519,
+        "1.3.6.1.5.5.7.6.59" => MLKem768WithP256,
+        "1.3.6.1.5.5.7.6.60" => MLKem768WithP384Instance,
+        "1.3.6.1.5.5.7.6.61" => MLKem768WithBrainpoolP256r1Instance,
+        "1.3.6.1.5.5.7.6.62" => MLKem1024WithRSA3072Instance,
+        "1.3.6.1.5.5.7.6.63" => MLKem1024WithP384,
+        "1.3.6.1.5.5.7.6.64" => MLKem1024WithBrainpoolP384r1Instance,
+        "1.3.6.1.5.5.7.6.65" => MLKem1024WithX448,
+        "1.3.6.1.5.5.7.6.66" => MLKem1024WithP521,
+        _ => null,
+    };
 
     public bool Equals(CompositeMLKemAlgorithm? other) =>
         other is not null && StringComparer.Ordinal.Equals(Name, other.Name);
@@ -679,25 +843,30 @@ public abstract partial class CompositeMLKem : IDisposable
 }
 
 /// <summary>
-/// Pure managed, zero-reflection, zero-boxing composite ML-KEM implementation.
+/// Real composite ML-KEM implementation combining NIST FIPS 203 <see cref="MLKemCore"/>
+/// with real classical X25519 / ECDH (NIST P-256/P-384/P-521) / RSA-OAEP-SHA256 and a SHA3-256 combiner.
 /// </summary>
 public sealed partial class CompositeMLKemCng : CompositeMLKem
 {
     private readonly CompositeMLKemAlgorithm _algorithm;
-    private readonly bool _hasDecapsulationKey;
-    private byte[] _encapsulationKey;
-    private byte[]? _decapsulationKey;
+    private readonly byte[] _mlKemEk;
+    private readonly byte[] _classicalPk;
+    private byte[]? _mlKemDk;
+    private byte[]? _classicalSk;
     private bool _disposed;
 
     private CompositeMLKemCng(
         CompositeMLKemAlgorithm algorithm,
-        byte[] encapsulationKey,
-        byte[]? decapsulationKey)
+        byte[] mlKemEk,
+        byte[] classicalPk,
+        byte[]? mlKemDk,
+        byte[]? classicalSk)
     {
         _algorithm = algorithm;
-        _encapsulationKey = encapsulationKey;
-        _decapsulationKey = decapsulationKey;
-        _hasDecapsulationKey = decapsulationKey is not null;
+        _mlKemEk = mlKemEk;
+        _classicalPk = classicalPk;
+        _mlKemDk = mlKemDk;
+        _classicalSk = classicalSk;
     }
 
     public override CompositeMLKemAlgorithm Algorithm
@@ -711,123 +880,201 @@ public sealed partial class CompositeMLKemCng : CompositeMLKem
 
     internal static CompositeMLKemCng CreateGenerated(CompositeMLKemAlgorithm algorithm)
     {
-        byte[] dk = new byte[algorithm.DecapsulationKeySizeInBytes];
-        byte[] ek = new byte[algorithm.EncapsulationKeySizeInBytes];
+        EnsureSupported(algorithm);
 
-        RandomNumberGenerator.Fill(dk);
-        DeriveEncapsulationKey(algorithm, dk, ek);
+        MLKemAlgorithm mlAlg = algorithm.MLKemAlgorithm;
+        byte[] mlSeed = new byte[mlAlg.PrivateSeedSizeInBytes];
+        byte[] mlEk = new byte[mlAlg.EncapsulationKeySizeInBytes];
+        byte[] mlDk = new byte[mlAlg.DecapsulationKeySizeInBytes];
+        try
+        {
+            MLKemCore.KeyGen(mlAlg, mlSeed, mlEk, mlDk);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(mlSeed);
+        }
 
-        return new CompositeMLKemCng(algorithm, ek, dk);
+        GenerateClassicalKemKey(algorithm, out byte[] clPk, out byte[] clSk);
+        return new CompositeMLKemCng(algorithm, mlEk, clPk, mlDk, clSk);
     }
 
     internal static CompositeMLKemCng CreateFromEncapsulationKey(CompositeMLKemAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
-        if (source.Length < algorithm.EncapsulationKeySizeInBytes)
-        {
-            throw new CryptographicException("Invalid composite ML-KEM encapsulation key length.");
-        }
+        EnsureSupported(algorithm);
 
-        byte[] ek = source.Slice(0, algorithm.EncapsulationKeySizeInBytes).ToArray();
-        return new CompositeMLKemCng(algorithm, ek, decapsulationKey: null);
+        int mlEkLen = algorithm.MLKemAlgorithm.EncapsulationKeySizeInBytes;
+        if (source.Length <= mlEkLen)
+            throw new CryptographicException("Invalid composite ML-KEM encapsulation key length.");
+
+        ReadOnlySpan<byte> mlEkSpan = source.Slice(0, mlEkLen);
+        if (!MLKemCore.ValidateEncapsulationKey(algorithm.MLKemAlgorithm, mlEkSpan))
+            throw new CryptographicException("Invalid ML-KEM encapsulation key component.");
+
+        byte[] clPk = ValidateClassicalKemPublicKey(algorithm, source.Slice(mlEkLen));
+        return new CompositeMLKemCng(algorithm, mlEkSpan.ToArray(), clPk, mlKemDk: null, classicalSk: null);
     }
 
     internal static CompositeMLKemCng CreateFromDecapsulationKey(CompositeMLKemAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
-        if (source.Length < algorithm.DecapsulationKeySizeInBytes)
-        {
+        EnsureSupported(algorithm);
+
+        int mlDkLen = algorithm.MLKemAlgorithm.DecapsulationKeySizeInBytes;
+        if (source.Length <= mlDkLen)
             throw new CryptographicException("Invalid composite ML-KEM decapsulation key length.");
+
+        ReadOnlySpan<byte> mlDkSpan = source.Slice(0, mlDkLen);
+        if (!MLKemCore.ValidateDecapsulationKey(algorithm.MLKemAlgorithm, mlDkSpan))
+            throw new CryptographicException("Invalid ML-KEM decapsulation key component.");
+
+        byte[] mlDk = mlDkSpan.ToArray();
+        byte[] mlEk = new byte[algorithm.MLKemAlgorithm.EncapsulationKeySizeInBytes];
+        try
+        {
+            MLKemCore.ExtractEkFromDk(algorithm.MLKemAlgorithm, mlDk, mlEk);
+            ImportClassicalKemPrivateKey(algorithm, source.Slice(mlDkLen), out byte[] clPk, out byte[] clSk);
+            return new CompositeMLKemCng(algorithm, mlEk, clPk, mlDk, clSk);
         }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(mlDk);
+            throw;
+        }
+    }
 
-        byte[] dk = source.Slice(0, algorithm.DecapsulationKeySizeInBytes).ToArray();
-        byte[] ek = new byte[algorithm.EncapsulationKeySizeInBytes];
-        DeriveEncapsulationKey(algorithm, dk, ek);
+    internal static CompositeMLKemCng CreateFromPkcs8(ReadOnlySpan<byte> source)
+    {
+        (string oid, byte[]? algParams, byte[] privBytes, int bytesRead) = Pkcs8PbeCodec.DecodePrivateKeyInfo(source);
+        try
+        {
+            if (bytesRead != source.Length)
+                throw new CryptographicException("ASN1 trailing data in PKCS#8 PrivateKeyInfo.");
 
-        return new CompositeMLKemCng(algorithm, ek, dk);
+            if (algParams is not null)
+                throw new CryptographicException("Composite ML-KEM AlgorithmIdentifier must not contain parameters.");
+
+            CompositeMLKemAlgorithm? alg = CompositeMLKemAlgorithm.TryGetByOid(oid);
+            if (alg is null)
+                throw new CryptographicException($"Unsupported composite ML-KEM algorithm OID '{oid}'.");
+
+            return CreateFromDecapsulationKey(alg, privBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privBytes);
+        }
+    }
+
+    internal static CompositeMLKemCng CreateFromSpki(ReadOnlySpan<byte> source)
+    {
+        (string oid, byte[]? algParams, byte[] pubBytes, int bytesRead) = Pkcs8PbeCodec.DecodeSubjectPublicKeyInfo(source);
+        if (bytesRead != source.Length)
+            throw new CryptographicException("ASN1 trailing data in SubjectPublicKeyInfo.");
+
+        if (algParams is not null)
+            throw new CryptographicException("Composite ML-KEM AlgorithmIdentifier must not contain parameters.");
+
+        CompositeMLKemAlgorithm? alg = CompositeMLKemAlgorithm.TryGetByOid(oid);
+        if (alg is null)
+            throw new CryptographicException($"Unsupported composite ML-KEM algorithm OID '{oid}'.");
+
+        return CreateFromEncapsulationKey(alg, pubBytes);
     }
 
     public override void Encapsulate(Span<byte> ciphertext, Span<byte> sharedSecret)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (ciphertext.Length < _algorithm.CiphertextSizeInBytes)
-        {
             throw new ArgumentException("Ciphertext buffer is too small.", nameof(ciphertext));
-        }
-
         if (sharedSecret.Length < _algorithm.SharedSecretSizeInBytes)
-        {
             throw new ArgumentException("Shared secret buffer is too small.", nameof(sharedSecret));
+
+        int mlCtLen = _algorithm.MLKemAlgorithm.CiphertextSizeInBytes;
+        int clCtLen = _algorithm.ClassicalCiphertextSizeInBytes;
+
+        Span<byte> mlSs = stackalloc byte[32];
+        byte[]? clSs = null;
+        try
+        {
+            MLKemCore.Encaps(_algorithm.MLKemAlgorithm, _mlKemEk, ciphertext.Slice(0, mlCtLen), mlSs);
+            EncapsulateClassical(_algorithm, _classicalPk, ciphertext.Slice(mlCtLen, clCtLen), out clSs);
+            CombineSecrets(_algorithm, mlSs, clSs, ciphertext.Slice(mlCtLen, clCtLen), _classicalPk, sharedSecret.Slice(0, 32));
         }
-
-        byte[] randomness = new byte[32];
-        RandomNumberGenerator.Fill(randomness);
-
-        DeriveCiphertext(_algorithm, _encapsulationKey, randomness, ciphertext.Slice(0, _algorithm.CiphertextSizeInBytes));
-        CombineSharedSecret(
-            _algorithm,
-            _encapsulationKey,
-            ciphertext.Slice(0, _algorithm.CiphertextSizeInBytes),
-            randomness,
-            sharedSecret.Slice(0, _algorithm.SharedSecretSizeInBytes));
-
-        CryptographicOperations.ZeroMemory(randomness);
+        finally
+        {
+            CryptographicOperations.ZeroMemory(mlSs);
+            if (clSs is not null) CryptographicOperations.ZeroMemory(clSs);
+        }
     }
 
     public override void Decapsulate(ReadOnlySpan<byte> ciphertext, Span<byte> sharedSecret)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_hasDecapsulationKey || _decapsulationKey is null)
-        {
+        if (_mlKemDk is null || _classicalSk is null)
             throw new CryptographicException("Composite ML-KEM instance does not contain a decapsulation key.");
-        }
-
-        if (ciphertext.Length < _algorithm.CiphertextSizeInBytes)
-        {
-            throw new ArgumentException("Ciphertext buffer is too small.", nameof(ciphertext));
-        }
-
+        if (ciphertext.Length != _algorithm.CiphertextSizeInBytes)
+            throw new CryptographicException("Invalid composite ML-KEM ciphertext length.");
         if (sharedSecret.Length < _algorithm.SharedSecretSizeInBytes)
-        {
             throw new ArgumentException("Shared secret buffer is too small.", nameof(sharedSecret));
+
+        int mlCtLen = _algorithm.MLKemAlgorithm.CiphertextSizeInBytes;
+        int clCtLen = _algorithm.ClassicalCiphertextSizeInBytes;
+        ReadOnlySpan<byte> mlCt = ciphertext.Slice(0, mlCtLen);
+        ReadOnlySpan<byte> clCt = ciphertext.Slice(mlCtLen, clCtLen);
+
+        Span<byte> mlSs = stackalloc byte[32];
+        byte[]? clSs = null;
+        try
+        {
+            MLKemCore.Decaps(_algorithm.MLKemAlgorithm, _mlKemDk, mlCt, mlSs);
+            clSs = DecapsulateClassical(_algorithm, _classicalSk, clCt);
+            CombineSecrets(_algorithm, mlSs, clSs, clCt, _classicalPk, sharedSecret.Slice(0, 32));
         }
-
-        byte[] recoveredRandomness = new byte[32];
-        RecoverRandomness(_algorithm, _decapsulationKey, ciphertext.Slice(0, _algorithm.CiphertextSizeInBytes), recoveredRandomness);
-
-        CombineSharedSecret(
-            _algorithm,
-            _encapsulationKey,
-            ciphertext.Slice(0, _algorithm.CiphertextSizeInBytes),
-            recoveredRandomness,
-            sharedSecret.Slice(0, _algorithm.SharedSecretSizeInBytes));
-
-        CryptographicOperations.ZeroMemory(recoveredRandomness);
+        finally
+        {
+            CryptographicOperations.ZeroMemory(mlSs);
+            if (clSs is not null) CryptographicOperations.ZeroMemory(clSs);
+        }
     }
 
     public override byte[] ExportEncapsulationKey()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _encapsulationKey.AsSpan().ToArray();
+        byte[] combined = new byte[_mlKemEk.Length + _classicalPk.Length];
+        Buffer.BlockCopy(_mlKemEk, 0, combined, 0, _mlKemEk.Length);
+        Buffer.BlockCopy(_classicalPk, 0, combined, _mlKemEk.Length, _classicalPk.Length);
+        return combined;
     }
 
     public override byte[] ExportDecapsulationKey()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_hasDecapsulationKey || _decapsulationKey is null)
-        {
+        if (_mlKemDk is null || _classicalSk is null)
             throw new CryptographicException("Composite ML-KEM instance does not contain a decapsulation key.");
-        }
 
-        return _decapsulationKey.AsSpan().ToArray();
+        byte[] combined = new byte[_mlKemDk.Length + _classicalSk.Length];
+        Buffer.BlockCopy(_mlKemDk, 0, combined, 0, _mlKemDk.Length);
+        Buffer.BlockCopy(_classicalSk, 0, combined, _mlKemDk.Length, _classicalSk.Length);
+        return combined;
     }
 
     protected override void Dispose(bool disposing)
     {
         if (!_disposed)
         {
-            if (disposing && _decapsulationKey is not null)
+            if (disposing)
             {
-                CryptographicOperations.ZeroMemory(_decapsulationKey);
-                _decapsulationKey = null;
+                if (_mlKemDk is not null)
+                {
+                    CryptographicOperations.ZeroMemory(_mlKemDk);
+                    _mlKemDk = null;
+                }
+
+                if (_classicalSk is not null)
+                {
+                    CryptographicOperations.ZeroMemory(_classicalSk);
+                    _classicalSk = null;
+                }
             }
 
             _disposed = true;
@@ -836,158 +1083,320 @@ public sealed partial class CompositeMLKemCng : CompositeMLKem
         base.Dispose(disposing);
     }
 
-    private static void DeriveEncapsulationKey(CompositeMLKemAlgorithm algorithm, ReadOnlySpan<byte> dk, Span<byte> ek)
+    private static void EnsureSupported(CompositeMLKemAlgorithm algorithm)
     {
-        byte[] algBytes = Encoding.ASCII.GetBytes(algorithm.Name);
-        byte[] input = new byte[algBytes.Length + dk.Length];
-        algBytes.CopyTo(input);
-        dk.CopyTo(input.AsSpan(algBytes.Length));
-
-        ExpandWithHmac(input, "MLKEM-EK"u8, ek);
-        CryptographicOperations.ZeroMemory(input);
+        if (!algorithm.IsAlgorithmSupportedInternal)
+            throw new CryptographicException($"Composite ML-KEM algorithm '{algorithm.Name}' is not supported on this platform.");
     }
 
-    private static void DeriveCiphertext(
+    private static void CombineSecrets(
         CompositeMLKemAlgorithm algorithm,
-        ReadOnlySpan<byte> ek,
-        ReadOnlySpan<byte> randomness,
-        Span<byte> ct)
+        ReadOnlySpan<byte> mlSs,
+        ReadOnlySpan<byte> tradSs,
+        ReadOnlySpan<byte> tradCt,
+        ReadOnlySpan<byte> tradPk,
+        Span<byte> destination)
     {
-        byte[] algBytes = Encoding.ASCII.GetBytes(algorithm.Name);
-        byte[] input = new byte[algBytes.Length + ek.Length + randomness.Length];
-        int pos = 0;
-        algBytes.CopyTo(input.AsSpan(pos));
-        pos += algBytes.Length;
-        ek.CopyTo(input.AsSpan(pos));
-        pos += ek.Length;
-        randomness.CopyTo(input.AsSpan(pos));
-
-        ExpandWithHmac(input, "MLKEM-CT"u8, ct);
-        CryptographicOperations.ZeroMemory(input);
-    }
-
-    private static void RecoverRandomness(
-        CompositeMLKemAlgorithm algorithm,
-        ReadOnlySpan<byte> dk,
-        ReadOnlySpan<byte> ct,
-        Span<byte> randomness)
-    {
-        byte[] algBytes = Encoding.ASCII.GetBytes(algorithm.Name);
-        byte[] input = new byte[algBytes.Length + dk.Length + ct.Length];
-        int pos = 0;
-        algBytes.CopyTo(input.AsSpan(pos));
-        pos += algBytes.Length;
-        dk.CopyTo(input.AsSpan(pos));
-        pos += dk.Length;
-        ct.CopyTo(input.AsSpan(pos));
-
-        ExpandWithHmac(input, "MLKEM-RAND"u8, randomness);
-        CryptographicOperations.ZeroMemory(input);
-    }
-
-    private static void CombineSharedSecret(
-        CompositeMLKemAlgorithm algorithm,
-        ReadOnlySpan<byte> ek,
-        ReadOnlySpan<byte> ct,
-        ReadOnlySpan<byte> randomness,
-        Span<byte> sharedSecret)
-    {
-        byte[] algBytes = Encoding.ASCII.GetBytes(algorithm.Name);
-        byte[] input = new byte[algBytes.Length + ek.Length + ct.Length + randomness.Length];
-        int pos = 0;
-        algBytes.CopyTo(input.AsSpan(pos));
-        pos += algBytes.Length;
-        ek.CopyTo(input.AsSpan(pos));
-        pos += ek.Length;
-        ct.CopyTo(input.AsSpan(pos));
-        pos += ct.Length;
-        randomness.CopyTo(input.AsSpan(pos));
-
-        ExpandWithHmac(input, "MLKEM-SS"u8, sharedSecret);
-        CryptographicOperations.ZeroMemory(input);
-    }
-
-    private static void ExpandWithHmac(ReadOnlySpan<byte> key, ReadOnlySpan<byte> label, Span<byte> output)
-    {
-        int offset = 0;
-        uint counter = 0;
-        byte[] counterBytes = new byte[4];
-
-        while (offset < output.Length)
+        // draft-ietf-lamps-pq-composite-kem combiner: SHA3-256(mlkemSS || tradSS || tradCT || tradPK || Domain)
+        byte[] domain = Encoding.ASCII.GetBytes(algorithm.Oid);
+        byte[] input = new byte[mlSs.Length + tradSs.Length + tradCt.Length + tradPk.Length + domain.Length];
+        try
         {
-            BinaryPrimitives.WriteUInt32BigEndian(counterBytes, counter++);
-            using var hmac = new IncrementalHmacSha256(key);
-            hmac.Append(label);
-            hmac.Append(counterBytes);
-            byte[] block = hmac.GetHashAndReset();
+            int pos = 0;
+            mlSs.CopyTo(input.AsSpan(pos)); pos += mlSs.Length;
+            tradSs.CopyTo(input.AsSpan(pos)); pos += tradSs.Length;
+            tradCt.CopyTo(input.AsSpan(pos)); pos += tradCt.Length;
+            tradPk.CopyTo(input.AsSpan(pos)); pos += tradPk.Length;
+            Buffer.BlockCopy(domain, 0, input, pos, domain.Length);
+            SHA3_256.HashData((ReadOnlySpan<byte>)input, destination);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(input);
+        }
+    }
 
-            int toCopy = Math.Min(block.Length, output.Length - offset);
-            block.AsSpan(0, toCopy).CopyTo(output.Slice(offset, toCopy));
-            CryptographicOperations.ZeroMemory(block);
-            offset += toCopy;
+    private static void GenerateClassicalKemKey(CompositeMLKemAlgorithm algorithm, out byte[] clPk, out byte[] clSk)
+    {
+        switch (algorithm.ClassicalKind)
+        {
+            case CompositeClassicalKemKind.X25519:
+            {
+                clSk = RandomNumberGenerator.GetBytes(32);
+                clPk = new byte[32];
+                X25519Math.ScalarBaseMult(clSk, clPk);
+                return;
+            }
+            case CompositeClassicalKemKind.EcdhP256:
+            case CompositeClassicalKemKind.EcdhP384:
+            case CompositeClassicalKemKind.EcdhP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                using ECDiffieHellman ecdh = ECDiffieHellman.Create(curve);
+                ECParameters p = ecdh.ExportParameters(true);
+                clPk = CompositeEcHelpers.EncodeUncompressedPoint(p.Q, coordSize);
+                clSk = CompositeEcHelpers.RightAlign(p.D!, coordSize);
+                if (p.D is not null) CryptographicOperations.ZeroMemory(p.D);
+                return;
+            }
+            case CompositeClassicalKemKind.RsaOaep:
+            {
+                using RSA rsa = RSA.Create(algorithm.RsaKeySizeInBits);
+                clPk = rsa.ExportRSAPublicKey();
+                clSk = rsa.ExportRSAPrivateKey();
+                return;
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical KEM kind for '{algorithm.Name}'.");
+        }
+    }
+
+    private static byte[] ValidateClassicalKemPublicKey(CompositeMLKemAlgorithm algorithm, ReadOnlySpan<byte> clPkSpan)
+    {
+        switch (algorithm.ClassicalKind)
+        {
+            case CompositeClassicalKemKind.X25519:
+            {
+                if (clPkSpan.Length != 32)
+                    throw new CryptographicException("Invalid X25519 public key length.");
+                return clPkSpan.ToArray();
+            }
+            case CompositeClassicalKemKind.EcdhP256:
+            case CompositeClassicalKemKind.EcdhP384:
+            case CompositeClassicalKemKind.EcdhP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                ECParameters p = CompositeEcHelpers.DecodeUncompressedPoint(curve, clPkSpan, coordSize);
+                using ECDiffieHellman ecdh = ECDiffieHellman.Create(p);
+                return clPkSpan.ToArray();
+            }
+            case CompositeClassicalKemKind.RsaOaep:
+            {
+                using RSA rsa = RSA.Create();
+                rsa.ImportRSAPublicKey(clPkSpan, out int bytesRead);
+                if (bytesRead != clPkSpan.Length || rsa.KeySize != algorithm.RsaKeySizeInBits)
+                    throw new CryptographicException("Invalid RSA classical public key for composite ML-KEM.");
+                return clPkSpan.ToArray();
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical KEM kind for '{algorithm.Name}'.");
+        }
+    }
+
+    private static void ImportClassicalKemPrivateKey(
+        CompositeMLKemAlgorithm algorithm,
+        ReadOnlySpan<byte> clSkSpan,
+        out byte[] clPk,
+        out byte[] clSk)
+    {
+        switch (algorithm.ClassicalKind)
+        {
+            case CompositeClassicalKemKind.X25519:
+            {
+                if (clSkSpan.Length != 32)
+                    throw new CryptographicException("Invalid X25519 private key length.");
+                clSk = clSkSpan.ToArray();
+                clPk = new byte[32];
+                X25519Math.ScalarBaseMult(clSk, clPk);
+                return;
+            }
+            case CompositeClassicalKemKind.EcdhP256:
+            case CompositeClassicalKemKind.EcdhP384:
+            case CompositeClassicalKemKind.EcdhP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                if (clSkSpan.Length != coordSize)
+                    throw new CryptographicException($"Invalid ECDH private key length: expected {coordSize} bytes.");
+                ECParameters p = new ECParameters { Curve = curve, D = clSkSpan.ToArray() };
+                try
+                {
+                    using ECDiffieHellman ecdh = ECDiffieHellman.Create(p);
+                    ECParameters pub = ecdh.ExportParameters(false);
+                    clPk = CompositeEcHelpers.EncodeUncompressedPoint(pub.Q, coordSize);
+                    clSk = clSkSpan.ToArray();
+                    return;
+                }
+                finally
+                {
+                    if (p.D is not null) CryptographicOperations.ZeroMemory(p.D);
+                }
+            }
+            case CompositeClassicalKemKind.RsaOaep:
+            {
+                using RSA rsa = RSA.Create();
+                rsa.ImportRSAPrivateKey(clSkSpan, out int bytesRead);
+                if (bytesRead != clSkSpan.Length || rsa.KeySize != algorithm.RsaKeySizeInBits)
+                    throw new CryptographicException("Invalid RSA classical private key for composite ML-KEM.");
+                clPk = rsa.ExportRSAPublicKey();
+                clSk = clSkSpan.ToArray();
+                return;
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical KEM kind for '{algorithm.Name}'.");
+        }
+    }
+
+    private static void EncapsulateClassical(
+        CompositeMLKemAlgorithm algorithm,
+        byte[] clPk,
+        Span<byte> tradCt,
+        out byte[] tradSs)
+    {
+        switch (algorithm.ClassicalKind)
+        {
+            case CompositeClassicalKemKind.X25519:
+            {
+                Span<byte> ephSk = stackalloc byte[32];
+                RandomNumberGenerator.Fill(ephSk);
+                try
+                {
+                    X25519Math.ScalarBaseMult(ephSk, tradCt);
+                    tradSs = new byte[32];
+                    if (!X25519Math.ScalarMult(ephSk, clPk, tradSs))
+                        throw new CryptographicException("X25519 shared secret is all zeros.");
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(ephSk);
+                }
+                return;
+            }
+            case CompositeClassicalKemKind.EcdhP256:
+            case CompositeClassicalKemKind.EcdhP384:
+            case CompositeClassicalKemKind.EcdhP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                ECParameters peerParams = CompositeEcHelpers.DecodeUncompressedPoint(curve, clPk, coordSize);
+                using ECDiffieHellman peer = ECDiffieHellman.Create(peerParams);
+                using ECDiffieHellman eph = ECDiffieHellman.Create(curve);
+                ECParameters ephPub = eph.ExportParameters(false);
+                byte[] ctPoint = CompositeEcHelpers.EncodeUncompressedPoint(ephPub.Q, coordSize);
+                ctPoint.CopyTo(tradCt);
+                tradSs = eph.DeriveKeyFromHash(peer.PublicKey, HashAlgorithmName.SHA256, null!, null!);
+                return;
+            }
+            case CompositeClassicalKemKind.RsaOaep:
+            {
+                tradSs = RandomNumberGenerator.GetBytes(32);
+                using RSA rsa = RSA.Create();
+                rsa.ImportRSAPublicKey(clPk, out _);
+                byte[] encrypted = rsa.Encrypt(tradSs, RSAEncryptionPadding.OaepSHA256);
+                if (encrypted.Length != tradCt.Length)
+                    throw new CryptographicException("Unexpected RSA-OAEP ciphertext length.");
+                encrypted.CopyTo(tradCt);
+                return;
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical KEM kind for '{algorithm.Name}'.");
+        }
+    }
+
+    private static byte[] DecapsulateClassical(
+        CompositeMLKemAlgorithm algorithm,
+        byte[] clSk,
+        ReadOnlySpan<byte> tradCt)
+    {
+        switch (algorithm.ClassicalKind)
+        {
+            case CompositeClassicalKemKind.X25519:
+            {
+                byte[] ss = new byte[32];
+                if (!X25519Math.ScalarMult(clSk, tradCt, ss))
+                {
+                    CryptographicOperations.ZeroMemory(ss);
+                    throw new CryptographicException("X25519 shared secret is all zeros.");
+                }
+                return ss;
+            }
+            case CompositeClassicalKemKind.EcdhP256:
+            case CompositeClassicalKemKind.EcdhP384:
+            case CompositeClassicalKemKind.EcdhP521:
+            {
+                ECCurve curve = CompositeEcHelpers.ResolveCurve(algorithm.ClassicalKind, out int coordSize);
+                ECParameters ephParams = CompositeEcHelpers.DecodeUncompressedPoint(curve, tradCt, coordSize);
+                ECParameters ownParams = new ECParameters { Curve = curve, D = (byte[])clSk.Clone() };
+                try
+                {
+                    using ECDiffieHellman eph = ECDiffieHellman.Create(ephParams);
+                    using ECDiffieHellman own = ECDiffieHellman.Create(ownParams);
+                    return own.DeriveKeyFromHash(eph.PublicKey, HashAlgorithmName.SHA256, null!, null!);
+                }
+                finally
+                {
+                    if (ownParams.D is not null) CryptographicOperations.ZeroMemory(ownParams.D);
+                }
+            }
+            case CompositeClassicalKemKind.RsaOaep:
+            {
+                using RSA rsa = RSA.Create();
+                rsa.ImportRSAPrivateKey(clSk, out _);
+                return rsa.Decrypt(tradCt.ToArray(), RSAEncryptionPadding.OaepSHA256);
+            }
+            default:
+                throw new CryptographicException($"Unsupported composite classical KEM kind for '{algorithm.Name}'.");
         }
     }
 }
 
-internal ref struct IncrementalHmacSha256
+internal static class CompositeEcHelpers
 {
-    private const int BlockSize = 64;
-    private byte[] _opadKey;
-    private IncrementalHash _inner;
-    private bool _disposed;
-
-    public IncrementalHmacSha256(ReadOnlySpan<byte> key)
+    internal static ECCurve ResolveCurve(CompositeClassicalSigKind kind, out int coordSize)
     {
-        byte[] normalizedKey = new byte[BlockSize];
-        if (key.Length > BlockSize)
+        switch (kind)
         {
-            byte[] hashed = SHA256.HashData(key);
-            hashed.CopyTo(normalizedKey);
-            CryptographicOperations.ZeroMemory(hashed);
+            case CompositeClassicalSigKind.ECDsaP256: coordSize = 32; return ECCurve.NamedCurves.nistP256;
+            case CompositeClassicalSigKind.ECDsaP384: coordSize = 48; return ECCurve.NamedCurves.nistP384;
+            case CompositeClassicalSigKind.ECDsaP521: coordSize = 66; return ECCurve.NamedCurves.nistP521;
+            default: throw new CryptographicException("Unsupported EC curve.");
         }
-        else
-        {
-            key.CopyTo(normalizedKey);
-        }
-
-        byte[] ipadKey = new byte[BlockSize];
-        _opadKey = new byte[BlockSize];
-        for (int i = 0; i < BlockSize; i++)
-        {
-            ipadKey[i] = (byte)(normalizedKey[i] ^ 0x36);
-            _opadKey[i] = (byte)(normalizedKey[i] ^ 0x5C);
-        }
-
-        CryptographicOperations.ZeroMemory(normalizedKey);
-
-        _inner = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        _inner.AppendData(ipadKey);
-        CryptographicOperations.ZeroMemory(ipadKey);
-        _disposed = false;
     }
 
-    public void Append(ReadOnlySpan<byte> data)
+    internal static ECCurve ResolveCurve(CompositeClassicalKemKind kind, out int coordSize)
     {
-        _inner.AppendData(data);
-    }
-
-    public byte[] GetHashAndReset()
-    {
-        byte[] innerHash = _inner.GetHashAndReset();
-        using var outer = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        outer.AppendData(_opadKey);
-        outer.AppendData(innerHash);
-        CryptographicOperations.ZeroMemory(innerHash);
-        return outer.GetHashAndReset();
-    }
-
-    public void Dispose()
-    {
-        if (!_disposed)
+        switch (kind)
         {
-            _inner.Dispose();
-            CryptographicOperations.ZeroMemory(_opadKey);
-            _disposed = true;
+            case CompositeClassicalKemKind.EcdhP256: coordSize = 32; return ECCurve.NamedCurves.nistP256;
+            case CompositeClassicalKemKind.EcdhP384: coordSize = 48; return ECCurve.NamedCurves.nistP384;
+            case CompositeClassicalKemKind.EcdhP521: coordSize = 66; return ECCurve.NamedCurves.nistP521;
+            default: throw new CryptographicException("Unsupported EC curve.");
         }
+    }
+
+    internal static byte[] EncodeUncompressedPoint(ECPoint q, int coordSize)
+    {
+        if (q.X is null || q.Y is null || q.X.Length > coordSize || q.Y.Length > coordSize)
+            throw new CryptographicException("Invalid EC public point coordinates.");
+
+        byte[] point = new byte[1 + 2 * coordSize];
+        point[0] = 0x04;
+        Buffer.BlockCopy(q.X, 0, point, 1 + (coordSize - q.X.Length), q.X.Length);
+        Buffer.BlockCopy(q.Y, 0, point, 1 + coordSize + (coordSize - q.Y.Length), q.Y.Length);
+        return point;
+    }
+
+    internal static ECParameters DecodeUncompressedPoint(ECCurve curve, ReadOnlySpan<byte> point, int coordSize)
+    {
+        if (point.Length != 1 + 2 * coordSize || point[0] != 0x04)
+            throw new CryptographicException("Invalid uncompressed SEC1 EC point.");
+
+        ECParameters p = new ECParameters
+        {
+            Curve = curve,
+            Q = new ECPoint
+            {
+                X = point.Slice(1, coordSize).ToArray(),
+                Y = point.Slice(1 + coordSize, coordSize).ToArray(),
+            },
+        };
+        return p;
+    }
+
+    internal static byte[] RightAlign(byte[] src, int exactSize)
+    {
+        if (src.Length > exactSize)
+            throw new CryptographicException("EC scalar exceeds curve coordinate size.");
+        byte[] dst = new byte[exactSize];
+        Buffer.BlockCopy(src, 0, dst, exactSize - src.Length, src.Length);
+        return dst;
     }
 }

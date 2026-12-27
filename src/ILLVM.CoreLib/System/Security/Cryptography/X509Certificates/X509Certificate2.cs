@@ -163,6 +163,7 @@ namespace System.Security.Cryptography.X509Certificates
         private int _version;
         private X509ExtensionCollection _extensions = new X509ExtensionCollection();
         private AsymmetricAlgorithm _privateKey;
+        internal object _pqcPrivateKey;
         private string _friendlyName = string.Empty;
         private bool _archived;
 
@@ -420,7 +421,7 @@ namespace System.Security.Cryptography.X509Certificates
 
         public bool HasPrivateKey
         {
-            get { ThrowIfDisposed(); return _privateKey != null; }
+            get { ThrowIfDisposed(); return _privateKey != null || _pqcPrivateKey != null; }
         }
 
         public AsymmetricAlgorithm PrivateKey
@@ -550,6 +551,7 @@ namespace System.Security.Cryptography.X509Certificates
 
         protected override void Dispose(bool disposing)
         {
+            _pqcPrivateKey = null;
             Interlocked.Exchange(ref _disposed, 1);
             long ctx = Interlocked.Exchange(ref _ctx, 0L);
             if (ctx != 0L)
@@ -625,6 +627,7 @@ namespace System.Security.Cryptography.X509Certificates
         private readonly X500DistinguishedName _subjectName;
         private readonly RSA _key;
         private readonly ECDsa _ecdsaKey;
+        private readonly object _pqcKey;
         private readonly PublicKey _publicKey;
         private readonly HashAlgorithmName _hashAlgorithm;
         private readonly RSASignaturePadding _padding;
@@ -696,9 +699,19 @@ namespace System.Security.Cryptography.X509Certificates
 
         public byte[] CreateSigningRequest()
         {
-            X509SignatureGenerator gen = _key != null
-                ? X509SignatureGenerator.CreateForRSA(_key, _padding)
-                : (_ecdsaKey != null ? X509SignatureGenerator.CreateForECDsa(_ecdsaKey) : throw new InvalidOperationException("No private key available."));
+            X509SignatureGenerator gen;
+            if (_key != null)
+                gen = X509SignatureGenerator.CreateForRSA(_key, _padding);
+            else if (_ecdsaKey != null)
+                gen = X509SignatureGenerator.CreateForECDsa(_ecdsaKey);
+            else if (_pqcKey is MLDsa mldsa)
+                gen = X509SignatureGenerator.CreateForMLDsa(mldsa);
+            else if (_pqcKey is SlhDsa slhdsa)
+                gen = X509SignatureGenerator.CreateForSlhDsa(slhdsa);
+            else if (_pqcKey is CompositeMLDsa comp)
+                gen = X509SignatureGenerator.CreateForCompositeMLDsa(comp);
+            else
+                throw new InvalidOperationException("No private key available.");
             return CreateSigningRequest(gen);
         }
 

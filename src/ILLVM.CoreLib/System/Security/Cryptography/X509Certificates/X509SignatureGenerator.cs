@@ -36,13 +36,76 @@ namespace System.Security.Cryptography.X509Certificates
         }
 
         public static X509SignatureGenerator CreateForCompositeMLDsa(CompositeMLDsa key)
-            => throw new PlatformNotSupportedException();
+        {
+            if (key == null) throw new ArgumentNullException("key");
+            return new CompositeMLDsaSignatureGenerator(key);
+        }
 
         public static X509SignatureGenerator CreateForMLDsa(MLDsa key)
-            => throw new PlatformNotSupportedException();
+        {
+            if (key == null) throw new ArgumentNullException("key");
+            return new MLDsaSignatureGenerator(key);
+        }
 
         public static X509SignatureGenerator CreateForSlhDsa(SlhDsa key)
-            => throw new PlatformNotSupportedException();
+        {
+            if (key == null) throw new ArgumentNullException("key");
+            return new SlhDsaSignatureGenerator(key);
+        }
+
+        private sealed class CompositeMLDsaSignatureGenerator : X509SignatureGenerator
+        {
+            private readonly CompositeMLDsa _key;
+
+            public CompositeMLDsaSignatureGenerator(CompositeMLDsa key) => _key = key;
+
+            protected override PublicKey BuildPublicKey() => new PublicKey(_key);
+
+            public override byte[] GetSignatureAlgorithmIdentifier(HashAlgorithmName hashAlgorithm)
+            {
+                (string oid, _, _, _) = Pkcs8PbeCodec.DecodeSubjectPublicKeyInfo(_key.ExportSubjectPublicKeyInfo());
+                return Asn1Helper.EncodeSequence(Asn1Helper.EncodeOid(oid));
+            }
+
+            public override byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm)
+                => _key.SignData(data);
+        }
+
+        private sealed class MLDsaSignatureGenerator : X509SignatureGenerator
+        {
+            private readonly MLDsa _key;
+
+            public MLDsaSignatureGenerator(MLDsa key) => _key = key;
+
+            protected override PublicKey BuildPublicKey() => new PublicKey(_key);
+
+            public override byte[] GetSignatureAlgorithmIdentifier(HashAlgorithmName hashAlgorithm)
+            {
+                (string oid, _, _, _) = Pkcs8PbeCodec.DecodeSubjectPublicKeyInfo(_key.ExportSubjectPublicKeyInfo());
+                return Asn1Helper.EncodeSequence(Asn1Helper.EncodeOid(oid));
+            }
+
+            public override byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm)
+                => _key.SignData(data);
+        }
+
+        private sealed class SlhDsaSignatureGenerator : X509SignatureGenerator
+        {
+            private readonly SlhDsa _key;
+
+            public SlhDsaSignatureGenerator(SlhDsa key) => _key = key;
+
+            protected override PublicKey BuildPublicKey() => new PublicKey(_key);
+
+            public override byte[] GetSignatureAlgorithmIdentifier(HashAlgorithmName hashAlgorithm)
+            {
+                (string oid, _, _, _) = Pkcs8PbeCodec.DecodeSubjectPublicKeyInfo(_key.ExportSubjectPublicKeyInfo());
+                return Asn1Helper.EncodeSequence(Asn1Helper.EncodeOid(oid));
+            }
+
+            public override byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm)
+                => _key.SignData(data);
+        }
 
         private sealed class RsaSignatureGenerator : X509SignatureGenerator
         {

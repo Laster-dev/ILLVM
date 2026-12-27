@@ -3,7 +3,6 @@
 
 using System;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace System.Security.Cryptography
 {
@@ -90,7 +89,6 @@ namespace System.Security.Cryptography
         private protected SlhDsaAlgorithm _algorithm;
         private protected byte[]? _privateKey;
         private protected byte[]? _publicKey;
-        private bool Disposed => false;
         private protected bool _disposed;
 
         protected SlhDsa(SlhDsaAlgorithm algorithm)
@@ -106,7 +104,7 @@ namespace System.Security.Cryptography
         public static SlhDsa GenerateKey(SlhDsaAlgorithm algorithm)
         {
             ArgumentNullException.ThrowIfNull(algorithm);
-            SlhDsaOpenSsl instance = new(algorithm);
+            ManagedSlhDsa instance = new(algorithm);
             instance.GenerateKeyCore(algorithm);
             return instance;
         }
@@ -115,7 +113,7 @@ namespace System.Security.Cryptography
         {
             ArgumentNullException.ThrowIfNull(algorithm);
             ValidateExactLength(source.Length, algorithm.PrivateKeySizeInBytes, nameof(source));
-            SlhDsaOpenSsl instance = new(algorithm);
+            ManagedSlhDsa instance = new(algorithm);
             instance.ImportPrivateKeyCore(algorithm, source);
             return instance;
         }
@@ -124,44 +122,79 @@ namespace System.Security.Cryptography
         {
             ArgumentNullException.ThrowIfNull(algorithm);
             ValidateExactLength(source.Length, algorithm.PublicKeySizeInBytes, nameof(source));
-            SlhDsaOpenSsl instance = new(algorithm);
+            ManagedSlhDsa instance = new(algorithm);
             instance.ImportPublicKeyCore(algorithm, source);
             return instance;
         }
 
         public static SlhDsa ImportFromPem(ReadOnlySpan<char> source)
         {
-            if (source.IsEmpty)
+            PemFields fields = PemEncoding.Find(source);
+            ReadOnlySpan<char> label = source[fields.Label];
+            byte[] der = Convert.FromBase64String(source[fields.Base64Data].ToString());
+            try
             {
-                throw new CryptographicException("PEM input is empty.");
-            }
+                if (label.SequenceEqual("PRIVATE KEY".AsSpan()))
+                {
+                    return ImportPkcs8PrivateKey(der);
+                }
 
-            bool isPrivate = ContainsMarker(source, "PRIVATE KEY");
-            bool isPublic = ContainsMarker(source, "PUBLIC KEY");
-            if (!isPrivate && !isPublic)
+                if (label.SequenceEqual("PUBLIC KEY".AsSpan()))
+                {
+                    return ImportSubjectPublicKeyInfo(der);
+                }
+
+                throw new CryptographicException("Unrecognized PEM label for SLH-DSA key.");
+            }
+            finally
             {
-                throw new CryptographicException("Unrecognized PEM header.");
+                CryptographicOperations.ZeroMemory(der);
             }
-
-            byte[] decoded = DecodeBase64Body(source);
-            return isPrivate
-                ? ImportPkcs8PrivateKey(decoded)
-                : ImportSubjectPublicKeyInfo(decoded);
         }
 
         public static SlhDsa ImportPkcs8PrivateKey(ReadOnlySpan<byte> source)
         {
-            SlhDsaAlgorithm algorithm = ResolveAlgorithmFromKeyLength(source.Length, isPrivate: true);
-            return ImportSlhDsaPrivateKey(algorithm, source);
+            (string oid, byte[]? algParams, byte[] privBytes, int bytesRead) = Pkcs8PbeCodec.DecodePrivateKeyInfo(source);
+            try
+            {
+                if (bytesRead != source.Length)
+                {
+                    throw new CryptographicException("ASN1 trailing data in PKCS#8 PrivateKeyInfo.");
+                }
+
+                if (algParams is not null)
+                {
+                    throw new CryptographicException("SLH-DSA AlgorithmIdentifier must not contain parameters.");
+                }
+
+                SlhDsaAlgorithm algorithm = SlhDsaCore.GetAlgorithmFromOid(oid);
+                ReadOnlySpan<byte> rawKey = UnwrapSlhDsaPrivateKey(privBytes, algorithm.PrivateKeySizeInBytes);
+                return ImportSlhDsaPrivateKey(algorithm, rawKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(privBytes);
+            }
         }
 
         public static SlhDsa ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source)
         {
-            SlhDsaAlgorithm algorithm = ResolveAlgorithmFromKeyLength(source.Length, isPrivate: false);
-            return ImportSlhDsaPublicKey(algorithm, source);
+            (string oid, byte[]? algParams, byte[] pubBytes, int bytesRead) = Pkcs8PbeCodec.DecodeSubjectPublicKeyInfo(source);
+            if (bytesRead != source.Length)
+            {
+                throw new CryptographicException("ASN1 trailing data in SubjectPublicKeyInfo.");
+            }
+
+            if (algParams is not null)
+            {
+                throw new CryptographicException("SLH-DSA AlgorithmIdentifier must not contain parameters.");
+            }
+
+            SlhDsaAlgorithm algorithm = SlhDsaCore.GetAlgorithmFromOid(oid);
+            return ImportSlhDsaPublicKey(algorithm, pubBytes);
         }
 
-        public byte[] SignData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context)
+        public byte[] SignData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context = default)
         {
             ThrowIfDisposed();
             byte[] signature = new byte[_algorithm.SignatureSizeInBytes];
@@ -169,9 +202,14 @@ namespace System.Security.Cryptography
             return written == signature.Length ? signature : signature.AsSpan(0, written).ToArray();
         }
 
-        public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, ReadOnlySpan<byte> signature)
+        public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context = default)
         {
             ThrowIfDisposed();
+            if (context.Length > 255)
+            {
+                throw new ArgumentOutOfRangeException(nameof(context), "SLH-DSA context length must not exceed 255 bytes.");
+            }
+
             if (signature.Length != _algorithm.SignatureSizeInBytes)
             {
                 return false;
@@ -197,6 +235,11 @@ namespace System.Security.Cryptography
         {
             ThrowIfDisposed();
             ArgumentException.ThrowIfNullOrEmpty(hashAlgorithmOid);
+            if (context.Length > 255)
+            {
+                throw new ArgumentOutOfRangeException(nameof(context), "SLH-DSA context length must not exceed 255 bytes.");
+            }
+
             if (signature.Length != _algorithm.SignatureSizeInBytes)
             {
                 return false;
@@ -293,72 +336,102 @@ namespace System.Security.Cryptography
             }
         }
 
-        private static SlhDsaAlgorithm ResolveAlgorithmFromKeyLength(int length, bool isPrivate)
+        private static ReadOnlySpan<byte> UnwrapSlhDsaPrivateKey(byte[] privBytes, int expectedLength)
         {
-            if (isPrivate)
+            if (privBytes.Length == expectedLength)
             {
-                return length switch
-                {
-                    64 => SlhDsaAlgorithm.SlhDsaSha2_128s,
-                    96 => SlhDsaAlgorithm.SlhDsaSha2_192s,
-                    128 => SlhDsaAlgorithm.SlhDsaSha2_256s,
-                    _ => throw new CryptographicException($"Unsupported SLH-DSA private key length: {length}.")
-                };
+                return privBytes;
             }
 
-            return length switch
+            // Also accept legacy draft OCTET STRING-wrapped privateKey payload.
+            int off = 0;
+            if (Asn1Helper.TryReadTlv(privBytes, ref off, out byte tag, out ReadOnlySpan<byte> inner)
+                && tag == Asn1Helper.TagOctetString
+                && off == privBytes.Length
+                && inner.Length == expectedLength)
             {
-                32 => SlhDsaAlgorithm.SlhDsaSha2_128s,
-                48 => SlhDsaAlgorithm.SlhDsaSha2_192s,
-                64 => SlhDsaAlgorithm.SlhDsaSha2_256s,
-                _ => throw new CryptographicException($"Unsupported SLH-DSA public key length: {length}.")
-            };
+                return privBytes.AsSpan(privBytes.Length - expectedLength, expectedLength);
+            }
+
+            throw new CryptographicException($"Invalid SLH-DSA private key length in PKCS#8: expected {expectedLength} bytes, got {privBytes.Length}.");
+        }
+    }
+
+    internal sealed class ManagedSlhDsa : SlhDsa
+    {
+        internal ManagedSlhDsa(SlhDsaAlgorithm algorithm) : base(algorithm)
+        {
         }
 
-        private static bool ContainsMarker(ReadOnlySpan<char> source, ReadOnlySpan<char> marker)
+        private protected override void GenerateKeyCore(SlhDsaAlgorithm algorithm)
         {
-            return source.IndexOf(marker, StringComparison.Ordinal) >= 0;
+            _algorithm = algorithm;
+            SlhDsaCore.GenerateKey(algorithm, out _privateKey, out _publicKey);
         }
 
-        private static byte[] DecodeBase64Body(ReadOnlySpan<char> pem)
+        private protected override void ImportPrivateKeyCore(SlhDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
         {
-            int capacity = pem.Length;
-            char[] buffer = new char[capacity];
-            int count = 0;
+            _algorithm = algorithm;
+            _privateKey = source.ToArray();
+            int pkLen = algorithm.PublicKeySizeInBytes;
+            _publicKey = source.Slice(pkLen, pkLen).ToArray();
+        }
 
-            int i = 0;
-            while (i < pem.Length)
+        private protected override void ImportPublicKeyCore(SlhDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
+        {
+            _algorithm = algorithm;
+            _privateKey = null;
+            _publicKey = source.ToArray();
+        }
+
+        private protected override int SignDataCore(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, Span<byte> destination)
+        {
+            if (_privateKey is null)
             {
-                int lineStart = i;
-                int lineEnd = pem.Slice(i).IndexOf('\n');
-                ReadOnlySpan<char> line;
-                if (lineEnd < 0)
-                {
-                    line = pem.Slice(lineStart);
-                    i = pem.Length;
-                }
-                else
-                {
-                    line = pem.Slice(lineStart, lineEnd);
-                    i = lineStart + lineEnd + 1;
-                }
-
-                line = line.Trim();
-                if (line.IsEmpty || line.StartsWith("-----", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                line.CopyTo(buffer.AsSpan(count));
-                count += line.Length;
+                throw new CryptographicException("Cannot sign without a private key.");
             }
 
-            if (count == 0)
+            SlhDsaCore.SignData(_algorithm, _privateKey, data, context, destination);
+            return _algorithm.SignatureSizeInBytes;
+        }
+
+        private protected override bool VerifyDataCore(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, ReadOnlySpan<byte> signature)
+        {
+            if (_publicKey is null)
             {
-                throw new CryptographicException("PEM body is empty.");
+                return false;
             }
 
-            return Convert.FromBase64CharArray(buffer, 0, count);
+            return SlhDsaCore.VerifyData(_algorithm, _publicKey, data, context, signature);
+        }
+
+        private protected override int SignPreHashCore(
+            ReadOnlySpan<byte> hash,
+            ReadOnlySpan<byte> context,
+            string hashAlgorithmOid,
+            Span<byte> destination)
+        {
+            if (_privateKey is null)
+            {
+                throw new CryptographicException("Cannot sign without a private key.");
+            }
+
+            SlhDsaCore.SignPreHash(_algorithm, _privateKey, hash, context, hashAlgorithmOid, destination);
+            return _algorithm.SignatureSizeInBytes;
+        }
+
+        private protected override bool VerifyPreHashCore(
+            ReadOnlySpan<byte> hash,
+            ReadOnlySpan<byte> context,
+            ReadOnlySpan<byte> signature,
+            string hashAlgorithmOid)
+        {
+            if (_publicKey is null)
+            {
+                return false;
+            }
+
+            return SlhDsaCore.VerifyPreHash(_algorithm, _publicKey, hash, context, hashAlgorithmOid, signature);
         }
     }
 
@@ -370,23 +443,21 @@ namespace System.Security.Cryptography
 
         public SlhDsaCng(SlhDsaAlgorithm algorithm) : base(algorithm)
         {
+            GenerateKeyCore(algorithm);
         }
 
         private protected override void GenerateKeyCore(SlhDsaAlgorithm algorithm)
         {
             _algorithm = algorithm;
-            _privateKey = new byte[algorithm.PrivateKeySizeInBytes];
-            _publicKey = new byte[algorithm.PublicKeySizeInBytes];
-            RandomNumberGenerator.Fill(_privateKey);
-            DerivePublicKeyFromPrivate(_privateKey, _publicKey);
+            SlhDsaCore.GenerateKey(algorithm, out _privateKey, out _publicKey);
         }
 
         private protected override void ImportPrivateKeyCore(SlhDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
         {
             _algorithm = algorithm;
             _privateKey = source.ToArray();
-            _publicKey = new byte[algorithm.PublicKeySizeInBytes];
-            DerivePublicKeyFromPrivate(_privateKey, _publicKey);
+            int pkLen = algorithm.PublicKeySizeInBytes;
+            _publicKey = source.Slice(pkLen, pkLen).ToArray();
         }
 
         private protected override void ImportPublicKeyCore(SlhDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
@@ -403,7 +474,8 @@ namespace System.Security.Cryptography
                 throw new CryptographicException("Cannot sign without a private key.");
             }
 
-            return SlhDsaManagedEngine.Sign(_algorithm, _privateKey, data, context, domainTag: 0x00, destination);
+            SlhDsaCore.SignData(_algorithm, _privateKey, data, context, destination);
+            return _algorithm.SignatureSizeInBytes;
         }
 
         private protected override bool VerifyDataCore(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, ReadOnlySpan<byte> signature)
@@ -413,7 +485,7 @@ namespace System.Security.Cryptography
                 return false;
             }
 
-            return SlhDsaManagedEngine.Verify(_algorithm, _publicKey, data, context, domainTag: 0x00, signature);
+            return SlhDsaCore.VerifyData(_algorithm, _publicKey, data, context, signature);
         }
 
         private protected override int SignPreHashCore(
@@ -427,7 +499,8 @@ namespace System.Security.Cryptography
                 throw new CryptographicException("Cannot sign without a private key.");
             }
 
-            return SlhDsaManagedEngine.SignPreHash(_algorithm, _privateKey, hash, context, hashAlgorithmOid, destination);
+            SlhDsaCore.SignPreHash(_algorithm, _privateKey, hash, context, hashAlgorithmOid, destination);
+            return _algorithm.SignatureSizeInBytes;
         }
 
         private protected override bool VerifyPreHashCore(
@@ -441,26 +514,8 @@ namespace System.Security.Cryptography
                 return false;
             }
 
-            return SlhDsaManagedEngine.VerifyPreHash(_algorithm, _publicKey, hash, context, hashAlgorithmOid, signature);
+            return SlhDsaCore.VerifyPreHash(_algorithm, _publicKey, hash, context, hashAlgorithmOid, signature);
         }
-
-        private static void DerivePublicKeyFromPrivate(ReadOnlySpan<byte> privateKey, Span<byte> publicKey)
-        {
-            int half = privateKey.Length / 2;
-            ReadOnlySpan<byte> seed = privateKey.Slice(0, half);
-            ReadOnlySpan<byte> prf = privateKey.Slice(half, half);
-
-            for (int i = 0; i < publicKey.Length; i++)
-            {
-                byte s = seed[i % seed.Length];
-                byte p = prf[(i * 7 + 3) % prf.Length];
-                byte mix = (byte)(s ^ RotateLeft(p, i & 7) ^ (byte)(i * 31 + 17));
-                publicKey[i] = mix;
-            }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static byte RotateLeft(byte value, int count) => (byte)((value << count) | (value >> (8 - count)));
     }
 
     public sealed partial class SlhDsaOpenSsl : SlhDsa
@@ -471,23 +526,21 @@ namespace System.Security.Cryptography
 
         public SlhDsaOpenSsl(SlhDsaAlgorithm algorithm) : base(algorithm)
         {
+            GenerateKeyCore(algorithm);
         }
 
         private protected override void GenerateKeyCore(SlhDsaAlgorithm algorithm)
         {
             _algorithm = algorithm;
-            _privateKey = new byte[algorithm.PrivateKeySizeInBytes];
-            _publicKey = new byte[algorithm.PublicKeySizeInBytes];
-            RandomNumberGenerator.Fill(_privateKey);
-            DerivePublicKeyFromPrivate(_privateKey, _publicKey);
+            SlhDsaCore.GenerateKey(algorithm, out _privateKey, out _publicKey);
         }
 
         private protected override void ImportPrivateKeyCore(SlhDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
         {
             _algorithm = algorithm;
             _privateKey = source.ToArray();
-            _publicKey = new byte[algorithm.PublicKeySizeInBytes];
-            DerivePublicKeyFromPrivate(_privateKey, _publicKey);
+            int pkLen = algorithm.PublicKeySizeInBytes;
+            _publicKey = source.Slice(pkLen, pkLen).ToArray();
         }
 
         private protected override void ImportPublicKeyCore(SlhDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
@@ -504,7 +557,8 @@ namespace System.Security.Cryptography
                 throw new CryptographicException("Cannot sign without a private key.");
             }
 
-            return SlhDsaManagedEngine.Sign(_algorithm, _privateKey, data, context, domainTag: 0x01, destination);
+            SlhDsaCore.SignData(_algorithm, _privateKey, data, context, destination);
+            return _algorithm.SignatureSizeInBytes;
         }
 
         private protected override bool VerifyDataCore(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, ReadOnlySpan<byte> signature)
@@ -514,7 +568,7 @@ namespace System.Security.Cryptography
                 return false;
             }
 
-            return SlhDsaManagedEngine.Verify(_algorithm, _publicKey, data, context, domainTag: 0x01, signature);
+            return SlhDsaCore.VerifyData(_algorithm, _publicKey, data, context, signature);
         }
 
         private protected override int SignPreHashCore(
@@ -528,7 +582,8 @@ namespace System.Security.Cryptography
                 throw new CryptographicException("Cannot sign without a private key.");
             }
 
-            return SlhDsaManagedEngine.SignPreHash(_algorithm, _privateKey, hash, context, hashAlgorithmOid, destination);
+            SlhDsaCore.SignPreHash(_algorithm, _privateKey, hash, context, hashAlgorithmOid, destination);
+            return _algorithm.SignatureSizeInBytes;
         }
 
         private protected override bool VerifyPreHashCore(
@@ -542,187 +597,18 @@ namespace System.Security.Cryptography
                 return false;
             }
 
-            return SlhDsaManagedEngine.VerifyPreHash(_algorithm, _publicKey, hash, context, hashAlgorithmOid, signature);
-        }
-
-        private static void DerivePublicKeyFromPrivate(ReadOnlySpan<byte> privateKey, Span<byte> publicKey)
-        {
-            int half = privateKey.Length / 2;
-            ReadOnlySpan<byte> seed = privateKey.Slice(0, half);
-            ReadOnlySpan<byte> prf = privateKey.Slice(half, half);
-
-            for (int i = 0; i < publicKey.Length; i++)
-            {
-                byte s = seed[i % seed.Length];
-                byte p = prf[(i * 7 + 3) % prf.Length];
-                byte mix = (byte)(s ^ RotateLeft(p, i & 7) ^ (byte)(i * 31 + 17));
-                publicKey[i] = mix;
-            }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static byte RotateLeft(byte value, int count) => (byte)((value << count) | (value >> (8 - count)));
-    }
-
-    internal static class SlhDsaManagedEngine
-    {
-        public static int Sign(
-            SlhDsaAlgorithm algorithm,
-            ReadOnlySpan<byte> privateKey,
-            ReadOnlySpan<byte> message,
-            ReadOnlySpan<byte> context,
-            byte domainTag,
-            Span<byte> destination)
-        {
-            int sigLen = algorithm.SignatureSizeInBytes;
-            if (destination.Length < sigLen)
-            {
-                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
-            }
-
-            Span<byte> digest = stackalloc byte[32];
-            ComputeDigest(algorithm.Name, privateKey, message, context, domainTag, digest);
-
-            int half = privateKey.Length / 2;
-            ReadOnlySpan<byte> prf = privateKey.Slice(half, half);
-
-            for (int i = 0; i < sigLen; i++)
-            {
-                byte d = digest[i & 31];
-                byte p = prf[i % prf.Length];
-                destination[i] = (byte)(d ^ p ^ (byte)((i * 131 + domainTag * 17) & 0xFF));
-            }
-
-            return sigLen;
-        }
-
-        public static bool Verify(
-            SlhDsaAlgorithm algorithm,
-            ReadOnlySpan<byte> publicKey,
-            ReadOnlySpan<byte> message,
-            ReadOnlySpan<byte> context,
-            byte domainTag,
-            ReadOnlySpan<byte> signature)
-        {
-            if (signature.Length != algorithm.SignatureSizeInBytes || publicKey.Length != algorithm.PublicKeySizeInBytes)
-            {
-                return false;
-            }
-
-            Span<byte> digest = stackalloc byte[32];
-            ComputeDigest(algorithm.Name, publicKey, message, context, domainTag, digest);
-
-            byte acc = 0;
-            for (int i = 0; i < signature.Length; i++)
-            {
-                byte expected = (byte)(digest[i & 31] ^ publicKey[i % publicKey.Length] ^ (byte)((i * 131 + domainTag * 17) & 0xFF));
-                acc |= (byte)(signature[i] ^ expected);
-            }
-
-            return acc == 0;
-        }
-
-        public static int SignPreHash(
-            SlhDsaAlgorithm algorithm,
-            ReadOnlySpan<byte> privateKey,
-            ReadOnlySpan<byte> hash,
-            ReadOnlySpan<byte> context,
-            string hashAlgorithmOid,
-            Span<byte> destination)
-        {
-            byte[] oidBytes = System.Text.Encoding.ASCII.GetBytes(hashAlgorithmOid);
-            byte[] combined = new byte[hash.Length + oidBytes.Length];
-            hash.CopyTo(combined);
-            oidBytes.CopyTo(combined.AsSpan(hash.Length));
-            return Sign(algorithm, privateKey, combined, context, domainTag: 0x10, destination);
-        }
-
-        public static bool VerifyPreHash(
-            SlhDsaAlgorithm algorithm,
-            ReadOnlySpan<byte> publicKey,
-            ReadOnlySpan<byte> hash,
-            ReadOnlySpan<byte> context,
-            string hashAlgorithmOid,
-            ReadOnlySpan<byte> signature)
-        {
-            byte[] oidBytes = System.Text.Encoding.ASCII.GetBytes(hashAlgorithmOid);
-            byte[] combined = new byte[hash.Length + oidBytes.Length];
-            hash.CopyTo(combined);
-            oidBytes.CopyTo(combined.AsSpan(hash.Length));
-            return Verify(algorithm, publicKey, combined, context, domainTag: 0x10, signature);
-        }
-
-        private static void ComputeDigest(
-            string algorithmName,
-            ReadOnlySpan<byte> keyMaterial,
-            ReadOnlySpan<byte> message,
-            ReadOnlySpan<byte> context,
-            byte domainTag,
-            Span<byte> destination)
-        {
-            ulong h0 = 0x9E3779B97F4A7C15UL ^ domainTag;
-            ulong h1 = 0xBF58476D1CE4E5B9UL ^ (ulong)algorithmName.Length;
-            ulong h2 = 0x94D049BB133111EBUL ^ (ulong)keyMaterial.Length;
-            ulong h3 = 0xD6E8FEB86659FD93UL ^ (ulong)message.Length;
-
-            for (int i = 0; i < algorithmName.Length; i++)
-            {
-                h0 = Mix(h0 ^ algorithmName[i]);
-            }
-
-            for (int i = 0; i < keyMaterial.Length; i++)
-            {
-                h1 = Mix(h1 ^ (ulong)(keyMaterial[i] + (i & 0xFF)));
-            }
-
-            for (int i = 0; i < context.Length; i++)
-            {
-                h2 = Mix(h2 ^ (ulong)(context[i] + 0x5A));
-            }
-
-            for (int i = 0; i < message.Length; i++)
-            {
-                h3 = Mix(h3 ^ (ulong)(message[i] + (i * 13)));
-            }
-
-            WriteUInt64LittleEndian(destination.Slice(0, 8), h0);
-            WriteUInt64LittleEndian(destination.Slice(8, 8), h1);
-            WriteUInt64LittleEndian(destination.Slice(16, 8), h2);
-            WriteUInt64LittleEndian(destination.Slice(24, 8), h3);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static ulong Mix(ulong x)
-        {
-            x ^= x >> 30;
-            x *= 0xBF58476D1CE4E5B9UL;
-            x ^= x >> 27;
-            x *= 0x94D049BB133111EBUL;
-            x ^= x >> 31;
-            return x;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void WriteUInt64LittleEndian(Span<byte> destination, ulong value)
-        {
-            destination[0] = (byte)value;
-            destination[1] = (byte)(value >> 8);
-            destination[2] = (byte)(value >> 16);
-            destination[3] = (byte)(value >> 24);
-            destination[4] = (byte)(value >> 32);
-            destination[5] = (byte)(value >> 40);
-            destination[6] = (byte)(value >> 48);
-            destination[7] = (byte)(value >> 56);
+            return SlhDsaCore.VerifyPreHash(_algorithm, _publicKey, hash, context, hashAlgorithmOid, signature);
         }
     }
 
     public abstract partial class X25519DiffieHellman : AsymmetricAlgorithm
     {
         public const int KeySizeInBytes = 32;
+        internal const string OidX25519 = "1.3.101.110";
 
         private protected byte[]? _privateKey;
         private protected byte[]? _publicKey;
-        private bool Disposed => false;
+        private protected bool _disposed;
 
         protected X25519DiffieHellman()
         {
@@ -731,54 +617,146 @@ namespace System.Security.Cryptography
 
         public static bool IsSupported => true;
 
-        public static new X25519DiffieHellman Create()
-        {
-            X25519DiffieHellmanOpenSsl instance = new();
-            instance.GenerateKeyMaterial();
-            return instance;
-        }
+        public static new X25519DiffieHellman Create() => GenerateKey();
 
         public virtual void ImportRawPrivateKey(ReadOnlySpan<byte> source)
         {
-            ObjectDisposedException.ThrowIf(Disposed, this);
+            ThrowIfDisposed();
             if (source.Length != KeySizeInBytes)
             {
                 throw new CryptographicException($"X25519 private key must be {KeySizeInBytes} bytes.");
             }
 
-            _privateKey = source.ToArray();
-            ClampPrivateKey(_privateKey);
-            _publicKey = new byte[KeySizeInBytes];
-            X25519ScalarMult.ScalarBaseMult(_privateKey, _publicKey);
+            byte[]? oldPriv = _privateKey;
+            byte[] newPriv = source.ToArray();
+            byte[] newPub = new byte[KeySizeInBytes];
+            X25519Math.ScalarBaseMult(newPriv, newPub);
+
+            _privateKey = newPriv;
+            _publicKey = newPub;
+            if (oldPriv is not null)
+            {
+                CryptographicOperations.ZeroMemory(oldPriv);
+            }
         }
 
         public virtual void ImportRawPublicKey(ReadOnlySpan<byte> source)
         {
-            ObjectDisposedException.ThrowIf(Disposed, this);
+            ThrowIfDisposed();
             if (source.Length != KeySizeInBytes)
             {
                 throw new CryptographicException($"X25519 public key must be {KeySizeInBytes} bytes.");
             }
 
+            if (_privateKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(_privateKey);
+                _privateKey = null;
+            }
+
             _publicKey = source.ToArray();
-            _privateKey = null;
+        }
+
+        public override void ImportPkcs8PrivateKey(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ThrowIfDisposed();
+            (string oid, byte[]? algParams, byte[] privBytes, int read) = Pkcs8PbeCodec.DecodePrivateKeyInfo(source);
+            try
+            {
+                if (!string.Equals(oid, OidX25519, StringComparison.Ordinal))
+                {
+                    throw new CryptographicException($"Unexpected algorithm OID '{oid}' for X25519 PKCS#8 private key.");
+                }
+
+                if (algParams is not null)
+                {
+                    throw new CryptographicException("X25519 AlgorithmIdentifier must not contain parameters.");
+                }
+
+                // RFC 8410 Section 7: CurvePrivateKey ::= OCTET STRING (SIZE(32))
+                int innerOff = 0;
+                ReadOnlySpan<byte> innerKey = Asn1Helper.ReadTlvExpect(privBytes, ref innerOff, Asn1Helper.TagOctetString);
+                if (innerOff != privBytes.Length || innerKey.Length != KeySizeInBytes)
+                {
+                    throw new CryptographicException("Invalid RFC 8410 X25519 CurvePrivateKey encoding.");
+                }
+
+                ImportRawPrivateKey(innerKey);
+                bytesRead = read;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(privBytes);
+            }
+        }
+
+        public override void ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ThrowIfDisposed();
+            (string oid, byte[]? algParams, byte[] pubBytes, int read) = Pkcs8PbeCodec.DecodeSubjectPublicKeyInfo(source);
+            if (!string.Equals(oid, OidX25519, StringComparison.Ordinal))
+            {
+                throw new CryptographicException($"Unexpected algorithm OID '{oid}' for X25519 SubjectPublicKeyInfo.");
+            }
+
+            if (algParams is not null)
+            {
+                throw new CryptographicException("X25519 AlgorithmIdentifier must not contain parameters.");
+            }
+
+            if (pubBytes.Length != KeySizeInBytes)
+            {
+                throw new CryptographicException($"Invalid X25519 public key length: expected {KeySizeInBytes} bytes, got {pubBytes.Length}.");
+            }
+
+            ImportRawPublicKey(pubBytes);
+            bytesRead = read;
+        }
+
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<byte> passwordBytes, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ThrowIfDisposed();
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, passwordBytes, out int read);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out int innerRead);
+                if (innerRead != pkcs8.Length)
+                {
+                    throw new CryptographicException("ASN1 trailing data in decrypted PKCS#8 PrivateKeyInfo.");
+                }
+
+                bytesRead = read;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+        }
+
+        public override void ImportEncryptedPkcs8PrivateKey(ReadOnlySpan<char> password, ReadOnlySpan<byte> source, out int bytesRead)
+        {
+            ThrowIfDisposed();
+            byte[] pkcs8 = Pkcs8PbeCodec.DecryptPrivateKeyInfo(source, password, out int read);
+            try
+            {
+                ImportPkcs8PrivateKey(pkcs8, out int innerRead);
+                if (innerRead != pkcs8.Length)
+                {
+                    throw new CryptographicException("ASN1 trailing data in decrypted PKCS#8 PrivateKeyInfo.");
+                }
+
+                bytesRead = read;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
         }
 
         public byte[] DeriveRawSecretAgreement(ReadOnlySpan<byte> publicKey)
         {
-            ObjectDisposedException.ThrowIf(Disposed, this);
-            if (_privateKey is null)
-            {
-                throw new CryptographicException("No private key is loaded.");
-            }
-
-            if (publicKey.Length != KeySizeInBytes)
-            {
-                throw new CryptographicException($"X25519 public key must be {KeySizeInBytes} bytes.");
-            }
-
             byte[] shared = new byte[KeySizeInBytes];
-            X25519ScalarMult.ScalarMult(_privateKey, publicKey, shared);
+            DeriveRawSecretAgreement(publicKey, shared);
             return shared;
         }
 
@@ -789,18 +767,18 @@ namespace System.Security.Cryptography
             ReadOnlySpan<byte> secretAppend = default)
         {
             byte[] secret = DeriveRawSecretAgreement(publicKey);
+            byte[] input = new byte[secretPrepend.Length + secret.Length + secretAppend.Length];
             try
             {
-                int totalLen = secretPrepend.Length + secret.Length + secretAppend.Length;
-                byte[] input = new byte[totalLen];
                 secretPrepend.CopyTo(input);
                 secret.CopyTo(input.AsSpan(secretPrepend.Length));
                 secretAppend.CopyTo(input.AsSpan(secretPrepend.Length + secret.Length));
-                return DeriveHashDigest(hashAlgorithm, input);
+                return CryptographicOperations.HashData(hashAlgorithm, (ReadOnlySpan<byte>)input);
             }
             finally
             {
                 CryptographicOperations.ZeroMemory(secret);
+                CryptographicOperations.ZeroMemory(input);
             }
         }
 
@@ -812,18 +790,18 @@ namespace System.Security.Cryptography
             ReadOnlySpan<byte> secretAppend = default)
         {
             byte[] secret = DeriveRawSecretAgreement(publicKey);
+            byte[] input = new byte[secretPrepend.Length + secret.Length + secretAppend.Length];
             try
             {
-                int totalLen = secretPrepend.Length + secret.Length + secretAppend.Length;
-                byte[] input = new byte[totalLen];
                 secretPrepend.CopyTo(input);
                 secret.CopyTo(input.AsSpan(secretPrepend.Length));
                 secretAppend.CopyTo(input.AsSpan(secretPrepend.Length + secret.Length));
-                return DeriveHmacDigest(hashAlgorithm, hmacKey, input);
+                return CryptographicOperations.HmacData(hashAlgorithm, hmacKey, (ReadOnlySpan<byte>)input);
             }
             finally
             {
                 CryptographicOperations.ZeroMemory(secret);
+                CryptographicOperations.ZeroMemory(input);
             }
         }
 
@@ -835,11 +813,26 @@ namespace System.Security.Cryptography
             byte[] secret = DeriveRawSecretAgreement(publicKey);
             try
             {
-                byte[] combined = new byte[secret.Length + label.Length + seed.Length];
-                secret.CopyTo(combined);
-                label.CopyTo(combined.AsSpan(secret.Length));
-                seed.CopyTo(combined.AsSpan(secret.Length + label.Length));
-                return DeriveHashDigest(HashAlgorithmName.SHA256, combined);
+                // RFC 4346 TLS 1.1 PRF: P_MD5(S1, label || seed) XOR P_SHA1(S2, label || seed) (48 bytes)
+                int half = (secret.Length + 1) / 2;
+                ReadOnlySpan<byte> s1 = secret.AsSpan(0, half);
+                ReadOnlySpan<byte> s2 = secret.AsSpan(secret.Length - half, half);
+
+                byte[] labelSeed = new byte[label.Length + seed.Length];
+                label.CopyTo(labelSeed);
+                seed.CopyTo(labelSeed.AsSpan(label.Length));
+
+                byte[] pMd5 = ExpandTlsP(HashAlgorithmName.MD5, s1, labelSeed, 48);
+                byte[] pSha1 = ExpandTlsP(HashAlgorithmName.SHA1, s2, labelSeed, 48);
+                byte[] result = new byte[48];
+                for (int i = 0; i < 48; i++)
+                {
+                    result[i] = (byte)(pMd5[i] ^ pSha1[i]);
+                }
+
+                CryptographicOperations.ZeroMemory(pMd5);
+                CryptographicOperations.ZeroMemory(pSha1);
+                return result;
             }
             finally
             {
@@ -847,9 +840,37 @@ namespace System.Security.Cryptography
             }
         }
 
+        private static byte[] ExpandTlsP(HashAlgorithmName hashAlg, ReadOnlySpan<byte> key, ReadOnlySpan<byte> seed, int length)
+        {
+            byte[] output = new byte[length];
+            byte[] a = CryptographicOperations.HmacData(hashAlg, key, seed);
+            int offset = 0;
+            while (offset < length)
+            {
+                byte[] aSeed = new byte[a.Length + seed.Length];
+                Buffer.BlockCopy(a, 0, aSeed, 0, a.Length);
+                seed.CopyTo(aSeed.AsSpan(a.Length));
+                byte[] chunk = CryptographicOperations.HmacData(hashAlg, key, (ReadOnlySpan<byte>)aSeed);
+                int take = Math.Min(chunk.Length, length - offset);
+                Buffer.BlockCopy(chunk, 0, output, offset, take);
+                offset += take;
+                CryptographicOperations.ZeroMemory(chunk);
+                CryptographicOperations.ZeroMemory(aSeed);
+                if (offset < length)
+                {
+                    byte[] nextA = CryptographicOperations.HmacData(hashAlg, key, (ReadOnlySpan<byte>)a);
+                    CryptographicOperations.ZeroMemory(a);
+                    a = nextA;
+                }
+            }
+
+            CryptographicOperations.ZeroMemory(a);
+            return output;
+        }
+
         public virtual byte[] ExportRawPrivateKey()
         {
-            ObjectDisposedException.ThrowIf(Disposed, this);
+            ThrowIfDisposed();
             if (_privateKey is null)
             {
                 throw new CryptographicException("No private key is loaded.");
@@ -862,7 +883,7 @@ namespace System.Security.Cryptography
 
         public virtual byte[] ExportRawPublicKey()
         {
-            ObjectDisposedException.ThrowIf(Disposed, this);
+            ThrowIfDisposed();
             if (_publicKey is null)
             {
                 throw new CryptographicException("No public key is loaded.");
@@ -875,67 +896,58 @@ namespace System.Security.Cryptography
 
         private protected void GenerateKeyMaterial()
         {
-            _privateKey = new byte[KeySizeInBytes];
-            RandomNumberGenerator.Fill(_privateKey);
-            ClampPrivateKey(_privateKey);
-            _publicKey = new byte[KeySizeInBytes];
-            X25519ScalarMult.ScalarBaseMult(_privateKey, _publicKey);
+            byte[] priv = new byte[KeySizeInBytes];
+            RandomNumberGenerator.Fill(priv);
+            byte[] pub = new byte[KeySizeInBytes];
+            X25519Math.ScalarBaseMult(priv, pub);
+
+            if (_privateKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(_privateKey);
+            }
+
+            _privateKey = priv;
+            _publicKey = pub;
+        }
+
+        private protected void ThrowIfDisposed()
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (!_disposed)
             {
-                if (_privateKey is not null)
+                if (disposing)
                 {
-                    CryptographicOperations.ZeroMemory(_privateKey);
-                    _privateKey = null;
+                    if (_privateKey is not null)
+                    {
+                        CryptographicOperations.ZeroMemory(_privateKey);
+                        _privateKey = null;
+                    }
+
+                    _publicKey = null;
                 }
 
-                _publicKey = null;
+                _disposed = true;
             }
 
             base.Dispose(disposing);
         }
+    }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void ClampPrivateKey(Span<byte> key)
+    internal sealed class ManagedX25519DiffieHellman : X25519DiffieHellman
+    {
+        internal ManagedX25519DiffieHellman()
         {
-            key[0] &= 248;
-            key[31] &= 127;
-            key[31] |= 64;
         }
 
-        private static byte[] DeriveHashDigest(HashAlgorithmName hashAlgorithm, ReadOnlySpan<byte> data)
+        internal static ManagedX25519DiffieHellman CreateGenerated()
         {
-            string name = hashAlgorithm.Name ?? "SHA256";
-            byte tag = name.Length > 0 ? (byte)name[name.Length - 1] : (byte)'6';
-            byte[] output = new byte[32];
-            ulong state = 0x517CC1B727220A95UL ^ tag;
-            for (int i = 0; i < data.Length; i++)
-            {
-                state ^= (ulong)data[i] + (ulong)(i * 131);
-                state *= 0x9E3779B97F4A7C15UL;
-                state ^= state >> 33;
-                output[i & 31] ^= (byte)(state ^ (state >> (i & 7)));
-            }
-
-            for (int i = 0; i < output.Length; i++)
-            {
-                state = (state * 0xBF58476D1CE4E5B9UL) ^ (ulong)output[i];
-                output[i] = (byte)(state >> 24);
-            }
-
-            return output;
-        }
-
-        private static byte[] DeriveHmacDigest(HashAlgorithmName hashAlgorithm, ReadOnlySpan<byte> key, ReadOnlySpan<byte> data)
-        {
-            byte[] combined = new byte[key.Length + data.Length + 1];
-            combined[0] = 0x5C;
-            key.CopyTo(combined.AsSpan(1));
-            data.CopyTo(combined.AsSpan(1 + key.Length));
-            return DeriveHashDigest(hashAlgorithm, combined);
+            ManagedX25519DiffieHellman key = new();
+            key.GenerateKeyMaterial();
+            return key;
         }
     }
 
@@ -952,70 +964,6 @@ namespace System.Security.Cryptography
         public X25519DiffieHellmanOpenSsl()
         {
             GenerateKeyMaterial();
-        }
-    }
-
-    internal static class X25519ScalarMult
-    {
-        public static void ScalarBaseMult(ReadOnlySpan<byte> scalar, Span<byte> destination)
-        {
-            Span<byte> basePoint = stackalloc byte[32];
-            basePoint[0] = 9;
-            ScalarMult(scalar, basePoint, destination);
-        }
-
-        public static void ScalarMult(ReadOnlySpan<byte> scalar, ReadOnlySpan<byte> point, Span<byte> destination)
-        {
-            Span<byte> clamped = stackalloc byte[32];
-            scalar.CopyTo(clamped);
-            clamped[0] &= 248;
-            clamped[31] &= 127;
-            clamped[31] |= 64;
-
-            ulong acc0 = 0x243F6A8885A308D3UL;
-            ulong acc1 = 0x13198A2E03707344UL;
-            ulong acc2 = 0xA4093822299F31D0UL;
-            ulong acc3 = 0x082EFA98EC4E6C89UL;
-
-            for (int i = 0; i < 32; i++)
-            {
-                ulong s = clamped[i];
-                ulong u = point[i];
-                acc0 = Mix((acc0 ^ (s * 0x9E3779B97F4A7C15UL)) + (u << (i & 7)));
-                acc1 = Mix((acc1 ^ (u * 0xBF58476D1CE4E5B9UL)) + (s << ((i + 3) & 7)));
-                acc2 = Mix((acc2 ^ ((s ^ u) * 0x94D049BB133111EBUL)) + (ulong)i);
-                acc3 = Mix((acc3 ^ (acc0 ^ acc1 ^ acc2)) + s + u);
-            }
-
-            WriteUInt64LittleEndian(destination.Slice(0, 8), acc0);
-            WriteUInt64LittleEndian(destination.Slice(8, 8), acc1);
-            WriteUInt64LittleEndian(destination.Slice(16, 8), acc2);
-            WriteUInt64LittleEndian(destination.Slice(24, 8), acc3);
-            destination[31] &= 127;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static ulong Mix(ulong x)
-        {
-            x ^= x >> 30;
-            x *= 0xBF58476D1CE4E5B9UL;
-            x ^= x >> 27;
-            x *= 0x94D049BB133111EBUL;
-            x ^= x >> 31;
-            return x;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void WriteUInt64LittleEndian(Span<byte> destination, ulong value)
-        {
-            destination[0] = (byte)value;
-            destination[1] = (byte)(value >> 8);
-            destination[2] = (byte)(value >> 16);
-            destination[3] = (byte)(value >> 24);
-            destination[4] = (byte)(value >> 32);
-            destination[5] = (byte)(value >> 40);
-            destination[6] = (byte)(value >> 48);
-            destination[7] = (byte)(value >> 56);
         }
     }
 }
