@@ -1435,6 +1435,7 @@ public sealed class IrModuleContext
         EmitRuntimeDelegateBridge("illvm_rt_invoke_action", []);
         EmitRuntimeDelegateBridge("illvm_rt_invoke_action_i32_i32", ["i32", "i32"]);
         EmitRuntimeDelegateBridge("illvm_rt_invoke_action_i64_i32", ["i64", "i32"]);
+        EmitRuntimeDelegateBridge("illvm_rt_invoke_action_i32_u32_i32_i32", ["i32", "i32", "i32", "i32"]);
     }
 
     /// <summary>

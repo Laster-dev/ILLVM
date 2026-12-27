@@ -333,6 +333,600 @@ namespace System.Net.Http
             }
         }
 
+        internal async Task<(bool Ok, int StatusCode, string RespHeadersRaw, byte[] RespBody)> SendTransportAsync(
+            HttpRequestMessage request,
+            string method,
+            Uri uri,
+            string headersRaw,
+            byte[]? body,
+            int timeoutMs,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (timeoutMs <= 0) timeoutMs = 100000;
+
+            bool isHttps = string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase);
+            if (isHttps && request.Version != null && request.Version.Major >= 3)
+            {
+                if (Http3Connection.IsSupported)
+                {
+                    var h3Headers = ParseRawHeaderLines(headersRaw);
+                    using var h3 = Http3Connection.Connect(uri, cancellationToken);
+                    h3.SendRequest(method, uri, h3Headers, body, out int h3Status, out string h3RespHdrs, out byte[] h3RespBody);
+                    return (true, h3Status, h3RespHdrs, h3RespBody);
+                }
+                if (request.VersionPolicy == HttpVersionPolicy.RequestVersionExact)
+                {
+                    throw new HttpRequestException("HTTP/3 was explicitly requested (RequestVersionExact), but msquic.dll is not available on this machine.");
+                }
+            }
+
+            IWebProxy? proxy = null;
+            Uri? proxyUri = null;
+            if (UseProxy)
+            {
+                proxy = Proxy ?? HttpClient.DefaultProxy;
+                if (proxy != null && !proxy.IsBypassed(uri))
+                {
+                    Uri? candidate = proxy.GetProxy(uri);
+                    if (candidate != null && candidate.IsAbsoluteUri && !UriEquals(candidate, uri))
+                    {
+                        proxyUri = candidate;
+                    }
+                }
+            }
+
+            string? proxyAuthHeader = proxyUri != null ? BuildProxyAuthorization(proxy, proxyUri) : null;
+            string? authHeader = null;
+            NegotiateAuthentication? negotiateAuth = null;
+            bool keepAlive = true;
+            int authAttempts = 0;
+
+            if (PreAuthenticate)
+            {
+                if (UseDefaultCredentials)
+                {
+                    authHeader = CreateNegotiateHeader(uri, ref negotiateAuth, ReadOnlySpan<byte>.Empty, out NegotiateAuthenticationStatusCode preStatus);
+                    if (preStatus != NegotiateAuthenticationStatusCode.Completed && preStatus != NegotiateAuthenticationStatusCode.ContinueNeeded)
+                    {
+                        negotiateAuth?.Dispose();
+                        negotiateAuth = null;
+                        authHeader = null;
+                    }
+                }
+                else if (Credentials != null)
+                {
+                    NetworkCredential? cred = Credentials.GetCredential(uri, "Basic");
+                    if (cred != null && !string.IsNullOrEmpty(cred.UserName))
+                    {
+                        authHeader = BuildBasicHeader(cred);
+                    }
+                }
+            }
+
+            try
+            {
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    PooledConnection connection = await GetConnectionAsync(request, uri, isHttps, proxyUri, timeoutMs, cancellationToken).ConfigureAwait(false);
+                    connection.LastUsedUtc = default;
+                    try
+                    {
+                        if (connection.SetupPending)
+                        {
+                            if (isHttps && proxyUri != null)
+                            {
+                                SendConnectRequest(connection.Stream, uri, proxyUri, proxyAuthHeader);
+                                connection.Stream = AuthenticateTls(request, connection.Stream, uri, cancellationToken);
+                            }
+                            else if (isHttps)
+                            {
+                                connection.Stream = AuthenticateTls(request, connection.Stream, uri, cancellationToken);
+                            }
+                            if (connection.Stream is SslStream sslConn &&
+                                sslConn.NegotiatedApplicationProtocol.Equals(SslApplicationProtocol.Http2))
+                            {
+                                connection.IsHttp2 = true;
+                                connection.Http2 = new Http2Connection(connection.Stream);
+                            }
+                            else if (!isHttps && request.Version != null && request.Version.Major == 2 &&
+                                     request.VersionPolicy == HttpVersionPolicy.RequestVersionExact)
+                            {
+                                connection.IsHttp2 = true;
+                                connection.Http2 = new Http2Connection(connection.Stream);
+                            }
+                            connection.SetupPending = false;
+                        }
+
+                        if (connection.IsHttp2 && connection.Http2 != null)
+                        {
+                            lock (_poolLock)
+                            {
+                                _sharedHttp2Connections[connection.Key] = connection;
+                            }
+                            var h2Headers = ParseRawHeaderLines(headersRaw);
+                            if (!string.IsNullOrEmpty(authHeader))
+                                h2Headers.Add(("authorization", authHeader!));
+                            if (KeepAlivePingDelay > TimeSpan.Zero && connection.LastUsedUtc != default)
+                            {
+                                connection.Http2.SendPingAndWaitAck();
+                            }
+                            connection.Http2.SendRequest(method, uri, h2Headers, body, out int h2Status, out string h2RespHdrs, out byte[] h2RespBody);
+                            connection.LastUsedUtc = DateTime.UtcNow;
+                            if (connection.Http2.IsClosed)
+                            {
+                                lock (_poolLock)
+                                {
+                                    if (_sharedHttp2Connections.TryGetValue(connection.Key, out var cur) && ReferenceEquals(cur, connection))
+                                        _sharedHttp2Connections.Remove(connection.Key);
+                                }
+                                DisposeConnection(connection);
+                            }
+                            return (true, h2Status, h2RespHdrs, h2RespBody);
+                        }
+
+                        string target = (proxyUri != null && !isHttps)
+                            ? uri.AbsoluteUri
+                            : (string.IsNullOrEmpty(uri.PathAndQuery) ? "/" : uri.PathAndQuery);
+
+                        var sb = new StringBuilder();
+                        sb.Append(method);
+                        sb.Append(' ');
+                        sb.Append(target);
+                        sb.Append(" HTTP/1.1\r\nHost: ");
+                        sb.Append(uri.Host);
+                        if (!uri.IsDefaultPort) { sb.Append(':'); sb.Append(uri.Port); }
+                        sb.Append("\r\n");
+                        sb.Append(headersRaw);
+                        if (!ContainsHeader(headersRaw, "Connection:"))
+                            sb.Append(keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
+                        if (body != null && !ContainsHeader(headersRaw, "Content-Length:") && !ContainsHeader(headersRaw, "Transfer-Encoding:"))
+                        {
+                            sb.Append("Content-Length: ");
+                            sb.Append(body.Length);
+                            sb.Append("\r\n");
+                        }
+                        if (AutomaticDecompression != DecompressionMethods.None && !ContainsHeader(headersRaw, "Accept-Encoding:"))
+                        {
+                            string enc = BuildAcceptEncoding(AutomaticDecompression);
+                            if (enc.Length > 0) { sb.Append("Accept-Encoding: "); sb.Append(enc); sb.Append("\r\n"); }
+                        }
+                        if (proxyUri != null && !isHttps && !string.IsNullOrEmpty(proxyAuthHeader) &&
+                            !ContainsHeader(headersRaw, "Proxy-Authorization:"))
+                        {
+                            sb.Append("Proxy-Authorization: "); sb.Append(proxyAuthHeader); sb.Append("\r\n");
+                        }
+                        if (!string.IsNullOrEmpty(authHeader) && !ContainsHeader(headersRaw, "Authorization:"))
+                        {
+                            sb.Append("Authorization: "); sb.Append(authHeader); sb.Append("\r\n");
+                        }
+                        sb.Append("\r\n");
+
+                        byte[] headerBytes = Encoding.UTF8.GetBytes(sb.ToString());
+                        await connection.Stream.WriteAsync(new ReadOnlyMemory<byte>(headerBytes), cancellationToken).ConfigureAwait(false);
+                        if (body != null && body.Length > 0)
+                        {
+                            await connection.Stream.WriteAsync(new ReadOnlyMemory<byte>(body), cancellationToken).ConfigureAwait(false);
+                        }
+                        await connection.Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+                        var respData = await ReadResponseAsync(connection.Stream, method, cancellationToken).ConfigureAwait(false);
+                        int statusCode = respData.StatusCode;
+                        string respHeadersRaw = respData.HeadersRaw;
+                        byte[] respBody = respData.Body;
+
+                        if (statusCode == 407 && authAttempts < 4)
+                        {
+                            string? nextProxy = HandleProxyUnauthorized(proxyUri, respHeadersRaw, proxyAuthHeader ?? string.Empty);
+                            if (nextProxy != null)
+                            {
+                                proxyAuthHeader = nextProxy;
+                                authAttempts++;
+                                DisposeConnection(connection);
+                                continue;
+                            }
+                        }
+                        if (statusCode == 401 && authAttempts < 5)
+                        {
+                            string? nextAuth = BuildUnauthorizedHeader(uri, respHeadersRaw, authHeader ?? string.Empty, ref negotiateAuth);
+                            if (nextAuth != null)
+                            {
+                                authHeader = nextAuth;
+                                authAttempts++;
+                                DisposeConnection(connection);
+                                continue;
+                            }
+                        }
+
+                        bool reusable = !respData.ConnectionClose && respData.HasLength && !string.IsNullOrEmpty(respHeadersRaw)
+                            && (respHeadersRaw.StartsWith("HTTP/1.1 ", StringComparison.Ordinal) ||
+                                respHeadersRaw.StartsWith("HTTP/1.0 ", StringComparison.Ordinal));
+                        if (AutomaticDecompression != DecompressionMethods.None)
+                        {
+                            respBody = DecompressResponse(respHeadersRaw, respBody, AutomaticDecompression);
+                        }
+
+                        if (reusable)
+                        {
+                            connection.LastUsedUtc = DateTime.UtcNow;
+                            ReturnConnection(connection);
+                        }
+                        else
+                        {
+                            DisposeConnection(connection);
+                        }
+                        return (true, statusCode, respHeadersRaw, respBody);
+                    }
+                    catch
+                    {
+                        DisposeConnection(connection);
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                negotiateAuth?.Dispose();
+            }
+        }
+
+        private async Task<PooledConnection> GetConnectionAsync(
+            HttpRequestMessage request,
+            Uri uri,
+            bool isHttps,
+            Uri? proxyUri,
+            int timeoutMs,
+            CancellationToken cancellationToken)
+        {
+            string connectHost = proxyUri != null ? proxyUri.DnsSafeHost : uri.DnsSafeHost;
+            int connectPort = proxyUri != null ? (proxyUri.Port > 0 ? proxyUri.Port : 80) : uri.Port;
+            string key = (isHttps ? "https://" : "http://") + connectHost + ":" + connectPort +
+                         (proxyUri != null ? "|proxy=" + proxyUri.AbsoluteUri : string.Empty);
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs > 0 ? timeoutMs : 100000);
+            long connectionId = 0;
+
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                PooledConnection? candidate = null;
+                bool acquiredSlot = false;
+                lock (_poolLock)
+                {
+                    if (request.Version != null && request.Version.Major >= 2 &&
+                        _sharedHttp2Connections.TryGetValue(key, out PooledConnection? h2Shared))
+                    {
+                        if (h2Shared.Http2 != null && !h2Shared.Http2.IsClosed)
+                            return h2Shared;
+                        _sharedHttp2Connections.Remove(key);
+                        DisposeConnection(h2Shared);
+                    }
+
+                    if (_connectionPool.TryGetValue(key, out List<PooledConnection>? list))
+                    {
+                        DateTime now = DateTime.UtcNow;
+                        for (int i = list.Count - 1; i >= 0; i--)
+                        {
+                            PooledConnection c = list[i];
+                            bool expired = (PooledConnectionIdleTimeout > TimeSpan.Zero && c.LastUsedUtc != default &&
+                                            now - c.LastUsedUtc > PooledConnectionIdleTimeout) ||
+                                           (PooledConnectionLifetime > TimeSpan.Zero &&
+                                            now - c.CreatedUtc > PooledConnectionLifetime);
+                            bool socketClosed = c.IsHttp2
+                                ? (c.Http2 == null || c.Http2.IsClosed)
+                                : !IsPooledConnectionHealthy(c, now);
+                            if (expired || socketClosed)
+                            {
+                                list.RemoveAt(i);
+                                DisposeConnection(c);
+                                continue;
+                            }
+                            list.RemoveAt(i);
+                            candidate = c;
+                            break;
+                        }
+                    }
+
+                    if (candidate == null)
+                    {
+                        int count = _connectionCounts.TryGetValue(key, out int existing) ? existing : 0;
+                        if (MaxConnectionsPerServer <= 0 || count < MaxConnectionsPerServer)
+                        {
+                            _connectionCounts[key] = count + 1;
+                            _nextConnectionId++;
+                            connectionId = _nextConnectionId;
+                            acquiredSlot = true;
+                        }
+                    }
+                }
+
+                if (candidate != null)
+                {
+                    if (ShouldEvictConnection != null)
+                    {
+                        DateTime now = DateTime.UtcNow;
+                        DateTime last = candidate.LastUsedUtc == default ? now : candidate.LastUsedUtc;
+                        var evictCtx = new SocketsHttpConnectionEvictionContext(
+                            candidate.EndPoint, candidate.RemoteEndPoint, HttpVersion.Version11, candidate.Id, now - last);
+                        if (await ShouldEvictConnection(evictCtx, cancellationToken).ConfigureAwait(false))
+                        {
+                            DisposeConnection(candidate);
+                            continue;
+                        }
+                    }
+                    return candidate;
+                }
+
+                if (acquiredSlot)
+                    break;
+
+                if (DateTime.UtcNow >= deadline)
+                    throw new TimeoutException("Timed out waiting for an HTTP connection slot for " + key + ".");
+                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            }
+
+            var endPoint = new DnsEndPoint(connectHost, connectPort);
+            try
+            {
+                Stream stream;
+                Socket? socket = null;
+                if (ConnectCallback != null)
+                {
+                    var ctx = new SocketsHttpConnectionContext(endPoint, request, connectionId);
+                    stream = await ConnectCallback(ctx, cancellationToken).ConfigureAwait(false)
+                        ?? throw new IOException("ConnectCallback returned a null stream.");
+                }
+                else
+                {
+                    socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        int socketTimeout = timeoutMs > 0 ? timeoutMs : timeoutMsForSocket();
+                        if (socketTimeout > 0)
+                        {
+                            socket.SendTimeout = socketTimeout;
+                            socket.ReceiveTimeout = socketTimeout;
+                        }
+                        socket.NoDelay = true;
+                        await socket.ConnectAsync(connectHost, connectPort, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                    stream = new NetworkStream(socket, ownsSocket: true);
+                }
+
+                if (PlaintextStreamFilter != null)
+                {
+                    var filterCtx = new SocketsHttpPlaintextStreamFilterContext(
+                        stream, request, HttpVersion.Version11, connectionId);
+                    stream = await PlaintextStreamFilter(filterCtx, cancellationToken).ConfigureAwait(false)
+                        ?? throw new IOException("PlaintextStreamFilter returned a null stream.");
+                }
+
+                return new PooledConnection
+                {
+                    Stream = stream,
+                    Socket = socket,
+                    CreatedUtc = DateTime.UtcNow,
+                    LastUsedUtc = default,
+                    Id = connectionId,
+                    EndPoint = endPoint,
+                    RemoteEndPoint = socket?.RemoteEndPoint as IPEndPoint,
+                    Key = key,
+                    SetupPending = true,
+                    SlotHeld = true,
+                };
+            }
+            catch
+            {
+                ReleaseConnectionSlot(key);
+                throw;
+            }
+        }
+
+        private async Task<(int StatusCode, string HeadersRaw, byte[] Body, bool ConnectionClose, bool HasLength)> ReadResponseAsync(
+            Stream stream,
+            string method,
+            CancellationToken cancellationToken)
+        {
+            byte[] buf = new byte[8192];
+            int bufPos = 0;
+            int bufLen = 0;
+
+            using var headerMs = new MemoryStream(512);
+            int headerEndInBuf = -1;
+            while (headerEndInBuf < 0)
+            {
+                int n = await stream.ReadAsync(buf, 0, buf.Length, cancellationToken).ConfigureAwait(false);
+                if (n <= 0) throw new IOException("Unexpected end of stream while reading HTTP response headers.");
+                int prevLen = (int)headerMs.Length;
+                headerMs.Write(buf, 0, n);
+                if (headerMs.Length > 1024 * 1024) throw new IOException("HTTP response headers are too large.");
+
+                byte[] arr = headerMs.ToArray();
+                int scanStart = prevLen >= 3 ? prevLen - 3 : 0;
+                for (int i = scanStart; i <= arr.Length - 4; i++)
+                {
+                    if (arr[i] == (byte)'\r' && arr[i + 1] == (byte)'\n' && arr[i + 2] == (byte)'\r' && arr[i + 3] == (byte)'\n')
+                    {
+                        int bodyStartTotal = i + 4;
+                        int leftover = arr.Length - bodyStartTotal;
+                        if (leftover > 0)
+                        {
+                            Array.Copy(arr, bodyStartTotal, buf, 0, leftover);
+                            bufPos = 0;
+                            bufLen = leftover;
+                        }
+                        else
+                        {
+                            bufPos = 0;
+                            bufLen = 0;
+                        }
+                        headerEndInBuf = i;
+                        break;
+                    }
+                }
+            }
+
+            byte[] rawHdrBytes = headerMs.ToArray();
+            string text = Encoding.UTF8.GetString(rawHdrBytes, 0, headerEndInBuf);
+            int statusCode = 0;
+            int firstLineEnd = text.IndexOf("\r\n", StringComparison.Ordinal);
+            string statusLine = firstLineEnd >= 0 ? text.Substring(0, firstLineEnd) : text;
+            if (statusLine.StartsWith("HTTP/", StringComparison.Ordinal))
+            {
+                int sp1 = statusLine.IndexOf(' ');
+                if (sp1 > 0)
+                {
+                    int sp2 = statusLine.IndexOf(' ', sp1 + 1);
+                    string codeText = sp2 > 0 ? statusLine.Substring(sp1 + 1, sp2 - sp1 - 1) : statusLine.Substring(sp1 + 1);
+                    int.TryParse(codeText, out statusCode);
+                }
+            }
+
+            bool connectionClose = false;
+            bool chunked = false;
+            string? lengthValue = null;
+            string? connectionValue = null;
+            string? transferEncoding = null;
+
+            string[] lines = text.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                int colon = line.IndexOf(':');
+                if (colon <= 0) continue;
+                string name = line.Substring(0, colon).Trim();
+                string value = line.Substring(colon + 1).Trim();
+                if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase)) lengthValue = value;
+                else if (string.Equals(name, "Connection", StringComparison.OrdinalIgnoreCase)) connectionValue = value;
+                else if (string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) transferEncoding = value;
+            }
+
+            if (connectionValue != null)
+            {
+                if (connectionValue.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0) connectionClose = true;
+                else if (connectionValue.IndexOf("keep-alive", StringComparison.OrdinalIgnoreCase) >= 0) connectionClose = false;
+            }
+            if (transferEncoding != null && transferEncoding.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
+                chunked = true;
+
+            bool noBody = string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase) ||
+                          (statusCode >= 100 && statusCode < 200) || statusCode == 204 || statusCode == 304;
+            if (noBody)
+                return (statusCode, text, Array.Empty<byte>(), connectionClose, true);
+
+            if (chunked)
+            {
+                using var bodyMs = new MemoryStream();
+                while (true)
+                {
+                    var lineSb = new StringBuilder();
+                    while (true)
+                    {
+                        if (bufPos >= bufLen)
+                        {
+                            bufLen = await stream.ReadAsync(buf, 0, buf.Length, cancellationToken).ConfigureAwait(false);
+                            bufPos = 0;
+                            if (bufLen <= 0) break;
+                        }
+                        byte b = buf[bufPos++];
+                        if (b == (byte)'\n') break;
+                        if (b != (byte)'\r') lineSb.Append((char)b);
+                    }
+                    string sizeLine = lineSb.ToString().Trim();
+                    int semi = sizeLine.IndexOf(';');
+                    if (semi >= 0) sizeLine = sizeLine.Substring(0, semi).Trim();
+                    int chunkSize = int.Parse(sizeLine, System.Globalization.NumberStyles.HexNumber);
+                    if (chunkSize == 0)
+                    {
+                        // Drain trailer until empty line
+                        while (true)
+                        {
+                            var trSb = new StringBuilder();
+                            while (true)
+                            {
+                                if (bufPos >= bufLen)
+                                {
+                                    bufLen = await stream.ReadAsync(buf, 0, buf.Length, cancellationToken).ConfigureAwait(false);
+                                    bufPos = 0;
+                                    if (bufLen <= 0) break;
+                                }
+                                byte b = buf[bufPos++];
+                                if (b == (byte)'\n') break;
+                                if (b != (byte)'\r') trSb.Append((char)b);
+                            }
+                            if (trSb.Length == 0) break;
+                        }
+                        break;
+                    }
+                    int rem = chunkSize;
+                    while (rem > 0)
+                    {
+                        if (bufPos >= bufLen)
+                        {
+                            bufLen = await stream.ReadAsync(buf, 0, buf.Length, cancellationToken).ConfigureAwait(false);
+                            bufPos = 0;
+                            if (bufLen <= 0) throw new IOException("Unexpected end of stream in chunked body.");
+                        }
+                        int take = Math.Min(rem, bufLen - bufPos);
+                        bodyMs.Write(buf, bufPos, take);
+                        bufPos += take;
+                        rem -= take;
+                    }
+                    // Consume trailing CRLF after chunk data
+                    int crlf = 0;
+                    while (crlf < 2)
+                    {
+                        if (bufPos >= bufLen)
+                        {
+                            bufLen = await stream.ReadAsync(buf, 0, buf.Length, cancellationToken).ConfigureAwait(false);
+                            bufPos = 0;
+                            if (bufLen <= 0) break;
+                        }
+                        byte b = buf[bufPos++];
+                        if (b == (byte)'\n') break;
+                        crlf++;
+                    }
+                }
+                return (statusCode, text, bodyMs.ToArray(), connectionClose, true);
+            }
+
+            if (lengthValue != null && int.TryParse(lengthValue, out int contentLength) && contentLength >= 0)
+            {
+                byte[] body = new byte[contentLength];
+                int copied = 0;
+                if (bufPos < bufLen)
+                {
+                    int take = Math.Min(contentLength, bufLen - bufPos);
+                    Array.Copy(buf, bufPos, body, 0, take);
+                    bufPos += take;
+                    copied += take;
+                }
+                while (copied < contentLength)
+                {
+                    int n = await stream.ReadAsync(body, copied, contentLength - copied, cancellationToken).ConfigureAwait(false);
+                    if (n <= 0) throw new IOException("Unexpected end of stream while reading HTTP response body.");
+                    copied += n;
+                }
+                return (statusCode, text, body, connectionClose, true);
+            }
+
+            using var eofMs = new MemoryStream();
+            if (bufPos < bufLen)
+                eofMs.Write(buf, bufPos, bufLen - bufPos);
+            while (true)
+            {
+                int n = await stream.ReadAsync(buf, 0, buf.Length, cancellationToken).ConfigureAwait(false);
+                if (n <= 0) break;
+                eofMs.Write(buf, 0, n);
+            }
+            return (statusCode, text, eofMs.ToArray(), true, false);
+        }
+
         private string? BuildUnauthorizedHeader(
             Uri uri,
             string headersRaw,

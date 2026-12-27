@@ -14,6 +14,7 @@
 extern void* illvm_rt_invoke_action(void* dlg_ptr);
 extern void* illvm_rt_invoke_action_i32_i32(void* dlg_ptr, int32_t a, int32_t b);
 extern void* illvm_rt_invoke_action_i64_i32(void* dlg_ptr, int64_t a, int32_t b);
+extern void* illvm_rt_invoke_action_i32_u32_i32_i32(void* dlg_ptr, int32_t a, uint32_t b, int32_t c, int32_t d);
 
 static void invoke_action(void* dlg_ptr) {
     void* sw_ex = illvm_rt_invoke_action(dlg_ptr);
@@ -361,6 +362,15 @@ static void on_accept_complete_trampoline(void* ctx, int64_t accepted_sock, int3
     illvm_arc_release(ctx);
 }
 
+static void on_recvfrom_complete_trampoline(void* ctx, int32_t nbytes, uint32_t ip_net, int32_t port, int32_t err) {
+    if (!ctx) return;
+    void* sw_ex = illvm_rt_invoke_action_i32_u32_i32_i32(ctx, nbytes, ip_net, port, err);
+    if (sw_ex) illvm_arc_release(sw_ex);
+    void* ex = illvm_eh_take();
+    if (ex) illvm_arc_release(ex);
+    illvm_arc_release(ctx);
+}
+
 int32_t illvm_async_sock_recv(int64_t sock, IllvmArray* buffer, int32_t offset, int32_t count, void* on_complete) {
     if (!buffer || !on_complete || offset < 0 || count < 0 || offset + count > buffer->length) return 0;
     IllvmAsyncLoop* loop = ensure_io_loop();
@@ -399,6 +409,28 @@ int32_t illvm_async_sock_connect_v4(int64_t sock, uint32_t ip_net, int32_t port,
     if (!loop) return 0;
     illvm_arc_retain(on_complete);
     int32_t ok = illvm_pal_async_sock_connect_v4(loop, sock, ip_net, port, on_io_complete_trampoline, on_complete);
+    if (!ok) illvm_arc_release(on_complete);
+    return ok;
+}
+
+int32_t illvm_async_sock_recvfrom_v4(int64_t sock, IllvmArray* buffer, int32_t offset, int32_t count, void* on_complete) {
+    if (!buffer || !on_complete || offset < 0 || count < 0 || offset + count > buffer->length) return 0;
+    IllvmAsyncLoop* loop = ensure_io_loop();
+    if (!loop) return 0;
+    uint8_t* ptr = (uint8_t*)(buffer + 1) + offset;
+    illvm_arc_retain(on_complete);
+    int32_t ok = illvm_pal_async_sock_recvfrom_v4(loop, sock, buffer, ptr, count, on_recvfrom_complete_trampoline, on_complete);
+    if (!ok) illvm_arc_release(on_complete);
+    return ok;
+}
+
+int32_t illvm_async_sock_sendto_v4(int64_t sock, IllvmArray* buffer, int32_t offset, int32_t count, uint32_t ip_net, int32_t port, void* on_complete) {
+    if (!buffer || !on_complete || offset < 0 || count < 0 || offset + count > buffer->length) return 0;
+    IllvmAsyncLoop* loop = ensure_io_loop();
+    if (!loop) return 0;
+    const uint8_t* ptr = (const uint8_t*)(buffer + 1) + offset;
+    illvm_arc_retain(on_complete);
+    int32_t ok = illvm_pal_async_sock_sendto_v4(loop, sock, buffer, ptr, count, ip_net, port, on_io_complete_trampoline, on_complete);
     if (!ok) illvm_arc_release(on_complete);
     return ok;
 }

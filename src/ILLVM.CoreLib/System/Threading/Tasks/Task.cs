@@ -96,6 +96,12 @@ namespace System.Threading.Tasks
         [DllImport("illvm_runtime", EntryPoint = "illvm_async_sock_connect_v4")]
         internal static extern int SockConnectV4Async(long sock, uint ipNet, int port, Action<int, int> onComplete);
 
+        [DllImport("illvm_runtime", EntryPoint = "illvm_async_sock_recvfrom_v4")]
+        internal static extern int SockRecvFromV4Async(long sock, byte[] buffer, int offset, int count, Action<int, uint, int, int> onComplete);
+
+        [DllImport("illvm_runtime", EntryPoint = "illvm_async_sock_sendto_v4")]
+        internal static extern int SockSendToV4Async(long sock, byte[] buffer, int offset, int count, uint ipNet, int port, Action<int, int> onComplete);
+
         [DllImport("illvm_runtime", EntryPoint = "illvm_async_file_open")]
         internal static extern long FileOpenAsync(string path, int mode, int access, int share);
 
@@ -902,12 +908,13 @@ namespace System.Threading.Tasks
             if (timeoutMs == -1 && !cancellationToken.CanBeCanceled) return this;
 
             var tcs = new TaskCompletionSource();
-            var weakSelf = new WeakReference<Task>(this);
+            Task target = this;
             CancellationTokenRegistration ctr = default;
 
             AddContinuation(() =>
             {
-                if (weakSelf.TryGetTarget(out Task self))
+                Task self = Interlocked.Exchange(ref target, null);
+                if (self != null)
                 {
                     if (self.IsFaulted) tcs.TrySetException(self.RawException ?? self.Exception);
                     else if (self.IsCanceled) tcs.TrySetCanceled();
@@ -920,6 +927,7 @@ namespace System.Threading.Tasks
             {
                 ctr = cancellationToken.Register(() =>
                 {
+                    Interlocked.Exchange(ref target, null);
                     tcs.TrySetCanceled();
                     ctr.Dispose();
                 });
@@ -931,8 +939,9 @@ namespace System.Threading.Tasks
                 var weakTcs = new WeakReference<TaskCompletionSource>(tcs);
                 AsyncRuntimeNative.ScheduleTimer(timeoutMs, () =>
                 {
-                    if (weakTcs.TryGetTarget(out TaskCompletionSource target))
-                        target.TrySetException(new TimeoutException());
+                    Interlocked.Exchange(ref target, null);
+                    if (weakTcs.TryGetTarget(out TaskCompletionSource pending))
+                        pending.TrySetException(new TimeoutException());
                 });
             }
 

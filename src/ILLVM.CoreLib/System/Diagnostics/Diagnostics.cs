@@ -392,6 +392,52 @@ namespace System.Diagnostics
             return n;
         }
 
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_disposed) throw new ObjectDisposedException("AnonymousPipeStream");
+            if (!_canRead) throw new NotSupportedException("Stream does not support reading.");
+            if (buffer == null) throw new ArgumentNullException("buffer");
+            if (offset < 0) throw new ArgumentOutOfRangeException("offset");
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (offset > buffer.Length - count) throw new ArgumentException("Offset and length were out of bounds for the array.");
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
+            if (count == 0) return Task.FromResult(0);
+
+            var tcs = new TaskCompletionSource<int>();
+            int ok = AsyncRuntimeNative.FileReadAsync((long)(nint)_handle, 0L, buffer, offset, count, (nbytes, err) =>
+            {
+                if (err != 0) tcs.TrySetException(new IOException("Async pipe read failed: " + err.ToString()));
+                else tcs.TrySetResult(nbytes);
+            });
+            if (ok == 0)
+            {
+                int n = NativeRead(_handle, buffer, offset, count);
+                if (n < 0) tcs.TrySetException(new IOException("Failed to read from process pipe."));
+                else tcs.TrySetResult(n);
+            }
+            return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
+            if (MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)buffer, out ArraySegment<byte> seg))
+                return new ValueTask<int>(ReadAsync(seg.Array, seg.Offset, seg.Count, cancellationToken));
+            return ReadMemoryCopyAsync(buffer, cancellationToken);
+        }
+
+        private async ValueTask<int> ReadMemoryCopyAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            byte[] tmp = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                int n = await ReadAsync(tmp, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
+                if (n > 0) tmp.AsSpan(0, n).CopyTo(buffer.Span);
+                return n;
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(tmp); }
+        }
+
         public override void Write(byte[] buffer, int offset, int count)
         {
             if (_disposed) throw new ObjectDisposedException("AnonymousPipeStream");
@@ -1003,20 +1049,7 @@ namespace System.Diagnostics
             _outputReadCts?.Cancel();
             var cts = new CancellationTokenSource();
             _outputReadCts = cts;
-            var token = cts.Token;
-            Task.Run(() =>
-            {
-                while (!token.IsCancellationRequested)
-                {
-                    string line = reader.ReadLine();
-                    if (line == null)
-                    {
-                        OutputDataReceived?.Invoke(this, new DataReceivedEventArgs(null));
-                        break;
-                    }
-                    OutputDataReceived?.Invoke(this, new DataReceivedEventArgs(line));
-                }
-            }, token);
+            _ = PumpLinesAsync(reader, isError: false, cts.Token);
         }
 
         public void CancelOutputRead()
@@ -1030,20 +1063,27 @@ namespace System.Diagnostics
             _errorReadCts?.Cancel();
             var cts = new CancellationTokenSource();
             _errorReadCts = cts;
-            var token = cts.Token;
-            Task.Run(() =>
+            _ = PumpLinesAsync(reader, isError: true, cts.Token);
+        }
+
+        private async Task PumpLinesAsync(StreamReader reader, bool isError, CancellationToken token)
+        {
+            try
             {
                 while (!token.IsCancellationRequested)
                 {
-                    string line = reader.ReadLine();
+                    string line = await reader.ReadLineAsync(token).ConfigureAwait(false);
                     if (line == null)
                     {
-                        ErrorDataReceived?.Invoke(this, new DataReceivedEventArgs(null));
+                        if (isError) ErrorDataReceived?.Invoke(this, new DataReceivedEventArgs(null));
+                        else OutputDataReceived?.Invoke(this, new DataReceivedEventArgs(null));
                         break;
                     }
-                    ErrorDataReceived?.Invoke(this, new DataReceivedEventArgs(line));
+                    if (isError) ErrorDataReceived?.Invoke(this, new DataReceivedEventArgs(line));
+                    else OutputDataReceived?.Invoke(this, new DataReceivedEventArgs(line));
                 }
-            }, token);
+            }
+            catch (OperationCanceledException) { }
         }
 
         public void CancelErrorRead()
@@ -1067,15 +1107,15 @@ namespace System.Diagnostics
             return (stdout, stderr);
         }
 
-        public Task<(string StandardOutput, string StandardError)> ReadAllTextAsync(CancellationToken cancellationToken = default)
+        public async Task<(string StandardOutput, string StandardError)> ReadAllTextAsync(CancellationToken cancellationToken = default)
         {
-            if (cancellationToken.IsCancellationRequested)
-                return Task.FromCanceled<(string, string)>(cancellationToken);
-            return Task.Run(() =>
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return ReadAllText(null);
-            }, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            Task<string> outTask = _standardOutput != null ? _standardOutput.ReadToEndAsync(cancellationToken) : Task.FromResult(string.Empty);
+            Task<string> errTask = _standardError != null ? _standardError.ReadToEndAsync(cancellationToken) : Task.FromResult(string.Empty);
+            string stdout = await outTask.ConfigureAwait(false);
+            string stderr = await errTask.ConfigureAwait(false);
+            await WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            return (stdout, stderr);
         }
 
         public (byte[] StandardOutput, byte[] StandardError) ReadAllBytes(TimeSpan? timeout = null)
@@ -1094,15 +1134,29 @@ namespace System.Diagnostics
             return (stdout, stderr);
         }
 
-        public Task<(byte[] StandardOutput, byte[] StandardError)> ReadAllBytesAsync(CancellationToken cancellationToken = default)
+        public async Task<(byte[] StandardOutput, byte[] StandardError)> ReadAllBytesAsync(CancellationToken cancellationToken = default)
         {
-            if (cancellationToken.IsCancellationRequested)
-                return Task.FromCanceled<(byte[], byte[])>(cancellationToken);
-            return Task.Run(() =>
+            cancellationToken.ThrowIfCancellationRequested();
+            Task<byte[]> outTask = ReadStreamBytesAsync(_standardOutput?.BaseStream, cancellationToken);
+            Task<byte[]> errTask = ReadStreamBytesAsync(_standardError?.BaseStream, cancellationToken);
+            byte[] stdout = await outTask.ConfigureAwait(false);
+            byte[] stderr = await errTask.ConfigureAwait(false);
+            await WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            return (stdout, stderr);
+        }
+
+        private static async Task<byte[]> ReadStreamBytesAsync(Stream s, CancellationToken cancellationToken)
+        {
+            if (s == null) return Array.Empty<byte>();
+            using var ms = new MemoryStream();
+            byte[] buf = new byte[4096];
+            while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                return ReadAllBytes(null);
-            }, cancellationToken);
+                int n = await s.ReadAsync(buf, 0, buf.Length, cancellationToken).ConfigureAwait(false);
+                if (n <= 0) break;
+                ms.Write(buf, 0, n);
+            }
+            return ms.ToArray();
         }
 
         private static byte[] ReadStreamBytes(Stream s)

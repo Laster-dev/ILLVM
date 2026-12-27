@@ -18,7 +18,21 @@ typedef int32_t BOOL;
 #define STD_INPUT_HANDLE     ((DWORD)-10)
 #define STD_OUTPUT_HANDLE    ((DWORD)-11)
 #define STD_ERROR_HANDLE     ((DWORD)-12)
+#define ERROR_HANDLE_EOF     38u
 #define ERROR_BROKEN_PIPE    109u
+#define ERROR_IO_PENDING     997u
+#define PIPE_ACCESS_INBOUND  0x00000001u
+#define FILE_FLAG_OVERLAPPED 0x40000000u
+#define GENERIC_WRITE        0x40000000u
+#define OPEN_EXISTING        3u
+
+typedef struct Win32ProcOverlapped {
+    uintptr_t Internal;
+    uintptr_t InternalHigh;
+    DWORD     Offset;
+    DWORD     OffsetHigh;
+    HANDLE    hEvent;
+} Win32ProcOverlapped;
 
 typedef struct Win32SecurityAttributes {
     DWORD nLength;
@@ -65,6 +79,60 @@ __declspec(dllimport) BOOL   __stdcall WriteFile(
     DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 __declspec(dllimport) BOOL   __stdcall CloseHandle(HANDLE hObject);
 __declspec(dllimport) DWORD  __stdcall GetLastError(void);
+__declspec(dllimport) DWORD  __stdcall GetCurrentProcessId(void);
+__declspec(dllimport) HANDLE __stdcall CreateNamedPipeW(
+    const uint16_t* lpName, DWORD dwOpenMode, DWORD dwPipeMode,
+    DWORD nMaxInstances, DWORD nOutBufferSize, DWORD nInBufferSize,
+    DWORD nDefaultTimeOut, void* lpSecurityAttributes);
+__declspec(dllimport) HANDLE __stdcall CreateFileW(
+    const uint16_t* lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+    Win32SecurityAttributes* lpSecurityAttributes, DWORD dwCreationDisposition,
+    DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);
+__declspec(dllimport) HANDLE __stdcall CreateEventW(
+    void* lpEventAttributes, BOOL bManualReset, BOOL bInitialState, const uint16_t* lpName);
+__declspec(dllimport) BOOL   __stdcall GetOverlappedResult(
+    HANDLE hFile, Win32ProcOverlapped* lpOverlapped, DWORD* lpNumberOfBytesTransferred, BOOL bWait);
+
+static volatile uint32_t g_proc_pipe_seq = 0;
+
+static void append_u32_utf16(uint16_t* dst, int* pos, uint32_t v) {
+    uint16_t tmp[12];
+    int n = 0;
+    do {
+        tmp[n++] = (uint16_t)('0' + (v % 10u));
+        v /= 10u;
+    } while (v != 0u);
+    while (n > 0) dst[(*pos)++] = tmp[--n];
+}
+
+static int create_overlapped_read_pipe(HANDLE* outRead, HANDLE* outWrite, Win32SecurityAttributes* childSa) {
+    static const char prefix[] = "\\\\.\\pipe\\illvm_p_";
+    uint16_t name[64];
+    int p = 0;
+    for (int i = 0; prefix[i]; i++) name[p++] = (uint16_t)prefix[i];
+    append_u32_utf16(name, &p, GetCurrentProcessId());
+    name[p++] = (uint16_t)'_';
+    uint32_t seq = __atomic_add_fetch(&g_proc_pipe_seq, 1u, __ATOMIC_RELAXED);
+    append_u32_utf16(name, &p, seq);
+    name[p] = 0;
+
+    HANDLE hRead = CreateNamedPipeW(
+        name,
+        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+        0 /* PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT */,
+        1, 65536, 65536, 0, (void*)0);
+    if (hRead == INVALID_HANDLE_VALUE || !hRead) return 0;
+
+    HANDLE hWrite = CreateFileW(name, GENERIC_WRITE, 0, childSa, OPEN_EXISTING, 0, (HANDLE)0);
+    if (hWrite == INVALID_HANDLE_VALUE || !hWrite) {
+        CloseHandle(hRead);
+        return 0;
+    }
+
+    *outRead = hRead;
+    *outWrite = hWrite;
+    return 1;
+}
 
 static void close_if_valid(HANDLE* h) {
     if (*h && *h != INVALID_HANDLE_VALUE) {
@@ -107,14 +175,12 @@ void* illvm_process_start_redirected(
         }
     }
     if (redirectOut) {
-        if (!CreatePipe(&outRead, &outWrite, &sa, 0) ||
-            !SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0)) {
+        if (!create_overlapped_read_pipe(&outRead, &outWrite, &sa)) {
             goto fail;
         }
     }
     if (redirectErr) {
-        if (!CreatePipe(&errRead, &errWrite, &sa, 0) ||
-            !SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0)) {
+        if (!create_overlapped_read_pipe(&errRead, &errWrite, &sa)) {
             goto fail;
         }
     }
@@ -196,12 +262,33 @@ int32_t illvm_proc_pipe_read(void* handle, IllvmArray* buf, int32_t offset, int3
     if (offset < 0 || count < 0 || offset > buf->length || count > buf->length - offset) return -1;
     if (count == 0) return 0;
 
+    HANDLE ev = CreateEventW((void*)0, 1, 0, (const uint16_t*)0);
+    if (!ev) return -1;
+
+    Win32ProcOverlapped ov;
+    memset(&ov, 0, sizeof(ov));
+    /* Bit 0 = 1 suppresses IOCP completion packet for this synchronous read */
+    ov.hEvent = (HANDLE)((uintptr_t)ev | (uintptr_t)1);
+
     DWORD nread = 0;
-    BOOL ok = ReadFile((HANDLE)handle, (uint8_t*)(buf + 1) + offset, (DWORD)count, &nread, (void*)0);
+    BOOL ok = ReadFile((HANDLE)handle, (uint8_t*)(buf + 1) + offset, (DWORD)count, &nread, &ov);
     if (!ok) {
-        if (GetLastError() == ERROR_BROKEN_PIPE) return 0;
-        return -1;
+        DWORD le = GetLastError();
+        if (le == ERROR_IO_PENDING) {
+            ok = GetOverlappedResult((HANDLE)handle, &ov, &nread, 1);
+            if (!ok) {
+                le = GetLastError();
+                CloseHandle(ev);
+                if (le == ERROR_BROKEN_PIPE || le == ERROR_HANDLE_EOF) return 0;
+                return -1;
+            }
+        } else {
+            CloseHandle(ev);
+            if (le == ERROR_BROKEN_PIPE || le == ERROR_HANDLE_EOF) return 0;
+            return -1;
+        }
     }
+    CloseHandle(ev);
     return (int32_t)nread;
 }
 

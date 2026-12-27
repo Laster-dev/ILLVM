@@ -1001,8 +1001,108 @@ namespace System.Net.Http
             }
         }
 
-        protected internal override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.Run(() => Send(request, cancellationToken), cancellationToken);
+        protected internal override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request == null) throw new ArgumentNullException("request");
+            cancellationToken.ThrowIfCancellationRequested();
+            Uri uri = request.RequestUri;
+            if (uri == null || !uri.IsAbsoluteUri)
+                throw new InvalidOperationException("An invalid request URI was provided.");
+
+            string method = request.Method.Method;
+            HttpContent content = request.Content;
+            int redirectsRemaining = AllowAutoRedirect ? MaxAutomaticRedirections : 0;
+
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var hdrSb = new StringBuilder();
+                hdrSb.Append(request.Headers.FormatForWinHttp());
+                if (UseCookies && CookieContainer != null)
+                {
+                    string cookieHdr = CookieContainer.GetCookieHeader(uri);
+                    if (!string.IsNullOrEmpty(cookieHdr))
+                    {
+                        hdrSb.Append("Cookie: ");
+                        hdrSb.Append(cookieHdr);
+                        hdrSb.Append("\r\n");
+                    }
+                }
+                byte[] body = null;
+                if (content != null)
+                {
+                    hdrSb.Append(content.Headers.FormatForWinHttp());
+                    body = await content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                }
+
+                var result = await SendTransportAsync(request, method, uri, hdrSb.ToString(), body, 100000, cancellationToken).ConfigureAwait(false);
+                if (!result.Ok)
+                    throw new HttpRequestException("HTTP request failed for " + uri.OriginalString);
+
+                int statusCode = result.StatusCode;
+                string respHeadersRaw = result.RespHeadersRaw;
+                byte[] respBody = result.RespBody;
+
+                var resp = new HttpResponseMessage((HttpStatusCode)statusCode)
+                {
+                    RequestMessage = request,
+                    Content = new ByteArrayContent(respBody ?? Array.Empty<byte>())
+                };
+
+                if (!string.IsNullOrEmpty(respHeadersRaw))
+                {
+                    string[] lines = respHeadersRaw.Split('\n');
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        string line = lines[i].Trim();
+                        if (line.Length == 0) continue;
+                        if (i == 0 && line.StartsWith("HTTP/"))
+                        {
+                            int sp1 = line.IndexOf(' ');
+                            if (sp1 > 0)
+                            {
+                                int sp2 = line.IndexOf(' ', sp1 + 1);
+                                if (sp2 > 0) resp.ReasonPhrase = line.Substring(sp2 + 1);
+                            }
+                            continue;
+                        }
+                        int colon = line.IndexOf(':');
+                        if (colon > 0)
+                        {
+                            string k = line.Substring(0, colon).Trim();
+                            string v = line.Substring(colon + 1).Trim();
+                            resp.Headers.TryAddWithoutValidation(k, v);
+                            if (UseCookies && CookieContainer != null &&
+                                string.Equals(k, "Set-Cookie", StringComparison.OrdinalIgnoreCase))
+                            {
+                                CookieContainer.SetCookies(uri, v);
+                            }
+                        }
+                    }
+                }
+
+                if (redirectsRemaining > 0 && IsRedirectStatusCode(statusCode) &&
+                    resp.Headers.TryGetValues("Location", out IEnumerable<string> locations))
+                {
+                    string location = null;
+                    foreach (string loc in locations) { location = loc; break; }
+                    if (!string.IsNullOrEmpty(location))
+                    {
+                        resp.Dispose();
+                        uri = new Uri(uri, location);
+                        if (statusCode == 303 || ((statusCode == 301 || statusCode == 302) && string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            method = "GET";
+                            content = null;
+                        }
+                        redirectsRemaining--;
+                        continue;
+                    }
+                }
+
+                return resp;
+            }
+        }
 
         private static bool IsRedirectStatusCode(int statusCode)
             => statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308;
@@ -1279,13 +1379,13 @@ namespace System.Net.Http
 
             if (_clientHandler == null)
             {
-                Task<HttpResponseMessage> handlerTask = _handler.SendAsync(request, token);
-                if (Timeout > TimeSpan.Zero && Timeout != System.Threading.Timeout.InfiniteTimeSpan)
-                    return await handlerTask.WaitAsync(Timeout, token).ConfigureAwait(false);
-                return await handlerTask.ConfigureAwait(false);
+                return await _handler.SendAsync(request, token).ConfigureAwait(false);
             }
 
-            return await Task.Run(() => Send(request, completionOption, token), token).ConfigureAwait(false);
+            int timeoutMs = (int)Timeout.TotalMilliseconds;
+            if (timeoutMs <= 0) timeoutMs = 100000;
+            _clientHandler.SetTransportTimeout(timeoutMs);
+            return await _clientHandler.SendAsync(request, token).ConfigureAwait(false);
         }
 
         public Task<HttpResponseMessage> GetAsync(string requestUri)

@@ -25,6 +25,9 @@ typedef void (*IllvmAsyncIoCallback)(void* ctx, int32_t nbytes, int32_t err);
 /** 异步 Accept 完成回调签名：accepted_sock >= 0 表示新连接句柄，err == 0 表示成功 */
 typedef void (*IllvmAsyncAcceptCallback)(void* ctx, int64_t accepted_sock, int32_t err);
 
+/** 异步 UDP RecvFrom 完成回调签名 */
+typedef void (*IllvmAsyncRecvFromCallback)(void* ctx, int32_t nbytes, uint32_t ip_net, int32_t port, int32_t err);
+
 IllvmAsyncLoop* illvm_pal_async_loop_create(void);
 void            illvm_pal_async_loop_destroy(IllvmAsyncLoop* loop);
 void            illvm_pal_async_loop_wake(IllvmAsyncLoop* loop);
@@ -69,6 +72,28 @@ int32_t illvm_pal_async_sock_accept(
 int32_t illvm_pal_async_sock_connect_v4(
     IllvmAsyncLoop* loop,
     int64_t sock,
+    uint32_t ip_net,
+    int32_t port,
+    IllvmAsyncIoCallback cb,
+    void* ctx);
+
+/** 提交 Zero-Pin 异步 IPv4 UDP RecvFrom（Windows 走 IOCP WSARecvFrom） */
+int32_t illvm_pal_async_sock_recvfrom_v4(
+    IllvmAsyncLoop* loop,
+    int64_t sock,
+    void* arc_owner,
+    uint8_t* buf_ptr,
+    int32_t len,
+    IllvmAsyncRecvFromCallback cb,
+    void* ctx);
+
+/** 提交 Zero-Pin 异步 IPv4 UDP SendTo（Windows 走 IOCP WSASendTo） */
+int32_t illvm_pal_async_sock_sendto_v4(
+    IllvmAsyncLoop* loop,
+    int64_t sock,
+    void* arc_owner,
+    const uint8_t* buf_ptr,
+    int32_t len,
     uint32_t ip_net,
     int32_t port,
     IllvmAsyncIoCallback cb,

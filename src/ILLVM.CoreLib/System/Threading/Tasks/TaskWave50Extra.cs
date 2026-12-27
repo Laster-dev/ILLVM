@@ -1302,12 +1302,13 @@ public partial class Task<TResult>
         if (timeoutMs == 0) return FromException<TResult>(new TimeoutException());
 
         var tcs = new TaskCompletionSource<TResult>();
-        var weakSelf = new WeakReference<Task<TResult>>(this);
+        Task<TResult>? target = this;
         CancellationTokenRegistration ctr = default;
 
         AddContinuation(() =>
         {
-            if (weakSelf.TryGetTarget(out Task<TResult>? self))
+            Task<TResult>? self = Interlocked.Exchange(ref target, null);
+            if (self != null)
             {
                 if (self.IsFaulted) tcs.TrySetException(self.RawException ?? self.Exception!);
                 else if (self.IsCanceled) tcs.TrySetCanceled();
@@ -1320,6 +1321,7 @@ public partial class Task<TResult>
         {
             ctr = cancellationToken.Register(() =>
             {
+                Interlocked.Exchange(ref target, null);
                 tcs.TrySetCanceled(cancellationToken);
                 ctr.Dispose();
             });
@@ -1329,6 +1331,7 @@ public partial class Task<TResult>
         {
             AsyncRuntimeNative.ScheduleTimer(timeoutMs, () =>
             {
+                Interlocked.Exchange(ref target, null);
                 tcs.TrySetException(new TimeoutException());
                 ctr.Dispose();
             });

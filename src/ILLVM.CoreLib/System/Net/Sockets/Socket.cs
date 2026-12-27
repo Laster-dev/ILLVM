@@ -895,55 +895,80 @@ namespace System.Net.Sockets
             => ReceiveFromAsync(buffer, SocketFlags.None, remoteEndPoint);
         public Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, SocketFlags socketFlags, EndPoint remoteEndPoint)
         {
-            return Task.Run(() =>
+            if (buffer.Array == null) throw new ArgumentNullException("buffer");
+            var tcs = new TaskCompletionSource<SocketReceiveFromResult>();
+            int ok = AsyncRuntimeNative.SockRecvFromV4Async(_handle, buffer.Array, buffer.Offset, buffer.Count, (nbytes, ip, port, err) =>
             {
-                EndPoint ep = remoteEndPoint;
-                int n = ReceiveFrom(buffer.Array, buffer.Offset, buffer.Count, socketFlags, ref ep);
-                return new SocketReceiveFromResult { ReceivedBytes = n, RemoteEndPoint = ep };
+                if (err != 0) tcs.TrySetException(new SocketException(err));
+                else tcs.TrySetResult(new SocketReceiveFromResult { ReceivedBytes = nbytes, RemoteEndPoint = new IPEndPoint(new IPAddress(ip), port) });
             });
+            if (ok == 0) tcs.TrySetException(new SocketException(-1));
+            return tcs.Task;
         }
         public ValueTask<SocketReceiveFromResult> ReceiveFromAsync(Memory<byte> buffer, EndPoint remoteEndPoint, CancellationToken cancellationToken = default)
             => ReceiveFromAsync(buffer, SocketFlags.None, remoteEndPoint, cancellationToken);
         public ValueTask<SocketReceiveFromResult> ReceiveFromAsync(Memory<byte> buffer, SocketFlags socketFlags, EndPoint remoteEndPoint, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<SocketReceiveFromResult>(cancellationToken);
-            return new ValueTask<SocketReceiveFromResult>(Task.Run(() =>
+            if (MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)buffer, out ArraySegment<byte> seg))
             {
-                EndPoint ep = remoteEndPoint;
-                int n = ReceiveFrom(buffer.Span, socketFlags, ref ep);
-                return new SocketReceiveFromResult { ReceivedBytes = n, RemoteEndPoint = ep };
-            }));
+                Task<SocketReceiveFromResult> t = ReceiveFromAsync(seg, socketFlags, remoteEndPoint);
+                return new ValueTask<SocketReceiveFromResult>(cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t);
+            }
+            return ReceiveFromMemoryCopyAsync(buffer, socketFlags, remoteEndPoint, cancellationToken);
         }
-        public ValueTask<int> ReceiveFromAsync(Memory<byte> buffer, SocketFlags socketFlags, SocketAddress receivedAddress, CancellationToken cancellationToken = default)
+
+        private async ValueTask<SocketReceiveFromResult> ReceiveFromMemoryCopyAsync(Memory<byte> buffer, SocketFlags socketFlags, EndPoint remoteEndPoint, CancellationToken cancellationToken)
         {
-            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
-            return new ValueTask<int>(Task.Run(() => ReceiveFrom(buffer.Span, socketFlags, receivedAddress)));
+            byte[] tmp = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                Task<SocketReceiveFromResult> t = ReceiveFromAsync(new ArraySegment<byte>(tmp, 0, buffer.Length), socketFlags, remoteEndPoint);
+                var res = await (cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t).ConfigureAwait(false);
+                if (res.ReceivedBytes > 0) tmp.AsSpan(0, res.ReceivedBytes).CopyTo(buffer.Span);
+                return res;
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(tmp); }
+        }
+
+        public async ValueTask<int> ReceiveFromAsync(Memory<byte> buffer, SocketFlags socketFlags, SocketAddress receivedAddress, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+            var res = await ReceiveFromAsync(buffer, socketFlags, new IPEndPoint(IPAddress.Any, 0), cancellationToken).ConfigureAwait(false);
+            if (receivedAddress != null && res.RemoteEndPoint != null)
+            {
+                SocketAddress src = res.RemoteEndPoint.Serialize();
+                int len = Math.Min(src.Size, receivedAddress.Size);
+                for (int i = 0; i < len; i++) receivedAddress[i] = src[i];
+            }
+            return res.ReceivedBytes;
         }
 
         public Task<SocketReceiveMessageFromResult> ReceiveMessageFromAsync(ArraySegment<byte> buffer, EndPoint remoteEndPoint)
             => ReceiveMessageFromAsync(buffer, SocketFlags.None, remoteEndPoint);
-        public Task<SocketReceiveMessageFromResult> ReceiveMessageFromAsync(ArraySegment<byte> buffer, SocketFlags socketFlags, EndPoint remoteEndPoint)
+        public async Task<SocketReceiveMessageFromResult> ReceiveMessageFromAsync(ArraySegment<byte> buffer, SocketFlags socketFlags, EndPoint remoteEndPoint)
         {
-            return Task.Run(() =>
+            var res = await ReceiveFromAsync(buffer, socketFlags, remoteEndPoint).ConfigureAwait(false);
+            return new SocketReceiveMessageFromResult
             {
-                EndPoint ep = remoteEndPoint;
-                SocketFlags flags = socketFlags;
-                int n = ReceiveMessageFrom(buffer.Array, buffer.Offset, buffer.Count, ref flags, ref ep, out IPPacketInformation pkt);
-                return new SocketReceiveMessageFromResult { ReceivedBytes = n, SocketFlags = flags, RemoteEndPoint = ep, PacketInformation = pkt };
-            });
+                ReceivedBytes = res.ReceivedBytes,
+                SocketFlags = socketFlags,
+                RemoteEndPoint = res.RemoteEndPoint,
+                PacketInformation = default
+            };
         }
         public ValueTask<SocketReceiveMessageFromResult> ReceiveMessageFromAsync(Memory<byte> buffer, EndPoint remoteEndPoint, CancellationToken cancellationToken = default)
             => ReceiveMessageFromAsync(buffer, SocketFlags.None, remoteEndPoint, cancellationToken);
-        public ValueTask<SocketReceiveMessageFromResult> ReceiveMessageFromAsync(Memory<byte> buffer, SocketFlags socketFlags, EndPoint remoteEndPoint, CancellationToken cancellationToken = default)
+        public async ValueTask<SocketReceiveMessageFromResult> ReceiveMessageFromAsync(Memory<byte> buffer, SocketFlags socketFlags, EndPoint remoteEndPoint, CancellationToken cancellationToken = default)
         {
-            if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<SocketReceiveMessageFromResult>(cancellationToken);
-            return new ValueTask<SocketReceiveMessageFromResult>(Task.Run(() =>
+            var res = await ReceiveFromAsync(buffer, socketFlags, remoteEndPoint, cancellationToken).ConfigureAwait(false);
+            return new SocketReceiveMessageFromResult
             {
-                EndPoint ep = remoteEndPoint;
-                SocketFlags flags = socketFlags;
-                int n = ReceiveMessageFrom(buffer.Span, ref flags, ref ep, out IPPacketInformation pkt);
-                return new SocketReceiveMessageFromResult { ReceivedBytes = n, SocketFlags = flags, RemoteEndPoint = ep, PacketInformation = pkt };
-            }));
+                ReceivedBytes = res.ReceivedBytes,
+                SocketFlags = socketFlags,
+                RemoteEndPoint = res.RemoteEndPoint,
+                PacketInformation = default
+            };
         }
 
         public Task<int> SendAsync(byte[] buffer, int offset, int count)
@@ -1008,18 +1033,50 @@ namespace System.Net.Sockets
         public Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP)
             => SendToAsync(buffer, SocketFlags.None, remoteEP);
         public Task<int> SendToAsync(ArraySegment<byte> buffer, SocketFlags socketFlags, EndPoint remoteEP)
-            => Task.Run(() => SendTo(buffer.Array, buffer.Offset, buffer.Count, socketFlags, remoteEP));
+        {
+            if (buffer.Array == null) throw new ArgumentNullException("buffer");
+            var ep = remoteEP as IPEndPoint;
+            if (ep == null) return Task.FromException<int>(new ArgumentException("Only IPEndPoint is supported."));
+            var tcs = new TaskCompletionSource<int>();
+            int ok = AsyncRuntimeNative.SockSendToV4Async(_handle, buffer.Array, buffer.Offset, buffer.Count, ep.Address.RawAddress, ep.Port, (nbytes, err) =>
+            {
+                if (err != 0) tcs.TrySetException(new SocketException(err));
+                else tcs.TrySetResult(nbytes);
+            });
+            if (ok == 0) tcs.TrySetException(new SocketException(-1));
+            return tcs.Task;
+        }
         public ValueTask<int> SendToAsync(ReadOnlyMemory<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
             => SendToAsync(buffer, SocketFlags.None, remoteEP, cancellationToken);
         public ValueTask<int> SendToAsync(ReadOnlyMemory<byte> buffer, SocketFlags socketFlags, EndPoint remoteEP, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
-            return new ValueTask<int>(Task.Run(() => SendTo(buffer.Span, socketFlags, remoteEP)));
+            if (MemoryMarshal.TryGetArray(buffer, out ArraySegment<byte> seg))
+            {
+                Task<int> t = SendToAsync(seg, socketFlags, remoteEP);
+                return new ValueTask<int>(cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t);
+            }
+            return SendToMemoryCopyAsync(buffer, socketFlags, remoteEP, cancellationToken);
         }
+
+        private async ValueTask<int> SendToMemoryCopyAsync(ReadOnlyMemory<byte> buffer, SocketFlags socketFlags, EndPoint remoteEP, CancellationToken cancellationToken)
+        {
+            byte[] tmp = System.Buffers.ArrayPool<byte>.Shared.Rent(buffer.Length);
+            try
+            {
+                buffer.Span.CopyTo(tmp);
+                Task<int> t = SendToAsync(new ArraySegment<byte>(tmp, 0, buffer.Length), socketFlags, remoteEP);
+                return await (cancellationToken.CanBeCanceled ? t.WaitAsync(cancellationToken) : t).ConfigureAwait(false);
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(tmp); }
+        }
+
         public ValueTask<int> SendToAsync(ReadOnlyMemory<byte> buffer, SocketFlags socketFlags, SocketAddress socketAddress, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
-            return new ValueTask<int>(Task.Run(() => SendTo(buffer.Span, socketFlags, socketAddress)));
+            if (socketAddress == null) throw new ArgumentNullException("socketAddress");
+            EndPoint ep = new IPEndPoint(IPAddress.Any, 0).Create(socketAddress);
+            return SendToAsync(buffer, socketFlags, ep, cancellationToken);
         }
 
         public ValueTask SendFileAsync(string fileName, CancellationToken cancellationToken = default)
@@ -1345,25 +1402,38 @@ namespace System.Net.Sockets
             return trimmed;
         }
 
-        public Task<int> SendAsync(byte[] datagram, int bytes) => Task.Run(() => Send(datagram, bytes));
-        public Task<int> SendAsync(byte[] datagram, int bytes, IPEndPoint endPoint) => Task.Run(() => Send(datagram, bytes, endPoint));
-        public Task<int> SendAsync(byte[] datagram, int bytes, string hostname, int port) => Task.Run(() => Send(datagram, bytes, hostname, port));
+        public Task<int> SendAsync(byte[] datagram, int bytes)
+            => _client.SendToAsync(new ArraySegment<byte>(datagram, 0, bytes), SocketFlags.None, _defaultRemote);
+        public Task<int> SendAsync(byte[] datagram, int bytes, IPEndPoint endPoint)
+            => _client.SendToAsync(new ArraySegment<byte>(datagram, 0, bytes), SocketFlags.None, endPoint);
+        public Task<int> SendAsync(byte[] datagram, int bytes, string hostname, int port)
+            => _client.SendToAsync(new ArraySegment<byte>(datagram, 0, bytes), SocketFlags.None, new IPEndPoint(Dns.GetHostAddresses(hostname)[0], port));
         public ValueTask<int> SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken = default)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<int>(cancellationToken) : new ValueTask<int>(Task.Run(() => Send(datagram.Span)));
+            => _client.SendToAsync(datagram, SocketFlags.None, _defaultRemote, cancellationToken);
         public ValueTask<int> SendAsync(ReadOnlyMemory<byte> datagram, IPEndPoint endPoint, CancellationToken cancellationToken = default)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<int>(cancellationToken) : new ValueTask<int>(Task.Run(() => Send(datagram.Span, endPoint)));
+            => _client.SendToAsync(datagram, SocketFlags.None, endPoint, cancellationToken);
         public ValueTask<int> SendAsync(ReadOnlyMemory<byte> datagram, string hostname, int port, CancellationToken cancellationToken = default)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<int>(cancellationToken) : new ValueTask<int>(Task.Run(() => Send(datagram.Span, hostname, port)));
+            => _client.SendToAsync(datagram, SocketFlags.None, new IPEndPoint(Dns.GetHostAddresses(hostname)[0], port), cancellationToken);
 
-        public Task<UdpReceiveResult> ReceiveAsync() => Task.Run(() =>
+        public Task<UdpReceiveResult> ReceiveAsync() => ReceiveAsync(CancellationToken.None).AsTask();
+
+        public async ValueTask<UdpReceiveResult> ReceiveAsync(CancellationToken cancellationToken)
         {
-            IPEndPoint ep = new IPEndPoint(IPAddress.Any, 0);
-            byte[] buf = Receive(ref ep);
-            return new UdpReceiveResult(buf, ep);
-        });
-
-        public ValueTask<UdpReceiveResult> ReceiveAsync(CancellationToken cancellationToken)
-            => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<UdpReceiveResult>(cancellationToken) : new ValueTask<UdpReceiveResult>(ReceiveAsync());
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+            byte[] buf = System.Buffers.ArrayPool<byte>.Shared.Rent(65507);
+            try
+            {
+                var res = await _client.ReceiveFromAsync(new Memory<byte>(buf, 0, 65507), SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), cancellationToken).ConfigureAwait(false);
+                byte[] trimmed = new byte[res.ReceivedBytes];
+                if (res.ReceivedBytes > 0) Array.Copy(buf, 0, trimmed, 0, res.ReceivedBytes);
+                return new UdpReceiveResult(trimmed, res.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.Any, 0));
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(buf);
+            }
+        }
 
         public void Close()
         {

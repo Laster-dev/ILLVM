@@ -858,15 +858,90 @@ public static class ThreadingAndAsyncTests
                     return bcOk && lockTimeoutOk;
                 }
 
+                static async Task<bool> TestHttpClientIocpLoopback()
+                {
+                    using var listener = new TcpListener(IPAddress.Loopback, 0);
+                    listener.Start();
+                    int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+                    Task serverTask = Task.Run(async () =>
+                    {
+                        using TcpClient srv = await listener.AcceptTcpClientAsync();
+                        using NetworkStream ns = srv.GetStream();
+                        byte[] rbuf = new byte[1024];
+                        await ns.ReadAsync(rbuf, 0, rbuf.Length);
+                        byte[] resp = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nIOCP_HTTP");
+                        await ns.WriteAsync(new ReadOnlyMemory<byte>(resp));
+                    });
+
+                    using var http = new HttpClient();
+                    string body = await http.GetStringAsync($"http://127.0.0.1:{port}/hello");
+                    await serverTask;
+                    listener.Stop();
+                    return body == "IOCP_HTTP";
+                }
+
+                static async Task<bool> TestUdpIocpAsync()
+                {
+                    using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                    var recvEp = (IPEndPoint)receiver.Client.LocalEndPoint;
+                    using var sender = new UdpClient();
+
+                    Task<UdpReceiveResult> recvTask = receiver.ReceiveAsync();
+                    byte[] payload = Encoding.UTF8.GetBytes("UDP_IOCP_OK");
+                    int sent = await sender.SendAsync(payload, payload.Length, recvEp);
+                    UdpReceiveResult res = await recvTask;
+                    return sent == payload.Length
+                        && Encoding.UTF8.GetString(res.Buffer) == "UDP_IOCP_OK"
+                        && res.RemoteEndPoint.Port > 0;
+                }
+
+                static async Task<bool> TestProcessOverlappedPipeAsync()
+                {
+                    using var p1 = new System.Diagnostics.Process();
+                    p1.StartInfo.FileName = "cmd.exe";
+                    p1.StartInfo.Arguments = "/c echo PIPE_A & echo PIPE_B";
+                    p1.StartInfo.UseShellExecute = false;
+                    p1.StartInfo.RedirectStandardOutput = true;
+                    p1.StartInfo.CreateNoWindow = true;
+
+                    var lines = new System.Collections.Generic.List<string>();
+                    var eofTcs = new TaskCompletionSource<bool>();
+                    p1.OutputDataReceived += (s, e) =>
+                    {
+                        if (e.Data == null) eofTcs.TrySetResult(true);
+                        else lines.Add(e.Data.Trim());
+                    };
+                    p1.Start();
+                    p1.BeginOutputReadLine();
+                    await eofTcs.Task;
+                    await p1.WaitForExitAsync();
+
+                    using var p2 = new System.Diagnostics.Process();
+                    p2.StartInfo.FileName = "cmd.exe";
+                    p2.StartInfo.Arguments = "/c echo ASYNC_READ_ALL";
+                    p2.StartInfo.UseShellExecute = false;
+                    p2.StartInfo.RedirectStandardOutput = true;
+                    p2.StartInfo.CreateNoWindow = true;
+                    p2.Start();
+                    var (stdout, _) = await p2.ReadAllTextAsync();
+
+                    return lines.Count >= 2 && lines[0] == "PIPE_A" && lines[1] == "PIPE_B"
+                        && stdout.Trim() == "ASYNC_READ_ALL";
+                }
+
                 public static int Main()
                 {
                     bool dec = TestConvertAndDecimalPrecision();
                     bool al = TestAsyncLocalFlow().GetAwaiter().GetResult();
                     bool io = TestIocpAcceptConnectAndStreamReader().GetAwaiter().GetResult();
                     bool http = TestHttpClientCustomAsyncHandler().GetAwaiter().GetResult();
+                    bool httpIocp = TestHttpClientIocpLoopback().GetAwaiter().GetResult();
+                    bool udp = TestUdpIocpAsync().GetAwaiter().GetResult();
+                    bool proc = TestProcessOverlappedPipeAsync().GetAwaiter().GetResult();
                     bool bc = TestBlockingCollectionAnyAndLock();
-                    bool all = dec && al && io && http && bc;
-                    Console.WriteLine($"DEC={dec} ASYNCLOCAL={al} IOCP_TCP_SR={io} HTTP_ASYNC={http} BC_LOCK={bc}");
+                    bool all = dec && al && io && http && httpIocp && udp && proc && bc;
+                    Console.WriteLine($"DEC={dec} AL={al} TCP={io} HTTP={http} HTTP_IOCP={httpIocp} UDP={udp} PROC={proc} BC={bc}");
                     Console.WriteLine($"DEEP_FIXES_OK={all}");
                     return all ? 0 : 1;
                 }

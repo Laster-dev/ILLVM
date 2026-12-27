@@ -26,6 +26,7 @@ typedef int32_t   BOOL;
 #define ERROR_IO_PENDING       997u
 #define WSA_IO_PENDING         997
 #define ERROR_HANDLE_EOF       38u
+#define ERROR_BROKEN_PIPE      109u
 #define ERROR_INVALID_PARAM    87u
 #define WAIT_TIMEOUT_ERR       258u
 #define ILLVM_IOCP_WAKE_KEY    ((uintptr_t)0x1111ABCDULL)
@@ -66,15 +67,19 @@ typedef struct Win32WsaBuf {
 } Win32WsaBuf;
 
 typedef struct IllvmIocpOp {
-    Win32Overlapped          ov;
-    void*                    arc_owner;   /* Zero-Pin: 持有 C# byte[] 引用直到 IO 完成 */
-    IllvmAsyncIoCallback     cb;
-    IllvmAsyncAcceptCallback accept_cb;
-    void*                    ctx;
-    int32_t                  op_kind;     /* 0=rw, 1=accept, 2=connect */
-    int64_t                  aux_sock;
-    int64_t                  listen_sock;
-    uint8_t                  accept_buf[64];
+    Win32Overlapped            ov;
+    void*                      arc_owner;   /* Zero-Pin: 持有 C# byte[] 引用直到 IO 完成 */
+    IllvmAsyncIoCallback       cb;
+    IllvmAsyncAcceptCallback   accept_cb;
+    IllvmAsyncRecvFromCallback recvfrom_cb;
+    void*                      ctx;
+    int32_t                    op_kind;     /* 0=rw/sendto, 1=accept, 2=connect, 3=recvfrom */
+    int64_t                    aux_sock;
+    int64_t                    listen_sock;
+    Win32SockAddrIn            from_addr;
+    int32_t                    from_len;
+    DWORD                      wsa_flags;
+    uint8_t                    accept_buf[64];
 } IllvmIocpOp;
 
 struct IllvmAsyncLoop {
@@ -96,6 +101,8 @@ __declspec(dllimport) void*   __stdcall GetProcAddress(HMODULE hModule, const ch
 
 typedef int (__stdcall *PFN_WSARecv)(SOCKET s, Win32WsaBuf* lpBuffers, DWORD dwBufferCount, DWORD* lpNumberOfBytesRecvd, DWORD* lpFlags, Win32Overlapped* lpOverlapped, void* lpCompletionRoutine);
 typedef int (__stdcall *PFN_WSASend)(SOCKET s, Win32WsaBuf* lpBuffers, DWORD dwBufferCount, DWORD* lpNumberOfBytesSent, DWORD dwFlags, Win32Overlapped* lpOverlapped, void* lpCompletionRoutine);
+typedef int (__stdcall *PFN_WSARecvFrom)(SOCKET s, Win32WsaBuf* lpBuffers, DWORD dwBufferCount, DWORD* lpNumberOfBytesRecvd, DWORD* lpFlags, void* lpFrom, int* lpFromlen, Win32Overlapped* lpOverlapped, void* lpCompletionRoutine);
+typedef int (__stdcall *PFN_WSASendTo)(SOCKET s, Win32WsaBuf* lpBuffers, DWORD dwBufferCount, DWORD* lpNumberOfBytesSent, DWORD dwFlags, const void* lpTo, int iTolen, Win32Overlapped* lpOverlapped, void* lpCompletionRoutine);
 typedef int (__stdcall *PFN_WSAGetLastError)(void);
 typedef int (__stdcall *PFN_WSAIoctl)(SOCKET s, DWORD dwIoControlCode, void* lpvInBuffer, DWORD cbInBuffer, void* lpvOutBuffer, DWORD cbOutBuffer, DWORD* lpcbBytesReturned, Win32Overlapped* lpOverlapped, void* lpCompletionRoutine);
 typedef SOCKET (__stdcall *PFN_WSASocketW)(int af, int type, int protocol, void* lpProtocolInfo, uint32_t g, DWORD dwFlags);
@@ -107,6 +114,8 @@ typedef BOOL (__stdcall *PFN_ConnectEx)(SOCKET s, const void* name, int namelen,
 
 static PFN_WSARecv         g_wsa_recv = (PFN_WSARecv)0;
 static PFN_WSASend         g_wsa_send = (PFN_WSASend)0;
+static PFN_WSARecvFrom     g_wsa_recvfrom = (PFN_WSARecvFrom)0;
+static PFN_WSASendTo       g_wsa_sendto = (PFN_WSASendTo)0;
 static PFN_WSAGetLastError g_wsa_last_err = (PFN_WSAGetLastError)0;
 static PFN_WSAIoctl        g_wsa_ioctl = (PFN_WSAIoctl)0;
 static PFN_WSASocketW      g_wsa_socket = (PFN_WSASocketW)0;
@@ -121,6 +130,8 @@ static void ensure_ws2_async(void) {
     if (mod) {
         g_wsa_recv = (PFN_WSARecv)GetProcAddress(mod, "WSARecv");
         g_wsa_send = (PFN_WSASend)GetProcAddress(mod, "WSASend");
+        g_wsa_recvfrom = (PFN_WSARecvFrom)GetProcAddress(mod, "WSARecvFrom");
+        g_wsa_sendto = (PFN_WSASendTo)GetProcAddress(mod, "WSASendTo");
         g_wsa_last_err = (PFN_WSAGetLastError)GetProcAddress(mod, "WSAGetLastError");
         g_wsa_ioctl = (PFN_WSAIoctl)GetProcAddress(mod, "WSAIoctl");
         g_wsa_socket = (PFN_WSASocketW)GetProcAddress(mod, "WSASocketW");
@@ -170,17 +181,20 @@ int32_t illvm_pal_async_loop_poll(IllvmAsyncLoop* loop, int32_t timeout_ms) {
     int32_t err = 0;
     if (!ok) {
         DWORD le = GetLastError();
-        err = (le == ERROR_HANDLE_EOF) ? 0 : (int32_t)le;
+        err = (le == ERROR_HANDLE_EOF || le == ERROR_BROKEN_PIPE) ? 0 : (int32_t)le;
     }
 
     IllvmIocpOp* op = (IllvmIocpOp*)ov;
     void* arc_owner = op->arc_owner;
     IllvmAsyncIoCallback cb = op->cb;
     IllvmAsyncAcceptCallback accept_cb = op->accept_cb;
+    IllvmAsyncRecvFromCallback recvfrom_cb = op->recvfrom_cb;
     void* ctx = op->ctx;
     int32_t op_kind = op->op_kind;
     int64_t aux_sock = op->aux_sock;
     int64_t listen_sock = op->listen_sock;
+    uint32_t from_ip = op->from_addr.sin_addr;
+    uint16_t from_port_net = op->from_addr.sin_port;
     illvm_pal_free(op);
 
     if (op_kind == 1) {
@@ -199,6 +213,9 @@ int32_t illvm_pal_async_loop_poll(IllvmAsyncLoop* loop, int32_t timeout_ms) {
             g_wsa_setsockopt((SOCKET)(uintptr_t)aux_sock, SOL_SOCKET_W32, SO_UPDATE_CONNECT_CTX, (const char*)0, 0);
         }
         if (cb) cb(ctx, 0, err);
+    } else if (op_kind == 3) {
+        int32_t port = (int32_t)(((from_port_net & 0xFFu) << 8) | ((from_port_net >> 8) & 0xFFu));
+        if (recvfrom_cb) recvfrom_cb(ctx, (int32_t)bytes, from_ip, port, err);
     } else {
         if (cb) cb(ctx, (int32_t)bytes, err);
     }
@@ -238,10 +255,10 @@ int32_t illvm_pal_async_sock_recv(
     Win32WsaBuf wbuf;
     wbuf.len = (uint32_t)len;
     wbuf.buf = (char*)buf_ptr;
-    DWORD flags = 0;
+    op->wsa_flags = 0;
     DWORD recvd = 0;
 
-    int rc = g_wsa_recv((SOCKET)(uintptr_t)sock, &wbuf, 1, &recvd, &flags, &op->ov, (void*)0);
+    int rc = g_wsa_recv((SOCKET)(uintptr_t)sock, &wbuf, 1, &recvd, &op->wsa_flags, &op->ov, (void*)0);
     if (rc == 0) {
         /* 已同步完成，但 Win32 IOCP 默认仍会向完成端口投递完成包，由 loop_poll 统一释放与回调 */
         return 1;
@@ -393,6 +410,92 @@ int32_t illvm_pal_async_sock_connect_v4(
     return 1;
 }
 
+int32_t illvm_pal_async_sock_recvfrom_v4(
+    IllvmAsyncLoop* loop,
+    int64_t sock,
+    void* arc_owner,
+    uint8_t* buf_ptr,
+    int32_t len,
+    IllvmAsyncRecvFromCallback cb,
+    void* ctx)
+{
+    if (!loop || sock < 0 || !buf_ptr || len < 0 || !cb) return 0;
+    ensure_ws2_async();
+    if (!g_wsa_recvfrom) return 0;
+    illvm_pal_async_bind_socket(loop, sock);
+
+    IllvmIocpOp* op = (IllvmIocpOp*)illvm_pal_alloc_zero(sizeof(IllvmIocpOp));
+    if (!op) return 0;
+    if (arc_owner) illvm_arc_retain(arc_owner);
+    op->arc_owner = arc_owner;
+    op->recvfrom_cb = cb;
+    op->ctx = ctx;
+    op->op_kind = 3;
+    op->from_len = (int32_t)sizeof(Win32SockAddrIn);
+
+    Win32WsaBuf wbuf;
+    wbuf.len = (uint32_t)len;
+    wbuf.buf = (char*)buf_ptr;
+    op->wsa_flags = 0;
+    DWORD recvd = 0;
+
+    int rc = g_wsa_recvfrom((SOCKET)(uintptr_t)sock, &wbuf, 1, &recvd, &op->wsa_flags, &op->from_addr, &op->from_len, &op->ov, (void*)0);
+    if (rc == 0) return 1;
+    int werr = g_wsa_last_err ? g_wsa_last_err() : (int)GetLastError();
+    if (werr == WSA_IO_PENDING) return 1;
+
+    if (arc_owner) illvm_arc_release(arc_owner);
+    illvm_pal_free(op);
+    cb(ctx, 0, 0, 0, werr);
+    return 1;
+}
+
+int32_t illvm_pal_async_sock_sendto_v4(
+    IllvmAsyncLoop* loop,
+    int64_t sock,
+    void* arc_owner,
+    const uint8_t* buf_ptr,
+    int32_t len,
+    uint32_t ip_net,
+    int32_t port,
+    IllvmAsyncIoCallback cb,
+    void* ctx)
+{
+    if (!loop || sock < 0 || !buf_ptr || len < 0 || !cb) return 0;
+    ensure_ws2_async();
+    if (!g_wsa_sendto) return 0;
+    illvm_pal_async_bind_socket(loop, sock);
+
+    IllvmIocpOp* op = (IllvmIocpOp*)illvm_pal_alloc_zero(sizeof(IllvmIocpOp));
+    if (!op) return 0;
+    if (arc_owner) illvm_arc_retain(arc_owner);
+    op->arc_owner = arc_owner;
+    op->cb = cb;
+    op->ctx = ctx;
+    op->op_kind = 0;
+
+    Win32SockAddrIn remote_sa;
+    memset(&remote_sa, 0, sizeof(remote_sa));
+    remote_sa.sin_family = AF_INET_W32;
+    remote_sa.sin_port = (uint16_t)(((uint16_t)(port & 0xFF) << 8) | (uint16_t)((port >> 8) & 0xFF));
+    remote_sa.sin_addr = ip_net;
+
+    Win32WsaBuf wbuf;
+    wbuf.len = (uint32_t)len;
+    wbuf.buf = (char*)buf_ptr;
+    DWORD sent = 0;
+
+    int rc = g_wsa_sendto((SOCKET)(uintptr_t)sock, &wbuf, 1, &sent, 0, &remote_sa, (int)sizeof(remote_sa), &op->ov, (void*)0);
+    if (rc == 0) return 1;
+    int werr = g_wsa_last_err ? g_wsa_last_err() : (int)GetLastError();
+    if (werr == WSA_IO_PENDING) return 1;
+
+    if (arc_owner) illvm_arc_release(arc_owner);
+    illvm_pal_free(op);
+    cb(ctx, 0, werr);
+    return 1;
+}
+
 void* illvm_pal_async_file_open(
     IllvmAsyncLoop* loop,
     const uint16_t* path,
@@ -435,6 +538,7 @@ int32_t illvm_pal_async_file_read(
     void* ctx)
 {
     if (!loop || !file_handle || !buf_ptr || len < 0) return 0;
+    CreateIoCompletionPort((HANDLE)file_handle, loop->iocp, 2, 0);
     IllvmIocpOp* op = (IllvmIocpOp*)illvm_pal_alloc_zero(sizeof(IllvmIocpOp));
     if (!op) return 0;
     if (arc_owner) illvm_arc_retain(arc_owner);
@@ -452,7 +556,7 @@ int32_t illvm_pal_async_file_read(
 
     if (arc_owner) illvm_arc_release(arc_owner);
     illvm_pal_free(op);
-    if (cb) cb(ctx, 0, (le == ERROR_HANDLE_EOF) ? 0 : (int32_t)le);
+    if (cb) cb(ctx, 0, (le == ERROR_HANDLE_EOF || le == ERROR_BROKEN_PIPE) ? 0 : (int32_t)le);
     return 1;
 }
 
@@ -467,6 +571,7 @@ int32_t illvm_pal_async_file_write(
     void* ctx)
 {
     if (!loop || !file_handle || !buf_ptr || len < 0) return 0;
+    CreateIoCompletionPort((HANDLE)file_handle, loop->iocp, 2, 0);
     IllvmIocpOp* op = (IllvmIocpOp*)illvm_pal_alloc_zero(sizeof(IllvmIocpOp));
     if (!op) return 0;
     if (arc_owner) illvm_arc_retain(arc_owner);
