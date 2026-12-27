@@ -340,7 +340,7 @@ namespace System
     public static partial class StringNormalizationExtensions
     {
         public static bool IsNormalized(this ReadOnlySpan<char> source, NormalizationForm normalizationForm = NormalizationForm.FormC) =>
-            throw new PlatformNotSupportedException();
+            NormalizationNative.IsNormalized(source, (int)normalizationForm);
 
         public static bool IsNormalized(this string strInput) =>
             IsNormalized(strInput, NormalizationForm.FormC);
@@ -357,7 +357,7 @@ namespace System
         public static string Normalize(this string strInput, NormalizationForm normalizationForm)
         {
             ArgumentNullException.ThrowIfNull(strInput);
-            throw new PlatformNotSupportedException();
+            return NormalizationNative.Normalize(strInput, (int)normalizationForm);
         }
     }
 }
@@ -454,7 +454,7 @@ namespace System.Globalization
             return GetUnicodeCategory(s[index]);
         }
 
-        public static double GetNumericValue(char ch) => throw new PlatformNotSupportedException();
+        public static double GetNumericValue(char ch) => UnicodeNumericData.GetNumericValue(ch);
 
         public static double GetNumericValue(string s, int index)
         {
@@ -464,7 +464,7 @@ namespace System.Globalization
             return GetNumericValue(s[index]);
         }
 
-        public static int GetDecimalDigitValue(char ch) => throw new PlatformNotSupportedException();
+        public static int GetDecimalDigitValue(char ch) => UnicodeNumericData.GetDecimalDigitValue(ch);
 
         public static int GetDecimalDigitValue(string s, int index)
         {
@@ -474,7 +474,7 @@ namespace System.Globalization
             return GetDecimalDigitValue(s[index]);
         }
 
-        public static int GetDigitValue(char ch) => throw new PlatformNotSupportedException();
+        public static int GetDigitValue(char ch) => UnicodeNumericData.GetDigitValue(ch);
 
         public static int GetDigitValue(string s, int index)
         {

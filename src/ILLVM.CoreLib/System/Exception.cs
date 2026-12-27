@@ -9,6 +9,8 @@ namespace System
     {
         private string _message;
         private Exception _innerException;
+        private string _stackTrace;
+        private string _remoteStackTrace;
         private int _hresult = unchecked((int)0x80131500);
 
         public Exception()
@@ -38,7 +40,12 @@ namespace System
         public int HResult { get => _hresult; set => _hresult = value; }
         public virtual string HelpLink { get; set; }
         public virtual string Source { get; set; }
-        public virtual string StackTrace => null;
+        public virtual string StackTrace => _remoteStackTrace != null
+            ? (_stackTrace != null ? _remoteStackTrace + _stackTrace : _remoteStackTrace)
+            : _stackTrace;
+
+        internal void SetStackTraceText(string stackTrace) => _stackTrace = stackTrace;
+        internal void SetRemoteStackTraceText(string stackTrace) => _remoteStackTrace = stackTrace;
 
         public new Type GetType() => base.GetType();
 

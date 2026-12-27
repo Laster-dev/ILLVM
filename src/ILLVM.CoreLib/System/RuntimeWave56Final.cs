@@ -184,11 +184,25 @@ namespace System.Runtime.ExceptionServices
 {
     public static class ExceptionHandling
     {
+        private static Func<Exception, bool>? s_handler;
+
         public static void RaiseAppDomainUnhandledExceptionEvent(object exception)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(exception);
+            if (exception is Exception ex)
+            {
+                s_handler?.Invoke(ex);
+            }
+        }
 
         public static void SetUnhandledExceptionHandler(Func<Exception, bool> handler)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(handler);
+            if (Interlocked.CompareExchange(ref s_handler, handler, null) is not null)
+            {
+                throw new InvalidOperationException("An unhandled exception handler has already been set.");
+            }
+        }
     }
 }
 

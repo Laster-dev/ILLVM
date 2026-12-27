@@ -1,6 +1,8 @@
 #nullable enable
 
+using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,7 +18,11 @@ namespace System
             => Parse<TEnum>(value, ignoreCase: false);
 
         public static TEnum Parse<TEnum>(ReadOnlySpan<char> value, bool ignoreCase) where TEnum : struct, Enum
-            => throw new PlatformNotSupportedException();
+        {
+            if (!TryParse<TEnum>(value, ignoreCase, out TEnum result))
+                throw new ArgumentException($"Requested value '{value.ToString()}' was not found.", nameof(value));
+            return result;
+        }
 
         public static TEnum Parse<TEnum>(string value) where TEnum : struct, Enum
             => Parse<TEnum>(value.AsSpan(), ignoreCase: false);
@@ -25,13 +31,182 @@ namespace System
             => Parse<TEnum>(value.AsSpan(), ignoreCase);
 
         public static bool TryFormat<TEnum>(TEnum value, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default) where TEnum : struct, Enum
-            => throw new PlatformNotSupportedException();
+        {
+            char fmt;
+            if (format.IsEmpty)
+            {
+                fmt = 'G';
+            }
+            else if (format.Length == 1)
+            {
+                fmt = format[0];
+            }
+            else
+            {
+                throw new FormatException("Format String can be only \"G\", \"g\", \"X\", \"x\", \"F\", \"f\", \"D\" or \"d\".");
+            }
+
+            string formatted;
+            switch (fmt)
+            {
+                case 'G':
+                case 'g':
+                {
+                    string? name = GetName(value);
+                    formatted = name ?? GetEnumRawInt64(value).ToString();
+                    break;
+                }
+                case 'D':
+                case 'd':
+                    formatted = GetEnumRawInt64(value).ToString();
+                    break;
+                case 'X':
+                case 'x':
+                {
+                    int hexDigits = Unsafe.SizeOf<TEnum>() * 2;
+                    string spec = fmt == 'X' ? "X" + hexDigits.ToString() : "x" + hexDigits.ToString();
+                    formatted = GetEnumRawUInt64(value).ToString(spec);
+                    break;
+                }
+                case 'F':
+                case 'f':
+                {
+                    formatted = FormatFlags(value);
+                    break;
+                }
+                default:
+                    throw new FormatException("Format String can be only \"G\", \"g\", \"X\", \"x\", \"F\", \"f\", \"D\" or \"d\".");
+            }
+
+            if (formatted.Length > destination.Length)
+            {
+                charsWritten = 0;
+                return false;
+            }
+
+            formatted.AsSpan().CopyTo(destination);
+            charsWritten = formatted.Length;
+            return true;
+        }
 
         public static string? GetName<TEnum>(TEnum value) where TEnum : struct, Enum
-            => throw new PlatformNotSupportedException();
+        {
+            TEnum[] values = GetValues<TEnum>();
+            string[] names = GetNames<TEnum>();
+            ulong target = GetEnumRawUInt64(value);
+            int count = values.Length < names.Length ? values.Length : names.Length;
+            for (int i = 0; i < count; i++)
+            {
+                if (GetEnumRawUInt64(values[i]) == target)
+                    return names[i];
+            }
+
+            return null;
+        }
 
         public static Array GetValuesAsUnderlyingType<TEnum>() where TEnum : struct, Enum
-            => throw new PlatformNotSupportedException();
+        {
+            TEnum[] values = GetValues<TEnum>();
+            int len = values.Length;
+            switch (Unsafe.SizeOf<TEnum>())
+            {
+                case 1:
+                {
+                    byte[] result = new byte[len];
+                    for (int i = 0; i < len; i++)
+                        result[i] = Unsafe.As<TEnum, byte>(ref values[i]);
+                    return result;
+                }
+                case 2:
+                {
+                    ushort[] result = new ushort[len];
+                    for (int i = 0; i < len; i++)
+                        result[i] = Unsafe.As<TEnum, ushort>(ref values[i]);
+                    return result;
+                }
+                case 4:
+                {
+                    int[] result = new int[len];
+                    for (int i = 0; i < len; i++)
+                        result[i] = Unsafe.As<TEnum, int>(ref values[i]);
+                    return result;
+                }
+                case 8:
+                {
+                    long[] result = new long[len];
+                    for (int i = 0; i < len; i++)
+                        result[i] = Unsafe.As<TEnum, long>(ref values[i]);
+                    return result;
+                }
+                default:
+                    throw new InvalidOperationException("Unsupported enum underlying size.");
+            }
+        }
+
+        private static ulong GetEnumRawUInt64<TEnum>(TEnum value) where TEnum : struct, Enum
+            => Unsafe.SizeOf<TEnum>() switch
+            {
+                1 => Unsafe.As<TEnum, byte>(ref value),
+                2 => Unsafe.As<TEnum, ushort>(ref value),
+                4 => Unsafe.As<TEnum, uint>(ref value),
+                8 => Unsafe.As<TEnum, ulong>(ref value),
+                _ => throw new InvalidOperationException("Unsupported enum underlying size.")
+            };
+
+        private static long GetEnumRawInt64<TEnum>(TEnum value) where TEnum : struct, Enum
+            => Unsafe.SizeOf<TEnum>() switch
+            {
+                1 => Unsafe.As<TEnum, sbyte>(ref value),
+                2 => Unsafe.As<TEnum, short>(ref value),
+                4 => Unsafe.As<TEnum, int>(ref value),
+                8 => Unsafe.As<TEnum, long>(ref value),
+                _ => throw new InvalidOperationException("Unsupported enum underlying size.")
+            };
+
+        private static string FormatFlags<TEnum>(TEnum value) where TEnum : struct, Enum
+        {
+            string? exact = GetName(value);
+            if (exact is not null)
+                return exact;
+
+            TEnum[] values = GetValues<TEnum>();
+            string[] names = GetNames<TEnum>();
+            ulong raw = GetEnumRawUInt64(value);
+            int count = values.Length < names.Length ? values.Length : names.Length;
+            if (raw == 0 || count == 0)
+                return GetEnumRawInt64(value).ToString();
+
+            ulong remaining = raw;
+            int[] matched = new int[count];
+            int matchedCount = 0;
+
+            for (int i = count - 1; i >= 0; i--)
+            {
+                ulong flag = GetEnumRawUInt64(values[i]);
+                if (flag == 0)
+                    continue;
+                if ((remaining & flag) == flag)
+                {
+                    matched[matchedCount++] = i;
+                    remaining &= ~flag;
+                    if (remaining == 0)
+                        break;
+                }
+            }
+
+            if (remaining != 0 || matchedCount == 0)
+                return GetEnumRawInt64(value).ToString();
+
+            var sb = new StringBuilder();
+            for (int i = matchedCount - 1; i >= 0; i--)
+            {
+                if (sb.Length > 0)
+                    sb.Append(", ");
+                sb.Append(names[matched[i]]);
+            }
+
+            return sb.ToString();
+        }
 
         public override string ToString() => throw new PlatformNotSupportedException();
 

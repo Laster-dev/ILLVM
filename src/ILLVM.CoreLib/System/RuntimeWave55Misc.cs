@@ -291,14 +291,14 @@ namespace System
             out int charsWritten,
             NormalizationForm normalizationForm = NormalizationForm.FormC)
         {
-            throw new PlatformNotSupportedException();
+            return NormalizationNative.TryNormalize(source, destination, out charsWritten, (int)normalizationForm);
         }
 
         public static int GetNormalizedLength(
             this ReadOnlySpan<char> source,
             NormalizationForm normalizationForm = NormalizationForm.FormC)
         {
-            throw new PlatformNotSupportedException();
+            return NormalizationNative.GetNormalizedLength(source, (int)normalizationForm);
         }
     }
 
