@@ -193,3 +193,14 @@ int32_t illvm_pal_process_kill(void* handle) {
 void illvm_pal_process_close(void* handle) {
     if (handle) CloseHandle((HANDLE)handle);
 }
+
+int32_t illvm_pal_unix_process_start(const uint16_t* file_name, const uint16_t* working_dir, int32_t* out_pid) {
+    (void)file_name;
+    (void)working_dir;
+    if (out_pid) *out_pid = 0;
+    return -1;
+}
+
+int32_t illvm_pal_os_platform(void) {
+    return 1;
+}

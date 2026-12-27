@@ -30,19 +30,19 @@ public sealed class BuildCache
         RootDir = Path.GetFullPath(rootDir);
     }
 
-    public string GetRuntimeObjectPath(string safeUnitName, string hash)
-        => Path.Combine(RuntimeDir, $"{safeUnitName}-{hash}.obj");
+    public string GetRuntimeObjectPath(string safeUnitName, string hash, string objExtension = ".obj")
+        => Path.Combine(RuntimeDir, $"{safeUnitName}-{hash}{objExtension}");
 
-    public string GetRuntimeLibPath(string libHash)
-        => Path.Combine(RuntimeDir, $"illvm_runtime-{libHash}.lib");
+    public string GetRuntimeLibPath(string libHash, string libExtension = ".lib")
+        => Path.Combine(RuntimeDir, $"illvm_runtime-{libHash}{libExtension}");
 
-    public string GetUserObjectPath(string irHash)
-        => Path.Combine(ObjectDir, $"{irHash}.obj");
+    public string GetUserObjectPath(string irHash, string objExtension = ".obj")
+        => Path.Combine(ObjectDir, $"{irHash}{objExtension}");
 
     /// <summary>
-    /// 计算 runtime/include 下所有头文件的确定性 SHA-256 指纹（含相对路径与文件内容）。
+    /// 计算 runtime/include（以及可选平台 PAL 私有头文件目录）下所有头文件的确定性 SHA-256 指纹。
     /// </summary>
-    public static string ComputeRuntimeHeadersHash(string includeDir)
+    public static string ComputeRuntimeHeadersHash(string includeDir, string? extraHeaderDir = null)
     {
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendString(hasher, SchemaVersion);
@@ -55,6 +55,20 @@ public sealed class BuildCache
             foreach (var hFile in headerFiles)
             {
                 var relPath = Path.GetRelativePath(includeDir, hFile).Replace('\\', '/');
+                AppendString(hasher, relPath);
+                AppendFile(hasher, hFile);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(extraHeaderDir) && Directory.Exists(extraHeaderDir))
+        {
+            AppendString(hasher, "pal-headers");
+            var palHeaders = Directory.GetFiles(extraHeaderDir, "*.h", SearchOption.AllDirectories)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var hFile in palHeaders)
+            {
+                var relPath = Path.GetRelativePath(extraHeaderDir, hFile).Replace('\\', '/');
                 AppendString(hasher, relPath);
                 AppendFile(hasher, hFile);
             }
@@ -85,13 +99,17 @@ public sealed class BuildCache
     }
 
     /// <summary>
-    /// 计算运行时静态库 (.lib) 的确定性缓存键，由所有成员编译单元键按固定顺序聚合而成。
+    /// 计算运行时静态库 (.lib / .a) 的确定性缓存键，由目标 RID 与所有成员编译单元键按固定顺序聚合而成。
     /// </summary>
-    public static string ComputeRuntimeLibKey(string clangVersion, IReadOnlyList<string> orderedUnitKeys)
+    public static string ComputeRuntimeLibKey(
+        string clangVersion,
+        IReadOnlyList<string> orderedUnitKeys,
+        string targetRid = "win-x64")
     {
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendString(hasher, SchemaVersion);
         AppendString(hasher, "rt-lib");
+        AppendString(hasher, targetRid);
         AppendString(hasher, clangVersion);
         foreach (var key in orderedUnitKeys)
             AppendString(hasher, key);

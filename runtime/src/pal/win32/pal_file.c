@@ -782,3 +782,14 @@ int32_t illvm_pal_fs_create_anonymous_pipe(
     *out_write_handle = hWrite;
     return 1;
 }
+
+int32_t illvm_pal_fs_get_unix_mode(const uint16_t* path) {
+    (void)path;
+    return -1;
+}
+
+int32_t illvm_pal_fs_set_unix_mode(const uint16_t* path, int32_t mode) {
+    (void)path;
+    (void)mode;
+    return -1;
+}

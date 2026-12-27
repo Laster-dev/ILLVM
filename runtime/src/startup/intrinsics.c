@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef _WIN32
 /* Windows x64 ABI 规定：任何使用浮点指令的模块在无 CRT 时必须定义 _fltused */
 int _fltused = 0;
 
@@ -38,6 +39,7 @@ __attribute__((naked)) void __chkstk(void) {
         "ret\n\t"
     );
 }
+#endif
 #endif
 
 void* memset(void* dst, int val, size_t count) {
@@ -82,4 +84,17 @@ double fmod(double x, double y) {
 
 float fmodf(float x, float y) {
     return (float)fmod((double)x, (double)y);
+}
+
+int memcmp(const void* a, const void* b, size_t n) {
+    const uint8_t* pa = (const uint8_t*)a;
+    const uint8_t* pb = (const uint8_t*)b;
+    for (size_t i = 0; i < n; i++) {
+        if (pa[i] != pb[i]) return (int)pa[i] - (int)pb[i];
+    }
+    return 0;
+}
+
+int bcmp(const void* a, const void* b, size_t n) {
+    return memcmp(a, b, n);
 }

@@ -49,10 +49,20 @@ static __inline void cwso_record_peak_size(int64_t size) {
     }
 }
 
+static __inline void illvm_cpu_pause(void) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
+    __asm__ __volatile__("pause");
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    __asm__ __volatile__("yield");
+#else
+    __asm__ __volatile__("" ::: "memory");
+#endif
+}
+
 static __inline void cwso_lock_acquire(void) {
     if (__builtin_expect(g_arc_multithreaded != 0, 0)) {
         while (__atomic_exchange_n(&g_cwso_lock, 1, __ATOMIC_ACQUIRE) != 0) {
-            __asm__ __volatile__("pause");
+            illvm_cpu_pause();
         }
     }
 }
@@ -73,6 +83,7 @@ static __inline int cwso_is_group_member(void* obj) {
     return ((uint32_t)__atomic_load_n(&hdr->weak_count, __ATOMIC_RELAXED) & ILLVM_FLAG_GROUP_MEMBER) != 0;
 }
 
+#ifdef _WIN32
 /*
  * 线程局部双杂志 Slab 缓存（Zero-CRT PE TLS）：
  * - 多线程热路径 alloc/free 完全无锁，消除 g_slab_lock 争用；
@@ -98,6 +109,7 @@ typedef struct SlabTlsCache {
 } SlabTlsCache;
 
 static _Thread_local SlabTlsCache t_slab;
+#endif
 
 static void* g_slab_free[5] = { 0, 0, 0, 0, 0 };
 static uint8_t* g_slab_bump[5] = { 0, 0, 0, 0, 0 };
@@ -106,7 +118,7 @@ static int32_t g_slab_lock = 0;
 
 static __inline void slab_lock_acquire(void) {
     while (__atomic_exchange_n(&g_slab_lock, 1, __ATOMIC_ACQUIRE) != 0) {
-        __asm__ __volatile__("pause");
+        illvm_cpu_pause();
     }
 }
 
@@ -226,6 +238,7 @@ static int slab_global_pop_batch(
     return 1;
 }
 
+#ifdef _WIN32
 static __attribute__((noinline, cold)) void* slab_tls_refill_and_pop(SlabMagBucket* mag, uint32_t bucket, size_t slot_size) {
     void* head = (void*)0;
     void* tail = (void*)0;
@@ -367,7 +380,6 @@ void illvm_arc_thread_drain(void) {
     slab_tls_drain(0);
 }
 
-#ifdef _WIN32
 void __stdcall illvm_arc_tls_callback(void* dll_handle, uint32_t reason, void* reserved) {
     (void)dll_handle;
     (void)reserved;
@@ -375,6 +387,35 @@ void __stdcall illvm_arc_tls_callback(void* dll_handle, uint32_t reason, void* r
     if (reason == 3u) {
         slab_tls_drain(1);
     }
+}
+#else
+/*
+ * POSIX 无 CRT 静态可执行文件未由 libc 初始化 %fs:0 / tpidr_el0 TCB，
+ * 因此多线程 Slab 分配/释放直接使用受 g_slab_lock 保护的全局空闲链表，杜绝 TLS 访存崩溃。
+ */
+static __inline void* slab_alloc_mt(uint32_t bucket, size_t slot_size) {
+    void* head = (void*)0;
+    void* tail = (void*)0;
+    uint32_t count = 0;
+    if (!slab_global_pop_batch(bucket, slot_size, 1u, &head, &tail, &count)) {
+        return (void*)0;
+    }
+    return head;
+}
+
+static __inline void slab_free_obj(void* obj, uint32_t bucket) {
+    if (__builtin_expect(g_arc_multithreaded == 0, 1)) {
+        *(void**)obj = g_slab_free[bucket];
+        g_slab_free[bucket] = obj;
+        return;
+    }
+    slab_lock_acquire();
+    *(void**)obj = g_slab_free[bucket];
+    g_slab_free[bucket] = obj;
+    slab_lock_release();
+}
+
+void illvm_arc_thread_drain(void) {
 }
 #endif
 

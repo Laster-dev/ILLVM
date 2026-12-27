@@ -102,6 +102,8 @@ int32_t illvm_pal_fs_create_symlink(const uint16_t* link_path, const uint16_t* t
 int32_t illvm_pal_fs_read_symlink(const uint16_t* path, uint16_t** out_target, uint32_t* out_len);
 int32_t illvm_pal_fs_resolve_final_target(const uint16_t* path, uint16_t** out_target, uint32_t* out_len, int32_t* out_is_dir);
 int32_t illvm_pal_fs_create_anonymous_pipe(void** out_read_handle, void** out_write_handle, int32_t async_read, int32_t async_write);
+int32_t illvm_pal_fs_get_unix_mode(const uint16_t* path);
+int32_t illvm_pal_fs_set_unix_mode(const uint16_t* path, int32_t mode);
 
 /* Unicode 规范化（Win32 NormalizeString / IsNormalizedString） */
 int32_t illvm_pal_is_normalized_string(const uint16_t* src, int32_t src_len, int32_t form);
@@ -123,6 +125,9 @@ int32_t illvm_pal_dir_find_next(void* find_handle, uint16_t* name_buf, uint32_t 
 void    illvm_pal_dir_find_close(void* find_handle);
 
 /* 进程、环境与命令行（原生 UTF-16，对齐 Windows W-API） */
+#ifndef _WIN32
+void            illvm_pal_posix_init_args(int32_t argc, char** argv, char** envp);
+#endif
 void            illvm_pal_exit(uint32_t exit_code);
 const uint16_t* illvm_pal_get_command_line(void);
 uint32_t        illvm_pal_get_env(const uint16_t* name, uint16_t* buf, uint32_t cap);
@@ -139,6 +144,8 @@ void*           illvm_pal_process_start(const uint16_t* cmd_line, const uint16_t
 int32_t     illvm_pal_process_wait(void* handle, int32_t timeout_ms, int32_t* out_exit_code);
 int32_t     illvm_pal_process_kill(void* handle);
 void        illvm_pal_process_close(void* handle);
+int32_t     illvm_pal_unix_process_start(const uint16_t* file_name, const uint16_t* working_dir, int32_t* out_pid);
+int32_t     illvm_pal_os_platform(void);
 
 /* 线程局部存储（TLS，用于零 CRT 异常槽） */
 uint32_t illvm_pal_tls_alloc(void);

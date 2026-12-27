@@ -10,7 +10,6 @@ extern void* memcpy(void* dst, const void* src, size_t count);
 
 static const double PI      = 3.1415926535897932384626433832795;
 static const double HALF_PI = 1.5707963267948966192313216916398;
-static const double TWO_PI  = 6.2831853071795864769252867665590;
 static const double LN2     = 0.6931471805599453094172321214582;
 
 /* === 位转换 === */

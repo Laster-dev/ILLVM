@@ -84,3 +84,47 @@ void illvm_entry(void) {
 #endif
     illvm_pal_exit((uint32_t)rc);
 }
+
+#ifndef _WIN32
+__attribute__((used))
+void illvm_posix_entry(int64_t argc, char** argv, char** envp) {
+    illvm_pal_posix_init_args((int32_t)argc, argv, envp);
+    illvm_entry();
+}
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
+__attribute__((naked, used))
+void _start(void) {
+    __asm__ __volatile__(
+        "movq (%rsp), %rdi\n\t"
+        "leaq 8(%rsp), %rsi\n\t"
+        "leaq 8(%rsi,%rdi,8), %rdx\n\t"
+        "andq $-16, %rsp\n\t"
+        "xorq %r12, %r12\n\t"
+        "call illvm_posix_entry\n\t"
+        "ud2\n\t"
+    );
+}
+#elif defined(__linux__) && defined(__aarch64__)
+__attribute__((naked, used))
+void _start(void) {
+    __asm__ __volatile__(
+        "ldr x0, [sp]\n\t"
+        "add x1, sp, #8\n\t"
+        "add x2, x1, x0, lsl #3\n\t"
+        "add x2, x2, #8\n\t"
+        "mov x21, #0\n\t"
+        "mov x29, #0\n\t"
+        "mov x30, #0\n\t"
+        "bl illvm_posix_entry\n\t"
+        "brk #0\n\t"
+    );
+}
+#elif defined(__APPLE__) && defined(__aarch64__)
+__attribute__((used))
+void _start(int64_t argc, char** argv, char** envp) {
+    __asm__ __volatile__("mov x21, #0" ::: "x21");
+    illvm_posix_entry(argc, argv, envp);
+}
+#endif

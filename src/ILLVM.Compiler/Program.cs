@@ -27,10 +27,12 @@ internal static class Program
         string? clangPath = null;
         string? cacheDir = null;
         string? optLevel = null;
+        string? targetRid = null;
         bool debugArc = false;
         bool debugInfo = false;
         bool noCache = false;
         bool noBoxing = false;
+        bool emitObjOnly = false;
         LtoMode ltoMode = LtoMode.Auto;
 
         for (int i = 0; i < args.Length; i++)
@@ -50,6 +52,12 @@ internal static class Program
                     break;
                 case "--clang":
                     clangPath = NextArg(args, ref i, "--clang");
+                    break;
+                case "--target":
+                    targetRid = NextArg(args, ref i, "--target");
+                    break;
+                case "--emit-obj":
+                    emitObjOnly = true;
                     break;
                 case "--cache-dir":
                     cacheDir = NextArg(args, ref i, "--cache-dir");
@@ -90,6 +98,10 @@ internal static class Program
                     {
                         cacheDir = arg["--cache-dir=".Length..];
                     }
+                    else if (arg.StartsWith("--target=", StringComparison.Ordinal))
+                    {
+                        targetRid = arg["--target=".Length..];
+                    }
                     else if (inputDll == null && !arg.StartsWith('-'))
                     {
                         inputDll = arg;
@@ -108,9 +120,24 @@ internal static class Program
             return 1;
         }
 
+        TargetPlatform target;
+        try
+        {
+            target = TargetPlatform.Parse(targetRid);
+        }
+        catch (ArgumentException ex)
+        {
+            Console.Error.WriteLine($"error ILLVM001: {ex.Message}");
+            return 1;
+        }
+
         bool explicitEmitIr = emitIrPath != null;
         inputDll = Path.GetFullPath(inputDll);
-        outputExe ??= Path.ChangeExtension(inputDll, ".native.exe");
+        outputExe ??= emitObjOnly
+            ? Path.ChangeExtension(inputDll, target.ObjectExtension)
+            : (target.IsWindows
+                ? Path.ChangeExtension(inputDll, ".native.exe")
+                : Path.ChangeExtension(inputDll, ".native"));
         emitIrPath ??= Path.ChangeExtension(outputExe, ".ll");
         runtimeDir ??= LocateRuntimeDir();
 
@@ -142,7 +169,7 @@ internal static class Program
                 }
 
                 // 3. Emit LLVM IR (with optional CodeView debug metadata and multi-TU sharding for large modules)
-                var emitter = new LlvmIrEmitter(emitDebugInfo: debugInfo, optLevel: optLevel ?? (debugInfo ? "-O0" : "-O2"), debugArc: debugArc);
+                var emitter = new LlvmIrEmitter(emitDebugInfo: debugInfo, optLevel: optLevel ?? (debugInfo ? "-O0" : "-O2"), debugArc: debugArc, target: target);
                 irOutput = emitter.EmitModule(reachability, includeFullIr: explicitEmitIr);
                 nativeLibs = reachability.NativeLibraries;
             } // Close assembly & portable PDB handle before lld writes native CodeView PDB
@@ -150,12 +177,14 @@ internal static class Program
             var clang = ClangDriver.FindClang(clangPath);
             var compileOptions = new ClangCompileOptions
             {
+                Target = target,
                 DebugArc = debugArc,
                 DebugInfo = debugInfo,
                 OptimizationLevel = optLevel,
                 Lto = ltoMode,
                 CacheDir = cacheDir,
                 NoCache = noCache,
+                EmitObjectOnly = emitObjOnly,
                 NativeLibraries = nativeLibs
             };
 
@@ -232,8 +261,9 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.WriteLine("ILLVM - IL to LLVM IR Static AOT Compiler (No-GC / ARC / Zero-CRT)");
-        Console.WriteLine("Usage: illvm <input.dll> [-o <output.exe>] [--emit-ir <file.ll>] [--runtime <runtime_dir>] [--clang <clang.exe>]");
-        Console.WriteLine("             [-O0|-O1|-O2|-O3|-Os|-Oz] [--lto=none|thin] [--thinlto] [--cache-dir <dir>] [--no-cache] [--debug|-g] [--debug-arc]");
+        Console.WriteLine("Usage: illvm <input.dll> [-o <output>] [--target <win-x64|linux-x64|linux-arm64|osx-arm64>] [--emit-ir <file.ll>] [--emit-obj]");
+        Console.WriteLine("             [--runtime <runtime_dir>] [--clang <clang.exe>] [-O0|-O1|-O2|-O3|-Os|-Oz] [--lto=none|thin] [--thinlto]");
+        Console.WriteLine("             [--cache-dir <dir>] [--no-cache] [--debug|-g] [--debug-arc]");
     }
 
     /// <summary>
