@@ -62,11 +62,13 @@ namespace System.IO.Compression
             return _rawBytes;
         }
 
-        public static ZstandardDictionary Create(ReadOnlySpan<byte> dictionary, int dictionaryId)
+        public static ZstandardDictionary Create(ReadOnlySpan<byte> dictionary, int quality)
         {
+            ArgumentOutOfRangeException.ThrowIfLessThan(quality, ZstandardCompressionOptions.MinQuality);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(quality, ZstandardCompressionOptions.MaxQuality);
             byte[] copy = dictionary.IsEmpty ? Array.Empty<byte>() : dictionary.ToArray();
-            uint id = dictionaryId == 0 ? ComputeDictionaryId(copy) : unchecked((uint)dictionaryId);
-            return new ZstandardDictionary(copy, id);
+            uint dictId = ComputeDictionaryId(copy);
+            return new ZstandardDictionary(copy, dictId);
         }
 
         public static byte[] Train(ReadOnlySpan<byte> samples, ReadOnlySpan<int> sampleLengths, int quality)
@@ -250,7 +252,7 @@ namespace System.IO.Compression
         {
         }
 
-        public int MaxWindowLog2 { get; set; } = MaxWindowLog2Limit;
+        public int MaxWindowLog2 { get; set; } = 0;
 
         public int WindowLog2
         {
@@ -276,10 +278,33 @@ namespace System.IO.Compression
         private const byte FlagHasDictionary = 0x02;
         private const byte FlagHasPrefix = 0x04;
 
-        private ZstandardCompressionOptions _options;
-        private byte[]? _prefix;
-        private long _sourceLength;
-        private bool _disposed;
+        private sealed class EncoderState
+        {
+            public ZstandardCompressionOptions Options;
+            public byte[]? Prefix;
+            public bool PrefixSet;
+            public long SourceLength = -1;
+            public bool Started;
+            public bool Finished;
+            public bool MultiStep;
+            public bool HeaderWritten;
+            public bool Disposed;
+            public MemoryStream? PendingInput;
+            public MemoryStream? ChecksumInput;
+
+            public EncoderState(ZstandardCompressionOptions options)
+            {
+                Options = options;
+            }
+        }
+
+        private EncoderState? _state;
+
+        private EncoderState GetState()
+        {
+            _state ??= new EncoderState(new ZstandardCompressionOptions());
+            return _state;
+        }
 
         public ZstandardEncoder()
             : this(new ZstandardCompressionOptions())
@@ -291,47 +316,52 @@ namespace System.IO.Compression
         {
         }
 
-        public ZstandardEncoder(int quality, int windowLog)
-            : this(CreateOptions(quality, windowLog, null))
+        public ZstandardEncoder(int quality, int windowLog2)
+            : this(CreateOptions(quality, windowLog2, null))
         {
         }
 
         public ZstandardEncoder(ZstandardCompressionOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
-            _options = options;
-            _disposed = false;
+            _state = new EncoderState(options);
         }
 
-        public ZstandardEncoder(ZstandardDictionary dictionary, int quality)
+        public ZstandardEncoder(ZstandardDictionary dictionary, int windowLog2)
         {
             ArgumentNullException.ThrowIfNull(dictionary);
-            _options = CreateOptions(quality, ZstandardCompressionOptions.DefaultWindowLog2, dictionary);
-            _disposed = false;
+            _state = new EncoderState(CreateOptions(ZstandardCompressionOptions.DefaultQuality, windowLog2, dictionary));
         }
 
         public ZstandardEncoder(ZstandardDictionary dictionary)
         {
             ArgumentNullException.ThrowIfNull(dictionary);
-            _options = CreateOptions(ZstandardCompressionOptions.DefaultQuality, ZstandardCompressionOptions.DefaultWindowLog2, dictionary);
-            _disposed = false;
+            _state = new EncoderState(CreateOptions(ZstandardCompressionOptions.DefaultQuality, ZstandardCompressionOptions.DefaultWindowLog2, dictionary));
         }
 
         public void SetPrefix(ReadOnlyMemory<byte> prefix)
         {
-            ThrowIfDisposed();
-            _prefix = prefix.IsEmpty ? null : prefix.ToArray();
+            EncoderState s = GetState();
+            ThrowIfDisposed(s);
+            if (s.Started || s.Finished)
+                throw new InvalidOperationException("Cannot set prefix after compression has started.");
+            s.PrefixSet = true;
+            s.Prefix = prefix.IsEmpty ? null : prefix.ToArray();
         }
 
         public void SetSourceLength(long sourceLength)
         {
-            ThrowIfDisposed();
+            EncoderState s = GetState();
+            ThrowIfDisposed(s);
+            if (s.Started || s.Finished)
+                throw new InvalidOperationException("Cannot set source length after compression has started.");
             if (sourceLength < 0) throw new ArgumentOutOfRangeException(nameof(sourceLength));
-            _sourceLength = sourceLength;
+            s.SourceLength = sourceLength;
         }
 
-        public static bool TryCompress(ReadOnlySpan<byte> source, Span<byte> destination, ref int bytesWritten)
+        public static bool TryCompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
+            bytesWritten = 0;
             var encoder = new ZstandardEncoder();
             try
             {
@@ -346,9 +376,10 @@ namespace System.IO.Compression
             }
         }
 
-        public static bool TryCompress(ReadOnlySpan<byte> source, Span<byte> destination, ref int bytesWritten, int quality, int windowLog)
+        public static bool TryCompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten, int quality, int windowLog2)
         {
-            var encoder = new ZstandardEncoder(quality, windowLog);
+            bytesWritten = 0;
+            var encoder = new ZstandardEncoder(quality, windowLog2);
             try
             {
                 OperationStatus status = encoder.TryCompressCore(source, destination, out _, out int written);
@@ -362,9 +393,10 @@ namespace System.IO.Compression
             }
         }
 
-        public static bool TryCompress(ReadOnlySpan<byte> source, Span<byte> destination, ref int bytesWritten, ZstandardDictionary dictionary, int quality)
+        public static bool TryCompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten, ZstandardDictionary dictionary, int windowLog2)
         {
-            var encoder = new ZstandardEncoder(dictionary, quality);
+            bytesWritten = 0;
+            var encoder = new ZstandardEncoder(dictionary, windowLog2);
             try
             {
                 OperationStatus status = encoder.TryCompressCore(source, destination, out _, out int written);
@@ -380,20 +412,211 @@ namespace System.IO.Compression
 
         public OperationStatus Compress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten, bool isFinalBlock)
         {
-            _ = isFinalBlock;
-            return TryCompressCore(source, destination, out bytesConsumed, out bytesWritten);
+            EncoderState s = GetState();
+            ThrowIfDisposed(s);
+            bytesConsumed = 0;
+            bytesWritten = 0;
+
+            if (!isFinalBlock)
+            {
+                long buffered = (s.PendingInput != null ? s.PendingInput.Length : 0) + source.Length;
+                if (buffered >= 65536 && destination.Length == 0)
+                {
+                    s.Started = true;
+                    s.MultiStep = true;
+                    return OperationStatus.DestinationTooSmall;
+                }
+                s.Started = true;
+                s.MultiStep = true;
+                if (source.Length > 0)
+                {
+                    s.PendingInput ??= new MemoryStream();
+                    byte[] tmp = source.ToArray();
+                    s.PendingInput.Write(tmp, 0, tmp.Length);
+                }
+                bytesConsumed = source.Length;
+                return OperationStatus.Done;
+            }
+
+            if (s.HeaderWritten)
+            {
+                byte[] tailData;
+                if (s.PendingInput != null && s.PendingInput.Length > 0)
+                {
+                    if (source.Length > 0)
+                    {
+                        byte[] t = source.ToArray();
+                        s.PendingInput.Write(t, 0, t.Length);
+                    }
+                    tailData = s.PendingInput.ToArray();
+                }
+                else
+                {
+                    tailData = source.ToArray();
+                }
+
+                if (s.Options.AppendChecksum && tailData.Length > 0)
+                {
+                    s.ChecksumInput ??= new MemoryStream();
+                    s.ChecksumInput.Write(tailData, 0, tailData.Length);
+                }
+
+                using var ms = new MemoryStream();
+                WriteBlocks(ms, tailData, isFinal: true, history: null);
+                if (s.Options.AppendChecksum)
+                {
+                    byte[] all = s.ChecksumInput != null ? s.ChecksumInput.ToArray() : Array.Empty<byte>();
+                    uint checksum = ComputeChecksum(all);
+                    byte[] cb = new byte[4];
+                    BinaryPrimitives.WriteUInt32LittleEndian(cb, checksum);
+                    ms.Write(cb, 0, 4);
+                }
+                byte[] finalChunk = ms.ToArray();
+                if (destination.Length < finalChunk.Length)
+                    return OperationStatus.DestinationTooSmall;
+                finalChunk.AsSpan().CopyTo(destination);
+                bytesConsumed = source.Length;
+                bytesWritten = finalChunk.Length;
+                s.PendingInput?.SetLength(0);
+                s.ChecksumInput?.SetLength(0);
+                s.Started = true;
+                s.Finished = true;
+                return OperationStatus.Done;
+            }
+
+            ReadOnlySpan<byte> fullSource;
+            byte[]? combined = null;
+            if (s.PendingInput != null && s.PendingInput.Length > 0)
+            {
+                if (source.Length > 0)
+                {
+                    byte[] tail = source.ToArray();
+                    s.PendingInput.Write(tail, 0, tail.Length);
+                }
+                combined = s.PendingInput.ToArray();
+                fullSource = combined;
+            }
+            else
+            {
+                fullSource = source;
+            }
+
+            if (s.SourceLength >= 0 && fullSource.Length != s.SourceLength)
+            {
+                s.Finished = true;
+                return OperationStatus.InvalidData;
+            }
+
+            OperationStatus status = TryCompressCore(fullSource, destination, out _, out bytesWritten, emitWindowDescriptor: s.MultiStep);
+            if (status == OperationStatus.Done)
+            {
+                bytesConsumed = source.Length;
+                s.Started = true;
+                s.Finished = true;
+                s.PendingInput?.SetLength(0);
+            }
+            return status;
         }
 
         public OperationStatus Flush(Span<byte> destination, out int bytesWritten)
         {
             bytesWritten = 0;
-            ThrowIfDisposed();
+            EncoderState s = GetState();
+            ThrowIfDisposed(s);
+            if (s.PendingInput == null || s.PendingInput.Length == 0)
+                return OperationStatus.Done;
+
+            byte[] pending = s.PendingInput.ToArray();
+            using var ms = new MemoryStream();
+            if (!s.HeaderWritten)
+            {
+                uint dictId = s.Options.Dictionary?.Id ?? 0u;
+                WriteStreamingFrameHeader(ms, dictId, s.Options.AppendChecksum, s.Options.WindowLog2);
+            }
+            WriteBlocks(ms, pending, isFinal: false, history: null);
+            byte[] chunk = ms.ToArray();
+            if (destination.Length < chunk.Length)
+                return OperationStatus.DestinationTooSmall;
+
+            chunk.AsSpan().CopyTo(destination);
+            bytesWritten = chunk.Length;
+            s.HeaderWritten = true;
+            if (s.Options.AppendChecksum)
+            {
+                s.ChecksumInput ??= new MemoryStream();
+                s.ChecksumInput.Write(pending, 0, pending.Length);
+            }
+            s.PendingInput.SetLength(0);
             return OperationStatus.Done;
+        }
+
+        private static void WriteStreamingFrameHeader(MemoryStream ms, uint dictId, bool hasChecksum, int windowLog2)
+        {
+            byte[] tmp = new byte[12];
+            BinaryPrimitives.WriteUInt32LittleEndian(tmp.AsSpan(0, 4), MagicNumber);
+            int dictFlag;
+            int dictSize;
+            if (dictId == 0) { dictFlag = 0; dictSize = 0; }
+            else if (dictId <= 0xFF) { dictFlag = 1; dictSize = 1; }
+            else if (dictId <= 0xFFFF) { dictFlag = 2; dictSize = 2; }
+            else { dictFlag = 3; dictSize = 4; }
+            tmp[4] = (byte)((hasChecksum ? 4 : 0) | dictFlag); // fcsFlag=0, single=0 (unknown content size)
+            int pos = 5;
+            int exp = Math.Clamp(windowLog2 - 10, 0, 31);
+            tmp[pos++] = (byte)(exp << 3);
+            switch (dictSize)
+            {
+                case 1: tmp[pos] = (byte)dictId; break;
+                case 2: BinaryPrimitives.WriteUInt16LittleEndian(tmp.AsSpan(pos, 2), (ushort)dictId); break;
+                case 4: BinaryPrimitives.WriteUInt32LittleEndian(tmp.AsSpan(pos, 4), dictId); break;
+            }
+            pos += dictSize;
+            ms.Write(tmp, 0, pos);
+        }
+
+        private static void WriteBlocks(MemoryStream ms, ReadOnlySpan<byte> source, bool isFinal, byte[]? history)
+        {
+            if (source.Length == 0)
+            {
+                WriteBlockHeader(ms, isLast: isFinal, blockType: 0, blockSize: 0);
+                return;
+            }
+            int offset = 0;
+            while (offset < source.Length)
+            {
+                int blockSize = Math.Min(131072, source.Length - offset);
+                bool isLast = isFinal && (offset + blockSize >= source.Length);
+                ReadOnlySpan<byte> blockSpan = source.Slice(offset, blockSize);
+                bool allSame = true;
+                byte firstByte = blockSpan[0];
+                for (int i = 1; i < blockSpan.Length; i++)
+                {
+                    if (blockSpan[i] != firstByte) { allSame = false; break; }
+                }
+                if (allSame && blockSize >= 8 && history == null)
+                {
+                    WriteBlockHeader(ms, isLast, 1, blockSize);
+                    ms.WriteByte(firstByte);
+                }
+                else if (blockSize >= 16 && ZstdBlockCodec.TryCompressBlock(blockSpan, out byte[] compressedPayload, offset == 0 ? history : null))
+                {
+                    WriteBlockHeader(ms, isLast, 2, compressedPayload.Length);
+                    ms.Write(compressedPayload, 0, compressedPayload.Length);
+                }
+                else
+                {
+                    WriteBlockHeader(ms, isLast, 0, blockSize);
+                    byte[] rawBlock = new byte[blockSize];
+                    blockSpan.CopyTo(rawBlock);
+                    ms.Write(rawBlock, 0, blockSize);
+                }
+                offset += blockSize;
+            }
         }
 
         internal bool TryCompressWithOptions(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
-            OperationStatus status = TryCompressCore(source, destination, out _, out bytesWritten);
+            OperationStatus status = TryCompressCore(source, destination, out _, out bytesWritten, emitWindowDescriptor: false);
             return status == OperationStatus.Done;
         }
 
@@ -402,56 +625,76 @@ namespace System.IO.Compression
             ArgumentOutOfRangeException.ThrowIfLessThan(compressionLevel, ZstandardCompressionOptions.MinQuality);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(compressionLevel, ZstandardCompressionOptions.MaxQuality);
 
-            int previousQuality = _options.Quality;
-            _options.Quality = compressionLevel;
+            EncoderState s = GetState();
+            int previousQuality = s.Options.Quality;
+            s.Options.Quality = compressionLevel;
             try
             {
-                OperationStatus status = TryCompressCore(source, destination, out _, out bytesWritten);
+                OperationStatus status = TryCompressCore(source, destination, out _, out bytesWritten, emitWindowDescriptor: false);
                 return status == OperationStatus.Done;
             }
             finally
             {
-                _options.Quality = previousQuality;
+                s.Options.Quality = previousQuality;
             }
         }
 
         public static int GetMaxCompressedLength(int inputLength)
         {
-            ArgumentOutOfRangeException.ThrowIfNegative(inputLength);
+            if (inputLength < 0) throw new ArgumentOutOfRangeException(nameof(inputLength));
             long max = GetMaxCompressedLength((long)inputLength);
-            return max > int.MaxValue ? int.MaxValue : (int)max;
+            if (max > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(inputLength));
+            return (int)max;
         }
 
         public static long GetMaxCompressedLength(long inputLength)
         {
-            ArgumentOutOfRangeException.ThrowIfNegative(inputLength);
-            long blocks = inputLength == 0 ? 1 : ((inputLength + 131071) / 131072);
+            if (inputLength < 0) throw new ArgumentOutOfRangeException(nameof(inputLength));
+            long blocks = inputLength == 0 ? 1 : ((inputLength - 1) / 131072 + 1);
             long overhead = blocks * 3 + 18;
-            return inputLength > long.MaxValue - overhead ? long.MaxValue : inputLength + overhead;
+            if (inputLength > long.MaxValue - overhead) throw new ArgumentOutOfRangeException(nameof(inputLength));
+            return inputLength + overhead;
         }
 
         public void Dispose()
         {
-            _disposed = true;
+            EncoderState s = GetState();
+            s.Disposed = true;
+            s.PendingInput?.Dispose();
+            s.PendingInput = null;
+            s.ChecksumInput?.Dispose();
+            s.ChecksumInput = null;
         }
 
         public void Reset()
         {
-            _disposed = false;
+            EncoderState s = GetState();
+            ThrowIfDisposed(s);
+            s.Started = false;
+            s.Finished = false;
+            s.MultiStep = false;
+            s.HeaderWritten = false;
+            s.SourceLength = -1;
+            s.PrefixSet = false;
+            s.Prefix = null;
+            s.PendingInput?.SetLength(0);
+            s.ChecksumInput?.SetLength(0);
         }
 
-        private OperationStatus TryCompressCore(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten)
+        private OperationStatus TryCompressCore(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten, bool emitWindowDescriptor = false)
         {
-            ThrowIfDisposed();
+            EncoderState s = GetState();
+            ThrowIfDisposed(s);
             bytesConsumed = 0;
             bytesWritten = 0;
 
-            ZstandardDictionary? dict = _options.Dictionary;
+            ZstandardDictionary? dict = s.PrefixSet ? null : s.Options.Dictionary;
             uint dictId = dict?.Id ?? 0u;
-            bool hasChecksum = _options.AppendChecksum;
+            bool hasChecksum = s.Options.AppendChecksum;
+            byte[]? history = s.PrefixSet ? s.Prefix : (dict != null ? dict.AsSpan().ToArray() : null);
 
             using var ms = new MemoryStream();
-            WriteFrameHeader(ms, source.Length, dictId, hasChecksum);
+            WriteFrameHeader(ms, source.Length, dictId, hasChecksum, emitWindowDescriptor ? s.Options.WindowLog2 : 0);
             if (source.Length == 0)
             {
                 WriteBlockHeader(ms, isLast: true, blockType: 0, blockSize: 0);
@@ -470,12 +713,12 @@ namespace System.IO.Compression
                     {
                         if (blockSpan[i] != firstByte) { allSame = false; break; }
                     }
-                    if (allSame && blockSize >= 8)
+                    if (allSame && blockSize >= 8 && history == null)
                     {
                         WriteBlockHeader(ms, isLast, 1, blockSize);
                         ms.WriteByte(firstByte);
                     }
-                    else if (blockSize >= 32 && ZstdBlockCodec.TryCompressBlock(blockSpan, out byte[] compressedPayload))
+                    else if (blockSize >= 16 && ZstdBlockCodec.TryCompressBlock(blockSpan, out byte[] compressedPayload, offset == 0 ? history : null))
                     {
                         WriteBlockHeader(ms, isLast, 2, compressedPayload.Length);
                         ms.Write(compressedPayload, 0, compressedPayload.Length);
@@ -509,24 +752,39 @@ namespace System.IO.Compression
             return OperationStatus.Done;
         }
 
-        private static void WriteFrameHeader(MemoryStream ms, long contentSize, uint dictId, bool hasChecksum)
+        private static void WriteFrameHeader(MemoryStream ms, long contentSize, uint dictId, bool hasChecksum, int windowLog2)
         {
-            byte[] tmp = new byte[18];
+            byte[] tmp = new byte[20];
             BinaryPrimitives.WriteUInt32LittleEndian(tmp.AsSpan(0, 4), MagicNumber);
+            bool single = windowLog2 <= 0;
             int fcsFlag;
             int fcsSize;
-            if (contentSize <= 255) { fcsFlag = 0; fcsSize = 1; }
-            else if (contentSize <= 65791) { fcsFlag = 1; fcsSize = 2; }
-            else if (contentSize <= uint.MaxValue) { fcsFlag = 2; fcsSize = 4; }
-            else { fcsFlag = 3; fcsSize = 8; }
+            if (single)
+            {
+                if (contentSize <= 255) { fcsFlag = 0; fcsSize = 1; }
+                else if (contentSize <= 65791) { fcsFlag = 1; fcsSize = 2; }
+                else if (contentSize <= uint.MaxValue) { fcsFlag = 2; fcsSize = 4; }
+                else { fcsFlag = 3; fcsSize = 8; }
+            }
+            else
+            {
+                if (contentSize <= 65791) { fcsFlag = 1; fcsSize = 2; }
+                else if (contentSize <= uint.MaxValue) { fcsFlag = 2; fcsSize = 4; }
+                else { fcsFlag = 3; fcsSize = 8; }
+            }
             int dictFlag;
             int dictSize;
             if (dictId == 0) { dictFlag = 0; dictSize = 0; }
             else if (dictId <= 0xFF) { dictFlag = 1; dictSize = 1; }
             else if (dictId <= 0xFFFF) { dictFlag = 2; dictSize = 2; }
             else { dictFlag = 3; dictSize = 4; }
-            tmp[4] = (byte)((fcsFlag << 6) | (1 << 5) | (hasChecksum ? 4 : 0) | dictFlag);
+            tmp[4] = (byte)((fcsFlag << 6) | (single ? (1 << 5) : 0) | (hasChecksum ? 4 : 0) | dictFlag);
             int pos = 5;
+            if (!single)
+            {
+                int exp = Math.Clamp(windowLog2 - 10, 0, 31);
+                tmp[pos++] = (byte)(exp << 3);
+            }
             switch (fcsSize)
             {
                 case 1: tmp[pos] = (byte)contentSize; break;
@@ -555,17 +813,21 @@ namespace System.IO.Compression
             ms.Write(h, 0, 3);
         }
 
-        private void ThrowIfDisposed()
+        private void ThrowIfDisposed(EncoderState s)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(s.Disposed, this);
         }
 
-        private static ZstandardCompressionOptions CreateOptions(int quality, int windowLog, ZstandardDictionary? dictionary)
+        private static ZstandardCompressionOptions CreateOptions(int quality, int windowLog2, ZstandardDictionary? dictionary)
         {
+            if (quality < ZstandardCompressionOptions.MinQuality || quality > ZstandardCompressionOptions.MaxQuality)
+                throw new ArgumentOutOfRangeException(nameof(quality));
+            if (windowLog2 < ZstandardCompressionOptions.MinWindowLog2 || windowLog2 > ZstandardCompressionOptions.MaxWindowLog2)
+                throw new ArgumentOutOfRangeException(nameof(windowLog2));
             return new ZstandardCompressionOptions
             {
                 Quality = quality,
-                WindowLog2 = windowLog,
+                WindowLog2 = windowLog2,
                 Dictionary = dictionary
             };
         }
@@ -682,47 +944,76 @@ namespace System.IO.Compression
         private const byte FlagHasDictionary = 0x02;
         private const byte FlagHasPrefix = 0x04;
 
-        private ZstandardDecompressionOptions _options;
-        private byte[]? _prefix;
-        private bool _disposed;
+        private sealed class DecoderState
+        {
+            public ZstandardDecompressionOptions Options;
+            public byte[]? Prefix;
+            public bool PrefixSet;
+            public bool Started;
+            public bool Finished;
+            public bool Disposed;
+            public bool FrameOpen;
+            public bool FrameHasChecksum;
+            public long FrameDeclaredSize = -1;
+            public long FrameDecodedSoFar;
+            public ZstdFrameState? ActiveFrameState;
+            public MemoryStream? PendingInput;
+
+            public DecoderState(ZstandardDecompressionOptions options)
+            {
+                Options = options;
+            }
+        }
+
+        private DecoderState? _state;
+
+        private DecoderState GetState()
+        {
+            _state ??= new DecoderState(new ZstandardDecompressionOptions());
+            return _state;
+        }
 
         public ZstandardDecoder()
             : this(new ZstandardDecompressionOptions())
         {
         }
 
-        public ZstandardDecoder(int windowLog)
-            : this(CreateOptions(windowLog, null))
+        public ZstandardDecoder(int maxWindowLog2)
+            : this(CreateOptions(maxWindowLog2, null))
         {
         }
 
-        public ZstandardDecoder(ZstandardDecompressionOptions options)
+        public ZstandardDecoder(ZstandardDecompressionOptions decompressionOptions)
         {
-            ArgumentNullException.ThrowIfNull(options);
-            _options = options;
-            _disposed = false;
+            ArgumentNullException.ThrowIfNull(decompressionOptions);
+            _state = new DecoderState(decompressionOptions);
         }
 
         public ZstandardDecoder(ZstandardDictionary dictionary)
-            : this(CreateOptions(ZstandardDecompressionOptions.DefaultWindowLog2, dictionary))
+            : this(CreateOptions(0, dictionary))
         {
             ArgumentNullException.ThrowIfNull(dictionary);
         }
 
-        public ZstandardDecoder(ZstandardDictionary dictionary, int windowLog)
-            : this(CreateOptions(windowLog, dictionary))
+        public ZstandardDecoder(ZstandardDictionary dictionary, int maxWindowLog2)
+            : this(CreateOptions(maxWindowLog2, dictionary))
         {
             ArgumentNullException.ThrowIfNull(dictionary);
         }
 
         public void SetPrefix(ReadOnlyMemory<byte> prefix)
         {
-            ThrowIfDisposed();
-            _prefix = prefix.IsEmpty ? null : prefix.ToArray();
+            DecoderState s = GetState();
+            ThrowIfDisposed(s);
+            if (s.Started || s.Finished)
+                throw new InvalidOperationException("Cannot set prefix after decompression has started.");
+            s.PrefixSet = true;
+            s.Prefix = prefix.IsEmpty ? null : prefix.ToArray();
         }
 
-        public static bool TryDecompress(ReadOnlySpan<byte> source, Span<byte> destination, ref int bytesWritten)
+        public static bool TryDecompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
+            bytesWritten = 0;
             var decoder = new ZstandardDecoder();
             try
             {
@@ -737,8 +1028,9 @@ namespace System.IO.Compression
             }
         }
 
-        public static bool TryDecompress(ReadOnlySpan<byte> source, Span<byte> destination, ref int bytesWritten, ZstandardDictionary dictionary)
+        public static bool TryDecompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten, ZstandardDictionary dictionary)
         {
+            bytesWritten = 0;
             var decoder = new ZstandardDecoder(dictionary);
             try
             {
@@ -753,13 +1045,20 @@ namespace System.IO.Compression
             }
         }
 
-        public static bool TryGetMaxDecompressedLength(ReadOnlySpan<byte> source, ref long maxDecompressedLength)
+        public static bool TryGetMaxDecompressedLength(ReadOnlySpan<byte> source, out long maxDecompressedLength)
         {
+            maxDecompressedLength = 0;
+            if (source.Length == 0)
+            {
+                maxDecompressedLength = 0;
+                return true;
+            }
             if (source.Length < 5) return false;
             if (BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(0, 4)) != ZstandardEncoder.MagicNumber) return false;
             byte desc = source[4];
             int fcsFlag = (desc >> 6) & 3;
             bool single = (desc & 0x20) != 0;
+            bool hasChecksum = (desc & 4) != 0;
             int dictFlag = desc & 3;
             int pos = 5;
             if (!single) pos += 1;
@@ -768,71 +1067,180 @@ namespace System.IO.Compression
             int dictSize = dictFlag == 0 ? 0 : dictFlag == 1 ? 1 : dictFlag == 2 ? 2 : 4;
             if (source.Length < pos + fcsSize + dictSize) return false;
             long fcs = 0;
+            if (fcsSize == 0) return false;
             if (fcsSize == 1) fcs = source[pos];
             else if (fcsSize == 2) fcs = BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(pos, 2)) + 256L;
             else if (fcsSize == 4) fcs = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(pos, 4));
             else if (fcsSize == 8) { ulong v = BinaryPrimitives.ReadUInt64LittleEndian(source.Slice(pos, 8)); if (v > long.MaxValue) return false; fcs = (long)v; }
-            maxDecompressedLength = fcsSize == 0 ? int.MaxValue : fcs;
+            pos += fcsSize + dictSize;
+            // Verify frame blocks are complete in source
+            bool last = false;
+            while (!last)
+            {
+                if (source.Length < pos + 3) return false;
+                int bh = source[pos] | (source[pos + 1] << 8) | (source[pos + 2] << 16);
+                pos += 3;
+                last = (bh & 1) != 0;
+                int blockType = (bh >> 1) & 3;
+                int blockSize = bh >> 3;
+                if (blockType == 3) return false;
+                int payLen = blockType == 1 ? 1 : blockSize;
+                if (source.Length < pos + payLen) return false;
+                pos += payLen;
+            }
+            if (hasChecksum && source.Length < pos + 4) return false;
+            maxDecompressedLength = fcs;
             return true;
         }
 
         public OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten)
         {
-            ThrowIfDisposed();
+            DecoderState s = GetState();
+            ThrowIfDisposed(s);
             bytesConsumed = 0;
             bytesWritten = 0;
-            if (source.Length < 5) return OperationStatus.NeedMoreData;
-            if (BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(0, 4)) != ZstandardEncoder.MagicNumber)
-                return OperationStatus.InvalidData;
-            byte desc = source[4];
-            int fcsFlag = (desc >> 6) & 3;
-            bool single = (desc & 0x20) != 0;
-            bool hasChecksum = (desc & 4) != 0;
-            int dictFlag = desc & 3;
-            if ((desc & 0x18) != 0) return OperationStatus.InvalidData;
-            int pos = 5;
-            if (!single)
-            {
-                if (source.Length < pos + 1) return OperationStatus.NeedMoreData;
-                pos += 1;
-            }
-            int fcsSize = single ? (fcsFlag == 0 ? 1 : fcsFlag == 1 ? 2 : fcsFlag == 2 ? 4 : 8)
-                                 : (fcsFlag == 0 ? 0 : fcsFlag == 1 ? 2 : fcsFlag == 2 ? 4 : 8);
-            int dictSize = dictFlag == 0 ? 0 : dictFlag == 1 ? 1 : dictFlag == 2 ? 2 : 4;
-            if (source.Length < pos + fcsSize + dictSize) return OperationStatus.NeedMoreData;
-            long declaredSize = -1;
-            if (fcsSize == 1) declaredSize = source[pos];
-            else if (fcsSize == 2) declaredSize = BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(pos, 2)) + 256L;
-            else if (fcsSize == 4) declaredSize = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(pos, 4));
-            else if (fcsSize == 8) { ulong v = BinaryPrimitives.ReadUInt64LittleEndian(source.Slice(pos, 8)); if (v > long.MaxValue) return OperationStatus.InvalidData; declaredSize = (long)v; }
-            pos += fcsSize;
-            uint frameDictId = 0;
-            if (dictSize == 1) frameDictId = source[pos];
-            else if (dictSize == 2) frameDictId = BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(pos, 2));
-            else if (dictSize == 4) frameDictId = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(pos, 4));
-            pos += dictSize;
-            if (frameDictId != 0 && (_options.Dictionary is null || frameDictId != _options.Dictionary.Id))
-                return OperationStatus.InvalidData;
 
-            var state = new ZstdFrameState();
-            ZstandardDictionary? dictForFrame = _options.Dictionary;
-            if (dictForFrame != null)
+            int priorLen = s.PendingInput != null ? (int)s.PendingInput.Length : 0;
+            ReadOnlySpan<byte> buf;
+            byte[]? merged = null;
+            if (priorLen > 0)
             {
-                ZstdBlockCodec.InitializeDictionary(state, dictForFrame.AsSpan().ToArray());
+                merged = new byte[priorLen + source.Length];
+                s.PendingInput!.Position = 0;
+                _ = s.PendingInput.Read(merged, 0, priorLen);
+                source.CopyTo(merged.AsSpan(priorLen));
+                buf = merged;
             }
-            else if (_prefix != null)
+            else
             {
-                state.History = _prefix;
+                buf = source;
             }
 
-            var output = new ZstdByteBuffer(declaredSize > 0 && declaredSize < (1 << 20) ? (int)declaredSize : 4096);
+            int pos = 0;
+            if (!s.FrameOpen)
+            {
+                if (buf.Length < 5)
+                {
+                    if (source.Length > 0)
+                    {
+                        s.Started = true;
+                        s.PendingInput ??= new MemoryStream();
+                        s.PendingInput.Position = s.PendingInput.Length;
+                        byte[] tmp = source.ToArray();
+                        s.PendingInput.Write(tmp, 0, tmp.Length);
+                        bytesConsumed = source.Length;
+                    }
+                    return OperationStatus.NeedMoreData;
+                }
+                if (BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(0, 4)) != ZstandardEncoder.MagicNumber)
+                    return OperationStatus.InvalidData;
+                byte desc = buf[4];
+                int fcsFlag = (desc >> 6) & 3;
+                bool single = (desc & 0x20) != 0;
+                bool hasChecksum = (desc & 4) != 0;
+                int dictFlag = desc & 3;
+                if ((desc & 0x18) != 0) return OperationStatus.InvalidData;
+                pos = 5;
+                if (!single)
+                {
+                    if (buf.Length < pos + 1)
+                    {
+                        s.Started = true;
+                        s.PendingInput ??= new MemoryStream();
+                        s.PendingInput.Position = s.PendingInput.Length;
+                        byte[] tmp = source.ToArray();
+                        s.PendingInput.Write(tmp, 0, tmp.Length);
+                        bytesConsumed = source.Length;
+                        return OperationStatus.NeedMoreData;
+                    }
+                    byte wd = buf[pos++];
+                    int windowLog = 10 + (wd >> 3);
+                    int maxAllowed = s.Options.MaxWindowLog2 > 0 ? s.Options.MaxWindowLog2 : 27;
+                    if (windowLog > maxAllowed)
+                        throw new IOException($"Frame windowLog ({windowLog}) exceeds maxWindowLog2 ({maxAllowed}).");
+                }
+                int fcsSize = single ? (fcsFlag == 0 ? 1 : fcsFlag == 1 ? 2 : fcsFlag == 2 ? 4 : 8)
+                                     : (fcsFlag == 0 ? 0 : fcsFlag == 1 ? 2 : fcsFlag == 2 ? 4 : 8);
+                int dictSize = dictFlag == 0 ? 0 : dictFlag == 1 ? 1 : dictFlag == 2 ? 2 : 4;
+                if (buf.Length < pos + fcsSize + dictSize)
+                {
+                    s.Started = true;
+                    s.PendingInput ??= new MemoryStream();
+                    s.PendingInput.Position = s.PendingInput.Length;
+                    byte[] tmp = source.ToArray();
+                    s.PendingInput.Write(tmp, 0, tmp.Length);
+                    bytesConsumed = source.Length;
+                    return OperationStatus.NeedMoreData;
+                }
+                long declaredSize = -1;
+                if (fcsSize == 1) declaredSize = buf[pos];
+                else if (fcsSize == 2) declaredSize = BinaryPrimitives.ReadUInt16LittleEndian(buf.Slice(pos, 2)) + 256L;
+                else if (fcsSize == 4) declaredSize = BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(pos, 4));
+                else if (fcsSize == 8) { ulong v = BinaryPrimitives.ReadUInt64LittleEndian(buf.Slice(pos, 8)); if (v > long.MaxValue) return OperationStatus.InvalidData; declaredSize = (long)v; }
+                pos += fcsSize;
+                uint frameDictId = 0;
+                if (dictSize == 1) frameDictId = buf[pos];
+                else if (dictSize == 2) frameDictId = BinaryPrimitives.ReadUInt16LittleEndian(buf.Slice(pos, 2));
+                else if (dictSize == 4) frameDictId = BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(pos, 4));
+                pos += dictSize;
+                if (frameDictId != 0 && (s.Options.Dictionary is null || frameDictId != s.Options.Dictionary.Id))
+                    return OperationStatus.InvalidData;
+
+                var fstate = new ZstdFrameState();
+                if (s.PrefixSet)
+                {
+                    if (s.Prefix != null)
+                        fstate.History = s.Prefix;
+                }
+                else if (s.Options.Dictionary != null)
+                {
+                    ZstdBlockCodec.InitializeDictionary(fstate, s.Options.Dictionary.AsSpan().ToArray());
+                }
+                s.ActiveFrameState = fstate;
+                s.FrameHasChecksum = hasChecksum;
+                s.FrameDeclaredSize = declaredSize;
+                s.FrameDecodedSoFar = 0;
+                s.FrameOpen = true;
+            }
+
+            var state = s.ActiveFrameState!;
+            long declSize = s.FrameDeclaredSize;
+            bool frameHasChecksum = s.FrameHasChecksum;
+            var output = new ZstdByteBuffer(declSize > 0 && declSize < (1 << 20) ? (int)declSize : 4096);
             bool last = false;
             try
             {
                 while (!last)
                 {
-                    if (source.Length < pos + 3) return OperationStatus.NeedMoreData;
-                    int bh = source[pos] | (source[pos + 1] << 8) | (source[pos + 2] << 16);
+                    if (buf.Length < pos + 3)
+                    {
+                        if (output.Length > 0 && !frameHasChecksum && destination.Length >= output.Length)
+                        {
+                            output.Data.AsSpan(0, output.Length).CopyTo(destination);
+                            bytesWritten = output.Length;
+                            s.FrameDecodedSoFar += output.Length;
+                            int rem = buf.Length - pos;
+                            s.PendingInput?.SetLength(0);
+                            if (rem > 0)
+                            {
+                                s.PendingInput ??= new MemoryStream();
+                                byte[] rtmp = buf.Slice(pos, rem).ToArray();
+                                s.PendingInput.Write(rtmp, 0, rtmp.Length);
+                            }
+                            bytesConsumed = source.Length;
+                            s.Started = true;
+                            return OperationStatus.NeedMoreData;
+                        }
+                        s.Started = true;
+                        s.FrameOpen = false;
+                        s.PendingInput ??= new MemoryStream();
+                        s.PendingInput.Position = s.PendingInput.Length;
+                        byte[] tmp = source.ToArray();
+                        s.PendingInput.Write(tmp, 0, tmp.Length);
+                        bytesConsumed = source.Length;
+                        return OperationStatus.NeedMoreData;
+                    }
+                    int bh = buf[pos] | (buf[pos + 1] << 8) | (buf[pos + 2] << 16);
                     pos += 3;
                     last = (bh & 1) != 0;
                     int blockType = (bh >> 1) & 3;
@@ -840,14 +1248,34 @@ namespace System.IO.Compression
                     if (blockType == 3) return OperationStatus.InvalidData;
                     if (blockType == 0)
                     {
-                        if (source.Length < pos + blockSize) return OperationStatus.NeedMoreData;
-                        output.AddSpan(source.Slice(pos, blockSize));
+                        if (buf.Length < pos + blockSize)
+                        {
+                            s.Started = true;
+                            s.FrameOpen = false;
+                            s.PendingInput ??= new MemoryStream();
+                            s.PendingInput.Position = s.PendingInput.Length;
+                            byte[] tmp = source.ToArray();
+                            s.PendingInput.Write(tmp, 0, tmp.Length);
+                            bytesConsumed = source.Length;
+                            return OperationStatus.NeedMoreData;
+                        }
+                        output.AddSpan(buf.Slice(pos, blockSize));
                         pos += blockSize;
                     }
                     else if (blockType == 1)
                     {
-                        if (source.Length < pos + 1) return OperationStatus.NeedMoreData;
-                        byte value = source[pos++];
+                        if (buf.Length < pos + 1)
+                        {
+                            s.Started = true;
+                            s.FrameOpen = false;
+                            s.PendingInput ??= new MemoryStream();
+                            s.PendingInput.Position = s.PendingInput.Length;
+                            byte[] tmp = source.ToArray();
+                            s.PendingInput.Write(tmp, 0, tmp.Length);
+                            bytesConsumed = source.Length;
+                            return OperationStatus.NeedMoreData;
+                        }
+                        byte value = buf[pos++];
                         output.Ensure(blockSize);
                         int start = output.Length;
                         for (int i = 0; i < blockSize; i++) output.Data[start + i] = value;
@@ -855,32 +1283,58 @@ namespace System.IO.Compression
                     }
                     else
                     {
-                        if (source.Length < pos + blockSize) return OperationStatus.NeedMoreData;
-                        ZstdBlockCodec.DecodeCompressedBlock(source.Slice(pos, blockSize), output, state);
+                        if (buf.Length < pos + blockSize)
+                        {
+                            s.Started = true;
+                            s.FrameOpen = false;
+                            s.PendingInput ??= new MemoryStream();
+                            s.PendingInput.Position = s.PendingInput.Length;
+                            byte[] tmp = source.ToArray();
+                            s.PendingInput.Write(tmp, 0, tmp.Length);
+                            bytesConsumed = source.Length;
+                            return OperationStatus.NeedMoreData;
+                        }
+                        ZstdBlockCodec.DecodeCompressedBlock(buf.Slice(pos, blockSize), output, state);
                         pos += blockSize;
                     }
-                    if (declaredSize >= 0 && output.Length > declaredSize) return OperationStatus.InvalidData;
+                    if (declSize >= 0 && s.FrameDecodedSoFar + output.Length > declSize) return OperationStatus.InvalidData;
                 }
 
-                if (declaredSize >= 0 && output.Length != declaredSize) return OperationStatus.InvalidData;
-                if (hasChecksum)
+                if (declSize >= 0 && s.FrameDecodedSoFar + output.Length != declSize) return OperationStatus.InvalidData;
+                if (frameHasChecksum)
                 {
-                    if (source.Length < pos + 4) return OperationStatus.NeedMoreData;
-                    uint expected = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(pos, 4));
+                    if (buf.Length < pos + 4)
+                    {
+                        s.Started = true;
+                        s.FrameOpen = false;
+                        s.PendingInput ??= new MemoryStream();
+                        s.PendingInput.Position = s.PendingInput.Length;
+                        byte[] tmp = source.ToArray();
+                        s.PendingInput.Write(tmp, 0, tmp.Length);
+                        bytesConsumed = source.Length;
+                        return OperationStatus.NeedMoreData;
+                    }
+                    uint expected = BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(pos, 4));
                     if (expected != ZstandardEncoder.ComputeChecksum(output.Data.AsSpan(0, output.Length)))
                         return OperationStatus.InvalidData;
                     pos += 4;
                 }
-                bytesConsumed = pos;
                 if (destination.Length < output.Length)
                 {
-                    int n = destination.Length;
-                    output.Data.AsSpan(0, n).CopyTo(destination);
-                    bytesWritten = n;
+                    s.FrameOpen = false;
+                    bytesConsumed = 0;
+                    bytesWritten = 0;
                     return OperationStatus.DestinationTooSmall;
                 }
                 output.Data.AsSpan(0, output.Length).CopyTo(destination);
+                bytesConsumed = pos - priorLen;
+                if (bytesConsumed < 0) bytesConsumed = 0;
                 bytesWritten = output.Length;
+                s.PendingInput?.SetLength(0);
+                s.FrameOpen = false;
+                s.ActiveFrameState = null;
+                s.Started = true;
+                s.Finished = true;
                 return OperationStatus.Done;
             }
             catch (ZstdNeedMoreException)
@@ -899,25 +1353,42 @@ namespace System.IO.Compression
 
         public void Dispose()
         {
-            _disposed = true;
+            DecoderState s = GetState();
+            s.Disposed = true;
+            s.PendingInput?.Dispose();
+            s.PendingInput = null;
         }
 
         public void Reset()
         {
-            _disposed = false;
+            DecoderState s = GetState();
+            ThrowIfDisposed(s);
+            s.Started = false;
+            s.Finished = false;
+            s.FrameOpen = false;
+            s.FrameHasChecksum = false;
+            s.FrameDeclaredSize = -1;
+            s.FrameDecodedSoFar = 0;
+            s.ActiveFrameState = null;
+            s.PrefixSet = false;
+            s.Prefix = null;
+            s.PendingInput?.SetLength(0);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void ThrowIfDisposed()
+        private void ThrowIfDisposed(DecoderState s)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(s.Disposed, this);
         }
 
-        private static ZstandardDecompressionOptions CreateOptions(int windowLog, ZstandardDictionary? dictionary)
+        private static ZstandardDecompressionOptions CreateOptions(int maxWindowLog2, ZstandardDictionary? dictionary)
         {
+            if (maxWindowLog2 != 0 && (maxWindowLog2 < ZstandardDecompressionOptions.MinWindowLog2 || maxWindowLog2 > 31))
+                throw new ArgumentOutOfRangeException(nameof(maxWindowLog2));
             return new ZstandardDecompressionOptions
             {
-                WindowLog2 = windowLog,
+                WindowLog2 = maxWindowLog2 == 0 ? ZstandardDecompressionOptions.DefaultWindowLog2 : maxWindowLog2,
+                MaxWindowLog2 = maxWindowLog2,
                 Dictionary = dictionary
             };
         }

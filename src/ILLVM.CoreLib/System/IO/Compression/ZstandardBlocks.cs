@@ -1081,7 +1081,7 @@ namespace System.IO.Compression
             return -1;
         }
 
-        internal static bool TryCompressBlock(ReadOnlySpan<byte> block, out byte[] payload)
+        internal static bool TryCompressBlock(ReadOnlySpan<byte> block, out byte[] payload, byte[]? history = null)
         {
             payload = Array.Empty<byte>();
             int n = block.Length;
@@ -1094,37 +1094,86 @@ namespace System.IO.Compression
             int bestLen = 0;
             int bestLiteral = 0;
             int bestOffset = 0;
+            bool matchedHistory = false;
 
-            for (int i = 0; i + 4 <= n; i++)
+            if (history != null && history.Length >= 4)
             {
-                uint k = ((uint)block[i] << 24) | ((uint)block[i + 1] << 16) | ((uint)block[i + 2] << 8) | block[i + 3];
-                int h = (int)((k * 2654435761u) >> 19) & (hashSize - 1);
-                int prev = table[h];
-                if (prev >= 0 && keys[h] == k)
+                int histLen = history.Length;
+                int histStart = histLen > (1 << 18) ? histLen - (1 << 18) : 0;
+                for (int hi = histStart; hi + 4 <= histLen; hi++)
                 {
-                    int offset = i - prev;
-                    if (offset > 0 && offset <= (1 << 20))
+                    uint k = ((uint)history[hi] << 24) | ((uint)history[hi + 1] << 16) | ((uint)history[hi + 2] << 8) | history[hi + 3];
+                    int h = (int)((k * 2654435761u) >> 19) & (hashSize - 1);
+                    table[h] = hi;
+                    keys[h] = k;
+                }
+                for (int i = 0; i + 4 <= n; i++)
+                {
+                    uint k = ((uint)block[i] << 24) | ((uint)block[i + 1] << 16) | ((uint)block[i + 2] << 8) | block[i + 3];
+                    int h = (int)((k * 2654435761u) >> 19) & (hashSize - 1);
+                    int prev = table[h];
+                    if (prev >= 0 && keys[h] == k)
                     {
-                        int len = 4;
-                        while (i + len < n && block[prev + len] == block[i + len])
+                        int offset = i + (histLen - prev);
+                        if (offset > 0 && offset <= (1 << 20))
                         {
-                            len++;
-                            if (len > 65540) break;
-                        }
-                        if (len > bestLen)
-                        {
-                            bestLen = len;
-                            bestLiteral = i;
-                            bestOffset = offset;
-                            if (len >= n - i) break;
+                            int len = 4;
+                            while (i + len < n)
+                            {
+                                int srcIdx = prev + len;
+                                byte srcByte = srcIdx < histLen ? history[srcIdx] : block[srcIdx - histLen];
+                                if (srcByte != block[i + len]) break;
+                                len++;
+                                if (len > 65540) break;
+                            }
+                            if (len > bestLen)
+                            {
+                                bestLen = len;
+                                bestLiteral = i;
+                                bestOffset = offset;
+                                matchedHistory = true;
+                                if (len >= n - i) break;
+                            }
                         }
                     }
                 }
-                table[h] = i;
-                keys[h] = k;
+                for (int i = 0; i < hashSize; i++) table[i] = -1;
             }
 
-            if (bestLen < 20) return false;
+            if (!matchedHistory || bestLen < 20)
+            {
+                for (int i = 0; i + 4 <= n; i++)
+                {
+                    uint k = ((uint)block[i] << 24) | ((uint)block[i + 1] << 16) | ((uint)block[i + 2] << 8) | block[i + 3];
+                    int h = (int)((k * 2654435761u) >> 19) & (hashSize - 1);
+                    int prev = table[h];
+                    if (prev >= 0 && keys[h] == k)
+                    {
+                        int offset = i - prev;
+                        if (offset > 0 && offset <= (1 << 20))
+                        {
+                            int len = 4;
+                            while (i + len < n && block[prev + len] == block[i + len])
+                            {
+                                len++;
+                                if (len > 65540) break;
+                            }
+                            if (len > bestLen)
+                            {
+                                bestLen = len;
+                                bestLiteral = i;
+                                bestOffset = offset;
+                                matchedHistory = false;
+                                if (len >= n - i) break;
+                            }
+                        }
+                    }
+                    table[h] = i;
+                    keys[h] = k;
+                }
+            }
+
+            if (bestLen < (matchedHistory ? 8 : 20)) return false;
             int literalCount = n - bestLen;
             int literalLenCode = EncodeLiteralLength((uint)bestLiteral, out int llExtraBits, out uint llExtra);
             int matchLenCode = EncodeMatchLength((uint)bestLen, out int mlExtraBits, out uint mlExtra);
@@ -1139,7 +1188,7 @@ namespace System.IO.Compression
 
             int litHeaderLen = literalCount <= 31 ? 1 : literalCount <= 4095 ? 2 : 3;
             int totalLen = litHeaderLen + literalCount + 1 + 1 + 3 + bitstream.Length;
-            if (totalLen >= n) return false;
+            if (!matchedHistory && totalLen >= n) return false;
             if (totalLen > 131072) return false;
 
             byte[] result = new byte[totalLen];
