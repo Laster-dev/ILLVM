@@ -231,6 +231,7 @@ namespace System.Security.Cryptography
         private readonly int _rateBytes;
         private readonly byte _domainSeparator;
         private bool _squeezed;
+        private int _squeezeOffset;
 
         public KeccakSpongeState(int rateBytes, byte domainSeparator)
         {
@@ -240,6 +241,27 @@ namespace System.Security.Cryptography
             _rateBytes = rateBytes;
             _domainSeparator = domainSeparator;
             _squeezed = false;
+            _squeezeOffset = 0;
+        }
+
+        private KeccakSpongeState(ulong[] state, byte[] buffer, int bufferCount, int rateBytes, byte domainSeparator, bool squeezed, int squeezeOffset)
+        {
+            _state = state;
+            _buffer = buffer;
+            _bufferCount = bufferCount;
+            _rateBytes = rateBytes;
+            _domainSeparator = domainSeparator;
+            _squeezed = squeezed;
+            _squeezeOffset = squeezeOffset;
+        }
+
+        public readonly KeccakSpongeState Clone()
+        {
+            ulong[] stateCopy = new ulong[_state.Length];
+            Array.Copy(_state, stateCopy, _state.Length);
+            byte[] bufferCopy = new byte[_buffer.Length];
+            Array.Copy(_buffer, bufferCopy, _buffer.Length);
+            return new KeccakSpongeState(stateCopy, bufferCopy, _bufferCount, _rateBytes, _domainSeparator, _squeezed, _squeezeOffset);
         }
 
         public void Reset()
@@ -248,6 +270,7 @@ namespace System.Security.Cryptography
             Array.Clear(_buffer);
             _bufferCount = 0;
             _squeezed = false;
+            _squeezeOffset = 0;
         }
 
         public void AppendData(ReadOnlySpan<byte> source)
@@ -314,6 +337,8 @@ namespace System.Security.Cryptography
                 Keccak1600.AbsorbBlock(_state, block[..rate], rate);
                 _bufferCount = 0;
                 _squeezed = true;
+                _squeezeOffset = 0;
+                Keccak1600.ExtractBlock(_state, _buffer.AsSpan(0, rate), rate);
             }
 
             Span<ulong> workingState = stackalloc ulong[25];
@@ -336,6 +361,48 @@ namespace System.Security.Cryptography
 
             workingState.Clear();
             outBlock.Clear();
+        }
+
+        public void Squeeze(Span<byte> destination)
+        {
+            int rate = _rateBytes;
+
+            if (!_squeezed)
+            {
+                Span<byte> block = stackalloc byte[200];
+                block[..rate].Clear();
+                if (_bufferCount > 0)
+                {
+                    _buffer.AsSpan(0, _bufferCount).CopyTo(block);
+                }
+
+                block[_bufferCount] ^= _domainSeparator;
+                block[rate - 1] ^= 0x80;
+
+                Keccak1600.AbsorbBlock(_state, block[..rate], rate);
+                _bufferCount = 0;
+                _squeezed = true;
+                _squeezeOffset = 0;
+                Keccak1600.ExtractBlock(_state, _buffer.AsSpan(0, rate), rate);
+                block.Clear();
+            }
+
+            int outOffset = 0;
+            while (outOffset < destination.Length)
+            {
+                if (_squeezeOffset == rate)
+                {
+                    Keccak1600.Permute(_state);
+                    Keccak1600.ExtractBlock(_state, _buffer.AsSpan(0, rate), rate);
+                    _squeezeOffset = 0;
+                }
+
+                int available = rate - _squeezeOffset;
+                int chunk = Math.Min(destination.Length - outOffset, available);
+                _buffer.AsSpan(_squeezeOffset, chunk).CopyTo(destination.Slice(outOffset, chunk));
+                _squeezeOffset += chunk;
+                outOffset += chunk;
+            }
         }
     }
 
@@ -660,6 +727,11 @@ namespace System.Security.Cryptography
             _sponge = new KeccakSpongeState(RateBytes, DomainSeparator);
         }
 
+        private Shake128(KeccakSpongeState sponge)
+        {
+            _sponge = sponge;
+        }
+
         public void AppendData(byte[] source)
         {
             ArgumentNullException.ThrowIfNull(source);
@@ -756,6 +828,11 @@ namespace System.Security.Cryptography
         public Shake256()
         {
             _sponge = new KeccakSpongeState(RateBytes, DomainSeparator);
+        }
+
+        private Shake256(KeccakSpongeState sponge)
+        {
+            _sponge = sponge;
         }
 
         public void AppendData(byte[] source)

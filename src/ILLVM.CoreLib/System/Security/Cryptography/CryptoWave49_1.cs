@@ -4,6 +4,7 @@ using System;
 using System.Buffers;
 using System.Formats.Asn1;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
@@ -353,9 +354,20 @@ namespace System.Security.Cryptography
 
     public partial class Shake256
     {
-        public Shake256 Clone() => throw new PlatformNotSupportedException("Shake256 streaming state cloning is not supported.");
+        public Shake256 Clone()
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return new Shake256(_sponge.Clone());
+        }
 
-        public byte[] Read(int outputLength) => throw new PlatformNotSupportedException("Shake256 incremental squeeze Read is not supported.");
+        public byte[] Read(int outputLength)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            byte[] output = new byte[outputLength];
+            _sponge.Squeeze(output);
+            return output;
+        }
 
         public static async ValueTask HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
         {
@@ -469,17 +481,63 @@ namespace System.Security.Cryptography
     {
         public partial class SubjectAlternativeNameBuilder
         {
-            public void AddRegisteredId(string oid) =>
-                throw new PlatformNotSupportedException();
+            public void AddRegisteredId(string oid)
+            {
+                if (string.IsNullOrEmpty(oid))
+                    throw new ArgumentException("OID cannot be null or empty.", nameof(oid));
+
+                byte[] oidTlv = Asn1Helper.EncodeOid(oid);
+                oidTlv[0] = 0x88; // RFC 5280 GeneralName registeredID [8] IMPLICIT OBJECT IDENTIFIER
+                _entries.Add(oidTlv);
+            }
         }
 
         public partial class X500DistinguishedNameBuilder
         {
-            public void Add(Oid oid, string value, UniversalTagNumber? stringEncodingType = null) =>
-                throw new PlatformNotSupportedException();
+            public void Add(Oid oid, string value, UniversalTagNumber? stringEncodingType = null)
+            {
+                ArgumentNullException.ThrowIfNull(oid);
+                ArgumentNullException.ThrowIfNull(value);
 
-            public void Add(string oid, string value, UniversalTagNumber? stringEncodingType = null) =>
-                throw new PlatformNotSupportedException();
+                byte tag;
+                byte[] valBytes;
+                switch (stringEncodingType)
+                {
+                    case null:
+                    case UniversalTagNumber.UTF8String:
+                        tag = Asn1Helper.TagUtf8String;
+                        valBytes = Encoding.UTF8.GetBytes(value);
+                        break;
+                    case UniversalTagNumber.PrintableString:
+                        tag = 0x13;
+                        valBytes = Encoding.ASCII.GetBytes(value);
+                        break;
+                    case UniversalTagNumber.IA5String:
+                        tag = 0x16;
+                        valBytes = Encoding.ASCII.GetBytes(value);
+                        break;
+                    case UniversalTagNumber.BMPString:
+                        tag = 0x1E;
+                        valBytes = Encoding.BigEndianUnicode.GetBytes(value);
+                        break;
+                    case UniversalTagNumber.T61String:
+                        tag = 0x14;
+                        valBytes = Encoding.ASCII.GetBytes(value);
+                        break;
+                    default:
+                        throw new ArgumentException($"Unsupported UniversalTagNumber '{stringEncodingType}' for X.500 distinguished name.", nameof(stringEncodingType));
+                }
+
+                byte[] oidBytes = Asn1Helper.EncodeOid(oid.Value);
+                byte[] atv = Asn1Helper.EncodeSequence(oidBytes, Asn1Helper.EncodeTlv(tag, valBytes));
+                _rdns.Add(Asn1Helper.EncodeSet(atv));
+            }
+
+            public void Add(string oid, string value, UniversalTagNumber? stringEncodingType = null)
+            {
+                ArgumentNullException.ThrowIfNull(oid);
+                Add(new Oid(oid), value, stringEncodingType);
+            }
         }
 
         public partial class X509Chain

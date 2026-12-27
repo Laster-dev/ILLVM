@@ -254,13 +254,25 @@ namespace System.Security.Cryptography
     public partial class Shake128
     {
         public Shake128 Clone()
-            => throw new PlatformNotSupportedException("Shake128 streaming state cloning is not supported.");
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return new Shake128(_sponge.Clone());
+        }
 
         public byte[] Read(int outputLength)
-            => throw new PlatformNotSupportedException("Shake128 incremental squeeze Read is not supported.");
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            byte[] output = new byte[outputLength];
+            _sponge.Squeeze(output);
+            return output;
+        }
 
         public void Read(Span<byte> output)
-            => throw new PlatformNotSupportedException("Shake128 incremental squeeze Read is not supported.");
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _sponge.Squeeze(output);
+        }
 
         public static async ValueTask HashDataAsync(Stream source, Memory<byte> destination, CancellationToken cancellationToken = default)
         {
@@ -326,7 +338,10 @@ namespace System.Security.Cryptography
     public partial class Shake256
     {
         public void Read(Span<byte> output)
-            => throw new PlatformNotSupportedException("Shake256 incremental squeeze Read is not supported.");
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _sponge.Squeeze(output);
+        }
     }
 
     public partial class ToBase64Transform
