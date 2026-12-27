@@ -1,0 +1,496 @@
+using System.Diagnostics;
+using ILLVM.Tests.Framework;
+using static ILLVM.Tests.Framework.TestHarness;
+
+namespace ILLVM.Tests.Suites;
+
+public static class ThreadingAndAsyncTests
+{
+    [IllvmTest("async", Name = "Phase5ThreadingAndTcpSockets", Order = 600)]
+    public static void TestPhase5ThreadingAndTcpSockets()
+    {
+        const string code = """
+            using System;
+            using System.Net.Sockets;
+            using System.Threading;
+            using System.Runtime;
+
+            public class SharedState
+            {
+                public int AtomicCounter;
+                public int LockedCounter;
+                public Lock Guard;
+
+                public SharedState()
+                {
+                    Guard = new Lock();
+                }
+
+                public void Worker()
+                {
+                    for (int i = 0; i < 2000; i++)
+                    {
+                        Interlocked.Increment(ref AtomicCounter);
+                    }
+                    for (int i = 0; i < 500; i++)
+                    {
+                        using (Guard.EnterScope())
+                        {
+                            LockedCounter = LockedCounter + 1;
+                        }
+                    }
+                }
+            }
+
+            public class EchoServer
+            {
+                private TcpListener _listener;
+                public string Received;
+
+                public EchoServer(TcpListener listener)
+                {
+                    _listener = listener;
+                }
+
+                public void ServeOne()
+                {
+                    using (TcpClient client = _listener.AcceptTcpClient())
+                    {
+                        Received = client.ReceiveText(256);
+                        client.SendText("ECHO:" + Received);
+                    }
+                }
+            }
+
+            public static class Phase5Program
+            {
+                private static void RunAll()
+                {
+                    // 1. 4 线程并发 Interlocked + SRWLOCK + 原子 ARC
+                    SharedState state = new SharedState();
+                    Thread[] threads = new Thread[4];
+                    for (int i = 0; i < 4; i++)
+                    {
+                        threads[i] = new Thread(state.Worker);
+                        threads[i].Start();
+                    }
+                    for (int i = 0; i < 4; i++)
+                    {
+                        threads[i].Join();
+                    }
+                    Console.WriteLine($"Threads={state.AtomicCounter},{state.LockedCounter},{Thread.CurrentThreadId > 0}");
+
+                    // 2. 双线程本地 TCP 服务端/客户端回环通信（纯 Winsock，零 CRT）
+                    using (TcpListener listener = new TcpListener(19876))
+                    {
+                        listener.Start();
+                        EchoServer server = new EchoServer(listener);
+                        Thread srvThread = new Thread(server.ServeOne);
+                        srvThread.Start();
+
+                        string reply;
+                        using (TcpClient client = new TcpClient("127.0.0.1", 19876))
+                        {
+                            client.SendText("ILLVM-TCP");
+                            reply = client.ReceiveText(256);
+                        }
+                        srvThread.Join();
+                        Console.WriteLine($"Tcp={server.Received},{reply}");
+                    }
+                }
+
+                public static int Main()
+                {
+                    RunAll();
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_p5_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Phase5Test", code);
+            var exe = Path.Combine(tempDir, "Phase5Test.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Phase5 compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Phase5Test.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Phase5 native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Phase5 zero ARC memory leaks across threads", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}\nSTDOUT:\n{runOut}");
+            Assert("Phase5 4-thread Interlocked(8000) + Lock(2000)", runOut.Contains("Threads=8000,2000,True"), runOut);
+            Assert("Phase5 TCP loopback server/client", runOut.Contains("Tcp=ILLVM-TCP,ECHO:ILLVM-TCP"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [IllvmTest("async", Name = "Module6ThreadingPrimitives", Order = 610)]
+    public static void TestModule6ThreadingPrimitives()
+    {
+        var code = """
+            using System;
+            using System.Threading;
+
+            public static class Program
+            {
+                private static ManualResetEventSlim s_ready;
+                private static AutoResetEvent s_step;
+                private static Mutex s_mutex;
+                private static long s_atomic64;
+                private static int s_shared;
+
+                private static void Worker()
+                {
+                    s_ready.Wait();
+                    for (int i = 0; i < 200; i++)
+                    {
+                        Interlocked.Increment(ref s_atomic64);
+                        s_mutex.WaitOne();
+                        s_shared++;
+                        s_mutex.ReleaseMutex();
+                    }
+                    s_step.Set();
+                }
+
+                public static int Main()
+                {
+                    // 1. ManualResetEventSlim + AutoResetEvent + Mutex + 64-bit Interlocked
+                    s_ready = new ManualResetEventSlim(false);
+                    s_step = new AutoResetEvent(false);
+                    s_mutex = new Mutex(false);
+                    s_atomic64 = 0;
+                    s_shared = 0;
+
+                    var t1 = new Thread(Worker);
+                    var t2 = new Thread(Worker);
+                    t1.Start();
+                    t2.Start();
+
+                    bool timedOutBeforeSet = !s_ready.Wait(10);
+                    s_ready.Set();
+
+                    s_step.WaitOne();
+                    s_step.WaitOne();
+                    t1.Join();
+                    t2.Join();
+                    Console.WriteLine($"Sync={timedOutBeforeSet},{Interlocked.Read(ref s_atomic64)},{s_shared}");
+
+                    s_ready.Dispose(); s_ready = null;
+                    s_step.Dispose(); s_step = null;
+                    s_mutex.Dispose(); s_mutex = null;
+
+                    // 2. SemaphoreSlim + Lock.TryEnter + Volatile
+                    using var sem = new SemaphoreSlim(2, 2);
+                    bool w1 = sem.Wait(0);
+                    bool w2 = sem.Wait(0);
+                    bool w3 = sem.Wait(0); // false (count == 0)
+                    sem.Release(2);
+                    int cntAfter = sem.CurrentCount;
+
+                    using var lk = new Lock();
+                    bool tryOk = lk.TryEnter();
+                    if (tryOk) lk.Exit();
+                    int vSlot = 0;
+                    Volatile.Write(ref vSlot, 77);
+                    Console.WriteLine($"Sem={w1},{w2},{w3},{cntAfter},TryLock={tryOk},Vol={Volatile.Read(ref vSlot)}");
+
+                    // 3. CancellationTokenSource + OperationCanceledException
+                    using var cts = new CancellationTokenSource();
+                    var token = cts.Token;
+                    bool beforeCancel = token.IsCancellationRequested;
+                    cts.Cancel();
+                    bool caught = false;
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        caught = true;
+                    }
+                    Console.WriteLine($"Cancel={beforeCancel},{token.IsCancellationRequested},{caught}");
+                    return 0;
+                }
+            }
+            """;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "illvm_test_m6_thr_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dll = BuildCSharpToIL(tempDir, "Module6ThrTest", code);
+            var exe = Path.Combine(tempDir, "Module6ThrTest.exe");
+
+            var (ccCode, ccOut, ccErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+            Assert("Module6 Threading compile succeeds", ccCode == 0, $"Exit={ccCode}\nOUT:\n{ccOut}\nERR:\n{ccErr}");
+            if (ccCode != 0) return;
+
+            var exeSize = new FileInfo(exe).Length;
+            Console.WriteLine($"  [Info] Module6ThrTest.exe size = {exeSize} bytes");
+
+            var (runCode, runOut, runErr) = RunProcess(exe, "", workingDir: tempDir);
+            Assert("Module6 Threading native exe exits 0", runCode == 0, $"Exit={runCode}\nOUT:\n{runOut}\nERR:\n{runErr}");
+            Assert("Module6 Threading zero ARC memory leaks", !runErr.Contains("MEMORY LEAK"), $"STDERR:\n{runErr}");
+            Assert("Module6 ManualResetEventSlim + AutoResetEvent + Mutex + Interlocked64", runOut.Contains("Sync=True,400,400"), runOut);
+            Assert("Module6 SemaphoreSlim + Lock.TryEnter + Volatile", runOut.Contains("Sem=True,True,False,2,TryLock=True,Vol=77"), runOut);
+            Assert("Module6 CancellationTokenSource + OperationCanceledException", runOut.Contains("Cancel=False,True,True"), runOut);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [IllvmTest("async", Name = "AsyncPhase1AndPhase2", Order = 620)]
+    public static void TestAsyncPhase1AndPhase2()
+    {
+        Console.WriteLine("\n--- Test: Async Phase 1 & Phase 2 (async/await + Task/ValueTask + Symmetric Transfer + TaskScope + Zero-Pin Win32 IOCP File & Socket) ---");
+        const string code = """
+            using System;
+            using System.Collections.Generic;
+            using System.IO;
+            using System.Net;
+            using System.Net.Sockets;
+            using System.Runtime;
+            using System.Text;
+            using System.Threading;
+            using System.Threading.Channels;
+            using System.Threading.Tasks;
+
+            public sealed class AsyncResource : IAsyncDisposable
+            {
+                public bool Disposed;
+                public async ValueTask DisposeAsync()
+                {
+                    await Task.Delay(5);
+                    Disposed = true;
+                }
+            }
+
+            public static class TestProgram
+            {
+                private static async ValueTask<int> SyncFastPathAsync(int x)
+                {
+                    return x * 2;
+                }
+
+                private static async Task<int> ComputeNestedAsync(int a, int b)
+                {
+                    await Task.Delay(10);
+                    int r1 = await Task.Run(() => a * 10);
+                    int r2 = await SyncFastPathAsync(b);
+                    return r1 + r2;
+                }
+
+                private static async Task ThrowAsync()
+                {
+                    await Task.Delay(5);
+                    throw new InvalidOperationException("async-boom");
+                }
+
+                private static async Task<bool> TestExceptionsAndCancelAsync()
+                {
+                    bool caught = false;
+                    bool finallyRan = false;
+                    try
+                    {
+                        await ThrowAsync();
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        caught = ex.Message == "async-boom";
+                    }
+                    finally
+                    {
+                        finallyRan = true;
+                    }
+
+                    using var cts = new CancellationTokenSource();
+                    Task delayed = Task.Delay(5000, cts.Token);
+                    cts.Cancel();
+                    bool canceled = false;
+                    try
+                    {
+                        await delayed;
+                    }
+                    catch (TaskCanceledException)
+                    {
+                        canceled = true;
+                    }
+                    return caught && finallyRan && canceled;
+                }
+
+                private static async Task<bool> TestSymmetricTransferAsync()
+                {
+                    // 2000 chained continuations via TaskCompletionSource + Task.Yield
+                    int sum = 0;
+                    for (int i = 0; i < 2000; i++)
+                    {
+                        var tcs = new TaskCompletionSource<int>();
+                        tcs.SetResult(1);
+                        sum += await tcs.Task;
+                    }
+                    return sum == 2000;
+                }
+
+                private static async Task<bool> TestWhenAllAndDisposeAsync()
+                {
+                    Task<int> t1 = ComputeNestedAsync(1, 2); // 14
+                    Task<int> t2 = ComputeNestedAsync(3, 4); // 38
+                    int[] arr = await Task.WhenAll(t1, t2);
+                    bool whenAllOk = arr.Length == 2 && arr[0] == 14 && arr[1] == 38;
+
+                    var res = new AsyncResource();
+                    await using (res)
+                    {
+                        await Task.Yield();
+                    }
+
+                    int scopeCounter = 0;
+                    using (var scope = new TaskScope())
+                    {
+                        scope.Run(_ => Interlocked.Increment(ref scopeCounter));
+                        scope.Run(_ => Interlocked.Increment(ref scopeCounter));
+                        scope.WaitAll();
+                    }
+                    return whenAllOk && res.Disposed && scopeCounter == 2;
+                }
+
+                private static async Task<bool> TestIocpAsyncFileAsync(string dir)
+                {
+                    string path = Path.Combine(dir, "异步IOCP_中文测试.txt");
+                    string expected = "ILLVM Zero-Pin Win32 IOCP 异步文件读写测试!";
+                    await File.WriteAllTextAsync(path, expected);
+                    string actual = await File.ReadAllTextAsync(path);
+                    File.Delete(path);
+                    return actual == expected;
+                }
+
+                private static async Task<bool> TestIocpAsyncTcpAsync()
+                {
+                    int port = 18765;
+                    using var listener = new TcpListener(IPAddress.Loopback, port);
+                    listener.Start();
+
+                    Task<string> serverTask = Task.Run(async () =>
+                    {
+                        using TcpClient srv = await listener.AcceptTcpClientAsync();
+                        NetworkStream ns = srv.GetStream();
+                        byte[] buf = new byte[128];
+                        int n = await ns.ReadAsync(buf, 0, buf.Length);
+                        string msg = Encoding.UTF8.GetString(buf, 0, n);
+                        byte[] reply = Encoding.UTF8.GetBytes("ECHO:" + msg);
+                        await ns.WriteAsync(reply, 0, reply.Length);
+                        return msg;
+                    });
+
+                    await Task.Delay(20);
+                    string clientReply;
+                    using (var client = new TcpClient())
+                    {
+                        await client.ConnectAsync(IPAddress.Loopback, port);
+                        NetworkStream ns = client.GetStream();
+                        byte[] sendBytes = Encoding.UTF8.GetBytes("你好IOCP");
+                        await ns.WriteAsync(sendBytes, 0, sendBytes.Length);
+                        byte[] recvBuf = new byte[128];
+                        int n = await ns.ReadAsync(recvBuf, 0, recvBuf.Length);
+                        clientReply = Encoding.UTF8.GetString(recvBuf, 0, n);
+                    }
+
+                    string srvGot = await serverTask;
+                    listener.Stop();
+                    return srvGot == "你好IOCP" && clientReply == "ECHO:你好IOCP";
+                }
+
+                private static async IAsyncEnumerable<int> GenerateAsync(int n)
+                {
+                    for (int i = 1; i <= n; i++)
+                    {
+                        await Task.Delay(2);
+                        yield return i * 10;
+                    }
+                }
+
+                private static async Task<bool> TestAsyncEnumerableAndChannelAsync()
+                {
+                    int sum1 = 0;
+                    await foreach (int v in GenerateAsync(4))
+                    {
+                        sum1 += v; // 10+20+30+40 = 100
+                    }
+
+                    var ch = Channel.CreateUnbounded<int>();
+                    Task producer = Task.Run(async () =>
+                    {
+                        for (int i = 1; i <= 5; i++)
+                        {
+                            await ch.Writer.WriteAsync(i);
+                            await Task.Delay(2);
+                        }
+                        ch.Writer.Complete();
+                    });
+
+                    int sum2 = 0;
+                    await foreach (int item in ch.Reader.ReadAllAsync())
+                    {
+                        sum2 += item; // 1+2+3+4+5 = 15
+                    }
+                    await producer;
+
+                    bool contRan = false;
+                    await Task.Delay(5).ContinueWith(_ => { contRan = true; });
+                    return sum1 == 100 && sum2 == 15 && contRan;
+                }
+
+                private static async Task RunAllAsync(string dir)
+                {
+                    // Warm up ValueTask sync path & check 0 heap allocations
+                    int warm = await SyncFastPathAsync(10);
+                    long before = Arc.LiveObjectCount();
+                    int fast = await SyncFastPathAsync(21);
+                    long after = Arc.LiveObjectCount();
+                    bool fastZeroAlloc = (warm == 20 && fast == 42 && (after - before == 0));
+
+                    bool okEx = await TestExceptionsAndCancelAsync();
+                    bool okSym = await TestSymmetricTransferAsync();
+                    bool okAll = await TestWhenAllAndDisposeAsync();
+                    bool okFile = await TestIocpAsyncFileAsync(dir);
+                    bool okTcp = await TestIocpAsyncTcpAsync();
+                    bool okStream = await TestAsyncEnumerableAndChannelAsync();
+                    Console.WriteLine("ASYNC_P1P2=" + fastZeroAlloc.ToString() + "," + okEx.ToString() + "," + okSym.ToString() + "," + okAll.ToString() + "," + okFile.ToString() + "," + okTcp.ToString() + "," + okStream.ToString());
+                }
+
+                public static int Main(string[] args)
+                {
+                    Console.OutputEncoding = Encoding.UTF8;
+                    RunAllAsync(args[0]).Wait();
+                    return 0;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_AsyncPhase12Test");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "AsyncPhase12Test", code);
+        var exe = Path.Combine(dir, "AsyncPhase12Test.exe");
+        var (cCode, cOut, cErr) = RunProcess(CompilerExe, $"\"{dll}\" -o \"{exe}\" --runtime \"{RuntimeDir}\" --debug-arc");
+        Assert("AsyncPhase12 compile succeeds", cCode == 0 && File.Exists(exe), $"exit={cCode}\n{cOut}\n{cErr}");
+        if (cCode != 0) return;
+
+        Console.WriteLine($"  [Info] AsyncPhase12Test.exe size = {new FileInfo(exe).Length} bytes");
+        var (rCode, rBytes, rErr) = RunProcessRaw(exe, $"\"{dir}\"", stdinBytes: null);
+        string rOut = System.Text.Encoding.UTF8.GetString(rBytes);
+        Assert("AsyncPhase12 native exe exits 0", rCode == 0, $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+        Assert("AsyncPhase12 zero ARC memory leaks (--debug-arc)", !rErr.Contains("MEMORY LEAK"), $"STDERR:\n{rErr}");
+        Assert("AsyncPhase12 ValueTask0Alloc + EH/Cancel + SymTransfer + WhenAll/Scope + IOCP File/TCP + IAsyncEnumerable/Channel",
+            rOut.Contains("ASYNC_P1P2=True,True,True,True,True,True,True"), $"OUT:\n{rOut}\nERR:\n{rErr}");
+    }
+
+}
