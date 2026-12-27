@@ -55,11 +55,6 @@ public static class GenericCanonAnalyzer
         {
             if (!HasCanonicalizableGenericArg(spec)) continue;
             if (delegateTargets.Contains(sym)) continue;
-            if (ownership != null && ownership.GroupRcTypes.Count > 0)
-            {
-                var declSpec = new SpecializedType(spec.Definition.DeclaringType, spec.TypeArgs);
-                if (ownership.IsGroupRcType(declSpec)) continue;
-            }
 
             var def = spec.Definition;
             if (!def.HasBody || def.IsPInvokeImpl || ReachabilityAnalyzer.HasDllImportAttribute(def)) continue;

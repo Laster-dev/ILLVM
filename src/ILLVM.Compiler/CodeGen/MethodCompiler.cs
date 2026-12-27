@@ -60,6 +60,7 @@ public sealed class MethodCompiler
     private bool[] _borrowedArgs = [];
     private bool[] _argHasAlloca = [];
     private bool[] _addressTakenLocals = [];
+    private Dictionary<int, List<StackSlot>>? _currentEntryStacks;
     private readonly HashSet<string> _usedTargetFeatures = new(StringComparer.Ordinal);
 
     private bool ConsumeVolatile() { var v = _isVolatile; _isVolatile = false; return v; }
@@ -122,11 +123,39 @@ public sealed class MethodCompiler
         var body = def.Body;
         var instructions = body.Instructions;
 
+        // 若方法本身是被常量折叠的 [FeatureSwitchDefinition] / OperatingSystem.Is*() getter，直接发射常量返回体
+        if (_mod.FeatureSwitches?.TryEvaluateConstantBoolCall(def) is bool foldedGetterVal)
+        {
+            _funcs.Clear();
+            bool isExportedFolded = def.CustomAttributes.Any(a => a.AttributeType.Name == "UnmanagedCallersOnlyAttribute");
+            if (!isExportedFolded)
+                paramDefs.Add("ptr swifterror %eh.err");
+            string linkageFolded = isExportedFolded ? "" : "internal ";
+            bool canUnnamedFolded = !isExportedFolded && (_mod.DelegateTargetSymbols == null || !_mod.DelegateTargetSymbols.Contains(fnName));
+            string unnamedFolded = canUnnamedFolded ? " unnamed_addr" : "";
+            string fnAttrsFolded = _optLevel switch
+            {
+                "-Oz" => " minsize optsize nounwind",
+                "-Os" => " optsize nounwind",
+                _ => " nounwind"
+            };
+            _funcs.AppendLine($"define {linkageFolded}{retType} @{fnName}({string.Join(", ", paramDefs)}){unnamedFolded}{fnAttrsFolded} {{");
+            _funcs.AppendLine("entry:");
+            _funcs.AppendLine($"  ret {retType} {(foldedGetterVal ? 1 : 0)}");
+            _funcs.AppendLine("}");
+            _funcs.AppendLine();
+            _mod.Funcs.Append(_funcs);
+            return;
+        }
+
+        var reachableOffsets = _mod.FeatureSwitches?.ComputeReachableOffsets(def);
+
         // 1. 识别所有基本块入口偏移量（包含 try/catch/finally 边界）
         var leaders = CollectBasicBlockLeaders(instructions, handlers);
 
-        // 2. 通过工作表算法分析每个可达指令的评估栈状态
-        var entryStacks = AnalyzeStackTypes(method, handlers, out var usedStackSlots);
+        // 2. 通过工作表算法分析每个可达指令的评估栈状态（与 ReachabilityAnalyzer 共享死分支剪枝结果）
+        var entryStacks = AnalyzeStackTypes(method, handlers, reachableOffsets, out var usedStackSlots);
+        _currentEntryStacks = entryStacks;
         if (_hasCatchHandlers)
             usedStackSlots.Add((0, new StackSlot("ptr", true)));
 
@@ -3114,6 +3143,13 @@ public sealed class MethodCompiler
         var resolved = methodRef.Resolve()
             ?? throw new InvalidOperationException($"Cannot resolve method '{methodRef.FullName}'.");
 
+        // 编译期折叠 [FeatureSwitchDefinition] / OperatingSystem.Is*() 调用为常量 i32 0/1，无函数调用开销
+        if (_mod.FeatureSwitches?.TryEvaluateConstantBoolCall(resolved) is bool foldedCallVal)
+        {
+            Push(stack, new StackSlot("i32", false), foldedCallVal ? "1" : "0");
+            return false;
+        }
+
         var concreteDecl = ctx.Substitute(methodRef.DeclaringType);
         var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
         TypeReference[] methodArgs = methodRef is GenericInstanceMethod gim
@@ -5454,6 +5490,21 @@ public sealed class MethodCompiler
         var target = (Instruction)instr.Operand;
         var nextOffset = instr.Next.Offset;
         var (val, slot) = Pop(stack);
+        bool targetLive = _currentEntryStacks == null || _currentEntryStacks.ContainsKey(target.Offset);
+        bool nextLive = _currentEntryStacks == null || _currentEntryStacks.ContainsKey(nextOffset);
+        if (!targetLive || !nextLive)
+        {
+            if (slot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {val})");
+            MaterializeBorrowedStack(stack);
+            if (targetLive)
+                _funcs.AppendLine($"  br label %bb_{target.Offset:X}");
+            else if (nextLive)
+                _funcs.AppendLine($"  br label %bb_{nextOffset:X}");
+            else
+                _funcs.AppendLine("  unreachable");
+            return true;
+        }
+
         var cond = NextTemp();
         if (slot.LlvmType == "ptr")
             _funcs.AppendLine($"  {cond} = icmp {(branchIfTrue ? "ne" : "eq")} ptr {val}, null");
@@ -5474,6 +5525,22 @@ public sealed class MethodCompiler
         var nextOffset = instr.Next.Offset;
         var (rhs, rhsSlot) = Pop(stack);
         var (lhs, lhsSlot) = Pop(stack);
+        bool targetLive = _currentEntryStacks == null || _currentEntryStacks.ContainsKey(target.Offset);
+        bool nextLive = _currentEntryStacks == null || _currentEntryStacks.ContainsKey(nextOffset);
+        if (!targetLive || !nextLive)
+        {
+            if (lhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {lhs})");
+            if (rhsSlot.IsArc) _funcs.AppendLine($"  call void @illvm_arc_release(ptr {rhs})");
+            MaterializeBorrowedStack(stack);
+            if (targetLive)
+                _funcs.AppendLine($"  br label %bb_{target.Offset:X}");
+            else if (nextLive)
+                _funcs.AppendLine($"  br label %bb_{nextOffset:X}");
+            else
+                _funcs.AppendLine("  unreachable");
+            return true;
+        }
+
         var cmpType = PromoteBinaryType(lhsSlot.LlvmType, rhsSlot.LlvmType);
         lhs = CoerceValue(lhs, lhsSlot.LlvmType, cmpType, unsigned: false);
         rhs = CoerceValue(rhs, rhsSlot.LlvmType, cmpType, unsigned: false);
@@ -5624,6 +5691,7 @@ public sealed class MethodCompiler
     private Dictionary<int, List<StackSlot>> AnalyzeStackTypes(
         SpecializedMethod method,
         List<ExceptionHandler> handlers,
+        HashSet<int>? reachableOffsets,
         out HashSet<(int Depth, StackSlot Slot)> usedSlots)
     {
         usedSlots = new HashSet<(int Depth, StackSlot Slot)>();
@@ -5635,26 +5703,29 @@ public sealed class MethodCompiler
         entryStacks[instructions[0].Offset] = new List<StackSlot>();
         queue.Enqueue((instructions[0], new List<StackSlot>()));
 
-        // 为每个 catch / finally 块入口种入初始栈状态
+        // 为每个可达的 catch / finally 块入口种入初始栈状态
         foreach (var eh in handlers)
         {
             if (eh.HandlerType == ExceptionHandlerType.Catch)
             {
+                if (reachableOffsets != null && !reachableOffsets.Contains(eh.HandlerStart.Offset)) continue;
                 var catchStack = new List<StackSlot> { new("ptr", true) };
                 usedSlots.Add((0, new StackSlot("ptr", true)));
-                EnqueueSuccessor(eh.HandlerStart, catchStack, entryStacks, queue);
+                EnqueueSuccessor(eh.HandlerStart, catchStack, entryStacks, queue, reachableOffsets);
             }
             else if (eh.HandlerType == ExceptionHandlerType.Filter)
             {
+                if (reachableOffsets != null && !reachableOffsets.Contains(eh.HandlerStart.Offset)) continue;
                 var filterStack = new List<StackSlot> { new("ptr", true) };
                 usedSlots.Add((0, new StackSlot("ptr", true)));
                 if (eh.FilterStart != null)
-                    EnqueueSuccessor(eh.FilterStart, filterStack, entryStacks, queue);
-                EnqueueSuccessor(eh.HandlerStart, new List<StackSlot> { new("ptr", true) }, entryStacks, queue);
+                    EnqueueSuccessor(eh.FilterStart, filterStack, entryStacks, queue, reachableOffsets);
+                EnqueueSuccessor(eh.HandlerStart, new List<StackSlot> { new("ptr", true) }, entryStacks, queue, reachableOffsets);
             }
             else if (eh.HandlerType is ExceptionHandlerType.Finally or ExceptionHandlerType.Fault)
             {
-                EnqueueSuccessor(eh.HandlerStart, new List<StackSlot>(), entryStacks, queue);
+                if (reachableOffsets != null && !reachableOffsets.Contains(eh.HandlerStart.Offset)) continue;
+                EnqueueSuccessor(eh.HandlerStart, new List<StackSlot>(), entryStacks, queue, reachableOffsets);
             }
         }
 
@@ -5667,16 +5738,16 @@ public sealed class MethodCompiler
             if (instr.OpCode.Code is Code.Ret or Code.Throw or Code.Rethrow or Code.Endfinally or Code.Endfilter) continue;
             if (instr.OpCode.Code is Code.Br or Code.Br_S or Code.Leave or Code.Leave_S)
             {
-                EnqueueSuccessor((Instruction)instr.Operand, stack, entryStacks, queue);
+                EnqueueSuccessor((Instruction)instr.Operand, stack, entryStacks, queue, reachableOffsets);
                 continue;
             }
             if (instr.Operand is Instruction target)
-                EnqueueSuccessor(target, stack, entryStacks, queue);
+                EnqueueSuccessor(target, stack, entryStacks, queue, reachableOffsets);
             else if (instr.Operand is Instruction[] switchTargets)
-                foreach (var st in switchTargets) EnqueueSuccessor(st, stack, entryStacks, queue);
+                foreach (var st in switchTargets) EnqueueSuccessor(st, stack, entryStacks, queue, reachableOffsets);
 
             if (instr.Next != null)
-                EnqueueSuccessor(instr.Next, stack, entryStacks, queue);
+                EnqueueSuccessor(instr.Next, stack, entryStacks, queue, reachableOffsets);
         }
 
         return entryStacks;
@@ -5686,8 +5757,11 @@ public sealed class MethodCompiler
         Instruction target,
         List<StackSlot> stack,
         Dictionary<int, List<StackSlot>> entryStacks,
-        Queue<(Instruction, List<StackSlot>)> queue)
+        Queue<(Instruction, List<StackSlot>)> queue,
+        HashSet<int>? reachableOffsets)
     {
+        if (reachableOffsets != null && !reachableOffsets.Contains(target.Offset))
+            return;
         if (!entryStacks.ContainsKey(target.Offset))
         {
             var copy = new List<StackSlot>(stack);

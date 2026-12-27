@@ -1909,4 +1909,80 @@ public static class CompilerAndLanguageTests
         CompileAndRunArcTest("AwAUI Milestone Regressions", "AwAuiRegTest", code, "AWAUI_REG_OK=True");
     }
 
+    [IllvmTest("compiler", Name = "FeatureSwitchAndConstructedTypeTrimming", Order = 266)]
+    public static void TestFeatureSwitchAndTrimming()
+    {
+        Console.WriteLine();
+        Console.WriteLine("[Test] FeatureSwitch Compile-Time Folding, Transitive Wrappers & Unconstructed Type Trimming");
+
+        const string code = """
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+
+            public static class FeatureFlags
+            {
+                [FeatureSwitchDefinition("MyApp.Extra.Enabled")]
+                public static bool IsExtraEnabled { get; } =
+                    !AppContext.TryGetSwitch("MyApp.Extra.Enabled", out bool enabled) || enabled;
+
+                public static bool RuntimeRequested;
+                public static bool UseExtra => IsExtraEnabled && RuntimeRequested;
+            }
+
+            public sealed class DeadSubsystem : IDisposable
+            {
+                public static int CctorRan;
+                static DeadSubsystem() { CctorRan = 1; }
+                public void RunDeadWork() { Console.WriteLine("SHOULD_BE_TRIMMED_EXTRA"); }
+                public void Dispose() { Console.WriteLine("SHOULD_BE_TRIMMED_DISPOSE"); }
+            }
+
+            public sealed class DeadLinuxBackend
+            {
+                public void RunLinuxOnly() { Console.WriteLine("SHOULD_BE_TRIMMED_LINUX"); }
+            }
+
+            public static class Program
+            {
+                private static DeadSubsystem? s_unusedField;
+
+                public static int Main()
+                {
+                    FeatureFlags.RuntimeRequested = true;
+                    if (FeatureFlags.UseExtra)
+                    {
+                        s_unusedField = new DeadSubsystem();
+                        s_unusedField.RunDeadWork();
+                    }
+                    if (OperatingSystem.IsLinux())
+                    {
+                        new DeadLinuxBackend().RunLinuxOnly();
+                    }
+                    bool ok = !FeatureFlags.IsExtraEnabled && !FeatureFlags.UseExtra && s_unusedField == null;
+                    Console.WriteLine($"TRIM_OK={ok}");
+                    return ok ? 0 : 1;
+                }
+            }
+            """;
+
+        var dir = Path.Combine(Path.GetTempPath(), "ILLVM_FeatureSwitchTrimTest");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        var dll = BuildCSharpToIL(dir, "FeatureSwitchTrimTest", code);
+        var exe = Path.Combine(dir, "FeatureSwitchTrimTest.exe");
+        var ir = Path.Combine(dir, "FeatureSwitchTrimTest.ll");
+        var (cCode, cOut, cErr) = RunProcess(
+            CompilerExe,
+            $"\"{dll}\" -o \"{exe}\" --emit-ir \"{ir}\" --runtime \"{RuntimeDir}\" -Oz --feature-switch MyApp.Extra.Enabled=false");
+        Assert("FeatureSwitchTrimTest compiles with --feature-switch & -Oz", cCode == 0, $"exit={cCode}\nOUT:\n{cOut}\nERR:\n{cErr}");
+
+        var irText = File.ReadAllText(ir);
+        Assert("DeadSubsystem.RunDeadWork trimmed from IR", !irText.Contains("DeadSubsystem__RunDeadWork"), "DeadSubsystem.RunDeadWork was not trimmed");
+        Assert("DeadSubsystem.Dispose trimmed from IR (unconstructed class)", !irText.Contains("DeadSubsystem__Dispose"), "DeadSubsystem.Dispose was not trimmed");
+        Assert("DeadSubsystem..cctor trimmed from IR (unconstructed class)", !irText.Contains("DeadSubsystem___cctor"), "DeadSubsystem..cctor was not trimmed");
+        Assert("DeadLinuxBackend.RunLinuxOnly trimmed from IR on Windows", !irText.Contains("DeadLinuxBackend__RunLinuxOnly"), "DeadLinuxBackend.RunLinuxOnly was not trimmed");
+
+        var (rCode, rOut, rErr) = RunProcess(exe, "");
+        Assert("FeatureSwitchTrimTest executes cleanly with TRIM_OK=True", rCode == 0 && rOut.Contains("TRIM_OK=True"), $"exit={rCode}\nOUT:\n{rOut}\nERR:\n{rErr}");
+    }
+
 }

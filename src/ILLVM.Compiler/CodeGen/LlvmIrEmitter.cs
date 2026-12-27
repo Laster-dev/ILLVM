@@ -117,7 +117,9 @@ public sealed class LlvmIrEmitter
             IsX86_64 = _target.LlvmTriple.StartsWith("x86_64", StringComparison.OrdinalIgnoreCase),
             EmbeddedResources = reachability.EmbeddedResources,
             ReachableMethodKeys = reachability.ReachableMethodKeys,
+            ConstructedTypeKeys = reachability.ConstructedTypeKeys,
             DelegateTargetSymbols = delegateTargets,
+            FeatureSwitches = reachability.FeatureSwitches,
             HelperFnAttrs = _optLevel switch
             {
                 "-Oz" => "minsize optsize nounwind",

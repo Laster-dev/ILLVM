@@ -41,6 +41,8 @@
       <_IllvmCompilerInvocation Condition="'$(_IllvmCompilerInvocation)' == '' and Exists('$(IllvmCompilerDll)')">dotnet &quot;$(IllvmCompilerDll)&quot;</_IllvmCompilerInvocation>
 
       <_IllvmTargetFlag Condition="'$(IllvmTarget)' != ''">--target $(IllvmTarget)</_IllvmTargetFlag>
+      <_IllvmOptFlag Condition="'$(IllvmOptLevel)' != ''">$(IllvmOptLevel)</_IllvmOptFlag>
+      <_IllvmOptFlag Condition="'$(_IllvmOptFlag)' == '' and '$(OptimizationPreference)' == 'Size'">-Oz</_IllvmOptFlag>
       <_IllvmDebugFlag Condition="'$(IllvmDebugArc)' == 'true'">--debug-arc</_IllvmDebugFlag>
       <_IllvmDebugInfoFlag Condition="'$(Configuration)' == 'Debug' or '$(IllvmDebugInfo)' == 'true'">--debug</_IllvmDebugInfoFlag>
       <_IllvmLtoFlag Condition="'$(IllvmLto)' != ''">--lto=$(IllvmLto)</_IllvmLtoFlag>
@@ -49,11 +51,22 @@
       <_IllvmNoBoxingFlag Condition="'$(IllvmNoBoxing)' == 'true'">--no-boxing</_IllvmNoBoxingFlag>
     </PropertyGroup>
 
+    <ItemGroup>
+      <_IllvmTrimSwitch Include="@(RuntimeHostConfigurationOption)"
+                        Condition="'%(RuntimeHostConfigurationOption.Trim)' == 'true' and ('%(RuntimeHostConfigurationOption.Value)' == 'true' or '%(RuntimeHostConfigurationOption.Value)' == 'false')" />
+      <_IllvmTrimSwitch Include="@(IllvmFeatureSwitch)"
+                        Condition="'%(IllvmFeatureSwitch.Value)' == 'true' or '%(IllvmFeatureSwitch.Value)' == 'false'" />
+    </ItemGroup>
+
+    <PropertyGroup>
+      <_IllvmFeatureSwitchFlags Condition="'@(_IllvmTrimSwitch)' != ''">@(_IllvmTrimSwitch -> '--feature-switch &quot;%(Identity)=%(Value)&quot;', ' ')</_IllvmFeatureSwitchFlags>
+    </PropertyGroup>
+
     <Error Condition="'$(_IllvmCompilerInvocation)' == ''"
            Text="ILLVM compiler not found in ILLVM.Sdk package under '$(IllvmSdkRoot)\tools\compiler\'." />
     <Error Condition="!Exists('$(IllvmRuntimeDir)\include\illvm\pal.h')"
            Text="ILLVM runtime sources not found at '$(IllvmRuntimeDir)'." />
 
-    <Exec Command="$(_IllvmCompilerInvocation) &quot;$(TargetPath)&quot; -o &quot;$(IllvmNativeOutput)&quot; --runtime &quot;$(IllvmRuntimeDir)&quot; $(_IllvmTargetFlag) $(_IllvmDebugFlag) $(_IllvmDebugInfoFlag) $(_IllvmLtoFlag) $(_IllvmNoCacheFlag) $(_IllvmCacheDirFlag) $(_IllvmNoBoxingFlag)" />
+    <Exec Command="$(_IllvmCompilerInvocation) &quot;$(TargetPath)&quot; -o &quot;$(IllvmNativeOutput)&quot; --runtime &quot;$(IllvmRuntimeDir)&quot; $(_IllvmTargetFlag) $(_IllvmOptFlag) $(_IllvmDebugFlag) $(_IllvmDebugInfoFlag) $(_IllvmLtoFlag) $(_IllvmNoCacheFlag) $(_IllvmCacheDirFlag) $(_IllvmNoBoxingFlag) $(_IllvmFeatureSwitchFlags)" />
   </Target>
 </Project>

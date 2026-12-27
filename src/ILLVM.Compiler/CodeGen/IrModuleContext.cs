@@ -32,7 +32,9 @@ public sealed class IrModuleContext
     public HashSet<string>? CanonTargetSymbols { get; set; }
     public bool IsCanonTarget(string sym) => CanonTargetSymbols != null && CanonTargetSymbols.Contains(sym);
     public HashSet<string>? ReachableMethodKeys { get; set; }
+    public HashSet<string>? ConstructedTypeKeys { get; set; }
     public HashSet<string>? DelegateTargetSymbols { get; set; }
+    public FeatureSwitchEvaluator? FeatureSwitches { get; set; }
     public bool MemberwiseCloneRequested { get; private set; }
     public void RequestMemberwiseCloneSupport() { MemberwiseCloneRequested = true; }
     public string HelperFnAttrs { get; set; } = "nounwind";
@@ -541,7 +543,8 @@ public sealed class IrModuleContext
     }
 
     private bool NeedsClassDestroy(TypeLayoutInfo layout)
-        => HasDestructorWork(layout) || IsIteratorStateMachine(layout);
+        => (ConstructedTypeKeys == null || ConstructedTypeKeys.Contains(layout.SpecType.Key))
+           && (HasDestructorWork(layout) || IsIteratorStateMachine(layout));
 
     public bool HasDestructorWork(TypeLayoutInfo layout)
     {
@@ -768,6 +771,8 @@ public sealed class IrModuleContext
         foreach (var layout in Types.OrderedLayouts)
         {
             if (layout.IsValueType || layout.Type.IsInterface || layout.Type.IsAbstract)
+                continue;
+            if (ConstructedTypeKeys != null && !ConstructedTypeKeys.Contains(layout.SpecType.Key))
                 continue;
             if (isGenericVirtual)
             {

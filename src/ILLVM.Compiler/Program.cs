@@ -34,6 +34,7 @@ internal static class Program
         bool noBoxing = false;
         bool emitObjOnly = false;
         LtoMode ltoMode = LtoMode.Auto;
+        var featureSwitches = new Dictionary<string, bool>(StringComparer.Ordinal);
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -89,8 +90,15 @@ internal static class Program
                 case "-g":
                     debugInfo = true;
                     break;
+                case "--feature-switch":
+                    ParseFeatureSwitch(NextArg(args, ref i, "--feature-switch"), featureSwitches);
+                    break;
                 default:
-                    if (arg.StartsWith("--lto=", StringComparison.Ordinal))
+                    if (arg.StartsWith("--feature-switch=", StringComparison.Ordinal))
+                    {
+                        ParseFeatureSwitch(arg["--feature-switch=".Length..], featureSwitches);
+                    }
+                    else if (arg.StartsWith("--lto=", StringComparison.Ordinal))
                     {
                         ltoMode = ParseLtoMode(arg["--lto=".Length..]);
                     }
@@ -157,8 +165,8 @@ internal static class Program
             HashSet<string> nativeLibs;
             using (var assembly = AssemblyDefinition.ReadAssembly(inputDll, readerParams))
             {
-                // 1. Reachability analysis
-                var reachability = ReachabilityAnalyzer.Analyze(assembly);
+                // 1. Reachability analysis (with compile-time feature switch & target OS constant folding)
+                var reachability = ReachabilityAnalyzer.Analyze(assembly, featureSwitches, target);
 
                 // 2. Validate forbidden IL features
                 var diagnostics = ILValidator.Validate(reachability.ManagedMethods, forbidBoxing: noBoxing);
@@ -225,6 +233,18 @@ internal static class Program
         }
     }
 
+    private static void ParseFeatureSwitch(string spec, Dictionary<string, bool> switches)
+    {
+        int eq = spec.IndexOf('=');
+        if (eq <= 0 || eq == spec.Length - 1)
+            throw new ArgumentException($"Invalid --feature-switch value '{spec}'. Expected: <SwitchName>=<true|false>");
+        string name = spec[..eq].Trim();
+        string valStr = spec[(eq + 1)..].Trim();
+        if (!bool.TryParse(valStr, out bool val))
+            throw new ArgumentException($"Invalid --feature-switch boolean '{valStr}' for '{name}'. Expected: true | false");
+        switches[name] = val;
+    }
+
     private static LtoMode ParseLtoMode(string value)
     {
         return value.ToLowerInvariant() switch
@@ -266,7 +286,7 @@ internal static class Program
         Console.WriteLine("ILLVM - IL to LLVM IR Static AOT Compiler (No-GC / ARC / Zero-CRT)");
         Console.WriteLine("Usage: illvm <input.dll> [-o <output>] [--target <win-x64|linux-x64|linux-arm64|osx-arm64>] [--emit-ir <file.ll>] [--emit-obj]");
         Console.WriteLine("             [--runtime <runtime_dir>] [--clang <clang.exe>] [-O0|-O1|-O2|-O3|-Os|-Oz] [--lto=none|thin] [--thinlto]");
-        Console.WriteLine("             [--cache-dir <dir>] [--no-cache] [--debug|-g] [--debug-arc]");
+        Console.WriteLine("             [--cache-dir <dir>] [--no-cache] [--debug|-g] [--debug-arc] [--feature-switch <Name>=<true|false>]");
     }
 
     /// <summary>

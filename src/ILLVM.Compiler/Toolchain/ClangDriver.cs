@@ -516,7 +516,7 @@ public static class ClangDriver
             irFlags.Add("-mllvm");
             irFlags.Add("-fast-isel=false");
         }
-        if (optFlag == "-Oz")
+        if (optFlag == "-Oz" && !target.IsWindows)
         {
             irFlags.Add("-mllvm");
             irFlags.Add("-enable-machine-outliner=always");
@@ -736,7 +736,7 @@ public static class ClangDriver
         else
         {
             args.Add("\"-Wl,/OPT:REF\"");
-            args.Add("\"-Wl,/OPT:SAFEICF\"");
+            args.Add(optLevel == "-Oz" ? "\"-Wl,/OPT:ICF\"" : "\"-Wl,/OPT:SAFEICF\"");
             args.Add("\"-Wl,/MERGE:.pdata=.rdata\"");
         }
 

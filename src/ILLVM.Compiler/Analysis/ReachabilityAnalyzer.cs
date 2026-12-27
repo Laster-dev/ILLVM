@@ -1,3 +1,4 @@
+using ILLVM.Compiler.Toolchain;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -19,8 +20,10 @@ public sealed class ReachabilityResult
     public List<(string Name, byte[] Data)> EmbeddedResources { get; } = new();
     public bool NeedsTypeNames { get; set; }
     public HashSet<string> ReachableMethodKeys { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> ConstructedTypeKeys { get; } = new(StringComparer.Ordinal);
     public HashSet<string> CalledVirtualSignatureKeys { get; } = new(StringComparer.Ordinal);
     public ReflectionReachability Reflection { get; } = new();
+    public FeatureSwitchEvaluator? FeatureSwitches { get; init; }
 }
 
 /// <summary>受限静态反射（闭世界按调用点字面量与特性精准裁剪）可达性元数据。</summary>
@@ -60,14 +63,18 @@ public sealed class ReflectionReachability
 /// </summary>
 public static class ReachabilityAnalyzer
 {
-    public static ReachabilityResult Analyze(AssemblyDefinition mainAssembly)
+    public static ReachabilityResult Analyze(
+        AssemblyDefinition mainAssembly,
+        IReadOnlyDictionary<string, bool>? featureSwitches = null,
+        TargetPlatform? target = null)
     {
         var entryDef = mainAssembly.EntryPoint
             ?? FindMainMethod(mainAssembly)
             ?? throw new InvalidOperationException("No entry point (Main method) found in assembly.");
 
+        var featureEval = new FeatureSwitchEvaluator(featureSwitches, target);
         var entry = new SpecializedMethod(entryDef, [], []);
-        var result = new ReachabilityResult { EntryPoint = entry };
+        var result = new ReachabilityResult { EntryPoint = entry, FeatureSwitches = featureEval };
         var visitedAssemblies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenResourceNames = new HashSet<string>(StringComparer.Ordinal);
         var pendingModuleInits = new List<SpecializedMethod>();
@@ -107,6 +114,7 @@ public static class ReachabilityAnalyzer
         var visitedMethods = new HashSet<string>();
         var visitedPInvokes = new HashSet<string>();
         var visitedTypes = new HashSet<string>();
+        var constructedTypes = new HashSet<string>();
         var visitedStaticFields = new HashSet<string>();
         var visitedCctors = new HashSet<string>();
         var visitedIfaceCalls = new HashSet<string>();
@@ -282,46 +290,70 @@ public static class ReachabilityAnalyzer
                     RegisterType(spec.Context.Substitute(f.FieldType));
             }
 
-            // Enqueue static constructor (.cctor) if present
-            EnsureStaticCtor(def, typeArgs);
+            // 值类型的静态构造函数可能在 default(T) 访问成员时触发；引用类型的 .cctor 仅在构造、访问静态字段或调用静态方法时按需入队。
+            if (def.IsValueType)
+                EnsureStaticCtor(def, typeArgs);
 
-            // 按需虚方法 Tree-Shaking：仅为具体类入队实际被调用的虚方法覆写、接口实现与 IDisposable.Dispose()，
-            // 不再盲目全量入队未调用的虚方法与 IsFinal+IsNewSlot 接口实现。
-            if ((!def.IsValueType && !def.IsInterface && !def.IsAbstract) || def.FullName == "System.Type")
+            // 运行时直接分配的内部类型（System.Type / System.Reflection.Runtime*）自动标记为已构造类型
+            if (def.FullName == "System.Type" || def.FullName.StartsWith("System.Reflection.Runtime", StringComparison.Ordinal))
+                MarkTypeConstructed(spec);
+        }
+
+        void MarkTypeConstructed(SpecializedType spec)
+        {
+            var def = spec.Definition;
+            if ((def.IsValueType || def.IsInterface || def.IsAbstract) && def.FullName != "System.Type")
+                return;
+            if (!constructedTypes.Add(spec.Key))
+                return;
+
+            result.ConstructedTypeKeys.Add(spec.Key);
+            EnsureStaticCtor(def, spec.TypeArgs);
+            concreteClasses.Add(spec);
+
+            for (int vIdx = 0; vIdx < calledVirtuals.Count; vIdx++)
+                EnqueueVirtualOverride(spec, calledVirtuals[vIdx].BaseDeclFullName, calledVirtuals[vIdx].SigKey);
+
+            if (DerivesFrom(def, "System.Exception"))
             {
-                concreteClasses.Add(spec);
-
-                for (int vIdx = 0; vIdx < calledVirtuals.Count; vIdx++)
-                    EnqueueVirtualOverride(spec, calledVirtuals[vIdx].BaseDeclFullName, calledVirtuals[vIdx].SigKey);
-
-                if (DerivesFrom(def, "System.Exception"))
-                {
-                    result.CalledVirtualSignatureKeys.Add("get_Message()");
-                    result.CalledVirtualSignatureKeys.Add("ToString()");
-                    EnqueueVirtualOverride(spec, "System.Exception", "get_Message()");
-                    EnqueueVirtualOverride(spec, "System.Object", "ToString()");
-                }
-
-                var finalizeSpec = InterfaceDispatchResolver.FindFinalizeMethod(spec);
-                if (finalizeSpec != null)
-                    EnqueueMethod(finalizeSpec);
-
-                // 栈分配对象的确定性清理与迭代器状态机在 ARC 归零时需调用 Dispose，确保其可达。
-                var disposeSpec = InterfaceDispatchResolver.FindDisposeMethod(spec);
-                if (disposeSpec != null)
-                    EnqueueMethod(disposeSpec);
-
-                for (int i = 0; i < result.InterfaceCalls.Count; i++)
-                {
-                    var ic = result.InterfaceCalls[i];
-                    if (ic.Definition.DeclaringType.IsInterface)
-                        EnqueueInterfaceImpl(spec, ic);
-                    else if (ic.Definition.DeclaringType.FullName == "System.Object")
-                        EnqueueObjectVirtualOverride(spec, ic);
-                    else if (ic.Definition.HasGenericParameters)
-                        EnqueueGenericVirtualOverride(spec, ic);
-                }
+                result.CalledVirtualSignatureKeys.Add("get_Message()");
+                result.CalledVirtualSignatureKeys.Add("ToString()");
+                EnqueueVirtualOverride(spec, "System.Exception", "get_Message()");
+                EnqueueVirtualOverride(spec, "System.Object", "ToString()");
             }
+
+            var finalizeSpec = InterfaceDispatchResolver.FindFinalizeMethod(spec);
+            if (finalizeSpec != null)
+                EnqueueMethod(finalizeSpec);
+
+            // 栈分配对象的确定性清理与迭代器状态机在 ARC 归零时需调用 Dispose，确保其可达。
+            var disposeSpec = InterfaceDispatchResolver.FindDisposeMethod(spec);
+            if (disposeSpec != null)
+                EnqueueMethod(disposeSpec);
+
+            for (int i = 0; i < result.InterfaceCalls.Count; i++)
+            {
+                var ic = result.InterfaceCalls[i];
+                if (ic.Definition.DeclaringType.IsInterface)
+                    EnqueueInterfaceImpl(spec, ic);
+                else if (ic.Definition.DeclaringType.FullName == "System.Object")
+                    EnqueueObjectVirtualOverride(spec, ic);
+                else if (ic.Definition.HasGenericParameters)
+                    EnqueueGenericVirtualOverride(spec, ic);
+            }
+        }
+
+        void MarkTypeRefConstructed(TypeReference? typeRef)
+        {
+            if (typeRef == null) return;
+            RegisterType(typeRef, allowSystemObject: true);
+            var def = typeRef.Resolve();
+            if (def == null || def.IsEnum) return;
+            var tArgs = GenericContext.ExtractTypeArgs(typeRef);
+            if (def.HasGenericParameters && tArgs.Length != def.GenericParameters.Count) return;
+            foreach (var ta in tArgs)
+                if (TypeLayoutEngine.IsOpenGeneric(ta)) return;
+            MarkTypeConstructed(new SpecializedType(def, tArgs));
         }
 
         void RegisterBoxedValueType(TypeReference vt)
@@ -415,6 +447,13 @@ public static class ReachabilityAnalyzer
 
             result.ManagedMethods.Add(current);
 
+            // 若方法本身是被常量折叠的 [FeatureSwitchDefinition] / OperatingSystem.Is*() getter，
+            // 方法体将被直接折叠为 ret i1 0/1，无需扫描其内部实现或拉入其依赖项。
+            if (featureEval.TryEvaluateConstantBoolCall(def).HasValue)
+                continue;
+
+            var reachableOffsets = featureEval.ComputeReachableOffsets(def);
+
             if (def.HasThis)
                 RegisterType(MakeConcreteDeclaringType(def.DeclaringType, current.TypeArgs));
             RegisterType(ctx.Substitute(def.ReturnType));
@@ -427,7 +466,7 @@ public static class ReachabilityAnalyzer
             {
                 foreach (var eh in def.Body.ExceptionHandlers)
                 {
-                    if (eh.CatchType != null)
+                    if (eh.CatchType != null && (reachableOffsets == null || (eh.HandlerStart != null && reachableOffsets.Contains(eh.HandlerStart.Offset))))
                         RegisterType(ctx.Substitute(eh.CatchType));
                 }
             }
@@ -435,6 +474,11 @@ public static class ReachabilityAnalyzer
             TypeReference? constrainedType = null;
             foreach (var instr in def.Body.Instructions)
             {
+                if (reachableOffsets != null && !reachableOffsets.Contains(instr.Offset))
+                {
+                    constrainedType = null;
+                    continue;
+                }
                 if (instr.OpCode.Code == Code.Constrained && instr.Operand is TypeReference cTypeRef)
                 {
                     constrainedType = ctx.Substitute(cTypeRef);
@@ -462,6 +506,11 @@ public static class ReachabilityAnalyzer
                     var resolved = methodRef.Resolve();
                     if (resolved != null)
                     {
+                        // 编译期折叠的 [FeatureSwitchDefinition] / OperatingSystem.Is*() 调用将直接替换成常量 i32 0/1，
+                        // 不入队目标 getter，也不触发其声明类型的 .cctor。
+                        if (instr.OpCode.Code is Code.Call or Code.Callvirt &&
+                            featureEval.TryEvaluateConstantBoolCall(resolved).HasValue)
+                            continue;
                         var concreteDecl = ctx.Substitute(methodRef.DeclaringType);
                         var typeArgs = GenericContext.ExtractTypeArgs(concreteDecl);
                         TypeReference[] methodArgs = methodRef is GenericInstanceMethod gim
@@ -497,7 +546,7 @@ public static class ReachabilityAnalyzer
                             methodArgs.Length == 1)
                         {
                             var targetT = methodArgs[0];
-                            RegisterType(targetT, allowSystemObject: true);
+                            MarkTypeRefConstructed(targetT);
                             var tDef = targetT.Resolve();
                             if (tDef != null && !tDef.IsValueType && !tDef.IsAbstract && !tDef.IsInterface)
                             {
@@ -701,8 +750,17 @@ public static class ReachabilityAnalyzer
                             else result.Reflection.HasDynamicActivator = true;
                         }
 
-                        if (instr.OpCode.Code == Code.Newobj || resolved.HasThis)
-                            RegisterType(concreteDecl, allowSystemObject: instr.OpCode.Code == Code.Newobj);
+                        if (instr.OpCode.Code == Code.Newobj)
+                            MarkTypeRefConstructed(concreteDecl);
+                        else if (resolved.HasThis)
+                            RegisterType(concreteDecl);
+                        else if (resolved.IsStatic)
+                        {
+                            RegisterType(concreteDecl);
+                            var declDef = concreteDecl.Resolve();
+                            if (declDef != null)
+                                EnsureStaticCtor(declDef, typeArgs);
+                        }
 
                         if ((resolved.DeclaringType.IsInterface && !resolved.IsStatic) ||
                             (resolved.DeclaringType.FullName == "System.Object" && resolved.IsVirtual &&
@@ -826,7 +884,7 @@ public static class ReachabilityAnalyzer
         if (result.Reflection.NeedsProperties || result.Reflection.NeedsFields
             || result.Reflection.NeedsConstructors || result.Reflection.NeedsMethods || result.Reflection.NeedsActivator)
         {
-            CollectReflectionMembers(result, concreteClasses, retainedReflMemberKeys, EnqueueMethod, t => RegisterType(t));
+            CollectReflectionMembers(result, concreteClasses, retainedReflMemberKeys, EnqueueMethod, t => RegisterType(t), MarkTypeConstructed);
         }
         } while (queue.Count > 0);
 
@@ -869,12 +927,14 @@ public static class ReachabilityAnalyzer
         List<SpecializedType> concreteClasses,
         HashSet<string> retainedReflMemberKeys,
         Action<SpecializedMethod> enqueueMethod,
-        Action<TypeReference> registerType)
+        Action<TypeReference> registerType,
+        Action<SpecializedType> markConstructed)
     {
         var refl = result.Reflection;
-        for (int i = 0; i < concreteClasses.Count; i++)
+        var reflTargets = result.ReachableTypes;
+        for (int i = 0; i < reflTargets.Count; i++)
         {
-            var spec = concreteClasses[i];
+            var spec = reflTargets[i];
             var def = spec.Definition;
             bool isAnonymousType = def.Name.StartsWith("<>f__AnonymousType", StringComparison.Ordinal);
             if (def.IsInterface || (def.Name.StartsWith("<", StringComparison.Ordinal) && !isAnonymousType))
@@ -956,6 +1016,7 @@ public static class ReachabilityAnalyzer
                               || ((refl.HasDynamicConstructors || refl.HasDynamicActivator) && (isExplicitType || !isSystemType));
                 if (keepCtors && !def.IsAbstract)
                 {
+                    markConstructed(spec);
                     foreach (var m in def.Methods)
                     {
                         if (!m.IsConstructor || m.IsStatic || !m.HasBody) continue;
