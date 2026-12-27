@@ -12,6 +12,7 @@ namespace System.Collections
 
         private int[] _array = Array.Empty<int>();
         private int _length;
+        internal int[] RawArray => _array;
         private int _version;
         private object? _syncRoot;
 
@@ -88,28 +89,30 @@ namespace System.Collections
             {
                 ArgumentOutOfRangeException.ThrowIfNegative(value);
 
-                int newIntLength = GetInt32ArrayLengthFromBitLength(value);
-                if (newIntLength > _array.Length)
-                {
-                    Array.Resize(ref _array, newIntLength);
-                }
-                else if (value > _length)
-                {
-                    int startIndex = _length >> 5;
-                    int endIndex = GetInt32ArrayLengthFromBitLength(value);
-                    if (endIndex > startIndex)
-                    {
-                        Array.Clear(_array, startIndex, endIndex - startIndex);
-                    }
-                }
-
                 if (value < _length)
                 {
+                    int newIntLen = GetInt32ArrayLengthFromBitLength(value);
+                    int oldIntLen = GetInt32ArrayLengthFromBitLength(_length);
+                    if (oldIntLen > newIntLen)
+                        Array.Clear(_array, newIntLen, oldIntLen - newIntLen);
                     _length = value;
                     MaskUnusedBits();
                 }
-                else
+                else if (value > _length)
                 {
+                    int oldIntLen = GetInt32ArrayLengthFromBitLength(_length);
+                    MaskUnusedBits();
+                    int newIntLen = GetInt32ArrayLengthFromBitLength(value);
+                    if (newIntLen > _array.Length)
+                    {
+                        int[] newArr = new int[newIntLen];
+                        Array.Copy(_array, newArr, oldIntLen);
+                        _array = newArr;
+                    }
+                    else if (newIntLen > oldIntLen)
+                    {
+                        Array.Clear(_array, oldIntLen, newIntLen - oldIntLen);
+                    }
                     _length = value;
                 }
 
@@ -256,9 +259,7 @@ namespace System.Collections
         public BitArray LeftShift(int count)
         {
             if (count < 0)
-            {
-                return RightShift(-count);
-            }
+                throw new ArgumentOutOfRangeException(nameof(count));
 
             if (count == 0 || _length == 0)
             {
@@ -307,9 +308,7 @@ namespace System.Collections
         public BitArray RightShift(int count)
         {
             if (count < 0)
-            {
-                return LeftShift(-count);
-            }
+                throw new ArgumentOutOfRangeException(nameof(count));
 
             if (count == 0 || _length == 0)
             {
@@ -359,7 +358,7 @@ namespace System.Collections
         {
             if (_length == 0)
             {
-                return false;
+                return true;
             }
 
             int intLength = GetInt32ArrayLengthFromBitLength(_length);
@@ -394,10 +393,20 @@ namespace System.Collections
                 return false;
             }
 
-            int intLength = GetInt32ArrayLengthFromBitLength(_length);
-            for (int i = 0; i < intLength; i++)
+            int fullWords = _length >> 5;
+            for (int i = 0; i < fullWords; i++)
             {
                 if (_array[i] != 0)
+                {
+                    return true;
+                }
+            }
+
+            int extraBits = _length & 31;
+            if (extraBits != 0)
+            {
+                int mask = (1 << extraBits) - 1;
+                if ((_array[fullWords] & mask) != 0)
                 {
                     return true;
                 }
@@ -413,11 +422,18 @@ namespace System.Collections
                 return 0;
             }
 
-            int intLength = GetInt32ArrayLengthFromBitLength(_length);
+            int fullWords = _length >> 5;
             int total = 0;
-            for (int i = 0; i < intLength; i++)
+            for (int i = 0; i < fullWords; i++)
             {
                 total += PopCountUInt32((uint)_array[i]);
+            }
+
+            int extraBits = _length & 31;
+            if (extraBits != 0)
+            {
+                uint mask = (1u << extraBits) - 1u;
+                total += PopCountUInt32((uint)_array[fullWords] & mask);
             }
 
             return total;
@@ -577,7 +593,7 @@ namespace System.Collections
             return (int)((value * 0x01010101u) >> 24);
         }
 
-        private sealed class BitArrayEnumerator : IEnumerator
+        private sealed class BitArrayEnumerator : IEnumerator, ICloneable
         {
             private readonly BitArray _bitArray;
             private readonly int _version;
@@ -589,6 +605,15 @@ namespace System.Collections
                 _bitArray = bitArray;
                 _version = bitArray._version;
                 _index = -1;
+            }
+
+            public object Clone()
+            {
+                return new BitArrayEnumerator(_bitArray)
+                {
+                    _index = _index,
+                    _currentElement = _currentElement
+                };
             }
 
             public bool MoveNext()

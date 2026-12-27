@@ -1946,6 +1946,12 @@ public sealed class MethodCompiler
             var checkSym = _mod.GetOrEmitArrayElemCheckHelper(elemType);
             _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc_ref(i32 {len32}, i32 {sz32}, ptr @{checkSym})");
         }
+        else if (!isArcElem && elemType != null && IrModuleContext.GetValueArrayElemTypeTag(elemType) is long primTag && primTag != 0L)
+        {
+            var tagPtr = NextTemp();
+            _funcs.AppendLine($"  {tagPtr} = inttoptr i64 {primTag} to ptr");
+            _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc_ex(i32 {len32}, i32 {sz32}, ptr {tagPtr}, ptr null)");
+        }
         else
         {
             _funcs.AppendLine($"  {arr} = call ptr @illvm_array_alloc(i32 {len32}, i32 {sz32}, i32 {(isArcElem ? 1 : 0)})");

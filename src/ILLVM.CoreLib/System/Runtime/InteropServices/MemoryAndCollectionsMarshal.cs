@@ -102,5 +102,12 @@ namespace System.Runtime.InteropServices
             if (dictionary == null) throw new ArgumentNullException(nameof(dictionary));
             return ref dictionary.GetValueRefOrAddDefaultInternal(key, out exists);
         }
+
+        public static Span<byte> AsBytes(System.Collections.BitArray array)
+        {
+            if (array == null || array.Length == 0) return Span<byte>.Empty;
+            int byteCount = (array.Length + 7) / 8;
+            return MemoryMarshal.AsBytes(array.RawArray.AsSpan()).Slice(0, byteCount);
+        }
     }
 }

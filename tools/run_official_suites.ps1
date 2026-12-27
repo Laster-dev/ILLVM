@@ -180,6 +180,69 @@ $suites = @(
         Files = "CompressionStreamUnitTests.ZLib.cs,Utilities\ClampedReadStream.cs,Utilities\StripHeaderAndFooter.cs"
         Extra = "third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CompressionStreamUnitTestBase.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CompressionStreamTestBase.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\StreamHelpers.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\LocalMemoryStream.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\FileData.cs,third_party\dotnet-runtime\src\libraries\Common\tests\System\IO\Compression\CRC.cs"
         CompressionFixtures = $true
+    },
+    @{
+        Name = "bitarray_getset"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Collections\tests\BitArray"
+        Flags = @("--strip-unsupported")
+        Files = "BitArray_GetSetTests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "bitarray_ops"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Collections\tests\BitArray"
+        Flags = @("--strip-unsupported")
+        Files = "BitArray_OperatorsTests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "comparers_ref"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Collections\tests\Generic\Comparers"
+        Flags = @("--strip-unsupported")
+        Files = "ReferenceEqualityComparer.Tests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "priorityqueue_dijkstra"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Collections\tests\Generic\PriorityQueue"
+        Flags = @("--strip-unsupported")
+        Files = "PriorityQueue.Tests.Dijkstra.cs"
+        Extra = ""
+    },
+    @{
+        Name = "priorityqueue_props"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Collections\tests\Generic\PriorityQueue"
+        Flags = @("--strip-unsupported")
+        Files = "PriorityQueue.PropertyTests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "linq_aggregates_quantifiers"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Linq\tests"
+        Flags = @("--strip-enum-getvalues", "--strip-unsupported")
+        Files = "AggregateTests.cs,AllTests.cs,AnyTests.cs,EnumerableTests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "linq_element_access"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Linq\tests"
+        Flags = @("--strip-enum-getvalues", "--strip-unsupported")
+        Files = "FirstTests.cs,FirstOrDefaultTests.cs,ElementAtTests.cs,DefaultIfEmptyTests.cs,EnumerableTests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "linq_concat_append"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Linq\tests"
+        Flags = @("--strip-enum-getvalues", "--strip-unsupported")
+        Files = "ConcatTests.cs,AppendPrependTests.cs,EnumerableTests.cs"
+        Extra = ""
+    },
+    @{
+        Name = "linq_setops_join"
+        SuiteDir = "third_party\dotnet-runtime\src\libraries\System.Linq\tests"
+        Flags = @("--strip-enum-getvalues", "--strip-unsupported")
+        Files = "DistinctTests.cs,ExceptTests.cs,JoinTests.cs,EnumerableTests.cs"
+        Extra = ""
     }
 )
 

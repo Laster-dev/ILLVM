@@ -1972,6 +1972,28 @@ public sealed class IrModuleContext
         return checkFn;
     }
 
+    public static long GetValueArrayElemTypeTag(TypeReference elemType)
+    {
+        return elemType.MetadataType switch
+        {
+            MetadataType.Boolean => 1L,
+            MetadataType.Byte => 2L,
+            MetadataType.SByte => 3L,
+            MetadataType.Char => 4L,
+            MetadataType.Int16 => 5L,
+            MetadataType.UInt16 => 6L,
+            MetadataType.Int32 => 7L,
+            MetadataType.UInt32 => 8L,
+            MetadataType.Int64 => 9L,
+            MetadataType.UInt64 => 10L,
+            MetadataType.Single => 11L,
+            MetadataType.Double => 12L,
+            MetadataType.IntPtr => 13L,
+            MetadataType.UIntPtr => 14L,
+            _ => 0L
+        };
+    }
+
     private void EmitIsInstanceHelper(string fnName, TypeReference targetType)
     {
         _helperFuncs.AppendLine($"define internal i1 @{fnName}(ptr %obj) unnamed_addr {HelperFnAttrs} {{");
@@ -2006,6 +2028,7 @@ public sealed class IrModuleContext
             {
                 var elemLlvm = Types.MapType(arrT.ElementType);
                 bool hasArcFields = TypeLayoutEngine.IsUserStruct(arrT.ElementType) && StructHasArcFields(arrT.ElementType);
+                long expectedTag = hasArcFields ? 0L : GetValueArrayElemTypeTag(arrT.ElementType);
                 _helperFuncs.AppendLine("  br i1 %isnull, label %ret_false, label %check");
                 _helperFuncs.AppendLine("check:");
                 _helperFuncs.AppendLine("  %vt.addr = getelementptr inbounds %IllvmObjectHeader, ptr %obj, i32 0, i32 0");
@@ -2024,7 +2047,28 @@ public sealed class IrModuleContext
                 _helperFuncs.AppendLine("  %rel.addr = getelementptr inbounds i8, ptr %obj, i64 32");
                 _helperFuncs.AppendLine("  %rel.p = load ptr, ptr %rel.addr");
                 _helperFuncs.AppendLine($"  %rel.ok = icmp {(hasArcFields ? "ne" : "eq")} ptr %rel.p, null");
-                _helperFuncs.AppendLine("  %meta.ok = and i1 %esz.ok, %rel.ok");
+                _helperFuncs.AppendLine("  %meta.base = and i1 %esz.ok, %rel.ok");
+                if (expectedTag != 0L)
+                {
+                    _helperFuncs.AppendLine("  %tag.addr = getelementptr inbounds i8, ptr %obj, i64 24");
+                    _helperFuncs.AppendLine("  %tag.p = load ptr, ptr %tag.addr");
+                    _helperFuncs.AppendLine("  %tag.i = ptrtoint ptr %tag.p to i64");
+                    _helperFuncs.AppendLine($"  %tag.eq = icmp eq i64 %tag.i, {expectedTag}");
+                    if (arrT.ElementType.MetadataType == MetadataType.Byte)
+                    {
+                        _helperFuncs.AppendLine("  %tag.zero = icmp eq i64 %tag.i, 0");
+                        _helperFuncs.AppendLine("  %tag.ok = or i1 %tag.eq, %tag.zero");
+                    }
+                    else
+                    {
+                        _helperFuncs.AppendLine("  %tag.ok = or i1 %tag.eq, false");
+                    }
+                    _helperFuncs.AppendLine("  %meta.ok = and i1 %meta.base, %tag.ok");
+                }
+                else
+                {
+                    _helperFuncs.AppendLine("  %meta.ok = or i1 %meta.base, false");
+                }
                 _helperFuncs.AppendLine("  ret i1 %meta.ok");
                 _helperFuncs.AppendLine("ret_false:");
                 _helperFuncs.AppendLine("  ret i1 false");
