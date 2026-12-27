@@ -2893,7 +2893,7 @@ public sealed class MethodCompiler
         return sb.ToString();
     }
 
-    private static string BuildLiveArcStackKey(List<StackSlot> stack)
+    private string BuildLiveArcStackKey(List<StackSlot> stack)
     {
         var sb = new StringBuilder();
         for (int i = 0; i < stack.Count; i++)
@@ -2902,6 +2902,15 @@ public sealed class MethodCompiler
             {
                 if (sb.Length > 0) sb.Append(',');
                 sb.Append(i);
+            }
+            else if (LlvmTypeMapper.IsAggregate(stack[i].LlvmType))
+            {
+                var layout = _types.TryGetLayoutByLlvmName(stack[i].LlvmType);
+                if (layout != null && layout.IsValueType && HasStructArcFields(MakeTypeRef(layout.SpecType)))
+                {
+                    if (sb.Length > 0) sb.Append(',');
+                    sb.Append(i).Append(':').Append(stack[i].LlvmType);
+                }
             }
         }
         return sb.ToString();
