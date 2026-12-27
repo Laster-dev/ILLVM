@@ -226,8 +226,13 @@ namespace System.Runtime.InteropServices.Marshalling
 
         public static unsafe Span<T> AllocateContainerForManagedElements(
             TUnmanagedElement* unmanaged,
-            int numOfElements) =>
-            throw new PlatformNotSupportedException();
+            int numOfElements)
+        {
+            if (unmanaged is null)
+                return default;
+
+            return new T[numOfElements];
+        }
 
         public static Span<T> GetManagedValuesDestination(Span<T> managed) => managed;
 
@@ -240,12 +245,18 @@ namespace System.Runtime.InteropServices.Marshalling
             Span<T> managed,
             out int numOfElements)
         {
-            numOfElements = 0;
-            throw new PlatformNotSupportedException();
+            if (managed.IsEmpty)
+            {
+                numOfElements = 0;
+                return null;
+            }
+
+            numOfElements = managed.Length;
+            return (TUnmanagedElement*)NativeMemory.Alloc((UIntPtr)(uint)numOfElements, (UIntPtr)(uint)sizeof(TUnmanagedElement));
         }
 
         public static unsafe void Free(TUnmanagedElement* unmanaged) =>
-            throw new PlatformNotSupportedException();
+            NativeMemory.Free(unmanaged);
     }
 }
 

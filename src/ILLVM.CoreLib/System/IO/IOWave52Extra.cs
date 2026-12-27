@@ -716,7 +716,8 @@ namespace System.IO.Enumeration
 
         public FileSystemInfo ToFileSystemInfo()
         {
-            throw new PlatformNotSupportedException();
+            string fullPath = ToFullPath();
+            return IsDirectory ? new DirectoryInfo(fullPath) : new FileInfo(fullPath);
         }
 
         public string ToFullPath()
@@ -786,7 +787,7 @@ namespace System.IO.Enumeration
 
         public void Reset()
         {
-            throw new PlatformNotSupportedException();
+            throw new NotSupportedException();
         }
     }
 

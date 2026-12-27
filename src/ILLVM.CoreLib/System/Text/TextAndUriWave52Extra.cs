@@ -109,7 +109,11 @@ namespace System.Text
             }
         }
 
-        public virtual int GetCharCount(byte[] bytes, int index, int count, bool flush) => throw new PlatformNotSupportedException();
+        public virtual int GetCharCount(byte[] bytes, int index, int count, bool flush)
+        {
+            _ = flush;
+            return GetCharCount(bytes, index, count);
+        }
 
         public virtual int GetCharCount(ReadOnlySpan<byte> bytes, bool flush)
         {
@@ -130,7 +134,11 @@ namespace System.Text
             return GetCharCount(new ReadOnlySpan<byte>(bytes, count), flush);
         }
 
-        public virtual int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex, bool flush) => throw new PlatformNotSupportedException();
+        public virtual int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex, bool flush)
+        {
+            _ = flush;
+            return GetChars(bytes, byteIndex, byteCount, chars, charIndex);
+        }
 
         public virtual int GetChars(ReadOnlySpan<byte> bytes, Span<char> chars, bool flush)
         {

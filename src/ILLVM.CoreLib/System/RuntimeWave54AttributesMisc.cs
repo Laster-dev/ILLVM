@@ -47,13 +47,33 @@ namespace System
 
     public readonly partial struct Memory<T>
     {
-        public MemoryHandle Pin() => throw new PlatformNotSupportedException();
+        public unsafe MemoryHandle Pin()
+        {
+            if (_manager != null)
+            {
+                return _manager.Pin(_start);
+            }
 
-        public override int GetHashCode() => throw new PlatformNotSupportedException();
+            if (_array != null && _length > 0)
+            {
+                return new MemoryHandle(System.Runtime.CompilerServices.Unsafe.AsPointer(ref _array[_start]));
+            }
 
-        public static implicit operator Memory<T>(ArraySegment<T> segment) => throw new PlatformNotSupportedException();
+            return default;
+        }
 
-        public override string ToString() => throw new PlatformNotSupportedException();
+        public override int GetHashCode()
+            => _array == null ? 0 : HashCode.Combine(_array.GetHashCode(), _start, _length);
+
+        public static implicit operator Memory<T>(ArraySegment<T> segment)
+            => new Memory<T>(segment.Array, segment.Offset, segment.Count);
+
+        public override string ToString()
+        {
+            if (typeof(T) == typeof(char))
+                return _array == null || _length == 0 ? string.Empty : new string((char[])(object)_array, _start, _length);
+            return "System.Memory<" + typeof(T).Name + ">[" + _length.ToString() + "]";
+        }
     }
 }
 
@@ -73,9 +93,14 @@ namespace System.Globalization
             throw new PlatformNotSupportedException();
         }
 
-        public override int GetHashCode() => throw new PlatformNotSupportedException();
+        public override int GetHashCode()
+            => HashCode.Combine(AllowUnassigned, UseStd3AsciiRules);
 
-        public string GetUnicode(string ascii, int index) => throw new PlatformNotSupportedException();
+        public string GetUnicode(string ascii, int index)
+        {
+            ArgumentNullException.ThrowIfNull(ascii);
+            return GetUnicode(ascii, index, ascii.Length - index);
+        }
     }
 }
 

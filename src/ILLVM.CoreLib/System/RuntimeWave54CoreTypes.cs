@@ -2,6 +2,7 @@
 
 using System.Runtime.Serialization;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace System
 {
@@ -58,7 +59,7 @@ namespace System
     {
         public virtual Delegate[] GetInvocationList() => new[] { this };
 
-        public virtual object Clone() => throw new PlatformNotSupportedException();
+        public virtual object Clone() => this;
 
         public bool HasSingleTarget => true;
 
@@ -71,10 +72,34 @@ namespace System
         }
 
         public static Delegate? Combine(params ReadOnlySpan<Delegate?> delegates)
-            => throw new PlatformNotSupportedException();
+        {
+            Delegate? result = null;
+            for (int i = 0; i < delegates.Length; i++)
+            {
+                Delegate? d = delegates[i];
+                if (d is not null)
+                    result = result is null ? d : Combine(result, d);
+            }
+
+            return result;
+        }
 
         public static Delegate? RemoveAll(Delegate? source, Delegate? value)
-            => throw new PlatformNotSupportedException();
+        {
+            if (source is null || value is null)
+                return source;
+
+            Delegate? current = source;
+            while (current is not null)
+            {
+                Delegate? next = Remove(current, value);
+                if (ReferenceEquals(next, current))
+                    break;
+                current = next;
+            }
+
+            return current;
+        }
 
         public static InvocationListEnumerator<TDelegate> EnumerateInvocationList<TDelegate>(TDelegate? d) where TDelegate : Delegate
             => new InvocationListEnumerator<TDelegate>(d);
@@ -135,7 +160,10 @@ namespace System
         }
 
         public virtual ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-            => throw new PlatformNotSupportedException();
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            return new TimeProviderTimer(callback, state, dueTime, period);
+        }
 
         public TimeSpan GetElapsedTime(long startingTimestamp)
             => GetElapsedTime(startingTimestamp, GetTimestamp());
@@ -146,9 +174,34 @@ namespace System
             return TimeSpan.FromSeconds(elapsedSeconds);
         }
 
-        public static TimeProvider System => throw new PlatformNotSupportedException();
+        public static TimeProvider System { get; } = new SystemTimeProvider();
 
         public virtual TimeZoneInfo LocalTimeZone => TimeZoneInfo.Local;
+
+        private sealed class SystemTimeProvider : TimeProvider
+        {
+        }
+
+        private sealed class TimeProviderTimer : ITimer
+        {
+            private readonly Timer _timer;
+
+            public TimeProviderTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            {
+                _timer = new Timer(_ => callback(state), dueTime, period);
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+                => _timer.Change((int)dueTime.TotalMilliseconds, (int)period.TotalMilliseconds);
+
+            public void Dispose() => _timer.Dispose();
+
+            public ValueTask DisposeAsync()
+            {
+                _timer.Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 }
 

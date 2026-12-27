@@ -926,7 +926,8 @@ namespace System.Threading
 
         public virtual bool WaitOne(int millisecondsTimeout, bool exitContext)
         {
-            throw new PlatformNotSupportedException();
+            _ = exitContext;
+            return WaitOne(millisecondsTimeout);
         }
 
         public static bool SignalAndWait(WaitHandle toSignal, WaitHandle toWaitOn)

@@ -518,7 +518,25 @@ namespace System.Globalization
         {
             ArgumentOutOfRangeException.ThrowIfNegative(startingTextElement);
             ArgumentOutOfRangeException.ThrowIfNegative(lengthInTextElements);
-            throw new PlatformNotSupportedException();
+
+            int[] indices = ParseCombiningCharacters(String);
+            if (startingTextElement >= indices.Length)
+            {
+                if (startingTextElement == indices.Length && lengthInTextElements == 0)
+                    return string.Empty;
+                throw new ArgumentOutOfRangeException(nameof(startingTextElement));
+            }
+
+            if (lengthInTextElements > indices.Length - startingTextElement)
+                throw new ArgumentOutOfRangeException(nameof(lengthInTextElements));
+
+            if (lengthInTextElements == 0)
+                return string.Empty;
+
+            int startIndex = indices[startingTextElement];
+            int endElement = startingTextElement + lengthInTextElements;
+            int endIndex = endElement == indices.Length ? String.Length : indices[endElement];
+            return String.Substring(startIndex, endIndex - startIndex);
         }
     }
 }

@@ -190,7 +190,7 @@ namespace System.Runtime.CompilerServices
         public ReadOnlySpan<char> Text => ToString().AsSpan();
 
         public override string ToString()
-            => throw new PlatformNotSupportedException();
+            => _builder is not null ? _builder.ToString() : string.Empty;
 
         public void AppendFormatted(string? value, int alignment = 0, string? format = null)
             => AppendFormatted<string?>(value, alignment, format);
@@ -199,7 +199,7 @@ namespace System.Runtime.CompilerServices
             => AppendFormatted(value, alignment, null);
 
         public void Clear()
-            => throw new PlatformNotSupportedException();
+            => _builder?.Clear();
     }
 }
 
@@ -211,10 +211,16 @@ namespace System.Threading.Tasks
             => this;
 
         public bool Equals(ValueTask<TResult> other)
-            => throw new PlatformNotSupportedException();
+            => _token == other._token &&
+               ReferenceEquals(_source, other._source) &&
+               ReferenceEquals(_task, other._task) &&
+               System.Collections.Generic.EqualityComparer<TResult>.Default.Equals(_result, other._result);
 
         public override int GetHashCode()
-            => throw new PlatformNotSupportedException();
+            => _source is not null ? HashCode.Combine(_source, _token) :
+               _task is not null ? _task.GetHashCode() :
+               _result is not null ? _result.GetHashCode() :
+               0;
 
         public static bool operator ==(ValueTask<TResult> left, ValueTask<TResult> right)
             => left.Equals(right);

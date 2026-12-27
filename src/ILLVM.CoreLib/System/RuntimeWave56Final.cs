@@ -283,10 +283,10 @@ namespace System.Runtime.Serialization
     public partial struct StreamingContext
     {
         public override bool Equals(object? obj)
-            => throw new PlatformNotSupportedException();
+            => obj is StreamingContext other && State == other.State && object.Equals(Context, other.Context);
 
         public override int GetHashCode()
-            => throw new PlatformNotSupportedException();
+            => HashCode.Combine(State, Context);
     }
 }
 
@@ -323,19 +323,33 @@ namespace System
     public partial class MissingFieldException
     {
         public override string Message
-            => throw new PlatformNotSupportedException();
+            => ClassName is not null
+                ? $"Field '{ClassName}.{MemberName}' not found."
+                : base.Message;
     }
 
     public partial class MissingMethodException
     {
         public override string Message
-            => throw new PlatformNotSupportedException();
+            => ClassName is not null
+                ? $"Method '{ClassName}.{MemberName}' not found."
+                : base.Message;
     }
 
     public partial struct Half
     {
         public static bool TryParsePartial(string? s, NumberStyles style, IFormatProvider? provider, out Half result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (s is null || !float.TryParsePartial(s, style, provider, out float value, out charsConsumed))
+            {
+                result = default;
+                charsConsumed = 0;
+                return false;
+            }
+
+            result = (Half)value;
+            return true;
+        }
     }
 
     public partial struct Int128
@@ -347,13 +361,69 @@ namespace System
             => UInt128.CreateChecked(value);
 
         public static bool TryParsePartial(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider? provider, out Int128 result, out int bytesConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            int asciiLen = 0;
+            while (asciiLen < utf8Text.Length && utf8Text[asciiLen] <= 0x7F)
+                asciiLen++;
+
+            char[] buffer = new char[asciiLen];
+            for (int i = 0; i < asciiLen; i++)
+                buffer[i] = (char)utf8Text[i];
+
+            return TryParsePartial(buffer.AsSpan(), style, provider, out result, out bytesConsumed);
+        }
 
         public static bool TryParsePartial(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out Int128 result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            _ = provider;
+            if (!UInt128.TryParsePartialCore(s, style, out UInt128 magnitude, out bool isNegative, out charsConsumed))
+            {
+                result = default;
+                charsConsumed = 0;
+                return false;
+            }
+
+            if ((style & (NumberStyles.AllowHexSpecifier | NumberStyles.AllowBinarySpecifier)) != 0)
+            {
+                result = new Int128(magnitude._upper, magnitude._lower);
+                return true;
+            }
+
+            if (isNegative)
+            {
+                if (magnitude > new UInt128(0x8000000000000000UL, 0UL))
+                {
+                    result = default;
+                    charsConsumed = 0;
+                    return false;
+                }
+
+                result = -(new Int128(magnitude._upper, magnitude._lower));
+                return true;
+            }
+
+            if (magnitude > new UInt128(0x7FFFFFFFFFFFFFFFUL, ulong.MaxValue))
+            {
+                result = default;
+                charsConsumed = 0;
+                return false;
+            }
+
+            result = new Int128(magnitude._upper, magnitude._lower);
+            return true;
+        }
 
         public static bool TryParsePartial(string? s, NumberStyles style, IFormatProvider? provider, out Int128 result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (s is null)
+            {
+                result = default;
+                charsConsumed = 0;
+                return false;
+            }
+
+            return TryParsePartial(s.AsSpan(), style, provider, out result, out charsConsumed);
+        }
     }
 
     public partial struct UInt128
@@ -364,38 +434,234 @@ namespace System
         public static explicit operator checked Int128(UInt128 value)
             => Int128.CreateChecked(value);
 
+        internal static bool TryParsePartialCore(ReadOnlySpan<char> s, NumberStyles style, out UInt128 result, out bool isNegative, out int charsConsumed)
+        {
+            result = Zero;
+            isNegative = false;
+            charsConsumed = 0;
+
+            int i = 0;
+            if ((style & NumberStyles.AllowLeadingWhite) != 0)
+            {
+                while (i < s.Length && char.IsWhiteSpace(s[i]))
+                    i++;
+            }
+
+            if (i < s.Length)
+            {
+                if (s[i] == '-')
+                {
+                    if ((style & NumberStyles.AllowLeadingSign) == 0)
+                        return false;
+                    isNegative = true;
+                    i++;
+                }
+                else if (s[i] == '+')
+                {
+                    if ((style & NumberStyles.AllowLeadingSign) == 0)
+                        return false;
+                    i++;
+                }
+            }
+
+            bool hex = (style & NumberStyles.AllowHexSpecifier) != 0;
+            bool binary = (style & NumberStyles.AllowBinarySpecifier) != 0;
+            int start = i;
+            UInt128 baseVal = hex ? new UInt128(0UL, 16UL) : binary ? new UInt128(0UL, 2UL) : new UInt128(0UL, 10UL);
+
+            while (i < s.Length)
+            {
+                char c = s[i];
+                uint digit;
+                if (binary)
+                {
+                    if (c is '0' or '1') digit = (uint)(c - '0');
+                    else break;
+                }
+                else if (c >= '0' && c <= '9')
+                {
+                    digit = (uint)(c - '0');
+                }
+                else if (hex && c >= 'a' && c <= 'f')
+                {
+                    digit = (uint)(c - 'a' + 10);
+                }
+                else if (hex && c >= 'A' && c <= 'F')
+                {
+                    digit = (uint)(c - 'A' + 10);
+                }
+                else
+                {
+                    break;
+                }
+
+                if (hex || binary)
+                {
+                    int shift = hex ? 4 : 1;
+                    if ((result._upper >> (64 - shift)) != 0UL)
+                    {
+                        result = Zero;
+                        return false;
+                    }
+                }
+                else
+                {
+                    UInt128 maxDiv10 = new UInt128(0x1999999999999999UL, 0x9999999999999999UL);
+                    if (result > maxDiv10 || (result == maxDiv10 && digit > 5U))
+                    {
+                        result = Zero;
+                        return false;
+                    }
+                }
+
+                result = MultiplyCore(result, baseVal) + new UInt128(0UL, digit);
+                i++;
+            }
+
+            if (i == start)
+            {
+                result = Zero;
+                return false;
+            }
+
+            if ((style & NumberStyles.AllowTrailingWhite) != 0)
+            {
+                while (i < s.Length && char.IsWhiteSpace(s[i]))
+                    i++;
+            }
+
+            charsConsumed = i;
+            return true;
+        }
+
         public static bool TryParsePartial(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider? provider, out UInt128 result, out int bytesConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            int asciiLen = 0;
+            while (asciiLen < utf8Text.Length && utf8Text[asciiLen] <= 0x7F)
+                asciiLen++;
+
+            char[] buffer = new char[asciiLen];
+            for (int i = 0; i < asciiLen; i++)
+                buffer[i] = (char)utf8Text[i];
+
+            return TryParsePartial(buffer.AsSpan(), style, provider, out result, out bytesConsumed);
+        }
 
         public static bool TryParsePartial(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out UInt128 result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            _ = provider;
+            if (!TryParsePartialCore(s, style, out result, out bool isNegative, out charsConsumed) ||
+                (isNegative && result != Zero))
+            {
+                result = default;
+                charsConsumed = 0;
+                return false;
+            }
+
+            return true;
+        }
 
         public static bool TryParsePartial(string? s, NumberStyles style, IFormatProvider? provider, out UInt128 result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (s is null)
+            {
+                result = default;
+                charsConsumed = 0;
+                return false;
+            }
+
+            return TryParsePartial(s.AsSpan(), style, provider, out result, out charsConsumed);
+        }
     }
 
     public partial struct IntPtr
     {
         public static bool TryParsePartial(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider? provider, out nint result, out int bytesConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (!long.TryParsePartial(utf8Text, style, provider, out long value, out bytesConsumed) ||
+                (IntPtr.Size == 4 && (value < int.MinValue || value > int.MaxValue)))
+            {
+                result = 0;
+                bytesConsumed = 0;
+                return false;
+            }
+
+            result = (nint)value;
+            return true;
+        }
 
         public static bool TryParsePartial(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out nint result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (!long.TryParsePartial(s, style, provider, out long value, out charsConsumed) ||
+                (IntPtr.Size == 4 && (value < int.MinValue || value > int.MaxValue)))
+            {
+                result = 0;
+                charsConsumed = 0;
+                return false;
+            }
+
+            result = (nint)value;
+            return true;
+        }
 
         public static bool TryParsePartial(string? s, NumberStyles style, IFormatProvider? provider, out nint result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (s is null || !long.TryParsePartial(s, style, provider, out long value, out charsConsumed) ||
+                (IntPtr.Size == 4 && (value < int.MinValue || value > int.MaxValue)))
+            {
+                result = 0;
+                charsConsumed = 0;
+                return false;
+            }
+
+            result = (nint)value;
+            return true;
+        }
     }
 
     public partial struct UIntPtr
     {
         public static bool TryParsePartial(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider? provider, out nuint result, out int bytesConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (!ulong.TryParsePartial(utf8Text, style, provider, out ulong value, out bytesConsumed) ||
+                (IntPtr.Size == 4 && value > uint.MaxValue))
+            {
+                result = 0;
+                bytesConsumed = 0;
+                return false;
+            }
+
+            result = (nuint)value;
+            return true;
+        }
 
         public static bool TryParsePartial(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out nuint result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (!ulong.TryParsePartial(s, style, provider, out ulong value, out charsConsumed) ||
+                (IntPtr.Size == 4 && value > uint.MaxValue))
+            {
+                result = 0;
+                charsConsumed = 0;
+                return false;
+            }
+
+            result = (nuint)value;
+            return true;
+        }
 
         public static bool TryParsePartial(string? s, NumberStyles style, IFormatProvider? provider, out nuint result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (s is null || !ulong.TryParsePartial(s, style, provider, out ulong value, out charsConsumed) ||
+                (IntPtr.Size == 4 && value > uint.MaxValue))
+            {
+                result = 0;
+                charsConsumed = 0;
+                return false;
+            }
+
+            result = (nuint)value;
+            return true;
+        }
     }
 }
 
@@ -404,7 +670,17 @@ namespace System.Numerics
     public partial struct BFloat16
     {
         public static bool TryParsePartial(string? s, NumberStyles style, IFormatProvider? provider, out BFloat16 result, out int charsConsumed)
-            => throw new PlatformNotSupportedException();
+        {
+            if (s is null || !float.TryParsePartial(s, style, provider, out float value, out charsConsumed))
+            {
+                result = default;
+                charsConsumed = 0;
+                return false;
+            }
+
+            result = (BFloat16)value;
+            return true;
+        }
     }
 }
 
@@ -420,31 +696,33 @@ namespace System.Globalization
     public partial class IdnMapping
     {
         public override bool Equals(object? obj)
-            => throw new PlatformNotSupportedException();
+            => obj is IdnMapping other &&
+               AllowUnassigned == other.AllowUnassigned &&
+               UseStd3AsciiRules == other.UseStd3AsciiRules;
     }
 
     public partial class JapaneseCalendar
     {
         public override int GetWeekOfYear(DateTime time, CalendarWeekRule rule, DayOfWeek firstDayOfWeek)
-            => throw new PlatformNotSupportedException();
+            => base.GetWeekOfYear(time, rule, firstDayOfWeek);
     }
 
     public partial class KoreanCalendar
     {
         public override int GetWeekOfYear(DateTime time, CalendarWeekRule rule, DayOfWeek firstDayOfWeek)
-            => throw new PlatformNotSupportedException();
+            => base.GetWeekOfYear(time, rule, firstDayOfWeek);
     }
 
     public partial class TaiwanCalendar
     {
         public override int GetWeekOfYear(DateTime time, CalendarWeekRule rule, DayOfWeek firstDayOfWeek)
-            => throw new PlatformNotSupportedException();
+            => base.GetWeekOfYear(time, rule, firstDayOfWeek);
     }
 
     public partial class ThaiBuddhistCalendar
     {
         public override int GetWeekOfYear(DateTime time, CalendarWeekRule rule, DayOfWeek firstDayOfWeek)
-            => throw new PlatformNotSupportedException();
+            => base.GetWeekOfYear(time, rule, firstDayOfWeek);
     }
 }
 
@@ -474,10 +752,18 @@ namespace System.IO
     public partial class TextWriter
     {
         public virtual void Write(string format, params ReadOnlySpan<object?> arg)
-            => throw new PlatformNotSupportedException();
+        {
+            object[] args = arg.Length == 0 ? Array.Empty<object>() : new object[arg.Length];
+            for (int i = 0; i < arg.Length; i++)
+                args[i] = arg[i]!;
+            Write(string.Format(FormatProvider, format, args));
+        }
 
         public virtual void WriteLine(string format, params ReadOnlySpan<object?> arg)
-            => throw new PlatformNotSupportedException();
+        {
+            Write(format, arg);
+            WriteLine();
+        }
     }
 }
 
@@ -486,7 +772,7 @@ namespace System.Text
     public partial struct Rune
     {
         public bool Equals(Rune other, StringComparison comparisonType)
-            => throw new PlatformNotSupportedException();
+            => Rune.Equals(this, other, comparisonType);
     }
 }
 
@@ -495,6 +781,6 @@ namespace System.Threading
     public partial struct CancellationTokenRegistration
     {
         public override bool Equals(object? obj)
-            => throw new PlatformNotSupportedException();
+            => obj is CancellationTokenRegistration other && Equals(other);
     }
 }
